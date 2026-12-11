@@ -93,10 +93,22 @@ export class PaperTradeExecutor {
     let executionAttempted = false;
     let executionCommitted = false;
     let capitalReservation: CapitalReservation | undefined;
+    let capitalReservationReleaseAttempted = false;
     let cycleId: string | undefined;
+    let riskSuccessBookkeepingAttempted = false;
 
     let committedTrade: PaperTrade | undefined;
     let committedOpportunityKey: string | undefined;
+
+    const releaseCapitalReservation = (): void => {
+      if (!capitalReservation || capitalReservationReleaseAttempted) return;
+      capitalReservationReleaseAttempted = true;
+      try {
+        this.capitalManager?.release(capitalReservation);
+      } catch (error) {
+        this.reportCleanupFailure("Capital reservation release", error);
+      }
+    };
 
     try {
       if (opportunity.executionReady !== false) {
@@ -334,9 +346,7 @@ export class PaperTradeExecutor {
         ) ?? undefined;
 
         if (!cycleId) {
-          if (capitalReservation) {
-            this.capitalManager?.release(capitalReservation);
-          }
+          releaseCapitalReservation();
           return {
             success: false,
             reason: "Bot is stopped or stopping; no new paper trade cycle is accepted.",
@@ -420,7 +430,7 @@ export class PaperTradeExecutor {
         );
       }
       if (capitalReservation) {
-        this.capitalManager?.release(capitalReservation);
+        releaseCapitalReservation();
       }
 
       // The wallet commit is the definitive execution success boundary.
@@ -431,6 +441,7 @@ export class PaperTradeExecutor {
       this.rememberExecutedOpportunity(opportunityKey);
 
       if (this.riskManager) {
+        riskSuccessBookkeepingAttempted = true;
         this.riskManager.recordExecution(true, netProfit.toString());
       }
 
@@ -439,30 +450,29 @@ export class PaperTradeExecutor {
         trade: { ...trade },
       };
     } catch (error) {
-      if (cycleId) {
-        this.executionTracker?.reconcile(
-          cycleId,
-          {
-            status: "failed",
-            filledAmount: "0",
-            residualExposure: "0",
-          },
-          {
-            status: "failed",
-            filledAmount: "0",
-            residualExposure: "0",
-          },
-        );
-      }
-      if (capitalReservation) {
-        this.capitalManager?.release(capitalReservation);
-      }
-
       if (executionCommitted && committedTrade) {
+        this.reportCleanupFailure("Post-commit bookkeeping", error);
+
+        // The wallet is authoritative after commit. Finish remaining bookkeeping
+        // independently, while preserving any unresolved tracker state.
+        releaseCapitalReservation();
+        if (this.riskManager && !riskSuccessBookkeepingAttempted) {
+          riskSuccessBookkeepingAttempted = true;
+          try {
+            this.riskManager.recordExecution(true, committedTrade.netProfit);
+          } catch (bookkeepingError) {
+            this.reportCleanupFailure("Post-commit risk bookkeeping", bookkeepingError);
+          }
+        }
+
         const trade = committedTrade;
 
         if (!this.trades.some((item) => item.id === trade.id)) {
           this.trades.push(trade);
+          this.nextTradeId++;
+        }
+        if (committedOpportunityKey) {
+          this.rememberExecutedOpportunity(committedOpportunityKey);
         }
 
         return {
@@ -471,8 +481,33 @@ export class PaperTradeExecutor {
         };
       }
 
+      if (cycleId && !executionCommitted) {
+        try {
+          this.executionTracker?.reconcile(
+            cycleId,
+            {
+              status: "failed",
+              filledAmount: "0",
+              residualExposure: "0",
+            },
+            {
+              status: "failed",
+              filledAmount: "0",
+              residualExposure: "0",
+            },
+          );
+        } catch (cleanupError) {
+          this.reportCleanupFailure("Execution tracker cleanup", cleanupError);
+        }
+      }
+      releaseCapitalReservation();
+
       if (executionAttempted && !executionCommitted && this.riskManager) {
-        this.riskManager.recordExecution(false);
+        try {
+          this.riskManager.recordExecution(false);
+        } catch (cleanupError) {
+          this.reportCleanupFailure("Risk failure bookkeeping", cleanupError);
+        }
       }
 
       return {
@@ -481,5 +516,9 @@ export class PaperTradeExecutor {
           error instanceof Error ? error.message : "Unknown paper trade error.",
       };
     }
+  }
+
+  private reportCleanupFailure(operation: string, error: unknown): void {
+    console.error(`[PaperTradeExecutor] ${operation} failed:`, error);
   }
 }

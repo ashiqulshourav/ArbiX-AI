@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import type { MappedMarket } from "../market/market-mapper.js";
@@ -57,7 +57,7 @@ function createBook(bid: string, ask: string): OrderBook {
   return book;
 }
 
-function createOpportunity(market: MappedMarket): ArbitrageOpportunity {
+function createOpportunity(market: MappedMarket, quantity = "1"): ArbitrageOpportunity {
   const manager = new MultiCoinOrderBookManager();
 
   manager.register("binance", SYMBOL, createBook("98", "99"));
@@ -70,7 +70,7 @@ function createOpportunity(market: MappedMarket): ArbitrageOpportunity {
   const result = scanArbitrage({
     markets: [market],
     quantities: {
-      [SYMBOL]: "1",
+      [SYMBOL]: quantity,
     },
     manager,
     now: Date.now() + 1000,
@@ -123,12 +123,17 @@ describe("PaperTradeExecutor", () => {
     executor = new PaperTradeExecutor(wallet);
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("rejects paper execution when capital or master state would be exceeded", () => {
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
       exchangeAllocations: { binance: "40", bybit: "10" },
     });
     const tracker = new ExecutionTracker(100);
+    tracker.setStarting();
     tracker.setRunning();
     executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
 
@@ -493,8 +498,11 @@ describe("PaperTradeExecutor", () => {
 
   it("preserves successful execution when post-commit risk bookkeeping fails", () => {
     const riskManager = createRiskManager();
+    const executionTracker = new ExecutionTracker();
+    executionTracker.setStarting();
+    executionTracker.setRunning();
 
-    executor = new PaperTradeExecutor(wallet, riskManager);
+    executor = new PaperTradeExecutor(wallet, riskManager, undefined, executionTracker);
 
     // Simulate an unexpected failure after the wallet has committed.
     riskManager.recordExecution = () => {
@@ -521,11 +529,227 @@ describe("PaperTradeExecutor", () => {
     expect(executor.getTrades()).toHaveLength(1);
     expect(executor.getTrades()[0].id).toBe("paper-1");
 
+    expect(() => executionTracker.reconcile(
+      "paired-1",
+      { status: "filled", filledAmount: opportunity.quantity, residualExposure: "0" },
+      { status: "filled", filledAmount: opportunity.quantity, residualExposure: "0" },
+    )).not.toThrow();
+    expect(executionTracker.getStatus().unresolvedExecutionCount).toBe(0);
+
     // The same opportunity must not execute again.
     const duplicateResult = executor.execute(opportunity, market);
 
     expect(duplicateResult.success).toBe(false);
     expect(executor.getTrades()).toHaveLength(1);
+  });
+
+  it("continues capital and risk cleanup when tracker cleanup fails before commit", () => {
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    vi.spyOn(capital, "reserve").mockReturnValue({ allowed: true, effectiveAmount: "10" });
+    const release = vi.spyOn(capital, "release");
+    const reconcile = vi.spyOn(tracker, "reconcile").mockImplementation(() => {
+      throw new Error("Injected tracker cleanup failure.");
+    });
+    const riskManager = createRiskManager();
+    const riskRecord = vi.spyOn(riskManager, "recordExecution");
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    wallet.executeBatch = () => {
+      throw new Error("Original wallet batch failure.");
+    };
+
+    const result = executor.execute(opportunity, market);
+
+    expect(result).toEqual({ success: false, reason: "Original wallet batch failure." });
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(riskRecord).toHaveBeenCalledWith(false);
+    expect(tracker.getStatus().activeExecutionCount).toBe(1);
+    expect(executor.getTrades()).toHaveLength(0);
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.stringContaining("Execution tracker cleanup failed"),
+      expect.any(Error),
+    );
+  });
+
+  it("continues tracker and risk cleanup when capital release fails before commit", () => {
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    vi.spyOn(capital, "reserve").mockReturnValue({ allowed: true, effectiveAmount: "10" });
+    const release = vi.spyOn(capital, "release").mockImplementation(() => {
+      throw new Error("Injected capital release failure.");
+    });
+    const reconcile = vi.spyOn(tracker, "reconcile");
+    const riskManager = createRiskManager();
+    const riskRecord = vi.spyOn(riskManager, "recordExecution");
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    wallet.executeBatch = () => {
+      throw new Error("Original wallet batch failure.");
+    };
+
+    const result = executor.execute(opportunity, market);
+
+    expect(result).toEqual({ success: false, reason: "Original wallet batch failure." });
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(release).toHaveBeenCalledOnce();
+    expect(riskRecord).toHaveBeenCalledWith(false);
+    expect(executor.getTrades()).toHaveLength(0);
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.stringContaining("Capital reservation release failed"),
+      expect.any(Error),
+    );
+  });
+
+  it("continues tracker and capital cleanup when risk failure bookkeeping fails", () => {
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    vi.spyOn(capital, "reserve").mockReturnValue({ allowed: true, effectiveAmount: "10" });
+    const release = vi.spyOn(capital, "release");
+    const reconcile = vi.spyOn(tracker, "reconcile");
+    const riskManager = createRiskManager();
+    const riskRecord = vi.spyOn(riskManager, "recordExecution").mockImplementation(() => {
+      throw new Error("Injected risk failure bookkeeping error.");
+    });
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    wallet.executeBatch = () => {
+      throw new Error("Original wallet batch failure.");
+    };
+
+    const result = executor.execute(opportunity, market);
+
+    expect(result).toEqual({ success: false, reason: "Original wallet batch failure." });
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(release).toHaveBeenCalledOnce();
+    expect(riskRecord).toHaveBeenCalledWith(false);
+    expect(riskManager.getStatus().consecutiveFailedTrades).toBe(0);
+    expect(executor.getTrades()).toHaveLength(0);
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.stringContaining("Risk failure bookkeeping failed"),
+      expect.any(Error),
+    );
+  });
+
+  it("preserves a committed trade when tracker reconciliation and capital release fail", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    const reserve = vi.spyOn(capital, "reserve");
+    const release = vi.spyOn(capital, "release").mockImplementation(() => {
+      throw new Error("Injected post-commit capital release failure.");
+    });
+    const reconcile = vi.spyOn(tracker, "reconcile").mockImplementation(() => {
+      throw new Error("Injected post-commit tracker failure.");
+    });
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
+    const riskRecord = vi.spyOn(riskManager, "recordExecution");
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+
+    const result = executor.execute(opportunity, market);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.trade.id).toBe("paper-1");
+    expect(wallet.getBalance("binance", "USDT")).toBe("990.0901");
+    expect(wallet.getBalance("binance", "BTC")).toBe("0.1");
+    expect(wallet.getBalance("bybit", "BTC")).toBe("1.9");
+    expect(wallet.getBalance("bybit", "USDT")).toBe("10.1898");
+    expect(executor.getTrades()).toHaveLength(1);
+    expect(executor.getTrades()[0].id).toBe("paper-1");
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(capital.getStatus().activeGlobalExposure).not.toBe("0");
+    expect(tracker.getStatus()).toMatchObject({
+      state: "RUNNING",
+      activeExecutionCount: 1,
+      unresolvedExecutionCount: 0,
+    });
+    expect(riskRecord).toHaveBeenCalledWith(true, opportunity.result.netProfit);
+    expect(riskManager.getStatus().dailyTradeCount).toBe(1);
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.stringContaining("Capital reservation release failed"),
+      expect.any(Error),
+    );
+
+    const duplicate = executor.execute(opportunity, market);
+    expect(duplicate).toEqual({ success: false, reason: "Duplicate opportunity already executed." });
+    expect(executor.getTrades()).toHaveLength(1);
+  });
+
+  it("preserves a committed trade when tracker reconciliation fails after wallet commit", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    const reserve = vi.spyOn(capital, "reserve");
+    const release = vi.spyOn(capital, "release");
+    vi.spyOn(tracker, "reconcile").mockImplementation(() => {
+      throw new Error("Injected post-commit tracker failure.");
+    });
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
+    const riskRecord = vi.spyOn(riskManager, "recordExecution");
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+
+    const result = executor.execute(opportunity, market);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.trade.id).toBe("paper-1");
+    expect(wallet.getBalance("binance", "USDT")).toBe("990.0901");
+    expect(wallet.getBalance("binance", "BTC")).toBe("0.1");
+    expect(wallet.getBalance("bybit", "BTC")).toBe("1.9");
+    expect(wallet.getBalance("bybit", "USDT")).toBe("10.1898");
+    expect(executor.getTrades()).toHaveLength(1);
+    expect(reserve).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+    expect(capital.getStatus().activeGlobalExposure).toBe("0");
+    expect(tracker.getStatus()).toMatchObject({
+      state: "RUNNING",
+      activeExecutionCount: 1,
+      unresolvedExecutionCount: 0,
+    });
+    expect(riskRecord).toHaveBeenCalledWith(true, opportunity.result.netProfit);
+    expect(riskManager.getStatus().dailyTradeCount).toBe(1);
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.stringContaining("Post-commit bookkeeping failed"),
+      expect.any(Error),
+    );
+
+    const duplicate = executor.execute(opportunity, market);
+    expect(duplicate).toEqual({ success: false, reason: "Duplicate opportunity already executed." });
+    expect(executor.getTrades()).toHaveLength(1);
+
   });
 
   it("updates daily P&L after a successful risk-checked paper trade", () => {

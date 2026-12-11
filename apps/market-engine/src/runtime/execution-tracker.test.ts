@@ -25,6 +25,35 @@ function leg(
 }
 
 describe("ExecutionTracker", () => {
+  it("rejects STOPPED directly to RUNNING", () => {
+    const tracker = new ExecutionTracker();
+    expect(() => tracker.setRunning()).toThrow("Bot can only enter RUNNING from STARTING.");
+    expect(tracker.getStatus().state).toBe("STOPPED");
+  });
+
+  it("accepts STARTING to RUNNING", () => {
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    expect(tracker.getStatus().state).toBe("RUNNING");
+  });
+
+  it.each(["RUNNING", "STOPPING", "ERROR"] as const)(
+    "rejects %s directly to RUNNING",
+    (state) => {
+      const tracker = runningTracker();
+      if (state === "STOPPING") {
+        begin(tracker);
+        tracker.requestStop();
+      } else if (state === "ERROR") {
+        tracker.setError("test failure");
+      }
+      expect(tracker.getStatus().state).toBe(state);
+      expect(() => tracker.setRunning()).toThrow("Bot can only enter RUNNING from STARTING.");
+      expect(tracker.getStatus().state).toBe(state);
+    },
+  );
+
   it("accepts a valid paired execution with exact quantities and zero residuals", () => {
     const tracker = runningTracker();
     const cycleId = begin(tracker, "1.250");
@@ -143,6 +172,103 @@ describe("ExecutionTracker", () => {
     expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
   });
 
+  it.each([
+    ["filled to pending", leg("pending")],
+    ["filled to failed", leg("failed", EXPECTED)],
+  ] as const)("rejects %s leg transitions", (_name, incomingBuy) => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("filled"), leg("pending", "0", "0"));
+    const before = tracker.getStatus();
+
+    expect(() => tracker.reconcile(cycleId, incomingBuy, leg("pending", "0", "0"))).toThrow();
+    expect(tracker.getStatus()).toEqual(before);
+  });
+
+  it("rejects failed to filled and preserves unresolved leg results", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("failed", "0", "0.5"), leg("pending", "0", "0"));
+    const before = tracker.getStatus();
+
+    expect(() => tracker.reconcile(cycleId, leg("filled"), leg("pending", "0", "0"))).toThrow();
+    expect(tracker.getStatus()).toEqual(before);
+  });
+
+  it("recovers an unknown leg through valid reconciliation", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("unknown", "0", EXPECTED), leg("pending", "0", "0"));
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+
+    const recovered = tracker.reconcile(cycleId, leg("filled"), leg("filled"));
+    expect(recovered.status).toBe("resolved");
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+  });
+
+  it("validates both leg transitions before mutating either leg", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("pending", "0.5", "0.75"), leg("failed", "0", "1"));
+    const before = tracker.getStatus();
+
+    expect(() => tracker.reconcile(cycleId, leg("filled"), leg("filled"))).toThrow();
+    expect(tracker.getStatus()).toEqual(before);
+  });
+
+  it("rejects decreasing cumulative fills without changing either leg", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("pending", "0.6", "0.65"), leg("pending", "0.4", "0.85"));
+    const before = tracker.getStatus();
+
+    expect(() => tracker.reconcile(
+      cycleId,
+      leg("pending", "0.5", "0.75"),
+      leg("pending", "0.8", "0.45"),
+    )).toThrow("Cumulative filled amount cannot decrease during reconciliation.");
+    expect(tracker.getStatus()).toEqual(before);
+  });
+
+  it("rejects decreasing fills while recovering an unknown leg", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("unknown", "0.8", "0.45"), leg("pending", "0", "0"));
+    const before = tracker.getStatus();
+
+    expect(() => tracker.reconcile(cycleId, leg("filled", "0.7", "0"), leg("filled"))).toThrow();
+    expect(tracker.getStatus()).toEqual(before);
+  });
+
+  it("keeps overfill on a pending leg unresolved and visible", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+
+    const cycle = tracker.reconcile(cycleId, leg("pending", "1.3", "0"), leg("pending", "0", "0"));
+    expect(cycle.status).toBe("unresolved");
+    expect(cycle.buyLeg.filledAmount).toBe("1.3");
+    expect(tracker.getStatus().unresolvedExecutions[0].buyLeg.filledAmount).toBe("1.3");
+  });
+
+  it("keeps an overfilled terminal leg unresolved with its amount preserved", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+
+    const cycle = tracker.reconcile(cycleId, leg("filled", "1.3"), leg("filled"));
+    expect(cycle.status).toBe("unresolved");
+    expect(cycle.buyLeg.filledAmount).toBe("1.3");
+  });
+
+  it("allows exact quantity recovery from unknown when cumulative fills do not decrease", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("unknown", "0.7", "0.55"), leg("pending", "0", "0"));
+
+    const cycle = tracker.reconcile(cycleId, leg("filled", EXPECTED, "0"), leg("filled"));
+    expect(cycle.status).toBe("resolved");
+    expect(cycle.buyLeg.filledAmount).toBe(EXPECTED);
+  });
+
   it("blocks new cycles after STOPPING and STOPPED", () => {
     const tracker = runningTracker();
     const cycleId = begin(tracker);
@@ -218,6 +344,37 @@ describe("ExecutionTracker", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps ERROR after repeated stop requests following a timeout", () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = runningTracker(100);
+      begin(tracker);
+      tracker.requestStop();
+      vi.advanceTimersByTime(101);
+      const timedOut = tracker.getStatus();
+
+      expect(tracker.requestStop()).toEqual(timedOut);
+      expect(tracker.getStatus().state).toBe("ERROR");
+      expect(tracker.canRestartSafely()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not clear a generic runtime error when stop is requested or cycles reconcile", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.setError("Unexpected runtime failure.");
+    const errorStatus = tracker.getStatus();
+
+    expect(tracker.requestStop()).toEqual(errorStatus);
+    tracker.reconcile(cycleId, leg("filled"), leg("filled"));
+    expect(tracker.getStatus().state).toBe("ERROR");
+    expect(tracker.getStatus().reason).toBe("Unexpected runtime failure.");
+    expect(tracker.canRestartSafely()).toBe(false);
+    expect(() => tracker.setStarting()).toThrow();
   });
 
   it("allows late reconciliation to stop only after both legs are safely resolved", () => {

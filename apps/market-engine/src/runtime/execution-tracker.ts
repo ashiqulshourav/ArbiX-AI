@@ -48,6 +48,7 @@ interface ValidatedLegReconciliation {
 export class ExecutionTracker {
   private state: MasterBotState = "STOPPED";
   private reason: string | null = null;
+  private errorKind: "runtime" | "shutdown-timeout" | "unresolved-execution" | null = null;
   private nextCycleId = 1;
   private timeout: NodeJS.Timeout | null = null;
   private readonly cycles = new Map<string, PairedExecutionCycle>();
@@ -66,14 +67,16 @@ export class ExecutionTracker {
     }
     this.state = "STARTING";
     this.reason = null;
+    this.errorKind = null;
   }
 
   setRunning(): void {
-    if (this.state !== "STARTING" && !this.canRestartSafely()) {
-      throw new Error("Bot can only enter RUNNING from a safe start state.");
+    if (this.state !== "STARTING") {
+      throw new Error("Bot can only enter RUNNING from STARTING.");
     }
     this.state = "RUNNING";
     this.reason = null;
+    this.errorKind = null;
   }
 
   setStopped(): void {
@@ -85,12 +88,14 @@ export class ExecutionTracker {
     this.clearTimeout();
     this.state = "STOPPED";
     this.reason = null;
+    this.errorKind = null;
   }
 
   setError(reason: string): void {
     this.clearTimeout();
     this.state = "ERROR";
     this.reason = reason;
+    this.errorKind = "runtime";
   }
 
   canAcceptExecution(): boolean {
@@ -152,6 +157,11 @@ export class ExecutionTracker {
       throw new Error("Resolved execution cannot be overwritten by contradictory reconciliation.");
     }
 
+    this.validateLegTransition(cycle.buyLeg, validatedBuy);
+    this.validateLegTransition(cycle.sellLeg, validatedSell);
+    this.validateMonotonicFill(cycle.buyLeg, validatedBuy);
+    this.validateMonotonicFill(cycle.sellLeg, validatedSell);
+
     const expected = new Decimal(cycle.expectedQuantity);
     const bothFilled = validatedBuy.status === "filled" && validatedSell.status === "filled";
     const exactFills = validatedBuy.filledAmountDecimal.eq(expected) &&
@@ -164,6 +174,7 @@ export class ExecutionTracker {
     // residual is unresolved. Pending legs remain active while reconciliation continues.
     const invalidTerminalResult = [validatedBuy, validatedSell].some((leg) =>
       leg.status === "failed" || leg.status === "unknown" ||
+      leg.filledAmountDecimal.gt(expected) ||
       (leg.status === "filled" &&
         (!leg.filledAmountDecimal.eq(expected) || !leg.residualExposureDecimal.isZero())),
     );
@@ -195,7 +206,8 @@ export class ExecutionTracker {
     };
     this.cycles.set(cycleId, reconciled);
 
-    if ((this.state === "STOPPING" || this.state === "ERROR") &&
+    if ((this.state === "STOPPING" ||
+        (this.state === "ERROR" && this.errorKind === "shutdown-timeout")) &&
         this.getActiveCycles().length === 0 &&
         this.getUnresolvedCycles().length === 0) {
       this.setStopped();
@@ -204,17 +216,21 @@ export class ExecutionTracker {
   }
 
   requestStop(): ExecutionTrackerStatus {
-    if (this.state === "STOPPING" || this.state === "STOPPED") return this.getStatus();
+    if (this.state === "STOPPING" || this.state === "STOPPED" || this.state === "ERROR") {
+      return this.getStatus();
+    }
     if (this.getUnresolvedCycles().length > 0) {
       this.clearTimeout();
       this.state = "ERROR";
       this.reason = "Shutdown blocked by unresolved paired execution.";
+      this.errorKind = "unresolved-execution";
       return this.getStatus();
     }
     if (this.getActiveCycles().length === 0) {
       this.clearTimeout();
       this.state = "STOPPED";
       this.reason = null;
+      this.errorKind = null;
       return this.getStatus();
     }
 
@@ -224,6 +240,7 @@ export class ExecutionTracker {
       if (this.state !== "STOPPING") return;
       this.state = "ERROR";
       this.reason = "Graceful shutdown timed out with unresolved active execution.";
+      this.errorKind = "shutdown-timeout";
       this.timeout = null;
     }, this.timeoutMs);
     return this.getStatus();
@@ -297,6 +314,32 @@ export class ExecutionTracker {
       cycle.sellLeg.status === sellLeg.status &&
       cycle.sellLeg.filledAmount === sellLeg.filledAmount &&
       cycle.sellLeg.residualExposure === sellLeg.residualExposure;
+  }
+
+  private validateLegTransition(
+    existing: PairedLegStatus,
+    incoming: ValidatedLegReconciliation,
+  ): void {
+    const sameResult = existing.status === incoming.status &&
+      existing.filledAmount === incoming.filledAmount &&
+      existing.residualExposure === incoming.residualExposure;
+    const allowed = existing.status === "pending" ||
+      (existing.status === "unknown" &&
+        (incoming.status === "unknown" || incoming.status === "filled" || incoming.status === "failed")) ||
+      ((existing.status === "filled" || existing.status === "failed") && sameResult);
+
+    if (!allowed) {
+      throw new Error(`Invalid execution leg transition: ${existing.status} -> ${incoming.status}.`);
+    }
+  }
+
+  private validateMonotonicFill(
+    existing: PairedLegStatus,
+    incoming: ValidatedLegReconciliation,
+  ): void {
+    if (incoming.filledAmountDecimal.lt(existing.filledAmount)) {
+      throw new Error("Cumulative filled amount cannot decrease during reconciliation.");
+    }
   }
 
   private cloneCycle(cycle: PairedExecutionCycle): PairedExecutionCycle {
