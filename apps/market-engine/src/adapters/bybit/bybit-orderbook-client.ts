@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../../orderbook/order-book.js";
+import { closeWebSockets } from "../websocket-shutdown.js";
 
 export interface BybitOrderBookConfig {
   symbol: string;
@@ -54,6 +55,9 @@ export class BybitOrderBookClient {
   private registered = true;
 
   private reconnectBlocked = false;
+  private stopTask: Promise<void> | null = null;
+  private shutdownComplete = false;
+  private shutdownFailed = false;
 
   constructor(configs: BybitOrderBookConfig[]) {
     if (configs.length === 0) {
@@ -102,6 +106,15 @@ export class BybitOrderBookClient {
 
   start(): void {
     if (!this.stopped) return;
+    if (this.shutdownFailed) {
+      throw new Error("Cannot restart Bybit adapter after shutdown failure.");
+    }
+    if (this.stopTask && !this.shutdownComplete) {
+      throw new Error("Cannot start Bybit adapter while shutdown is pending.");
+    }
+
+    this.stopTask = null;
+    this.shutdownComplete = false;
 
     if (!this.registered) {
       for (const state of this.states.values()) {
@@ -117,8 +130,8 @@ export class BybitOrderBookClient {
     this.connect();
   }
 
-  stop(): void {
-    if (this.stopped && !this.registered) return;
+  stop(): Promise<void> {
+    if (this.stopTask) return this.stopTask;
 
     this.stopped = true;
     this.connectionGeneration++;
@@ -137,16 +150,6 @@ export class BybitOrderBookClient {
     }
 
     const socket = this.socket;
-    this.socket = null;
-
-    if (socket?.readyState === WebSocket.CONNECTING) {
-      socket.terminate();
-    } else if (
-      socket?.readyState === WebSocket.OPEN ||
-      socket?.readyState === WebSocket.CLOSING
-    ) {
-      socket.close();
-    }
 
     if (this.registered) {
       for (const state of this.states.values()) {
@@ -155,6 +158,20 @@ export class BybitOrderBookClient {
 
       this.registered = false;
     }
+
+    this.stopTask = closeWebSockets(
+      socket
+        ? [{ socket, label: "Bybit shared order book socket" }]
+        : [],
+    ).then(() => {
+      if (this.socket === socket) this.socket = null;
+      this.shutdownComplete = true;
+    }).catch((error: unknown) => {
+      this.shutdownFailed = true;
+      throw error;
+    });
+
+    return this.stopTask;
   }
 
   private connect(): void {

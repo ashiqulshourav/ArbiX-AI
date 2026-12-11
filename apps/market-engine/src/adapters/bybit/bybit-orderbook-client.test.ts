@@ -5,8 +5,8 @@ import { BybitOrderBookClient } from "./bybit-orderbook-client.js";
 describe("BybitOrderBookClient", () => {
   let client: BybitOrderBookClient | undefined;
 
-  afterEach(() => {
-    client?.stop();
+  afterEach(async () => {
+    await client?.stop();
     client = undefined;
     orderBookManager.clear();
   });
@@ -52,14 +52,14 @@ describe("BybitOrderBookClient", () => {
     ).toThrow("Duplicate symbol: BTC/USDT");
   });
 
-  it("should remove registered books when stopped", () => {
+  it("should remove registered books when stopped", async () => {
     client = new BybitOrderBookClient([
       { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },
     ]);
 
     expect(orderBookManager.getCount()).toBe(1);
 
-    client.stop();
+    await client.stop();
 
     expect(orderBookManager.getCount()).toBe(0);
   });

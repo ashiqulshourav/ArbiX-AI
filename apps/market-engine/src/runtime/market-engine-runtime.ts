@@ -23,7 +23,7 @@ import { ExecutionTracker } from "./execution-tracker.js";
 
 type Adapter = {
   start(): void;
-  stop(): void;
+  stop(): Promise<void>;
 };
 
 export interface AdapterShutdownFailure {
@@ -215,7 +215,7 @@ export class MarketEngineRuntime {
       this.startupError =
         error instanceof Error ? error.message : String(error);
 
-      const shutdownFailures = this.stopAdapters();
+      const shutdownFailures = await this.stopAdapters();
       if (shutdownFailures.length > 0) {
         this.adapterShutdownFailures = shutdownFailures;
       }
@@ -249,7 +249,7 @@ export class MarketEngineRuntime {
       await this.startupTask.catch(() => undefined);
     }
 
-    const shutdownFailures = this.stopAdapters();
+    const shutdownFailures = await this.stopAdapters();
     this.adapterShutdownFailures = shutdownFailures;
     if (shutdownFailures.length > 0) {
       const reason = shutdownFailures
@@ -265,27 +265,36 @@ export class MarketEngineRuntime {
     return this.executionTracker.getStatus();
   }
 
-  private stopAdapters(): AdapterShutdownFailure[] {
+  private async stopAdapters(): Promise<AdapterShutdownFailure[]> {
+    const adapters = [...this.adapters];
+    const shutdownOrder = [...adapters].reverse();
+    const results = await Promise.allSettled(
+      shutdownOrder.map(async (adapter) => adapter.stop()),
+    );
+
     const failures: AdapterShutdownFailure[] = [];
-    const failedAdapters: Adapter[] = [];
-    for (const adapter of [...this.adapters].reverse()) {
+    const failedAdapters = new Set<Adapter>();
+    results.forEach((result, index) => {
+      if (result.status === "fulfilled") return;
+
+      const adapter = shutdownOrder[index];
+      if (!adapter) return;
+      const reason = result.reason instanceof Error
+        ? result.reason.message
+        : String(result.reason);
+      failures.push({
+        adapter: adapter.constructor.name || "Unknown adapter",
+        reason,
+      });
+      failedAdapters.add(adapter);
       try {
-        adapter.stop();
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        failures.push({
-          adapter: adapter.constructor.name || "Unknown adapter",
-          reason,
-        });
-        failedAdapters.push(adapter);
-        try {
-          console.error("Adapter shutdown failed:", adapter.constructor.name, error);
-        } catch {
-          // The failure remains available in adapterShutdownFailures.
-        }
+        console.error("Adapter shutdown failed:", adapter.constructor.name, result.reason);
+      } catch {
+        // The failure remains available in adapterShutdownFailures.
       }
-    }
-    this.adapters = failedAdapters.reverse();
+    });
+
+    this.adapters = adapters.filter((adapter) => failedAdapters.has(adapter));
     return failures;
   }
 

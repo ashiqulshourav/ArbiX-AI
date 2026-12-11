@@ -9,6 +9,7 @@ const client = new OkxOrderBookClient([
 ]);
 
 let finished = false;
+let finishTask: Promise<void> | null = null;
 
 function printStatus(): void {
   console.log("\n========== OKX MULTI-BOOK STATUS ==========");
@@ -33,8 +34,9 @@ function printStatus(): void {
   console.log("\n===========================================\n");
 }
 
-function finish(): void {
-  if (finished) return;
+function finish(): Promise<void> {
+  if (finishTask) return finishTask;
+  if (finished) return Promise.resolve();
   finished = true;
 
   clearInterval(statusTimer);
@@ -44,13 +46,16 @@ function finish(): void {
     return orderBookManager.get("okx", symbol)?.isValid() ?? false;
   }).length;
 
-  client.stop();
-
-  console.log(
-    `\n[OKX TEST] Synchronized: ${synchronizedCount}/${SYMBOLS.length}`,
-  );
-
-  process.exitCode = synchronizedCount === SYMBOLS.length ? 0 : 1;
+  finishTask = client.stop().then(() => {
+    console.log(
+      `\n[OKX TEST] Synchronized: ${synchronizedCount}/${SYMBOLS.length}`,
+    );
+    process.exitCode = synchronizedCount === SYMBOLS.length ? 0 : 1;
+  }).catch((error: unknown) => {
+    console.error("[OKX TEST] Shutdown failed:", error);
+    process.exitCode = 1;
+  });
+  return finishTask;
 }
 
 client.start();

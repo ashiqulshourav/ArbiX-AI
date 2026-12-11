@@ -5,8 +5,8 @@ import { BinanceOrderBookClient } from "./binance-orderbook-client.js";
 describe("BinanceOrderBookClient", () => {
   let client: BinanceOrderBookClient | undefined;
 
-  afterEach(() => {
-    client?.stop();
+  afterEach(async () => {
+    await client?.stop();
     client = undefined;
     orderBookManager.clear();
   });
@@ -52,14 +52,14 @@ describe("BinanceOrderBookClient", () => {
     ).toThrow("Duplicate symbol: BTC/USDT");
   });
 
-  it("should remove registered books when stopped", () => {
+  it("should remove registered books when stopped", async () => {
     client = new BinanceOrderBookClient([
       { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },
     ]);
 
     expect(orderBookManager.getCount()).toBe(1);
 
-    client.stop();
+    await client.stop();
 
     expect(orderBookManager.getCount()).toBe(0);
   });

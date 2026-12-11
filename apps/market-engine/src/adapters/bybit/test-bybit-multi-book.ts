@@ -12,6 +12,7 @@ const client = new BybitOrderBookClient([
 ]);
 
 let printTimer: ReturnType<typeof setInterval> | null = null;
+let stopTask: Promise<void> | null = null;
 
 function printStatus(): void {
   console.log("\n========== BYBIT MULTI-BOOK STATUS ==========");
@@ -42,19 +43,28 @@ function printStatus(): void {
   console.log(`[BYBIT TEST] Synchronized: ${synchronized}/2`);
 }
 
-function stopTest(): void {
+function stopTest(): Promise<void> {
+  if (stopTask) return stopTask;
   if (printTimer) {
     clearInterval(printTimer);
     printTimer = null;
   }
 
-  client.stop();
-
-  console.log("\n[BYBIT TEST] Stopped.");
+  stopTask = client.stop().then(() => {
+    console.log("\n[BYBIT TEST] Stopped.");
+  });
+  return stopTask;
 }
 
-process.on("SIGINT", stopTest);
-process.on("SIGTERM", stopTest);
+const handleStop = (): void => {
+  void stopTest().catch((error: unknown) => {
+    console.error("[BYBIT TEST] Shutdown failed:", error);
+    process.exitCode = 1;
+  });
+};
+
+process.on("SIGINT", handleStop);
+process.on("SIGTERM", handleStop);
 
 client.start();
 

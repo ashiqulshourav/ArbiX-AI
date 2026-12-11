@@ -28,6 +28,7 @@ const bybit = new BybitOrderBookClient(
 let printTimer: ReturnType<typeof setInterval> | null = null;
 let stopTimer: ReturnType<typeof setTimeout> | null = null;
 let stopped = false;
+let stopTask: Promise<void> | null = null;
 
 function printStatus(): void {
   const clients = [
@@ -66,29 +67,33 @@ function printStatus(): void {
   console.log(`[INTEGRATION TEST] Synchronized: ${synchronized}/6`);
 }
 
-function stopTest(): void {
-  if (stopped) return;
+function stopTest(): Promise<void> {
+  if (stopTask) return stopTask;
+  if (stopped) return Promise.resolve();
   stopped = true;
 
   if (printTimer) clearInterval(printTimer);
   if (stopTimer) clearTimeout(stopTimer);
 
-  binance.stop();
-  okx.stop();
-  bybit.stop();
-
-  console.log("\n[INTEGRATION TEST] All clients stopped.");
+  stopTask = Promise.all([binance.stop(), okx.stop(), bybit.stop()]).then(() => {
+    console.log("\n[INTEGRATION TEST] All clients stopped.");
+  });
+  return stopTask;
 }
 
-process.once("SIGINT", () => {
-  stopTest();
-  process.exit(0);
-});
+const exitAfterStop = async (): Promise<void> => {
+  try {
+    await stopTest();
+    process.exit(0);
+  } catch (error) {
+    console.error("[INTEGRATION TEST] Adapter shutdown failed:", error);
+    process.exit(1);
+  }
+};
 
-process.once("SIGTERM", () => {
-  stopTest();
-  process.exit(0);
-});
+process.once("SIGINT", () => { void exitAfterStop(); });
+
+process.once("SIGTERM", () => { void exitAfterStop(); });
 
 binance.start();
 okx.start();
@@ -99,6 +104,5 @@ printTimer = setInterval(printStatus, 2000);
 // Automatically stop after 30 seconds.
 stopTimer = setTimeout(() => {
   printStatus();
-  stopTest();
-  process.exit(0);
+  void exitAfterStop();
 }, 30000);

@@ -42,11 +42,23 @@ const monitor = setInterval(() => {
   console.log("\n------------------------------------");
 }, 3000);
 
-function shutdown(): void {
+let shutdownTask: Promise<void> | null = null;
+
+function shutdown(): Promise<void> {
+  if (shutdownTask) return shutdownTask;
   clearInterval(monitor);
-  client.stop();
-  console.log("\nBinance multi-book test stopped.");
+  shutdownTask = client.stop().then(() => {
+    console.log("\nBinance multi-book test stopped.");
+  });
+  return shutdownTask;
 }
 
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+const handleShutdown = (): void => {
+  void shutdown().catch((error: unknown) => {
+    console.error("Binance multi-book shutdown failed:", error);
+    process.exitCode = 1;
+  });
+};
+
+process.once("SIGINT", handleShutdown);
+process.once("SIGTERM", handleShutdown);

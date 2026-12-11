@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../../orderbook/order-book.js";
+import { closeWebSockets } from "../websocket-shutdown.js";
 
 export interface OkxOrderBookConfig {
   symbol: string;
@@ -36,6 +37,9 @@ export class OkxOrderBookClient {
   private states = new Map<string, SymbolState>();
   private stopped = true;
   private registered = true;
+  private stopTask: Promise<void> | null = null;
+  private shutdownComplete = false;
+  private shutdownFailed = false;
 
   constructor(configs: OkxOrderBookConfig[]) {
     if (configs.length === 0) {
@@ -82,6 +86,15 @@ export class OkxOrderBookClient {
 
   start(): void {
     if (!this.stopped) return;
+    if (this.shutdownFailed) {
+      throw new Error("Cannot restart OKX adapter after shutdown failure.");
+    }
+    if (this.stopTask && !this.shutdownComplete) {
+      throw new Error("Cannot start OKX adapter while shutdown is pending.");
+    }
+
+    this.stopTask = null;
+    this.shutdownComplete = false;
 
     if (!this.registered) {
       for (const state of this.states.values()) {
@@ -98,10 +111,14 @@ export class OkxOrderBookClient {
     }
   }
 
-  stop(): void {
-    if (this.stopped && !this.registered) return;
+  stop(): Promise<void> {
+    if (this.stopTask) return this.stopTask;
 
     this.stopped = true;
+    const sockets: Array<{
+      state: SymbolState;
+      socket: WebSocket;
+    }> = [];
 
     for (const state of this.states.values()) {
       this.updateConnectionState(state, "disconnected");
@@ -118,17 +135,7 @@ export class OkxOrderBookClient {
       state.book.invalidate();
 
       if (state.socket) {
-        const socket = state.socket;
-        state.socket = null;
-
-        if (socket.readyState === WebSocket.CONNECTING) {
-          socket.terminate();
-        } else if (
-          socket.readyState === WebSocket.OPEN ||
-          socket.readyState === WebSocket.CLOSING
-        ) {
-          socket.close();
-        }
+        sockets.push({ state, socket: state.socket });
       }
     }
 
@@ -139,6 +146,23 @@ export class OkxOrderBookClient {
 
       this.registered = false;
     }
+
+    this.stopTask = closeWebSockets(
+      sockets.map(({ state, socket }) => ({
+        socket,
+        label: `OKX ${state.config.symbol}`,
+      })),
+    ).then(() => {
+      for (const { state, socket } of sockets) {
+        if (state.socket === socket) state.socket = null;
+      }
+      this.shutdownComplete = true;
+    }).catch((error: unknown) => {
+      this.shutdownFailed = true;
+      throw error;
+    });
+
+    return this.stopTask;
   }
 
   private connect(state: SymbolState): void {
@@ -226,6 +250,8 @@ export class OkxOrderBookClient {
     });
 
     socket.on("error", (error) => {
+      if (generation !== state.connectionGeneration) return;
+
       console.error(
         `[OKX MULTI BOOK] ${state.config.symbol} WebSocket error:`,
         error.message,

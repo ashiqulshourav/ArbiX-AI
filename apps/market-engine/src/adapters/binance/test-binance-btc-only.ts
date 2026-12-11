@@ -9,9 +9,11 @@ const client = new BinanceOrderBookClient([
 
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 let stopped = false;
+let shutdownTask: Promise<void> | null = null;
 
-function shutdown(): void {
-  if (stopped) return;
+function shutdown(): Promise<void> {
+  if (shutdownTask) return shutdownTask;
+  if (stopped) return Promise.resolve();
   stopped = true;
 
   if (statusTimer) {
@@ -19,20 +21,25 @@ function shutdown(): void {
     statusTimer = null;
   }
 
-  client.stop();
-
-  console.log("\n[BTC ONLY TEST] Client stopped.");
+  shutdownTask = client.stop().then(() => {
+    console.log("\n[BTC ONLY TEST] Client stopped.");
+  });
+  return shutdownTask;
 }
 
-process.once("SIGINT", () => {
-  shutdown();
-  process.exit(0);
-});
+const exitAfterShutdown = async (): Promise<void> => {
+  try {
+    await shutdown();
+    process.exit(0);
+  } catch (error) {
+    console.error("[BTC ONLY TEST] Shutdown failed:", error);
+    process.exit(1);
+  }
+};
 
-process.once("SIGTERM", () => {
-  shutdown();
-  process.exit(0);
-});
+process.once("SIGINT", () => { void exitAfterShutdown(); });
+
+process.once("SIGTERM", () => { void exitAfterShutdown(); });
 
 client.start();
 
@@ -53,6 +60,5 @@ statusTimer = setInterval(() => {
 }, 2000);
 
 setTimeout(() => {
-  shutdown();
-  process.exit(0);
+  void exitAfterShutdown();
 }, 60000);

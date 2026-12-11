@@ -20,7 +20,7 @@ vi.mock("../adapters/binance/binance-orderbook-client.js", () => ({
   BinanceOrderBookClient: class BinanceOrderBookClient {
     constructor(_markets: unknown[]) {}
     start(): void {}
-    stop(): void { adapterStops.binance(); }
+    async stop(): Promise<void> { await adapterStops.binance(); }
   },
 }));
 
@@ -28,7 +28,7 @@ vi.mock("../adapters/bybit/bybit-orderbook-client.js", () => ({
   BybitOrderBookClient: class BybitOrderBookClient {
     constructor(_markets: unknown[]) {}
     start(): void {}
-    stop(): void { adapterStops.bybit(); }
+    async stop(): Promise<void> { await adapterStops.bybit(); }
   },
 }));
 
@@ -36,7 +36,7 @@ vi.mock("../adapters/okx/okx-orderbook-client.js", () => ({
   OkxOrderBookClient: class OkxOrderBookClient {
     constructor(_markets: unknown[]) {}
     start(): void {}
-    stop(): void { adapterStops.okx(); }
+    async stop(): Promise<void> { await adapterStops.okx(); }
   },
 }));
 
@@ -265,6 +265,27 @@ describe("MarketEngineRuntime lifecycle", () => {
     expect(adapterStops.binance).toHaveBeenCalledOnce();
     expect(adapterStops.bybit).toHaveBeenCalledOnce();
     expect(adapterStops.okx).toHaveBeenCalledOnce();
+  });
+
+  it("does not report STOPPED until every asynchronous adapter shutdown completes", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    const bybitClose = deferred<void>();
+    adapterStops.bybit.mockReturnValue(bybitClose.promise);
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+
+    const stopPromise = runtime.stop();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(adapterStops.binance).toHaveBeenCalledOnce();
+    expect(adapterStops.bybit).toHaveBeenCalledOnce();
+    expect(adapterStops.okx).toHaveBeenCalledOnce();
+    expect(runtime.getStatus().masterState).toBe("STOPPING");
+
+    bybitClose.resolve();
+    const status = await stopPromise;
+    expect(status.state).toBe("STOPPED");
   });
 
   it("does not recover a timeout after adapter shutdown failure and late reconciliation", async () => {

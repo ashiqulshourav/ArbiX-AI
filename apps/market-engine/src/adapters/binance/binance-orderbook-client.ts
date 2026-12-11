@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../../orderbook/order-book.js";
 import { replayBinanceDepthEvents } from "./binance-sequence.js";
+import { closeWebSockets } from "../websocket-shutdown.js";
 
 export interface BinanceOrderBookConfig {
   symbol: string;
@@ -46,6 +47,9 @@ export class BinanceOrderBookClient {
   private states = new Map<string, SymbolState>();
   private stopped = true;
   private registered = true;
+  private stopTask: Promise<void> | null = null;
+  private shutdownComplete = false;
+  private shutdownFailed = false;
 
   constructor(configs: BinanceOrderBookConfig[]) {
     if (configs.length === 0) {
@@ -95,6 +99,15 @@ export class BinanceOrderBookClient {
 
   start(): void {
     if (!this.stopped) return;
+    if (this.shutdownFailed) {
+      throw new Error("Cannot restart Binance adapter after shutdown failure.");
+    }
+    if (this.stopTask && !this.shutdownComplete) {
+      throw new Error("Cannot start Binance adapter while shutdown is pending.");
+    }
+
+    this.stopTask = null;
+    this.shutdownComplete = false;
 
     if (!this.registered) {
       for (const state of this.states.values()) {
@@ -127,10 +140,14 @@ export class BinanceOrderBookClient {
     }
   }
 
-  stop(): void {
-    if (this.stopped && !this.registered) return;
+  stop(): Promise<void> {
+    if (this.stopTask) return this.stopTask;
 
     this.stopped = true;
+    const sockets: Array<{
+      state: SymbolState;
+      socket: WebSocket;
+    }> = [];
 
     for (const state of this.states.values()) {
       this.updateConnectionState(state, "disconnected");
@@ -158,17 +175,7 @@ export class BinanceOrderBookClient {
       }
 
       if (state.socket) {
-        const socket = state.socket;
-        state.socket = null;
-
-        if (socket.readyState === WebSocket.CONNECTING) {
-          socket.terminate();
-        } else if (
-          socket.readyState === WebSocket.OPEN ||
-          socket.readyState === WebSocket.CLOSING
-        ) {
-          socket.close();
-        }
+        sockets.push({ state, socket: state.socket });
       }
     }
 
@@ -179,6 +186,23 @@ export class BinanceOrderBookClient {
 
       this.registered = false;
     }
+
+    this.stopTask = closeWebSockets(
+      sockets.map(({ state, socket }) => ({
+        socket,
+        label: `Binance ${state.config.symbol}`,
+      })),
+    ).then(() => {
+      for (const { state, socket } of sockets) {
+        if (state.socket === socket) state.socket = null;
+      }
+      this.shutdownComplete = true;
+    }).catch((error: unknown) => {
+      this.shutdownFailed = true;
+      throw error;
+    });
+
+    return this.stopTask;
   }
 
   private connect(state: SymbolState): void {
@@ -239,6 +263,8 @@ export class BinanceOrderBookClient {
     });
 
     socket.on("error", (error) => {
+      if (generation !== state.connectionGeneration) return;
+
       console.error(
         `[BINANCE MULTI BOOK] ${state.config.symbol} WebSocket error:`,
         error.message,

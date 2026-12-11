@@ -5,8 +5,8 @@ import { OkxOrderBookClient } from "./okx-orderbook-client.js";
 describe("OkxOrderBookClient", () => {
   let client: OkxOrderBookClient | undefined;
 
-  afterEach(() => {
-    client?.stop();
+  afterEach(async () => {
+    await client?.stop();
     client = undefined;
     orderBookManager.clear();
   });
@@ -52,14 +52,14 @@ describe("OkxOrderBookClient", () => {
     ).toThrow("Duplicate symbol: BTC/USDT");
   });
 
-  it("should remove registered books when stopped", () => {
+  it("should remove registered books when stopped", async () => {
     client = new OkxOrderBookClient([
       { symbol: "BTC/USDT", exchangeSymbol: "BTC-USDT" },
     ]);
 
     expect(orderBookManager.getCount()).toBe(1);
 
-    client.stop();
+    await client.stop();
 
     expect(orderBookManager.getCount()).toBe(0);
   });
