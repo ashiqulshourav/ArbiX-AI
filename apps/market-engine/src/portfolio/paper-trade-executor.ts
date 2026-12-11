@@ -330,6 +330,7 @@ export class PaperTradeExecutor {
           market.symbol,
           buyExchange,
           sellExchange,
+          quantity.toString(),
         ) ?? undefined;
 
         if (!cycleId) {

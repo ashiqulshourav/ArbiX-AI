@@ -1,66 +1,284 @@
 import { describe, expect, it, vi } from "vitest";
-import { ExecutionTracker } from "./execution-tracker.js";
+import { ExecutionTracker, type LegStatus } from "./execution-tracker.js";
+
+const EXPECTED = "1.25";
+
+function runningTracker(timeoutMs = 100): ExecutionTracker {
+  const tracker = new ExecutionTracker(timeoutMs);
+  tracker.setStarting();
+  tracker.setRunning();
+  return tracker;
+}
+
+function begin(tracker: ExecutionTracker, quantity = EXPECTED): string {
+  const id = tracker.beginCycle("BTC/USDT", "binance", "bybit", quantity);
+  if (!id) throw new Error("Expected tracker to accept a cycle.");
+  return id;
+}
+
+function leg(
+  status: LegStatus,
+  filledAmount = EXPECTED,
+  residualExposure = "0",
+) {
+  return { status, filledAmount, residualExposure };
+}
 
 describe("ExecutionTracker", () => {
-  it("stops immediately with no active execution", () => {
-    const tracker = new ExecutionTracker(100);
-    tracker.setRunning();
-    const status = tracker.requestStop();
-    expect(status.state).toBe("STOPPED");
+  it("accepts a valid paired execution with exact quantities and zero residuals", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker, "1.250");
+
+    const cycle = tracker.reconcile(cycleId, leg("filled"), leg("filled"));
+
+    expect(cycle.expectedQuantity).toBe("1.25");
+    expect(cycle.status).toBe("resolved");
+    expect(cycle.reason).toBeNull();
+    expect(tracker.getStatus()).toMatchObject({
+      state: "RUNNING",
+      activeExecutionCount: 0,
+      unresolvedExecutionCount: 0,
+      mode: "paper-only",
+      executionReady: false,
+    });
   });
 
-  it("accepts no new cycle after stop and reconciles successful paired execution", () => {
-    const tracker = new ExecutionTracker(100);
-    tracker.setRunning();
-    const cycleId = tracker.beginCycle("BTC/USDT", "binance", "bybit")!;
-    tracker.requestStop();
-    expect(tracker.beginCycle("ETH/USDT", "binance", "okx")).toBeNull();
+  it.each([
+    ["both filled with residual exposure", leg("filled", EXPECTED, "0.01"), leg("filled")],
+    ["mismatched fills", leg("filled", "1.2"), leg("filled")],
+    ["filled amount above expected", leg("filled", "1.26"), leg("filled")],
+    ["partial fill reported as filled", leg("filled", "0.5"), leg("filled")],
+    ["failed leg", leg("filled"), leg("failed", "0", "0.25")],
+    ["unknown leg", leg("unknown", "0.5", "0.75"), leg("filled")],
+  ] as const)("keeps %s unresolved", (_name, buy, sell) => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
 
-    const result = tracker.reconcile(
+    const cycle = tracker.reconcile(cycleId, buy, sell);
+
+    expect(cycle.status).toBe("unresolved");
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(tracker.canRestartSafely()).toBe(false);
+  });
+
+  it("keeps pending legs active while reconciliation is still in progress", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+
+    const cycle = tracker.reconcile(
       cycleId,
-      { status: "filled", filledAmount: "1", residualExposure: "0" },
-      { status: "filled", filledAmount: "1", residualExposure: "0" },
+      leg("pending", "0.5", "0.75"),
+      leg("pending", "0", "0"),
     );
-    expect(result.status).toBe("resolved");
+
+    expect(cycle.status).toBe("active");
+    expect(tracker.getStatus().activeExecutionCount).toBe(1);
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+  });
+
+  it.each([
+    ["negative filled amount", leg("filled", "-1"), leg("filled")],
+    ["negative residual exposure", leg("filled", EXPECTED, "-0.1"), leg("filled")],
+    ["NaN filled amount", leg("filled", "NaN"), leg("filled")],
+    ["Infinity residual exposure", leg("filled", EXPECTED, "Infinity"), leg("filled")],
+    ["malformed decimal", leg("filled", "1.2.3"), leg("filled")],
+    ["missing filled amount", { status: "filled", residualExposure: "0" }, leg("filled")],
+    ["missing residual exposure", { status: "filled", filledAmount: EXPECTED }, leg("filled")],
+    ["missing status", { filledAmount: EXPECTED, residualExposure: "0" }, leg("filled")],
+    ["invalid status", { status: "complete", filledAmount: EXPECTED, residualExposure: "0" }, leg("filled")],
+    ["numeric instead of decimal string", { status: "filled", filledAmount: 1, residualExposure: "0" }, leg("filled")],
+  ] as const)("rejects %s without changing cycle state", (_name, buy, sell) => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    const before = tracker.getStatus();
+
+    expect(() => tracker.reconcile(cycleId, buy, sell)).toThrow();
+    expect(tracker.getStatus()).toEqual(before);
+    expect(tracker.getStatus().activeExecutionCount).toBe(1);
+  });
+
+  it("rejects an invalid expected quantity", () => {
+    const tracker = runningTracker();
+    for (const quantity of ["0", "-1", "NaN", "Infinity", "bad", ""]) {
+      expect(() => tracker.beginCycle("BTC/USDT", "binance", "bybit", quantity)).toThrow();
+    }
+    expect(tracker.getStatus().activeExecutionCount).toBe(0);
+  });
+
+  it("allows identical reconciliation to be repeated safely", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    const first = tracker.reconcile(cycleId, leg("filled"), leg("filled"));
+
+    expect(tracker.reconcile(cycleId, leg("filled"), leg("filled"))).toEqual(first);
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+  });
+
+  it("does not allow contradictory reconciliation to overwrite a resolved cycle", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    const resolved = tracker.reconcile(cycleId, leg("filled"), leg("filled"));
+
+    expect(() => tracker.reconcile(cycleId, leg("filled"), leg("failed", "0", "1"))).toThrow(
+      "Resolved execution cannot be overwritten by contradictory reconciliation.",
+    );
+    expect(tracker.reconcile(cycleId, leg("filled"), leg("filled"))).toEqual(resolved);
+  });
+
+  it("does not corrupt a prior unresolved result when later input is invalid", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    const unresolved = tracker.reconcile(cycleId, leg("filled", "0.5"), leg("failed", "0"));
+
+    expect(() => tracker.reconcile(cycleId, leg("filled", "NaN"), leg("filled"))).toThrow();
+    expect(tracker.getStatus().unresolvedExecutions[0]).toEqual(unresolved);
+  });
+
+  it("allows unresolved execution to become resolved only with a complete valid result", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("unknown", "0.5", "0.75"), leg("pending", "0", "0"));
+
+    expect(tracker.reconcile(cycleId, leg("filled"), leg("filled")).status).toBe("resolved");
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+  });
+
+  it("blocks new cycles after STOPPING and STOPPED", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    expect(tracker.requestStop().state).toBe("STOPPING");
+    expect(tracker.beginCycle("ETH/USDT", "binance", "okx", "1")).toBeNull();
+    tracker.reconcile(cycleId, leg("filled"), leg("filled"));
     expect(tracker.getStatus().state).toBe("STOPPED");
+    expect(tracker.beginCycle("ETH/USDT", "binance", "okx", "1")).toBeNull();
   });
 
-  it("reports partial, failed, and residual execution", () => {
-    const tracker = new ExecutionTracker(100);
-    tracker.setRunning();
-    const cycleId = tracker.beginCycle("BTC/USDT", "binance", "bybit")!;
-    tracker.requestStop();
-    tracker.reconcile(
-      cycleId,
-      { status: "filled", filledAmount: "1", residualExposure: "0" },
-      { status: "failed", filledAmount: "0", residualExposure: "10" },
-    );
-    const status = tracker.getStatus();
-    expect(status.state).toBe("STOPPING");
-    expect(status.unresolvedExecutionCount).toBe(1);
-    expect(status.unresolvedExecutions[0].sellLeg.residualExposure).toBe("10");
-  });
+  it("keeps active cycles visible and blocks shutdown until they reconcile", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
 
-  it("enters error on timeout and repeated stop remains idempotent", () => {
-    vi.useFakeTimers();
-    const tracker = new ExecutionTracker(100);
-    tracker.setRunning();
-    tracker.beginCycle("BTC/USDT", "binance", "bybit");
-    const first = tracker.requestStop();
-    const repeated = tracker.requestStop();
-    expect(repeated.state).toBe(first.state);
-    vi.advanceTimersByTime(101);
-    expect(tracker.getStatus().state).toBe("ERROR");
-    vi.useRealTimers();
-  });
+    const stopping = tracker.requestStop();
+    expect(stopping.state).toBe("STOPPING");
+    expect(stopping.activeExecutionCount).toBe(1);
+    expect(stopping.unresolvedExecutionCount).toBe(0);
+    expect(tracker.canRestartSafely()).toBe(false);
 
-  it("allows restart only after safe shutdown", () => {
-    const tracker = new ExecutionTracker(100);
-    tracker.setRunning();
-    tracker.requestStop();
+    const after = tracker.reconcile(cycleId, leg("filled"), leg("filled"));
+    expect(after.status).toBe("resolved");
+    expect(tracker.getStatus().state).toBe("STOPPED");
     expect(tracker.canRestartSafely()).toBe(true);
-    tracker.setStarting();
-    tracker.setRunning();
-    expect(tracker.canAcceptExecution()).toBe(true);
+  });
+
+  it("blocks safe restart while a cycle remains unresolved", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(cycleId, leg("filled", "0.5"), leg("failed", "0"));
+
+    expect(tracker.requestStop().state).toBe("ERROR");
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(tracker.canRestartSafely()).toBe(false);
+    expect(() => tracker.setStarting()).toThrow();
+  });
+
+  it("enters ERROR on timeout and retains active execution details", () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = runningTracker(100);
+      begin(tracker);
+      tracker.requestStop();
+      vi.advanceTimersByTime(101);
+
+      expect(tracker.getStatus()).toMatchObject({
+        state: "ERROR",
+        reason: "Graceful shutdown timed out with unresolved active execution.",
+        activeExecutionCount: 1,
+        unresolvedExecutionCount: 0,
+      });
+      expect(tracker.canRestartSafely()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hide unsafe late reconciliation after timeout", () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = runningTracker(100);
+      const cycleId = begin(tracker);
+      tracker.requestStop();
+      vi.advanceTimersByTime(101);
+
+      tracker.reconcile(cycleId, leg("filled", "0.5"), leg("failed", "0", "0.75"));
+      expect(tracker.getStatus()).toMatchObject({
+        state: "ERROR",
+        activeExecutionCount: 0,
+        unresolvedExecutionCount: 1,
+      });
+      expect(tracker.canRestartSafely()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("allows late reconciliation to stop only after both legs are safely resolved", () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = runningTracker(100);
+      const cycleId = begin(tracker);
+      tracker.requestStop();
+      vi.advanceTimersByTime(101);
+
+      tracker.reconcile(cycleId, leg("filled"), leg("filled"));
+      expect(tracker.getStatus().state).toBe("STOPPED");
+      expect(tracker.canRestartSafely()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tracks and reconciles multiple simultaneous cycles independently", () => {
+    const tracker = runningTracker();
+    const firstId = begin(tracker, "1");
+    const secondId = tracker.beginCycle("ETH/USDT", "okx", "bybit", "2");
+    if (!secondId) throw new Error("Expected second cycle to start.");
+
+    tracker.requestStop();
+    expect(tracker.getStatus().activeExecutionCount).toBe(2);
+    tracker.reconcile(firstId, leg("filled", "1"), leg("filled", "1"));
+    expect(tracker.getStatus().activeExecutionCount).toBe(1);
+    expect(tracker.getStatus().state).toBe("STOPPING");
+    tracker.reconcile(secondId, leg("filled", "2"), leg("filled", "2"));
+    expect(tracker.getStatus()).toMatchObject({
+      state: "STOPPED",
+      activeExecutionCount: 0,
+      unresolvedExecutionCount: 0,
+    });
+  });
+
+  it("returns detached status and reconciliation objects", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    const result = tracker.reconcile(cycleId, leg("filled", "0.5"), leg("failed", "0"));
+    Object.assign(result.buyLeg, { filledAmount: "999" });
+
+    const status = tracker.getStatus();
+    Object.assign(status.unresolvedExecutions[0].sellLeg, { residualExposure: "999" });
+    expect(tracker.getStatus().unresolvedExecutions[0]).toMatchObject({
+      buyLeg: { filledAmount: "0.5" },
+      sellLeg: { residualExposure: "0" },
+    });
+  });
+
+  it("reports paper-only status and keeps executionReady false", () => {
+    const tracker = runningTracker();
+    expect(tracker.getStatus()).toMatchObject({
+      state: "RUNNING",
+      reason: null,
+      activeExecutionCount: 0,
+      unresolvedExecutionCount: 0,
+      unresolvedExecutions: [],
+      mode: "paper-only",
+      executionReady: false,
+    });
   });
 });

@@ -1,3 +1,5 @@
+import { Decimal } from "decimal.js";
+
 export type MasterBotState = "STOPPED" | "STARTING" | "RUNNING" | "STOPPING" | "ERROR";
 export type LegStatus = "pending" | "filled" | "failed" | "unknown";
 
@@ -11,6 +13,7 @@ export interface PairedLegStatus {
 export interface PairedExecutionCycle {
   readonly id: string;
   readonly symbol: string;
+  readonly expectedQuantity: string;
   readonly startedAt: number;
   readonly buyLeg: PairedLegStatus;
   readonly sellLeg: PairedLegStatus;
@@ -26,6 +29,20 @@ export interface ExecutionTrackerStatus {
   readonly unresolvedExecutions: PairedExecutionCycle[];
   readonly mode: "paper-only";
   readonly executionReady: false;
+}
+
+export interface LegReconciliation {
+  readonly status: LegStatus;
+  readonly filledAmount: string;
+  readonly residualExposure: string;
+}
+
+interface ValidatedLegReconciliation {
+  readonly status: LegStatus;
+  readonly filledAmount: string;
+  readonly residualExposure: string;
+  readonly filledAmountDecimal: Decimal;
+  readonly residualExposureDecimal: Decimal;
 }
 
 export class ExecutionTracker {
@@ -44,19 +61,25 @@ export class ExecutionTracker {
   }
 
   setStarting(): void {
+    if (!this.canRestartSafely()) {
+      throw new Error("Bot cannot start until all executions are safely resolved.");
+    }
     this.state = "STARTING";
     this.reason = null;
   }
 
   setRunning(): void {
+    if (this.state !== "STARTING" && !this.canRestartSafely()) {
+      throw new Error("Bot can only enter RUNNING from a safe start state.");
+    }
     this.state = "RUNNING";
     this.reason = null;
   }
 
   setStopped(): void {
-    if (this.getUnresolvedCycles().length > 0) {
+    if (this.getUnresolvedCycles().length > 0 || this.getActiveCycles().length > 0) {
       this.state = "ERROR";
-      this.reason = "Shutdown blocked by unresolved paired execution.";
+      this.reason = "Shutdown blocked by active or unresolved paired execution.";
       return;
     }
     this.clearTimeout();
@@ -74,12 +97,23 @@ export class ExecutionTracker {
     return this.state === "RUNNING";
   }
 
-  beginCycle(symbol: string, buyExchange: string, sellExchange: string): string | null {
+  beginCycle(
+    symbol: string,
+    buyExchange: string,
+    sellExchange: string,
+    expectedQuantity: string,
+  ): string | null {
+    const expected = this.parseNonNegativeDecimal(expectedQuantity, "expected quantity");
+    if (expected.isZero()) {
+      throw new Error("Expected quantity must be greater than zero.");
+    }
     if (!this.canAcceptExecution()) return null;
+
     const id = `paired-${this.nextCycleId++}`;
     this.cycles.set(id, {
       id,
       symbol,
+      expectedQuantity: expected.toString(),
       startedAt: Date.now(),
       buyLeg: {
         exchange: buyExchange,
@@ -101,25 +135,63 @@ export class ExecutionTracker {
 
   reconcile(
     cycleId: string,
-    buyLeg: { status: LegStatus; filledAmount: string; residualExposure: string },
-    sellLeg: { status: LegStatus; filledAmount: string; residualExposure: string },
+    buyLeg: unknown,
+    sellLeg: unknown,
   ): PairedExecutionCycle {
     const cycle = this.cycles.get(cycleId);
     if (!cycle) throw new Error("Paired execution cycle not found.");
 
-    const buyFilled = buyLeg.status === "filled";
-    const sellFilled = sellLeg.status === "filled";
-    const resolved = buyFilled && sellFilled;
-    const reason = resolved
-      ? null
-      : "Paired execution incomplete, failed, unknown, or retaining residual exposure.";
+    // Validate both inputs before changing any state, so malformed input is atomic.
+    const validatedBuy = this.validateLegReconciliation(buyLeg);
+    const validatedSell = this.validateLegReconciliation(sellLeg);
+
+    if (cycle.status === "resolved") {
+      if (this.matchesReconciliation(cycle, validatedBuy, validatedSell)) {
+        return this.cloneCycle(cycle);
+      }
+      throw new Error("Resolved execution cannot be overwritten by contradictory reconciliation.");
+    }
+
+    const expected = new Decimal(cycle.expectedQuantity);
+    const bothFilled = validatedBuy.status === "filled" && validatedSell.status === "filled";
+    const exactFills = validatedBuy.filledAmountDecimal.eq(expected) &&
+      validatedSell.filledAmountDecimal.eq(expected);
+    const noResidualExposure = validatedBuy.residualExposureDecimal.isZero() &&
+      validatedSell.residualExposureDecimal.isZero();
+    const resolved = bothFilled && exactFills && noResidualExposure;
+
+    // A failure/unknown result or a terminal filled leg with an incorrect amount or
+    // residual is unresolved. Pending legs remain active while reconciliation continues.
+    const invalidTerminalResult = [validatedBuy, validatedSell].some((leg) =>
+      leg.status === "failed" || leg.status === "unknown" ||
+      (leg.status === "filled" &&
+        (!leg.filledAmountDecimal.eq(expected) || !leg.residualExposureDecimal.isZero())),
+    );
+    const hasPendingLeg = validatedBuy.status === "pending" || validatedSell.status === "pending";
+    const nextStatus = resolved
+      ? "resolved"
+      : cycle.status === "unresolved" || invalidTerminalResult || !hasPendingLeg
+        ? "unresolved"
+        : "active";
 
     const reconciled: PairedExecutionCycle = {
       ...cycle,
-      buyLeg: { ...cycle.buyLeg, ...buyLeg },
-      sellLeg: { ...cycle.sellLeg, ...sellLeg },
-      status: resolved ? "resolved" : "unresolved",
-      reason,
+      buyLeg: {
+        exchange: cycle.buyLeg.exchange,
+        status: validatedBuy.status,
+        filledAmount: validatedBuy.filledAmount,
+        residualExposure: validatedBuy.residualExposure,
+      },
+      sellLeg: {
+        exchange: cycle.sellLeg.exchange,
+        status: validatedSell.status,
+        filledAmount: validatedSell.filledAmount,
+        residualExposure: validatedSell.residualExposure,
+      },
+      status: nextStatus,
+      reason: resolved
+        ? null
+        : "Paired execution is incomplete, inconsistent, failed, unknown, or retains residual exposure.",
     };
     this.cycles.set(cycleId, reconciled);
 
@@ -128,13 +200,13 @@ export class ExecutionTracker {
         this.getUnresolvedCycles().length === 0) {
       this.setStopped();
     }
-    return reconciled;
+    return this.cloneCycle(reconciled);
   }
 
   requestStop(): ExecutionTrackerStatus {
-    if (this.state === "STOPPING") return this.getStatus();
-    if (this.state === "STOPPED") return this.getStatus();
+    if (this.state === "STOPPING" || this.state === "STOPPED") return this.getStatus();
     if (this.getUnresolvedCycles().length > 0) {
+      this.clearTimeout();
       this.state = "ERROR";
       this.reason = "Shutdown blocked by unresolved paired execution.";
       return this.getStatus();
@@ -152,6 +224,7 @@ export class ExecutionTracker {
       if (this.state !== "STOPPING") return;
       this.state = "ERROR";
       this.reason = "Graceful shutdown timed out with unresolved active execution.";
+      this.timeout = null;
     }, this.timeoutMs);
     return this.getStatus();
   }
@@ -163,18 +236,75 @@ export class ExecutionTracker {
       reason: this.reason,
       activeExecutionCount: this.getActiveCycles().length,
       unresolvedExecutionCount: unresolved.length,
-      unresolvedExecutions: unresolved.map((cycle) => ({
-        ...cycle,
-        buyLeg: { ...cycle.buyLeg },
-        sellLeg: { ...cycle.sellLeg },
-      })),
+      unresolvedExecutions: unresolved.map((cycle) => this.cloneCycle(cycle)),
       mode: "paper-only",
       executionReady: false,
     };
   }
 
   canRestartSafely(): boolean {
-    return this.state === "STOPPED" && this.getUnresolvedCycles().length === 0;
+    return this.state === "STOPPED" &&
+      this.getUnresolvedCycles().length === 0 &&
+      this.getActiveCycles().length === 0;
+  }
+
+  private validateLegReconciliation(value: unknown): ValidatedLegReconciliation {
+    if (!value || typeof value !== "object" ||
+        !("status" in value) || !("filledAmount" in value) ||
+        !("residualExposure" in value)) {
+      throw new Error("Invalid execution leg status.");
+    }
+    const status = value.status;
+    if (status !== "pending" && status !== "filled" &&
+        status !== "failed" && status !== "unknown") {
+      throw new Error("Invalid execution leg status.");
+    }
+    const filledAmountDecimal = this.parseNonNegativeDecimal(value.filledAmount, "filled amount");
+    const residualExposureDecimal = this.parseNonNegativeDecimal(value.residualExposure, "residual exposure");
+    return {
+      status,
+      filledAmount: filledAmountDecimal.toString(),
+      residualExposure: residualExposureDecimal.toString(),
+      filledAmountDecimal,
+      residualExposureDecimal,
+    };
+  }
+
+  private parseNonNegativeDecimal(value: unknown, name: string): Decimal {
+    if (typeof value !== "string" || value.trim() === "") {
+      throw new Error(`Invalid ${name}.`);
+    }
+    let decimal: Decimal;
+    try {
+      decimal = new Decimal(value);
+    } catch {
+      throw new Error(`Invalid ${name}.`);
+    }
+    if (!decimal.isFinite() || decimal.isNegative()) {
+      throw new Error(`Invalid ${name}.`);
+    }
+    return decimal;
+  }
+
+  private matchesReconciliation(
+    cycle: PairedExecutionCycle,
+    buyLeg: ValidatedLegReconciliation,
+    sellLeg: ValidatedLegReconciliation,
+  ): boolean {
+    return cycle.buyLeg.status === buyLeg.status &&
+      cycle.buyLeg.filledAmount === buyLeg.filledAmount &&
+      cycle.buyLeg.residualExposure === buyLeg.residualExposure &&
+      cycle.sellLeg.status === sellLeg.status &&
+      cycle.sellLeg.filledAmount === sellLeg.filledAmount &&
+      cycle.sellLeg.residualExposure === sellLeg.residualExposure;
+  }
+
+  private cloneCycle(cycle: PairedExecutionCycle): PairedExecutionCycle {
+    return {
+      ...cycle,
+      buyLeg: { ...cycle.buyLeg },
+      sellLeg: { ...cycle.sellLeg },
+    };
   }
 
   private getActiveCycles(): PairedExecutionCycle[] {
