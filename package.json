@@ -5,6 +5,7 @@
   "packageManager": "pnpm@12.28.0",
   "scripts": {
     "dev:engine": "pnpm --filter @arbix/market-engine dev",
+    "dev:dashboard": "pnpm --filter @arbix/dashboard dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck"
   }

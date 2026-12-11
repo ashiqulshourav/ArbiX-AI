@@ -50,11 +50,12 @@ The system uses public market data. Exchange-specific trading constraints are co
 - pnpm Workspaces
 - Shared market-data and execution services
 
-**Frontend (Planned)**
+**Frontend**
 
 - React
 - TypeScript
 - Vite
+- React Router
 
 ## Core Components
 
@@ -177,7 +178,8 @@ Cross-exchange arbitrage requires sufficient pre-funded inventory on both exchan
 - [ ] Configurable global and per-exchange capital controls
 - [ ] Graceful shutdown and active-execution reconciliation
 - [ ] Complete unit and integration test coverage
-- [ ] Professional React monitoring dashboard
+- [x] Dashboard foundation, responsive shell, and Overview
+- [ ] Complete dashboard pages and monitoring workflows
 - [ ] Final paper-trading validation and user review
 
 ## Future Scope
@@ -212,6 +214,18 @@ Check service health:
 ```bash
 Invoke-RestMethod http://127.0.0.1:3001/health
 ```
+
+Start the dashboard (the API should be running separately):
+
+```bash
+pnpm dev:dashboard
+```
+
+Open `http://127.0.0.1:5173`. The dashboard development server is bound to
+loopback and proxies `/api` requests to the local market-engine API. The
+overview only displays values exposed by the API; portfolio valuation,
+available free-wallet value, historical market prices, and per-exchange socket
+connectivity are not currently provided by its endpoints.
 
 Run market-engine tests:
 
