@@ -1,6 +1,65 @@
+@'
+# Dependencies
 node_modules/
-dist/
+.pnpm-store/
+
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
+!.env.*.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# Build outputs
+dist/
+build/
+out/
+.next/
+.turbo/
+*.tsbuildinfo
+
+# Testing and coverage
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Runtime data
+*.pid
+*.seed
+*.pid.lock
+
+# Cache
+.cache/
+.eslintcache/
+.parcel-cache/
+.vite/
+
+# Editor and IDE
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/launch.json
+*.swp
+*.swo
+
+# Operating system
 .DS_Store
+Thumbs.db
+Desktop.ini
+
+# Temporary files
+tmp/
+temp/
+'@ | Set-Content -Encoding utf8 .gitignore
