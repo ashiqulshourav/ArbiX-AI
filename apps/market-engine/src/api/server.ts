@@ -1,8 +1,11 @@
 import { buildApiApp } from "./app.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { finalizeServerShutdown } from "./server-shutdown.js";
+import { loadCapitalAllocationConfigFromEnvironment } from "../config/capital-allocation-config.js";
 
-const runtime = new MarketEngineRuntime();
+const runtime = new MarketEngineRuntime({
+  capital: loadCapitalAllocationConfigFromEnvironment(),
+});
 const app = buildApiApp(runtime);
 
 const port = Number(process.env.API_PORT ?? 3001);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CapitalAllocationManager,
+  type CapitalAllocationConfig,
   type CapitalReservation,
 } from "./capital-allocation-manager.js";
 import { VirtualWallet } from "./virtual-wallet.js";
@@ -307,13 +308,155 @@ describe("CapitalAllocationManager", () => {
     expect(status.reservations.filter(({ status: state }) => state === "ACTIVE")).toHaveLength(0);
   });
 
-  it("enforces the USD 50 hard ceiling on construction and updates", () => {
-    expect(() => createManager("50.01")).toThrow("USD 50 hard ceiling");
-    const manager = createManager();
-    expect(() => manager.updateConfig({ globalMaxCapitalAllocation: "51" })).toThrow(
-      "USD 50 hard ceiling",
+  it("defaults both safety and active global limits to USD 50", () => {
+    const manager = new CapitalAllocationManager();
+    const status = manager.getStatus();
+
+    expect(status.activeGlobalCapitalLimit).toBe("50");
+    expect(status.globalMaxCapitalAllocation).toBe("50");
+    expect(status).not.toHaveProperty("maximumSafetyCapitalLimit");
+  });
+
+  it("accepts an externally configured safety ceiling without raising the active limit", () => {
+    const manager = new CapitalAllocationManager({
+      maximumSafetyCapitalLimit: "125",
+    });
+
+    expect(manager.getStatus().activeGlobalCapitalLimit).toBe("50");
+    const status = manager.updateConfig({
+      globalMaxCapitalAllocation: "100",
+      exchangeAllocations: { binance: "50", bybit: "50" },
+    });
+    expect(status.activeGlobalCapitalLimit).toBe("100");
+    expect(status.exchangeAllocations).toEqual({ binance: "50", bybit: "50" });
+    expect(status).not.toHaveProperty("maximumSafetyCapitalLimit");
+  });
+
+  it("rejects an active global limit above the safety ceiling without mutating config", () => {
+    const manager = new CapitalAllocationManager({
+      maximumSafetyCapitalLimit: "75",
+      globalMaxCapitalAllocation: "60",
+      exchangeAllocations: { binance: "30", bybit: "30" },
+    });
+    const before = manager.getStatus();
+
+    expect(() => manager.updateConfig({ globalMaxCapitalAllocation: "75.0001" })).toThrow(
+      "Active global capital limit cannot exceed the maximum safety capital limit.",
     );
-    expect(manager.getStatus().globalMaxCapitalAllocation).toBe("50");
+    expect(() => new CapitalAllocationManager({
+      maximumSafetyCapitalLimit: "75",
+      globalMaxCapitalAllocation: "75.01",
+    })).toThrow("Active global capital limit cannot exceed the maximum safety capital limit.");
+    expect(manager.getStatus()).toEqual(before);
+  });
+
+  it("rejects invalid safety and active limit configuration clearly", () => {
+    expect(() => new CapitalAllocationManager({ maximumSafetyCapitalLimit: "" })).toThrow(
+      "Invalid maximumSafetyCapitalLimit.",
+    );
+    expect(() => new CapitalAllocationManager({ maximumSafetyCapitalLimit: "NaN" })).toThrow(
+      "Invalid maximumSafetyCapitalLimit.",
+    );
+    expect(() => new CapitalAllocationManager({ maximumSafetyCapitalLimit: "Infinity" })).toThrow(
+      "Invalid maximumSafetyCapitalLimit.",
+    );
+    expect(() => new CapitalAllocationManager({ maximumSafetyCapitalLimit: "0" })).toThrow(
+      "maximumSafetyCapitalLimit must be greater than zero.",
+    );
+    expect(() => new CapitalAllocationManager({ maximumSafetyCapitalLimit: "25" })).toThrow(
+      "Active global capital limit cannot exceed the maximum safety capital limit.",
+    );
+    expect(() => new CapitalAllocationManager({
+      maximumSafetyCapitalLimit: "not-a-decimal",
+    })).toThrow("Invalid maximumSafetyCapitalLimit.");
+    expect(new CapitalAllocationManager().getStatus().exchangeAllocations).toEqual({});
+  });
+
+  it("rejects unknown exchange allocation names without changing existing limits", () => {
+    const manager = createManager();
+    const before = manager.getStatus();
+    const exchangeAllocations: NonNullable<CapitalAllocationConfig["exchangeAllocations"]> = {};
+    Object.assign(exchangeAllocations, { kraken: "10" });
+    const invalidConfig: CapitalAllocationConfig = { exchangeAllocations };
+
+    expect(() => new CapitalAllocationManager(invalidConfig)).toThrow(
+      "Unknown exchange capital allocation: kraken.",
+    );
+    expect(() => manager.updateConfig(invalidConfig)).toThrow(
+      "Unknown exchange capital allocation: kraken.",
+    );
+    expect(manager.getStatus()).toEqual(before);
+  });
+
+  it("does not allow the protected safety ceiling to be changed through active config updates", () => {
+    const manager = createManager();
+    const before = manager.getStatus();
+    const update = {
+      maximumSafetyCapitalLimit: "1000",
+      globalMaxCapitalAllocation: "40",
+    };
+
+    expect(() => manager.updateConfig(update)).toThrow(
+      "Maximum safety capital limit is startup-only configuration.",
+    );
+    expect(manager.getStatus()).toEqual(before);
+  });
+
+  it("allows safe limit reductions but rejects reductions below active reservations atomically", () => {
+    const manager = createManager();
+    const id = reserveId(manager, createWallet(), reservation("5"));
+
+    const safe = manager.updateConfig({
+      globalMaxCapitalAllocation: "10",
+      exchangeAllocations: { binance: "5", bybit: "5" },
+    });
+    expect(safe.activeGlobalCapitalLimit).toBe("10");
+    expect(safe.activeExchangeExposure).toEqual({ binance: "5", bybit: "5" });
+    const beforeUnsafeUpdate = manager.getStatus();
+
+    expect(() => manager.updateConfig({ globalMaxCapitalAllocation: "9.99" })).toThrow();
+    expect(() => manager.updateConfig({ exchangeAllocations: { binance: "4.99" } })).toThrow(
+      "Capital allocation for binance cannot be reduced below active reservations.",
+    );
+    expect(manager.getStatus()).toEqual(beforeUnsafeUpdate);
+    expect(manager.release(id).status).toBe("released");
+  });
+
+  it("blocks capital limit reductions while an execution remains active or unresolved", () => {
+    let hasOngoingExecutions = true;
+    const manager = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "30", bybit: "20" },
+    }, () => hasOngoingExecutions);
+    const before = manager.getStatus();
+
+    const reduction = {
+      globalMaxCapitalAllocation: "40",
+      exchangeAllocations: { binance: "20", bybit: "20" },
+    };
+    expect(() => manager.updateConfig(reduction)).toThrow(
+      "Capital limits cannot be reduced while executions are active or unresolved.",
+    );
+    expect(manager.getStatus()).toEqual(before);
+    hasOngoingExecutions = false;
+    expect(manager.updateConfig(reduction).activeGlobalCapitalLimit).toBe("40");
+  });
+
+  it("keeps decimal reservation accounting exact across limit changes and releases", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    const firstId = reserveId(manager, wallet, reservation("0.1"));
+    const secondId = reserveId(manager, wallet, reservation("0.2"));
+
+    expect(manager.getStatus().activeGlobalExposure).toBe("0.6");
+    manager.updateConfig({
+      globalMaxCapitalAllocation: "49.4",
+      exchangeAllocations: { binance: "29.4", bybit: "20" },
+    });
+    expect(manager.release(firstId).status).toBe("released");
+    expect(manager.getStatus().activeGlobalExposure).toBe("0.4");
+    expect(manager.release(secondId).status).toBe("released");
+    expect(manager.getStatus().activeGlobalExposure).toBe("0");
   });
 
   it("does not permit lowering allocations below active reservation totals", () => {

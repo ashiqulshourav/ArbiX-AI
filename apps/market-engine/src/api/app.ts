@@ -56,9 +56,15 @@ export function buildApiApp(
       return reply.code(503).send({ error: "Runtime is not initialized." });
     }
     const body = request.body as {
+      maximumSafetyCapitalLimit?: unknown;
       globalMaxCapitalAllocation?: unknown;
       exchangeAllocations?: unknown;
     };
+    if (body?.maximumSafetyCapitalLimit !== undefined) {
+      return reply.code(400).send({
+        error: "maximumSafetyCapitalLimit is protected startup configuration.",
+      });
+    }
     if (body?.globalMaxCapitalAllocation !== undefined &&
         typeof body.globalMaxCapitalAllocation !== "string") {
       return reply.code(400).send({ error: "Invalid globalMaxCapitalAllocation." });

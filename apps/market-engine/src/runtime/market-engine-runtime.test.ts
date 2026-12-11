@@ -130,6 +130,39 @@ describe("MarketEngineRuntime lifecycle", () => {
     expect(runtime.getStatus().activeExecutions).toEqual([]);
   });
 
+  it("rejects capital limit reductions while executions are active or unresolved", () => {
+    const runtime = new MarketEngineRuntime({ symbols: [] });
+    runtime.executionTracker.setStarting();
+    runtime.executionTracker.setRunning();
+    const cycleId = runtime.executionTracker.beginCycle(
+      "BTC/USDT",
+      "binance",
+      "bybit",
+      "0.1",
+    );
+    if (!cycleId) throw new Error("Expected execution cycle to start.");
+    const before = runtime.getCapitalStatus();
+
+    expect(() => runtime.updateCapitalConfig({ globalMaxCapitalAllocation: "40" })).toThrow(
+      "Capital limits cannot be reduced while executions are active or unresolved.",
+    );
+    expect(() => runtime.capitalManager.updateConfig({ globalMaxCapitalAllocation: "40" })).toThrow(
+      "Capital limits cannot be reduced while executions are active or unresolved.",
+    );
+    expect(runtime.getCapitalStatus()).toEqual(before);
+
+    runtime.executionTracker.reconcile(
+      cycleId,
+      { status: "unknown", filledAmount: "0.05", residualExposure: "0.05" },
+      { status: "pending", filledAmount: "0", residualExposure: "0" },
+    );
+    expect(runtime.executionTracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(() => runtime.updateCapitalConfig({ globalMaxCapitalAllocation: "40" })).toThrow(
+      "Capital limits cannot be reduced while executions are active or unresolved.",
+    );
+    expect(runtime.getCapitalStatus()).toEqual(before);
+  });
+
   it("returns ERROR instead of success when runtime shutdown times out", async () => {
     vi.useFakeTimers();
     try {

@@ -3,12 +3,21 @@ import { Decimal } from "decimal.js";
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { VirtualWallet } from "./virtual-wallet.js";
 
-const HARD_GLOBAL_CAPITAL_CEILING = new Decimal("50");
+const DEFAULT_MAXIMUM_SAFETY_CAPITAL_LIMIT = "50";
+const DEFAULT_ACTIVE_GLOBAL_CAPITAL_LIMIT = "50";
 
 export interface CapitalAllocationConfig {
+  /** Protected startup setting. Configure through MAX_SAFETY_CAPITAL_LIMIT. */
+  readonly maximumSafetyCapitalLimit?: string;
+  /** Active global limit, retaining the existing API/config field name. */
   readonly globalMaxCapitalAllocation?: string;
   readonly exchangeAllocations?: Partial<Record<ExchangeId, string>>;
 }
+
+export type CapitalAllocationUpdateConfig = Pick<
+  CapitalAllocationConfig,
+  "globalMaxCapitalAllocation" | "exchangeAllocations"
+>;
 
 export type CapitalReservationStatus = "ACTIVE" | "RELEASED";
 
@@ -58,6 +67,8 @@ export type CapitalReleaseResult =
     };
 
 export interface CapitalAllocationStatus {
+  readonly activeGlobalCapitalLimit: string;
+  /** Backward-compatible alias for `activeGlobalCapitalLimit`. */
   readonly globalMaxCapitalAllocation: string;
   readonly exchangeAllocations: Partial<Record<ExchangeId, string>>;
   readonly activeGlobalExposure: string;
@@ -81,29 +92,43 @@ interface ExposureSnapshot {
 }
 
 export class CapitalAllocationManager {
-  private globalMaxCapitalAllocation: Decimal;
+  private readonly maximumSafetyCapitalLimit: Decimal;
+  private activeGlobalCapitalLimit: Decimal;
   private exchangeAllocations = new Map<ExchangeId, Decimal>();
   private readonly reservations = new Map<string, CapitalReservationRecord>();
 
-  constructor(config: CapitalAllocationConfig = {}) {
-    const global = this.parsePositive(
-      config.globalMaxCapitalAllocation ?? "50",
+  constructor(
+    config: CapitalAllocationConfig = {},
+    private readonly hasOngoingExecutions: () => boolean = () => false,
+  ) {
+    this.maximumSafetyCapitalLimit = this.parsePositive(
+      config.maximumSafetyCapitalLimit ?? DEFAULT_MAXIMUM_SAFETY_CAPITAL_LIMIT,
+      "maximumSafetyCapitalLimit",
+    );
+    const activeGlobal = this.parsePositive(
+      config.globalMaxCapitalAllocation ?? DEFAULT_ACTIVE_GLOBAL_CAPITAL_LIMIT,
       "globalMaxCapitalAllocation",
     );
-    this.assertUnderHardCeiling(global);
-    this.globalMaxCapitalAllocation = global;
+    this.assertUnderSafetyLimit(activeGlobal, this.maximumSafetyCapitalLimit);
+    this.activeGlobalCapitalLimit = activeGlobal;
 
     const allocations = config.exchangeAllocations ?? {};
     for (const [exchange, value] of Object.entries(allocations)) {
       if (value === undefined) continue;
+      this.assertKnownExchange(exchange);
       const amount = this.parseNonNegative(value, `exchangeAllocations.${exchange}`);
-      this.exchangeAllocations.set(exchange as ExchangeId, amount);
+      this.exchangeAllocations.set(exchange, amount);
     }
 
-    this.validateAllocationSum(this.globalMaxCapitalAllocation, this.exchangeAllocations);
+    this.validateAllocationSum(this.activeGlobalCapitalLimit, this.exchangeAllocations);
   }
 
-  updateConfig(config: CapitalAllocationConfig): CapitalAllocationStatus {
+  updateConfig(
+    config: CapitalAllocationUpdateConfig,
+  ): CapitalAllocationStatus {
+    if (Object.hasOwn(config, "maximumSafetyCapitalLimit")) {
+      throw new Error("Maximum safety capital limit is startup-only configuration.");
+    }
     if (
       config.globalMaxCapitalAllocation === undefined &&
       config.exchangeAllocations === undefined
@@ -112,17 +137,26 @@ export class CapitalAllocationManager {
     }
 
     const nextGlobal = config.globalMaxCapitalAllocation === undefined
-      ? this.globalMaxCapitalAllocation
+      ? this.activeGlobalCapitalLimit
       : this.parsePositive(config.globalMaxCapitalAllocation, "globalMaxCapitalAllocation");
-    this.assertUnderHardCeiling(nextGlobal);
+    this.assertUnderSafetyLimit(nextGlobal, this.maximumSafetyCapitalLimit);
 
     const nextAllocations = new Map(this.exchangeAllocations);
     if (config.exchangeAllocations !== undefined) {
       for (const [exchange, value] of Object.entries(config.exchangeAllocations)) {
         if (value === undefined) continue;
+        this.assertKnownExchange(exchange);
         const amount = this.parseNonNegative(value, `exchangeAllocations.${exchange}`);
-        nextAllocations.set(exchange as ExchangeId, amount);
+        nextAllocations.set(exchange, amount);
       }
+    }
+
+    const lowersGlobalLimit = nextGlobal.lt(this.activeGlobalCapitalLimit);
+    const lowersExchangeLimit = [...this.exchangeAllocations].some(
+      ([exchange, current]) => (nextAllocations.get(exchange) ?? new Decimal(0)).lt(current),
+    );
+    if (this.hasOngoingExecutions() && (lowersGlobalLimit || lowersExchangeLimit)) {
+      throw new Error("Capital limits cannot be reduced while executions are active or unresolved.");
     }
 
     this.validateAllocationSum(nextGlobal, nextAllocations);
@@ -137,7 +171,7 @@ export class CapitalAllocationManager {
       }
     }
 
-    this.globalMaxCapitalAllocation = nextGlobal;
+    this.activeGlobalCapitalLimit = nextGlobal;
     this.exchangeAllocations = nextAllocations;
     return this.getStatus();
   }
@@ -208,7 +242,7 @@ export class CapitalAllocationManager {
     const exposures = this.getActiveExposureSnapshot();
     const buyExposure = exposures.exchanges.get(reservation.buyExchange) ?? new Decimal(0);
     const sellExposure = exposures.exchanges.get(reservation.sellExchange) ?? new Decimal(0);
-    const pairedGlobalCapacity = this.globalMaxCapitalAllocation
+    const pairedGlobalCapacity = this.activeGlobalCapitalLimit
       .minus(exposures.global)
       .div(2);
     const buyEffective = Decimal.min(
@@ -337,7 +371,8 @@ export class CapitalAllocationManager {
     }
 
     return {
-      globalMaxCapitalAllocation: this.globalMaxCapitalAllocation.toString(),
+      activeGlobalCapitalLimit: this.activeGlobalCapitalLimit.toString(),
+      globalMaxCapitalAllocation: this.activeGlobalCapitalLimit.toString(),
       exchangeAllocations,
       activeGlobalExposure: exposures.global.toString(),
       activeExchangeExposure,
@@ -395,9 +430,15 @@ export class CapitalAllocationManager {
     return Object.freeze({ ...reservation });
   }
 
-  private assertUnderHardCeiling(global: Decimal): void {
-    if (global.gt(HARD_GLOBAL_CAPITAL_CEILING)) {
-      throw new Error("Global capital allocation cannot exceed the USD 50 hard ceiling.");
+  private assertUnderSafetyLimit(activeGlobal: Decimal, maximumSafety: Decimal): void {
+    if (activeGlobal.gt(maximumSafety)) {
+      throw new Error("Active global capital limit cannot exceed the maximum safety capital limit.");
+    }
+  }
+
+  private assertKnownExchange(exchange: string): asserts exchange is ExchangeId {
+    if (exchange !== "binance" && exchange !== "bybit" && exchange !== "okx") {
+      throw new Error(`Unknown exchange capital allocation: ${exchange}.`);
     }
   }
 

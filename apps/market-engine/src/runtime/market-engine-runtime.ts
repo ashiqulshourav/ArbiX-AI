@@ -18,7 +18,11 @@ import { VirtualWallet } from "../portfolio/virtual-wallet.js";
 import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
 import { RiskManager } from "../risk/risk-manager.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
-import { CapitalAllocationManager, type CapitalAllocationConfig } from "../portfolio/capital-allocation-manager.js";
+import {
+  CapitalAllocationManager,
+  type CapitalAllocationConfig,
+  type CapitalAllocationUpdateConfig,
+} from "../portfolio/capital-allocation-manager.js";
 import { ExecutionTracker } from "./execution-tracker.js";
 
 type Adapter = {
@@ -104,10 +108,14 @@ export class MarketEngineRuntime {
       maxDailyTrades: config.risk?.maxDailyTrades ?? 20,
     });
 
-    this.capitalManager = new CapitalAllocationManager(config.capital);
     this.executionTracker = new ExecutionTracker(
       config.gracefulShutdownTimeoutMs ?? 30_000,
     );
+    this.capitalManager = new CapitalAllocationManager(config.capital, () => {
+      const executionStatus = this.executionTracker.getStatus();
+      return executionStatus.activeExecutionCount > 0 ||
+        executionStatus.unresolvedExecutionCount > 0;
+    });
 
     this.paperExecutor = new PaperTradeExecutor(
       this.wallet,
@@ -358,7 +366,7 @@ export class MarketEngineRuntime {
     return this.capitalManager.getStatus();
   }
 
-  updateCapitalConfig(config: CapitalAllocationConfig) {
+  updateCapitalConfig(config: CapitalAllocationUpdateConfig) {
     return this.capitalManager.updateConfig(config);
   }
 

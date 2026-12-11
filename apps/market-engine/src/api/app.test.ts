@@ -121,6 +121,51 @@ describe("Market Engine API", () => {
     expect(stop.json().executionReady).toBe(false);
   });
 
+  it("keeps the safety ceiling startup-only while allowing active limit updates", async () => {
+    const runtime = new MarketEngineRuntime({
+      symbols: [],
+      capital: { maximumSafetyCapitalLimit: "100" },
+    });
+    app = buildApiApp(runtime);
+
+    const update = await app.inject({
+      method: "POST",
+      url: "/capital",
+      payload: {
+        globalMaxCapitalAllocation: "80",
+        exchangeAllocations: { binance: "40", bybit: "40" },
+      },
+    });
+    expect(update.statusCode).toBe(200);
+    expect(update.json().capital).toMatchObject({
+      activeGlobalCapitalLimit: "80",
+      globalMaxCapitalAllocation: "80",
+      executionReady: false,
+    });
+    expect(update.json().capital).not.toHaveProperty("maximumSafetyCapitalLimit");
+
+    const overSafetyLimit = await app.inject({
+      method: "POST",
+      url: "/capital",
+      payload: { globalMaxCapitalAllocation: "101" },
+    });
+    expect(overSafetyLimit.statusCode).toBe(400);
+    expect(runtime.getCapitalStatus().activeGlobalCapitalLimit).toBe("80");
+
+    const protectedUpdate = await app.inject({
+      method: "POST",
+      url: "/capital",
+      payload: { maximumSafetyCapitalLimit: "1000" },
+    });
+    expect(protectedUpdate.statusCode).toBe(400);
+    expect(protectedUpdate.json().error).toContain("protected startup configuration");
+    expect(runtime.getCapitalStatus().activeGlobalCapitalLimit).toBe("80");
+
+    const statusResponse = await app.inject("/capital");
+    expect(statusResponse.statusCode).toBe(200);
+    expect(statusResponse.json().capital).not.toHaveProperty("maximumSafetyCapitalLimit");
+  });
+
   it("returns a non-2xx response with final status when runtime shutdown is in ERROR", async () => {
     const runtime = new MarketEngineRuntime();
     runtime.executionTracker.setStarting();
