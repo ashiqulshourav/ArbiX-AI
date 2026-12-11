@@ -1,21 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { VirtualWallet } from "./virtual-wallet.js";
+
+const HARD_GLOBAL_CAPITAL_CEILING = new Decimal("50");
 
 export interface CapitalAllocationConfig {
   readonly globalMaxCapitalAllocation?: string;
   readonly exchangeAllocations?: Partial<Record<ExchangeId, string>>;
 }
 
-export interface CapitalAllocationStatus {
-  readonly globalMaxCapitalAllocation: string;
-  readonly exchangeAllocations: Partial<Record<ExchangeId, string>>;
-  readonly activeGlobalExposure: string;
-  readonly activeExchangeExposure: Partial<Record<ExchangeId, string>>;
-  readonly mode: "paper-only";
-  readonly executionReady: false;
-}
+export type CapitalReservationStatus = "ACTIVE" | "RELEASED";
 
+/** A paired-cycle request: `amount` is reserved on each participating exchange. */
 export interface CapitalReservation {
   readonly buyExchange: ExchangeId;
   readonly sellExchange: ExchangeId;
@@ -23,21 +20,78 @@ export interface CapitalReservation {
   readonly quoteAsset: string;
   readonly quantityAsset: string;
   readonly quantity: string;
+  readonly executionId?: string;
+}
+
+export interface CapitalReservationRecord extends Omit<CapitalReservation, "executionId"> {
+  readonly id: string;
+  readonly executionId: string | null;
+  readonly status: CapitalReservationStatus;
+}
+
+export interface CapitalReservationOwnership {
+  readonly buyExchange?: ExchangeId;
+  readonly sellExchange?: ExchangeId;
+  readonly executionId?: string;
+}
+
+export type CapitalReservationAssociationResult =
+  | { readonly associated: true; readonly reservationId: string }
+  | {
+      readonly associated: false;
+      readonly reservationId: string;
+      readonly reason: "unknown_reservation" | "reservation_not_active" | "execution_mismatch";
+    };
+
+export type CapitalReleaseResult =
+  | {
+      readonly status: "released";
+      readonly reservationId: string;
+      readonly amount: string;
+    }
+  | { readonly status: "already_released"; readonly reservationId: string }
+  | { readonly status: "unknown"; readonly reservationId: string }
+  | {
+      readonly status: "rejected";
+      readonly reservationId: string;
+      readonly reason: string;
+    };
+
+export interface CapitalAllocationStatus {
+  readonly globalMaxCapitalAllocation: string;
+  readonly exchangeAllocations: Partial<Record<ExchangeId, string>>;
+  readonly activeGlobalExposure: string;
+  readonly activeExchangeExposure: Partial<Record<ExchangeId, string>>;
+  readonly reservations: CapitalReservationRecord[];
+  readonly mode: "paper-only";
+  readonly executionReady: false;
 }
 
 export type CapitalCheckResult =
-  | { allowed: true; effectiveAmount: string }
-  | { allowed: false; reason: string };
+  | {
+      readonly allowed: true;
+      readonly effectiveAmount: string;
+      readonly reservationId: string;
+    }
+  | { readonly allowed: false; readonly reason: string };
+
+interface ExposureSnapshot {
+  readonly global: Decimal;
+  readonly exchanges: Map<ExchangeId, Decimal>;
+}
 
 export class CapitalAllocationManager {
   private globalMaxCapitalAllocation: Decimal;
   private exchangeAllocations = new Map<ExchangeId, Decimal>();
-  private activeGlobalExposure = new Decimal(0);
-  private readonly activeExchangeExposure = new Map<ExchangeId, Decimal>();
+  private readonly reservations = new Map<string, CapitalReservationRecord>();
 
   constructor(config: CapitalAllocationConfig = {}) {
-    const global = config.globalMaxCapitalAllocation ?? "50";
-    this.globalMaxCapitalAllocation = this.parsePositive(global, "globalMaxCapitalAllocation");
+    const global = this.parsePositive(
+      config.globalMaxCapitalAllocation ?? "50",
+      "globalMaxCapitalAllocation",
+    );
+    this.assertUnderHardCeiling(global);
+    this.globalMaxCapitalAllocation = global;
 
     const allocations = config.exchangeAllocations ?? {};
     for (const [exchange, value] of Object.entries(allocations)) {
@@ -46,18 +100,21 @@ export class CapitalAllocationManager {
       this.exchangeAllocations.set(exchange as ExchangeId, amount);
     }
 
-    this.validateAllocationSum();
+    this.validateAllocationSum(this.globalMaxCapitalAllocation, this.exchangeAllocations);
   }
 
   updateConfig(config: CapitalAllocationConfig): CapitalAllocationStatus {
-    if (config.globalMaxCapitalAllocation === undefined &&
-        config.exchangeAllocations === undefined) {
+    if (
+      config.globalMaxCapitalAllocation === undefined &&
+      config.exchangeAllocations === undefined
+    ) {
       throw new Error("Capital configuration update is empty.");
     }
 
     const nextGlobal = config.globalMaxCapitalAllocation === undefined
       ? this.globalMaxCapitalAllocation
       : this.parsePositive(config.globalMaxCapitalAllocation, "globalMaxCapitalAllocation");
+    this.assertUnderHardCeiling(nextGlobal);
 
     const nextAllocations = new Map(this.exchangeAllocations);
     if (config.exchangeAllocations !== undefined) {
@@ -68,10 +125,16 @@ export class CapitalAllocationManager {
       }
     }
 
-    let sum = new Decimal(0);
-    for (const amount of nextAllocations.values()) sum = sum.plus(amount);
-    if (sum.gt(nextGlobal)) {
-      throw new Error("Combined exchange allocations exceed the global capital cap.");
+    this.validateAllocationSum(nextGlobal, nextAllocations);
+    const exposures = this.getActiveExposureSnapshot();
+    if (exposures.global.gt(nextGlobal)) {
+      throw new Error("Global capital allocation cannot be reduced below active reservations.");
+    }
+    for (const [exchange, exposure] of exposures.exchanges) {
+      const allocation = nextAllocations.get(exchange) ?? new Decimal(0);
+      if (exposure.gt(allocation)) {
+        throw new Error(`Capital allocation for ${exchange} cannot be reduced below active reservations.`);
+      }
     }
 
     this.globalMaxCapitalAllocation = nextGlobal;
@@ -85,91 +148,181 @@ export class CapitalAllocationManager {
   ): CapitalCheckResult {
     let amount: Decimal;
     let quantity: Decimal;
+    let quoteAsset: string;
+    let quantityAsset: string;
 
     try {
-      amount = new Decimal(reservation.amount);
-      quantity = new Decimal(reservation.quantity);
-    } catch {
-      return { allowed: false, reason: "Invalid capital reservation amount." };
+      amount = this.parsePositive(reservation.amount, "reservation amount");
+      quantity = this.parsePositive(reservation.quantity, "reservation quantity");
+      quoteAsset = this.parseAsset(reservation.quoteAsset, "quote asset");
+      quantityAsset = this.parseAsset(reservation.quantityAsset, "quantity asset");
+    } catch (error) {
+      return {
+        allowed: false,
+        reason: error instanceof Error ? error.message : "Invalid capital reservation.",
+      };
     }
 
-    if (!amount.isFinite() || amount.lte(0) ||
-        !quantity.isFinite() || quantity.lte(0)) {
-      return { allowed: false, reason: "Invalid capital reservation amount." };
+    if (reservation.buyExchange === reservation.sellExchange) {
+      return { allowed: false, reason: "Buy and sell exchanges must be different." };
+    }
+    if (
+      reservation.executionId !== undefined &&
+      (typeof reservation.executionId !== "string" || !reservation.executionId.trim())
+    ) {
+      return { allowed: false, reason: "Invalid execution ID." };
     }
 
     const buyAllocation = this.exchangeAllocations.get(reservation.buyExchange);
     const sellAllocation = this.exchangeAllocations.get(reservation.sellExchange);
-    if (!buyAllocation || buyAllocation.lte(0) ||
-        !sellAllocation || sellAllocation.lte(0)) {
-      return { allowed: false, reason: "Per-exchange capital allocation is missing or zero." };
+    if (!buyAllocation || buyAllocation.lte(0) || !sellAllocation || sellAllocation.lte(0)) {
+      return {
+        allowed: false,
+        reason: "Per-exchange capital allocation is missing or zero.",
+      };
     }
 
-    const buyAvailable = new Decimal(
-      wallet.getBalance(reservation.buyExchange, reservation.quoteAsset),
-    );
+    let buyAvailable: Decimal;
+    let sellAvailable: Decimal;
+    try {
+      buyAvailable = new Decimal(wallet.getBalance(reservation.buyExchange, quoteAsset))
+        .minus(this.getReservedWalletBalance(reservation.buyExchange, quoteAsset));
+      sellAvailable = new Decimal(wallet.getBalance(reservation.sellExchange, quantityAsset))
+        .minus(this.getReservedWalletBalance(reservation.sellExchange, quantityAsset));
+    } catch {
+      return { allowed: false, reason: "Unable to validate available wallet balances." };
+    }
     if (!buyAvailable.isFinite() || buyAvailable.lt(amount)) {
       return {
         allowed: false,
-        reason: `Insufficient available ${reservation.quoteAsset} balance on ${reservation.buyExchange}.`,
+        reason: `Insufficient available ${quoteAsset} balance on ${reservation.buyExchange}.`,
       };
     }
-
-    const sellAvailable = new Decimal(
-      wallet.getBalance(reservation.sellExchange, reservation.quantityAsset),
-    );
     if (!sellAvailable.isFinite() || sellAvailable.lt(quantity)) {
       return {
         allowed: false,
-        reason: `Insufficient available ${reservation.quantityAsset} balance on ${reservation.sellExchange}.`,
+        reason: `Insufficient available ${quantityAsset} balance on ${reservation.sellExchange}.`,
       };
     }
 
-    const buyExposure = this.activeExchangeExposure.get(reservation.buyExchange) ?? new Decimal(0);
-    const sellExposure = this.activeExchangeExposure.get(reservation.sellExchange) ?? new Decimal(0);
+    const exposures = this.getActiveExposureSnapshot();
+    const buyExposure = exposures.exchanges.get(reservation.buyExchange) ?? new Decimal(0);
+    const sellExposure = exposures.exchanges.get(reservation.sellExchange) ?? new Decimal(0);
+    const pairedGlobalCapacity = this.globalMaxCapitalAllocation
+      .minus(exposures.global)
+      .div(2);
     const buyEffective = Decimal.min(
-      this.globalMaxCapitalAllocation.minus(this.activeGlobalExposure).div(2),
+      pairedGlobalCapacity,
       buyAllocation.minus(buyExposure),
       buyAvailable,
     );
     const sellEffective = Decimal.min(
-      this.globalMaxCapitalAllocation.minus(this.activeGlobalExposure).div(2),
+      pairedGlobalCapacity,
       sellAllocation.minus(sellExposure),
       amount,
     );
 
     if (buyEffective.lt(amount) || sellEffective.lt(amount)) {
-      return { allowed: false, reason: "Effective usable capital is below the requested paired-cycle amount." };
+      return {
+        allowed: false,
+        reason: "Effective usable capital is below the requested paired-cycle amount.",
+      };
     }
 
-    this.activeGlobalExposure = this.activeGlobalExposure.plus(amount).plus(amount);
-    this.activeExchangeExposure.set(
-      reservation.buyExchange,
-      buyExposure.plus(amount),
-    );
-    this.activeExchangeExposure.set(
-      reservation.sellExchange,
-      sellExposure.plus(amount),
-    );
+    let reservationId: string;
+    try {
+      reservationId = randomUUID();
+    } catch {
+      return { allowed: false, reason: "Could not generate a capital reservation ID." };
+    }
+    if (this.reservations.has(reservationId)) {
+      return { allowed: false, reason: "Generated capital reservation ID is not unique." };
+    }
 
-    return { allowed: true, effectiveAmount: Decimal.min(buyEffective, sellEffective).toString() };
+    const record = this.freezeReservation({
+      id: reservationId,
+      buyExchange: reservation.buyExchange,
+      sellExchange: reservation.sellExchange,
+      amount: amount.toString(),
+      quoteAsset,
+      quantityAsset,
+      quantity: quantity.toString(),
+      executionId: reservation.executionId ?? null,
+      status: "ACTIVE",
+    });
+
+    // The reservation record is the source of truth for exposure, so one map
+    // insertion commits identity and accounting together.
+    this.reservations.set(reservationId, record);
+
+    return {
+      allowed: true,
+      effectiveAmount: Decimal.min(buyEffective, sellEffective).toString(),
+      reservationId,
+    };
   }
 
-  release(reservation: CapitalReservation): void {
-    let amount: Decimal;
-    try {
-      amount = new Decimal(reservation.amount);
-    } catch {
-      return;
+  associateExecution(
+    reservationId: string,
+    executionId: string,
+  ): CapitalReservationAssociationResult {
+    const current = this.reservations.get(reservationId);
+    if (!current) {
+      return { associated: false, reservationId, reason: "unknown_reservation" };
     }
-    if (!amount.isFinite() || amount.lte(0)) return;
+    if (current.status !== "ACTIVE") {
+      return { associated: false, reservationId, reason: "reservation_not_active" };
+    }
+    if (typeof executionId !== "string" || !executionId.trim()) {
+      return { associated: false, reservationId, reason: "execution_mismatch" };
+    }
+    if (current.executionId !== null) {
+      return current.executionId === executionId
+        ? { associated: true, reservationId }
+        : { associated: false, reservationId, reason: "execution_mismatch" };
+    }
 
-    this.activeGlobalExposure = Decimal.max(
-      new Decimal(0),
-      this.activeGlobalExposure.minus(amount).minus(amount),
+    this.reservations.set(reservationId, this.freezeReservation({
+      ...current,
+      executionId,
+    }));
+    return { associated: true, reservationId };
+  }
+
+  release(
+    reservationId: string,
+    owner?: CapitalReservationOwnership,
+  ): CapitalReleaseResult {
+    const current = this.reservations.get(reservationId);
+    if (!current) return { status: "unknown", reservationId };
+
+    if (owner && !this.matchesOwner(current, owner)) {
+      return {
+        status: "rejected",
+        reservationId,
+        reason: "Reservation ownership does not match the supplied execution context.",
+      };
+    }
+
+    if (current.status === "RELEASED") {
+      return { status: "already_released", reservationId };
+    }
+
+    this.reservations.set(reservationId, this.freezeReservation({
+      ...current,
+      status: "RELEASED",
+    }));
+    return {
+      status: "released",
+      reservationId,
+      amount: current.amount,
+    };
+  }
+
+  getReservations(): CapitalReservationRecord[] {
+    return [...this.reservations.values()].map((reservation) =>
+      this.freezeReservation(reservation),
     );
-    this.releaseExchange(reservation.buyExchange, amount);
-    this.releaseExchange(reservation.sellExchange, amount);
   }
 
   getStatus(): CapitalAllocationStatus {
@@ -177,32 +330,84 @@ export class CapitalAllocationManager {
     for (const [exchange, amount] of this.exchangeAllocations) {
       exchangeAllocations[exchange] = amount.toString();
     }
+    const exposures = this.getActiveExposureSnapshot();
     const activeExchangeExposure: Partial<Record<ExchangeId, string>> = {};
-    for (const [exchange, amount] of this.activeExchangeExposure) {
+    for (const [exchange, amount] of exposures.exchanges) {
       activeExchangeExposure[exchange] = amount.toString();
     }
 
     return {
       globalMaxCapitalAllocation: this.globalMaxCapitalAllocation.toString(),
       exchangeAllocations,
-      activeGlobalExposure: this.activeGlobalExposure.toString(),
+      activeGlobalExposure: exposures.global.toString(),
       activeExchangeExposure,
+      reservations: this.getReservations(),
       mode: "paper-only",
       executionReady: false,
     };
   }
 
-  private releaseExchange(exchange: ExchangeId, amount: Decimal): void {
-    const current = this.activeExchangeExposure.get(exchange) ?? new Decimal(0);
-    const next = Decimal.max(new Decimal(0), current.minus(amount));
-    if (next.eq(0)) this.activeExchangeExposure.delete(exchange);
-    else this.activeExchangeExposure.set(exchange, next);
+  private matchesOwner(
+    reservation: CapitalReservationRecord,
+    owner: CapitalReservationOwnership,
+  ): boolean {
+    return (owner.buyExchange === undefined || owner.buyExchange === reservation.buyExchange) &&
+      (owner.sellExchange === undefined || owner.sellExchange === reservation.sellExchange) &&
+      (owner.executionId === undefined || owner.executionId === reservation.executionId);
   }
 
-  private validateAllocationSum(): void {
+  private getActiveExposureSnapshot(): ExposureSnapshot {
+    let global = new Decimal(0);
+    const exchanges = new Map<ExchangeId, Decimal>();
+    for (const reservation of this.reservations.values()) {
+      if (reservation.status !== "ACTIVE") continue;
+      const amount = new Decimal(reservation.amount);
+      global = global.plus(amount.mul(2));
+      exchanges.set(
+        reservation.buyExchange,
+        (exchanges.get(reservation.buyExchange) ?? new Decimal(0)).plus(amount),
+      );
+      exchanges.set(
+        reservation.sellExchange,
+        (exchanges.get(reservation.sellExchange) ?? new Decimal(0)).plus(amount),
+      );
+    }
+    return { global, exchanges };
+  }
+
+  private getReservedWalletBalance(exchange: ExchangeId, asset: string): Decimal {
+    let reserved = new Decimal(0);
+    for (const reservation of this.reservations.values()) {
+      if (reservation.status !== "ACTIVE") continue;
+      if (reservation.buyExchange === exchange && reservation.quoteAsset === asset) {
+        reserved = reserved.plus(reservation.amount);
+      }
+      if (reservation.sellExchange === exchange && reservation.quantityAsset === asset) {
+        reserved = reserved.plus(reservation.quantity);
+      }
+    }
+    return reserved;
+  }
+
+  private freezeReservation(
+    reservation: CapitalReservationRecord,
+  ): CapitalReservationRecord {
+    return Object.freeze({ ...reservation });
+  }
+
+  private assertUnderHardCeiling(global: Decimal): void {
+    if (global.gt(HARD_GLOBAL_CAPITAL_CEILING)) {
+      throw new Error("Global capital allocation cannot exceed the USD 50 hard ceiling.");
+    }
+  }
+
+  private validateAllocationSum(
+    global: Decimal,
+    allocations: ReadonlyMap<ExchangeId, Decimal>,
+  ): void {
     let sum = new Decimal(0);
-    for (const amount of this.exchangeAllocations.values()) sum = sum.plus(amount);
-    if (sum.gt(this.globalMaxCapitalAllocation)) {
+    for (const amount of allocations.values()) sum = sum.plus(amount);
+    if (sum.gt(global)) {
       throw new Error("Combined exchange allocations exceed the global capital cap.");
     }
   }
@@ -231,5 +436,12 @@ export class CapitalAllocationManager {
     }
     if (!decimal.isFinite()) throw new Error(`Invalid ${name}.`);
     return decimal;
+  }
+
+  private parseAsset(value: string, name: string): string {
+    if (typeof value !== "string" || !value.trim()) {
+      throw new Error(`Invalid ${name}.`);
+    }
+    return value.trim().toUpperCase();
   }
 }

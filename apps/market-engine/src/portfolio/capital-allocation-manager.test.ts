@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { CapitalAllocationManager } from "./capital-allocation-manager.js";
+import {
+  CapitalAllocationManager,
+  type CapitalReservation,
+} from "./capital-allocation-manager.js";
 import { VirtualWallet } from "./virtual-wallet.js";
 
-function reservation(amount = "10") {
+function reservation(amount = "10"): CapitalReservation {
   return {
     buyExchange: "binance" as const,
     sellExchange: "bybit" as const,
@@ -11,6 +14,30 @@ function reservation(amount = "10") {
     quantityAsset: "BTC",
     quantity: "1",
   };
+}
+
+function createManager(global = "50") {
+  return new CapitalAllocationManager({
+    globalMaxCapitalAllocation: global,
+    exchangeAllocations: { binance: "30", bybit: "20" },
+  });
+}
+
+function createWallet(): VirtualWallet {
+  return new VirtualWallet({
+    binance: { USDT: "100" },
+    bybit: { BTC: "10" },
+  });
+}
+
+function reserveId(
+  manager: CapitalAllocationManager,
+  wallet: VirtualWallet,
+  request = reservation(),
+): string {
+  const result = manager.reserve(request, wallet);
+  if (!result.allowed) throw new Error(result.reason);
+  return result.reservationId;
 }
 
 describe("CapitalAllocationManager", () => {
@@ -103,5 +130,200 @@ describe("CapitalAllocationManager", () => {
       manager.reserve(reservation("10"), wallet),
     ];
     expect(results.filter((result) => result.allowed)).toHaveLength(1);
+  });
+
+  it("assigns unique immutable IDs and preserves reservation diagnostics", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    const first = manager.reserve({ ...reservation("5"), executionId: "paired-1" }, wallet);
+    const second = manager.reserve(reservation("3"), wallet);
+
+    expect(first.allowed).toBe(true);
+    expect(second.allowed).toBe(true);
+    if (!first.allowed || !second.allowed) return;
+    expect(first.reservationId).not.toBe(second.reservationId);
+    expect(manager.getStatus().reservations).toEqual([
+      expect.objectContaining({
+        id: first.reservationId,
+        buyExchange: "binance",
+        sellExchange: "bybit",
+        amount: "5",
+        quoteAsset: "USDT",
+        quantityAsset: "BTC",
+        executionId: "paired-1",
+        status: "ACTIVE",
+      }),
+      expect.objectContaining({ id: second.reservationId, amount: "3", status: "ACTIVE" }),
+    ]);
+    const status = manager.getStatus();
+    expect(Object.isFrozen(status.reservations[0])).toBe(true);
+    status.reservations.pop();
+    expect(manager.getReservations()).toHaveLength(2);
+  });
+
+  it("releases only the identified reservation while other reservations remain active", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    const firstId = reserveId(manager, wallet, reservation("5"));
+    const secondId = reserveId(manager, wallet, reservation("3"));
+
+    expect(manager.getStatus().activeGlobalExposure).toBe("16");
+    expect(manager.getStatus().activeExchangeExposure).toEqual({
+      binance: "8",
+      bybit: "8",
+    });
+    expect(manager.release(firstId)).toEqual({
+      status: "released",
+      reservationId: firstId,
+      amount: "5",
+    });
+    expect(manager.getStatus().activeGlobalExposure).toBe("6");
+    expect(manager.getStatus().activeExchangeExposure).toEqual({
+      binance: "3",
+      bybit: "3",
+    });
+    expect(manager.getReservations().find(({ id }) => id === firstId)?.status).toBe("RELEASED");
+    expect(manager.getReservations().find(({ id }) => id === secondId)?.status).toBe("ACTIVE");
+  });
+
+  it("makes duplicate and unknown releases observable without changing accounting", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    const id = reserveId(manager, wallet, reservation("5"));
+    const firstRelease = manager.release(id);
+    const afterFirst = manager.getStatus();
+
+    expect(manager.release(id)).toEqual({ status: "already_released", reservationId: id });
+    expect(manager.release("missing-reservation")).toEqual({
+      status: "unknown",
+      reservationId: "missing-reservation",
+    });
+    expect(manager.getStatus()).toEqual(afterFirst);
+    expect(firstRelease.status).toBe("released");
+  });
+
+  it("rejects release ownership mismatches without releasing another reservation", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    const id = reserveId(manager, wallet, { ...reservation("5"), executionId: "paired-4" });
+    const before = manager.getStatus();
+
+    expect(manager.release(id, { buyExchange: "okx" })).toMatchObject({
+      status: "rejected",
+      reservationId: id,
+    });
+    expect(manager.release(id, { executionId: "paired-5" })).toMatchObject({
+      status: "rejected",
+      reservationId: id,
+    });
+    expect(manager.getStatus()).toEqual(before);
+    expect(manager.release(id, {
+      buyExchange: "binance",
+      sellExchange: "bybit",
+      executionId: "paired-4",
+    }).status).toBe("released");
+  });
+
+  it("associates a reservation with one execution and rejects conflicting association", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    const id = reserveId(manager, wallet);
+
+    expect(manager.associateExecution(id, "paired-10")).toEqual({
+      associated: true,
+      reservationId: id,
+    });
+    expect(manager.associateExecution(id, "paired-10")).toEqual({
+      associated: true,
+      reservationId: id,
+    });
+    expect(manager.associateExecution(id, "paired-11")).toEqual({
+      associated: false,
+      reservationId: id,
+      reason: "execution_mismatch",
+    });
+    expect(manager.getReservations()[0]?.executionId).toBe("paired-10");
+  });
+
+  it("does not allow an execution association after release", () => {
+    const manager = createManager();
+    const id = reserveId(manager, createWallet());
+    expect(manager.release(id).status).toBe("released");
+
+    expect(manager.associateExecution(id, "paired-20")).toEqual({
+      associated: false,
+      reservationId: id,
+      reason: "reservation_not_active",
+    });
+    expect(manager.getReservations()[0]?.executionId).toBeNull();
+  });
+
+  it("leaves accounting unchanged when reservation creation fails", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    const before = manager.getStatus();
+
+    expect(manager.reserve(reservation("NaN"), wallet).allowed).toBe(false);
+    expect(manager.reserve(reservation("100"), wallet).allowed).toBe(false);
+    expect(manager.reserve({ ...reservation("5"), buyExchange: "bybit" }, wallet).allowed).toBe(false);
+    expect(manager.getStatus()).toEqual(before);
+  });
+
+  it("does not reserve the same exchange wallet balance for multiple active reservations", () => {
+    const manager = createManager();
+    const wallet = new VirtualWallet({
+      binance: { USDT: "15" },
+      bybit: { BTC: "1.5" },
+    });
+    const first = manager.reserve(reservation("10"), wallet);
+    expect(first.allowed).toBe(true);
+    const beforeRejectedAttempt = manager.getStatus();
+
+    const second = manager.reserve({ ...reservation("6"), quantity: "0.6" }, wallet);
+
+    expect(second).toMatchObject({
+      allowed: false,
+      reason: "Insufficient available USDT balance on binance.",
+    });
+    expect(manager.getStatus()).toEqual(beforeRejectedAttempt);
+  });
+
+  it("serializes concurrent duplicate releases and never makes exposure negative", async () => {
+    const manager = createManager();
+    const id = reserveId(manager, createWallet(), reservation("5"));
+
+    const results = await Promise.all([
+      Promise.resolve().then(() => manager.release(id)),
+      Promise.resolve().then(() => manager.release(id)),
+    ]);
+
+    expect(results.map(({ status }) => status).sort()).toEqual([
+      "already_released",
+      "released",
+    ]);
+    const status = manager.getStatus();
+    expect(status.activeGlobalExposure).toBe("0");
+    expect(status.activeExchangeExposure).toEqual({});
+    expect(status.reservations.filter(({ status: state }) => state === "ACTIVE")).toHaveLength(0);
+  });
+
+  it("enforces the USD 50 hard ceiling on construction and updates", () => {
+    expect(() => createManager("50.01")).toThrow("USD 50 hard ceiling");
+    const manager = createManager();
+    expect(() => manager.updateConfig({ globalMaxCapitalAllocation: "51" })).toThrow(
+      "USD 50 hard ceiling",
+    );
+    expect(manager.getStatus().globalMaxCapitalAllocation).toBe("50");
+  });
+
+  it("does not permit lowering allocations below active reservation totals", () => {
+    const manager = createManager();
+    const id = reserveId(manager, createWallet(), reservation("5"));
+
+    expect(() => manager.updateConfig({ exchangeAllocations: { binance: "4" } })).toThrow(
+      "cannot be reduced below active reservations",
+    );
+    expect(manager.getStatus().activeGlobalExposure).toBe("10");
+    expect(manager.release(id).status).toBe("released");
   });
 });

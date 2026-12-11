@@ -9,6 +9,7 @@ import type { ExecutionTracker } from "../runtime/execution-tracker.js";
 import {
   CapitalAllocationManager,
   type CapitalReservation,
+  type CapitalReservationOwnership,
 } from "./capital-allocation-manager.js";
 import { VirtualWallet } from "./virtual-wallet.js";
 
@@ -92,7 +93,8 @@ export class PaperTradeExecutor {
   ): PaperTradeExecutionResult {
     let executionAttempted = false;
     let executionCommitted = false;
-    let capitalReservation: CapitalReservation | undefined;
+    let capitalReservationId: string | undefined;
+    let capitalReservationOwnership: CapitalReservationOwnership | undefined;
     let capitalReservationReleaseAttempted = false;
     let cycleId: string | undefined;
     let riskSuccessBookkeepingAttempted = false;
@@ -101,10 +103,21 @@ export class PaperTradeExecutor {
     let committedOpportunityKey: string | undefined;
 
     const releaseCapitalReservation = (): void => {
-      if (!capitalReservation || capitalReservationReleaseAttempted) return;
+      if (!capitalReservationId || capitalReservationReleaseAttempted) return;
       capitalReservationReleaseAttempted = true;
       try {
-        this.capitalManager?.release(capitalReservation);
+        const result = this.capitalManager?.release(
+          capitalReservationId,
+          capitalReservationOwnership,
+        );
+        if (!result) {
+          throw new Error("Capital manager is unavailable for reservation release.");
+        }
+        if (result.status === "rejected" || result.status === "unknown") {
+          throw new Error(
+            `Reservation ${result.status}: ${"reason" in result ? result.reason : result.reservationId}`,
+          );
+        }
       } catch (error) {
         this.reportCleanupFailure("Capital reservation release", error);
       }
@@ -315,7 +328,7 @@ export class PaperTradeExecutor {
       }
 
       if (this.capitalManager) {
-        capitalReservation = {
+        const capitalReservation: CapitalReservation = {
           buyExchange,
           sellExchange,
           amount: requiredQuoteBalance.toString(),
@@ -335,6 +348,8 @@ export class PaperTradeExecutor {
             reason: `Capital allocation rejected: ${capitalCheck.reason}`,
           };
         }
+        capitalReservationId = capitalCheck.reservationId;
+        capitalReservationOwnership = { buyExchange, sellExchange };
       }
 
       if (this.executionTracker) {
@@ -350,6 +365,21 @@ export class PaperTradeExecutor {
           return {
             success: false,
             reason: "Bot is stopped or stopping; no new paper trade cycle is accepted.",
+          };
+        }
+
+        if (capitalReservationId) {
+          const association = this.capitalManager?.associateExecution(
+            capitalReservationId,
+            cycleId,
+          );
+          if (!association?.associated) {
+            throw new Error("Capital reservation could not be associated with its execution cycle.");
+          }
+          capitalReservationOwnership = {
+            buyExchange,
+            sellExchange,
+            executionId: cycleId,
           };
         }
       }
@@ -429,7 +459,7 @@ export class PaperTradeExecutor {
           },
         );
       }
-      if (capitalReservation) {
+      if (capitalReservationId) {
         releaseCapitalReservation();
       }
 

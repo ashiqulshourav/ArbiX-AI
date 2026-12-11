@@ -544,6 +544,7 @@ describe("PaperTradeExecutor", () => {
   });
 
   it("continues capital and risk cleanup when tracker cleanup fails before commit", () => {
+    opportunity = createOpportunity(market, "0.1");
     const tracker = new ExecutionTracker();
     tracker.setStarting();
     tracker.setRunning();
@@ -551,12 +552,11 @@ describe("PaperTradeExecutor", () => {
       globalMaxCapitalAllocation: "50",
       exchangeAllocations: { binance: "40", bybit: "10" },
     });
-    vi.spyOn(capital, "reserve").mockReturnValue({ allowed: true, effectiveAmount: "10" });
     const release = vi.spyOn(capital, "release");
     const reconcile = vi.spyOn(tracker, "reconcile").mockImplementation(() => {
       throw new Error("Injected tracker cleanup failure.");
     });
-    const riskManager = createRiskManager();
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
     const riskRecord = vi.spyOn(riskManager, "recordExecution");
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
@@ -579,6 +579,7 @@ describe("PaperTradeExecutor", () => {
   });
 
   it("continues tracker and risk cleanup when capital release fails before commit", () => {
+    opportunity = createOpportunity(market, "0.1");
     const tracker = new ExecutionTracker();
     tracker.setStarting();
     tracker.setRunning();
@@ -586,12 +587,11 @@ describe("PaperTradeExecutor", () => {
       globalMaxCapitalAllocation: "50",
       exchangeAllocations: { binance: "40", bybit: "10" },
     });
-    vi.spyOn(capital, "reserve").mockReturnValue({ allowed: true, effectiveAmount: "10" });
     const release = vi.spyOn(capital, "release").mockImplementation(() => {
       throw new Error("Injected capital release failure.");
     });
     const reconcile = vi.spyOn(tracker, "reconcile");
-    const riskManager = createRiskManager();
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
     const riskRecord = vi.spyOn(riskManager, "recordExecution");
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
@@ -614,6 +614,7 @@ describe("PaperTradeExecutor", () => {
   });
 
   it("continues tracker and capital cleanup when risk failure bookkeeping fails", () => {
+    opportunity = createOpportunity(market, "0.1");
     const tracker = new ExecutionTracker();
     tracker.setStarting();
     tracker.setRunning();
@@ -621,10 +622,9 @@ describe("PaperTradeExecutor", () => {
       globalMaxCapitalAllocation: "50",
       exchangeAllocations: { binance: "40", bybit: "10" },
     });
-    vi.spyOn(capital, "reserve").mockReturnValue({ allowed: true, effectiveAmount: "10" });
     const release = vi.spyOn(capital, "release");
     const reconcile = vi.spyOn(tracker, "reconcile");
-    const riskManager = createRiskManager();
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
     const riskRecord = vi.spyOn(riskManager, "recordExecution").mockImplementation(() => {
       throw new Error("Injected risk failure bookkeeping error.");
     });
@@ -647,6 +647,76 @@ describe("PaperTradeExecutor", () => {
       expect.stringContaining("Risk failure bookkeeping failed"),
       expect.any(Error),
     );
+  });
+
+  it("associates a released reservation with its tracker cycle on success", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
+
+    const result = executor.execute(opportunity, market);
+
+    expect(result.success).toBe(true);
+    const [record] = capital.getStatus().reservations;
+    expect(record).toMatchObject({
+      id: expect.any(String),
+      buyExchange: "binance",
+      sellExchange: "bybit",
+      quoteAsset: "USDT",
+      quantityAsset: "BTC",
+      executionId: "paired-1",
+      status: "RELEASED",
+    });
+    expect(capital.getStatus().activeGlobalExposure).toBe("0");
+  });
+
+  it("failed pre-commit cleanup releases only its own reservation", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "30", bybit: "20" },
+    });
+    const other = capital.reserve({
+      buyExchange: "binance",
+      sellExchange: "bybit",
+      amount: "5",
+      quoteAsset: "USDT",
+      quantityAsset: "BTC",
+      quantity: "0.5",
+      executionId: "other-execution",
+    }, wallet);
+    expect(other.allowed).toBe(true);
+    if (!other.allowed) return;
+    const release = vi.spyOn(capital, "release");
+    executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
+    wallet.executeBatch = () => {
+      throw new Error("Injected pre-commit batch failure.");
+    };
+
+    const result = executor.execute(opportunity, market);
+
+    expect(result).toEqual({ success: false, reason: "Injected pre-commit batch failure." });
+    expect(release).toHaveBeenCalledOnce();
+    const [releasedId, owner] = release.mock.calls[0] ?? [];
+    expect(releasedId).not.toBe(other.reservationId);
+    expect(owner).toMatchObject({
+      buyExchange: "binance",
+      sellExchange: "bybit",
+      executionId: "paired-1",
+    });
+    const records = capital.getStatus().reservations;
+    expect(records.find(({ id }) => id === other.reservationId)?.status).toBe("ACTIVE");
+    expect(records.find(({ id }) => id === releasedId)?.status).toBe("RELEASED");
+    expect(capital.getStatus().activeGlobalExposure).toBe("10");
   });
 
   it("preserves a committed trade when tracker reconciliation and capital release fail", () => {
@@ -685,6 +755,9 @@ describe("PaperTradeExecutor", () => {
     expect(reconcile).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
     expect(capital.getStatus().activeGlobalExposure).not.toBe("0");
+    expect(capital.getStatus().reservations).toMatchObject([
+      { id: expect.any(String), executionId: "paired-1", status: "ACTIVE" },
+    ]);
     expect(tracker.getStatus()).toMatchObject({
       state: "RUNNING",
       activeExecutionCount: 1,
