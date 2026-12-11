@@ -289,6 +289,40 @@ export class ExecutionTracker {
       if (this.sameRecovery(existing, validated)) return this.cloneCycle(cycle);
       throw new Error("Recovery ID was already used for a different recovery request.");
     }
+    const expectedResidual = this.validateRecoveryDetails(cycle, validated);
+
+    const transactions = [...cycle.recoveryTransactions, validated];
+    const resolved = validated.committed && expectedResidual.isZero();
+    const updated: PairedExecutionCycle = {
+      ...cycle,
+      recoveryTransactions: transactions,
+      status: resolved ? "resolved" : "unresolved",
+      resolution: resolved ? "recovered" : cycle.resolution,
+      reason: resolved
+        ? "Residual base exposure was offset by a recorded paper recovery transaction."
+        : validated.committed
+          ? `Paper recovery committed; ${expectedResidual.toString()} base exposure remains.`
+          : `Paper recovery was not committed: ${validated.reason ?? "wallet transaction failed"}`,
+    };
+    this.cycles.set(cycleId, updated);
+    this.notifyExecutionWaiters();
+    this.tryFinishShutdownAfterReconciliation();
+    return this.cloneCycle(updated);
+  }
+
+  validateRecovery(cycleId: string, recovery: PaperRecoveryRecord): void {
+    const cycle = this.cycles.get(cycleId);
+    if (!cycle) throw new Error("Paired execution cycle not found.");
+    const validated = this.validateRecoveryRecord(cycle, recovery);
+    const existing = cycle.recoveryTransactions.find(({ recoveryId }) => recoveryId === validated.recoveryId);
+    if (existing) {
+      if (this.sameRecovery(existing, validated)) return;
+      throw new Error("Recovery ID was already used for a different recovery request.");
+    }
+    this.validateRecoveryDetails(cycle, validated);
+  }
+
+  private validateRecoveryDetails(cycle: PairedExecutionCycle, validated: PaperRecoveryRecord): Decimal {
     this.validateRecoveryWalletEffect(validated);
     if (cycle.status === "resolved") {
       throw new Error("Resolved execution cannot accept another recovery transaction.");
@@ -331,24 +365,7 @@ export class ExecutionTracker {
     } else if (!new Decimal(validated.residualBaseExposure).eq(expectedResidual)) {
       throw new Error("Recovery residual does not match the committed recovery quantity and fee.");
     }
-
-    const transactions = [...cycle.recoveryTransactions, validated];
-    const resolved = validated.committed && expectedResidual.isZero();
-    const updated: PairedExecutionCycle = {
-      ...cycle,
-      recoveryTransactions: transactions,
-      status: resolved ? "resolved" : "unresolved",
-      resolution: resolved ? "recovered" : cycle.resolution,
-      reason: resolved
-        ? "Residual base exposure was offset by a recorded paper recovery transaction."
-        : validated.committed
-          ? `Paper recovery committed; ${expectedResidual.toString()} base exposure remains.`
-          : `Paper recovery was not committed: ${validated.reason ?? "wallet transaction failed"}`,
-    };
-    this.cycles.set(cycleId, updated);
-    this.notifyExecutionWaiters();
-    this.tryFinishShutdownAfterReconciliation();
-    return this.cloneCycle(updated);
+    return expectedResidual;
   }
 
   requestStop(options: StopRequestOptions = {}): ExecutionTrackerStatus {

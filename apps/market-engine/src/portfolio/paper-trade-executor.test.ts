@@ -1532,6 +1532,63 @@ describe("PaperTradeExecutor", () => {
     expect(executor.getTrades()).toHaveLength(0);
   });
 
+  it("retries tracker reconciliation for a committed recovery without repeating wallet or P&L effects", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    executor.execute(opportunity, market, {
+      buy: { status: "filled" },
+      sell: { status: "zero" },
+    });
+    const release = vi.spyOn(capital, "release");
+    const walletBatch = vi.spyOn(wallet, "executeBatch");
+    const recordRecovery = vi.spyOn(tracker, "recordRecovery").mockImplementationOnce(() => {
+      throw new Error("Injected tracker recording failure.");
+    });
+    const pnlBeforeRecovery = riskManager.getStatus().dailyNetProfit;
+    const transactionsBeforeRecovery = wallet.getTransactions().length;
+    const request = createRecoveryRequest(opportunity, "retry-tracker-recording", "0.1", "binance");
+
+    const first = executor.recoverExecution("paired-1", request);
+
+    expect(first).toMatchObject({ success: false, unresolved: true });
+    expect(walletBatch).toHaveBeenCalledOnce();
+    expect(wallet.getTransactions()).toHaveLength(transactionsBeforeRecovery + 3);
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(executor.getExecutionStatus().unresolvedExecutionCount).toBe(1);
+    expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
+    expect(release).not.toHaveBeenCalled();
+    expect(riskManager.getStatus().dailyNetProfit).toBe(pnlBeforeRecovery);
+
+    const retry = executor.recoverExecution("paired-1", request);
+
+    expect(retry).toMatchObject({ success: true, resolved: true });
+    expect(recordRecovery).toHaveBeenCalledTimes(2);
+    expect(walletBatch).toHaveBeenCalledOnce();
+    expect(wallet.getTransactions()).toHaveLength(transactionsBeforeRecovery + 3);
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+    expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
+    expect(release).toHaveBeenCalledOnce();
+    const pnlAfterRetry = riskManager.getStatus().dailyNetProfit;
+    expect(pnlAfterRetry).not.toBe(pnlBeforeRecovery);
+
+    const duplicate = executor.recoverExecution("paired-1", request);
+    expect(duplicate).toEqual(retry);
+    expect(walletBatch).toHaveBeenCalledOnce();
+    expect(wallet.getTransactions()).toHaveLength(transactionsBeforeRecovery + 3);
+    expect(riskManager.getStatus().dailyNetProfit).toBe(pnlAfterRetry);
+    expect(release).toHaveBeenCalledOnce();
+    report.mockRestore();
+  });
+
   it("does not release reservation when a leg is failed without a completed recovery", () => {
     opportunity = createOpportunity(market, "0.1");
     const tracker = new ExecutionTracker();
