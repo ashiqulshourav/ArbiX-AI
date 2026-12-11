@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { decodeHealthResponse, decodeMarkets, getApiJson } from "./api";
+import {
+  decodeArbitrage,
+  decodeHealthResponse,
+  decodeMarkets,
+  getApiJson,
+} from "./api";
+import { scannerOpportunityFixture, scannerPayloadFixture } from "./test/arbitrage-fixtures";
 
 function marketMetadata(exchange: string, rules: Record<string, unknown> = {}) {
   const exchangeSymbols: Record<string, string> = {
@@ -35,6 +41,104 @@ function marketsResponse(
 }
 
 describe("dashboard API client", () => {
+  it("decodes the complete arbitrage result without converting financial strings", () => {
+    const result = decodeArbitrage(scannerPayloadFixture);
+    const opportunity = result.opportunities[0];
+
+    expect(opportunity.result).toMatchObject({
+      buyAveragePrice: "100",
+      sellAveragePrice: "102",
+      buyCost: "0.1",
+      sellRevenue: "0.102",
+      buyFee: "0.0001",
+      sellFee: "0.0001",
+      buyFeeAmount: "0.0001",
+      buyFeeAsset: "USDT",
+      sellFeeAmount: "0.0001",
+      sellFeeAsset: "USDT",
+      totalFees: "0.0002",
+      grossProfit: "0.002",
+      netProfit: "0.0018",
+      netRoi: "1.8",
+      profitable: true,
+      fullyFilled: true,
+    });
+    expect(opportunity.orderBooks.buy.asks).toEqual([
+      { price: "100", quantity: "0.001" },
+    ]);
+    expect(result.diagnostics.tradingRulesRejected).toBe(1);
+    expect(result.ruleFailures[0].buyFailures[0].message).toContain("at least 5 USDT");
+  });
+
+  it("preserves absent optional rule failure thresholds", () => {
+    const ruleFailure = { ...scannerPayloadFixture.ruleFailures[0] };
+    delete ruleFailure.buyMinNotional;
+    const decoded = decodeArbitrage({
+      ...scannerPayloadFixture,
+      ruleFailures: [ruleFailure],
+    });
+
+    expect(decoded.ruleFailures[0]).not.toHaveProperty("buyMinNotional");
+    expect(decoded.ruleFailures[0]).not.toHaveProperty("sellMinNotional");
+  });
+
+  it("rejects malformed opportunities, exchange IDs, numeric values and ages", () => {
+    expect(() =>
+      decodeArbitrage({
+        ...scannerPayloadFixture,
+        opportunities: [{ ...scannerOpportunityFixture, buyExchange: "gateio" }],
+      }),
+    ).toThrow("exchange identifier");
+
+    expect(() =>
+      decodeArbitrage({
+        ...scannerPayloadFixture,
+        opportunities: [{
+          ...scannerOpportunityFixture,
+          result: { ...scannerOpportunityFixture.result, netProfit: "NaN" },
+        }],
+      }),
+    ).toThrow("opportunity P&L");
+
+    expect(() =>
+      decodeArbitrage({
+        ...scannerPayloadFixture,
+        opportunities: [{
+          ...scannerOpportunityFixture,
+          result: { ...scannerOpportunityFixture.result, buyCost: 0.1 },
+        }],
+      }),
+    ).toThrow("buy cost");
+
+    expect(() =>
+      decodeArbitrage({
+        ...scannerPayloadFixture,
+        opportunities: [{ ...scannerOpportunityFixture, detectedAt: Infinity }],
+      }),
+    ).toThrow("opportunity timestamp");
+
+    expect(() =>
+      decodeArbitrage({
+        ...scannerPayloadFixture,
+        opportunities: [{ ...scannerOpportunityFixture, buyBookAgeMs: -1 }],
+      }),
+    ).toThrow("buy order-book age");
+
+    expect(() =>
+      decodeArbitrage({
+        ...scannerPayloadFixture,
+        ruleFailures: [{
+          ...scannerPayloadFixture.ruleFailures[0],
+          buyFailures: [{
+            rule: "minNotional",
+            status: "passed",
+            message: "Invalid failure entry.",
+          }],
+        }],
+      }),
+    ).toThrow("buy rule checks status");
+  });
+
   it("decodes selected markets and nested exchange-specific rules", () => {
     const result = decodeMarkets(marketsResponse({
       binance: marketMetadata("binance", {

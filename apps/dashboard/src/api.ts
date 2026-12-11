@@ -113,15 +113,95 @@ export interface CapitalPayload {
   activeGlobalExposure: string;
 }
 
+export interface DepthProfitResult {
+  quantity: string;
+  buyAveragePrice: string;
+  sellAveragePrice: string;
+  buyCost: string;
+  sellRevenue: string;
+  buyFee: string;
+  sellFee: string;
+  buyFeeAmount: string;
+  buyFeeAsset: string;
+  sellFeeAmount: string;
+  sellFeeAsset: string;
+  totalFees: string;
+  grossProfit: string;
+  netProfit: string;
+  netRoi: string;
+  profitable: boolean;
+  fullyFilled: boolean;
+}
+
+export interface ExecutionBookSnapshot {
+  exchange: ExchangeId;
+  symbol: string;
+  observedAt: number;
+  valid: boolean;
+  connected: boolean;
+  asks: Array<{ price: string; quantity: string }>;
+  bids: Array<{ price: string; quantity: string }>;
+}
+
 export interface ArbitrageOpportunitySummary {
   symbol: string;
   buyExchange: ExchangeId;
   sellExchange: ExchangeId;
-  netProfit: string;
+  quantity: string;
+  buyBookAgeMs: number;
+  sellBookAgeMs: number;
+  feeVerification: "estimated" | "verified";
+  result: DepthProfitResult;
+  detectedAt: number;
+  executionReady: false;
+  tradingRulesComplete: boolean;
+  orderBooks: {
+    buy: ExecutionBookSnapshot;
+    sell: ExecutionBookSnapshot;
+    maxAgeMs: number;
+  };
+}
+
+export interface ScannerDiagnostics {
+  missingQuantity: number;
+  insufficientExchangeCoverage: number;
+  missingOrderBook: number;
+  disconnected: number;
+  invalidOrderBook: number;
+  invalidTimestamp: number;
+  staleOrderBook: number;
+  depthCalculationFailed: number;
+  tradingRulesIncomplete: number;
+  tradingRulesRejected: number;
+  nonProfitable: number;
+}
+
+export interface TradingRuleCheck {
+  rule: string;
+  status: "passed" | "failed" | "unavailable";
+  message: string;
+}
+
+export interface TradingRuleFailure {
+  symbol: string;
+  buyExchange: ExchangeId;
+  sellExchange: ExchangeId;
+  quantity: string;
+  buyNotional: string;
+  sellNotional: string;
+  buyMinNotional?: string;
+  sellMinNotional?: string;
+  buyFailures: TradingRuleCheck[];
+  sellFailures: TradingRuleCheck[];
 }
 
 export interface ArbitragePayload {
   opportunities: ArbitrageOpportunitySummary[];
+  evaluatedDirections: number;
+  rejectedDirections: number;
+  skippedMarkets: number;
+  diagnostics: ScannerDiagnostics;
+  ruleFailures: TradingRuleFailure[];
 }
 
 export interface OverviewSnapshot {
@@ -179,6 +259,53 @@ function requireBoolean(value: unknown, label: string): boolean {
     throw new Error(`Unexpected ${label} response shape.`);
   }
   return value;
+}
+
+const DECIMAL_STRING = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE][+-]?\d+)?$/;
+
+function requireNumericString(value: unknown, label: string): string {
+  if (typeof value !== "string" || !DECIMAL_STRING.test(value)) {
+    throw new Error(`Unexpected ${label} response shape.`);
+  }
+  return value;
+}
+
+function numericStringSign(value: string): -1 | 0 | 1 {
+  const match = DECIMAL_STRING.exec(value);
+  if (!match) throw new Error("Cannot determine the sign of an invalid numeric string.");
+  const digits = `${match[2] ?? "0"}${match[3] ?? match[4] ?? ""}`.replace(/^0+|0+$/g, "");
+  if (!digits) return 0;
+  return match[1] === "-" ? -1 : 1;
+}
+
+function requirePositiveNumericString(value: unknown, label: string): string {
+  const result = requireNumericString(value, label);
+  if (numericStringSign(result) !== 1) {
+    throw new Error(`Unexpected ${label} response shape.`);
+  }
+  return result;
+}
+
+function requireNonNegativeNumericString(value: unknown, label: string): string {
+  const result = requireNumericString(value, label);
+  if (numericStringSign(result) < 0) {
+    throw new Error(`Unexpected ${label} response shape.`);
+  }
+  return result;
+}
+
+function requireTimestamp(value: unknown, label: string): number {
+  const timestamp = requireFiniteNumber(value, label);
+  if (timestamp <= 0 || timestamp > 8.64e15) {
+    throw new Error(`Unexpected ${label} response shape.`);
+  }
+  return timestamp;
+}
+
+function requireAge(value: unknown, label: string): number {
+  const age = requireFiniteNumber(value, label);
+  if (age < 0) throw new Error(`Unexpected ${label} response shape.`);
+  return age;
 }
 
 function requireExchange(value: unknown): ExchangeId {
@@ -447,22 +574,214 @@ function decodeCapital(value: unknown): CapitalPayload | null {
   };
 }
 
-function decodeArbitrage(value: unknown): ArbitragePayload {
+function decodeDepthProfitResult(value: unknown): DepthProfitResult {
+  const result = requireRecord(value, "opportunity result");
+  const netProfit = requireNumericString(result.netProfit, "opportunity P&L");
+  const profitable = requireBoolean(result.profitable, "opportunity profitability");
+  if (profitable !== (numericStringSign(netProfit) > 0)) {
+    throw new Error("Opportunity profitability does not match its net P&L.");
+  }
+  return {
+    quantity: requirePositiveNumericString(result.quantity, "result quantity"),
+    buyAveragePrice: requirePositiveNumericString(
+      result.buyAveragePrice,
+      "buy average price",
+    ),
+    sellAveragePrice: requirePositiveNumericString(
+      result.sellAveragePrice,
+      "sell average price",
+    ),
+    buyCost: requirePositiveNumericString(result.buyCost, "buy cost"),
+    sellRevenue: requirePositiveNumericString(result.sellRevenue, "sell revenue"),
+    buyFee: requireNonNegativeNumericString(result.buyFee, "buy fee value"),
+    sellFee: requireNonNegativeNumericString(result.sellFee, "sell fee value"),
+    buyFeeAmount: requireNonNegativeNumericString(
+      result.buyFeeAmount,
+      "buy fee amount",
+    ),
+    buyFeeAsset: requireNonEmptyString(result.buyFeeAsset, "buy fee asset"),
+    sellFeeAmount: requireNonNegativeNumericString(
+      result.sellFeeAmount,
+      "sell fee amount",
+    ),
+    sellFeeAsset: requireNonEmptyString(result.sellFeeAsset, "sell fee asset"),
+    totalFees: requireNonNegativeNumericString(result.totalFees, "total fees"),
+    grossProfit: requireNumericString(result.grossProfit, "gross profit"),
+    netProfit,
+    netRoi: requireNumericString(result.netRoi, "net ROI"),
+    profitable,
+    fullyFilled: requireBoolean(result.fullyFilled, "full-fill status"),
+  };
+}
+
+function decodePriceLevels(
+  value: unknown,
+  label: string,
+): Array<{ price: string; quantity: string }> {
+  if (!Array.isArray(value)) throw new Error(`Unexpected ${label} response shape.`);
+  return value.map((entry) => {
+    const level = requireRecord(entry, label);
+    return {
+      price: requirePositiveNumericString(level.price, `${label} price`),
+      quantity: requirePositiveNumericString(level.quantity, `${label} quantity`),
+    };
+  });
+}
+
+function decodeExecutionBookSnapshot(
+  value: unknown,
+  label: string,
+): ExecutionBookSnapshot {
+  const snapshot = requireRecord(value, label);
+  return {
+    exchange: requireExchange(snapshot.exchange),
+    symbol: requireNonEmptyString(snapshot.symbol, `${label} symbol`),
+    observedAt: requireTimestamp(snapshot.observedAt, `${label} timestamp`),
+    valid: requireBoolean(snapshot.valid, `${label} validity`),
+    connected: requireBoolean(snapshot.connected, `${label} connection status`),
+    asks: decodePriceLevels(snapshot.asks, `${label} asks`),
+    bids: decodePriceLevels(snapshot.bids, `${label} bids`),
+  };
+}
+
+function decodeTradingRuleChecks(value: unknown, label: string): TradingRuleCheck[] {
+  if (!Array.isArray(value)) throw new Error(`Unexpected ${label} response shape.`);
+  return value.map((entry) => {
+    const check = requireRecord(entry, label);
+    const status = requireString(check.status, `${label} status`);
+    if (status !== "failed") {
+      throw new Error(`Unexpected ${label} status response shape.`);
+    }
+    return {
+      rule: requireNonEmptyString(check.rule, `${label} rule`),
+      status,
+      message: requireNonEmptyString(check.message, `${label} message`),
+    };
+  });
+}
+
+function decodeTradingRuleFailure(value: unknown): TradingRuleFailure {
+  const failure = requireRecord(value, "trading-rule failure");
+  const buyMinNotional = failure.buyMinNotional === undefined
+    ? undefined
+    : requireNonNegativeNumericString(failure.buyMinNotional, "buy minimum notional");
+  const sellMinNotional = failure.sellMinNotional === undefined
+    ? undefined
+    : requireNonNegativeNumericString(failure.sellMinNotional, "sell minimum notional");
+  return {
+    symbol: requireNonEmptyString(failure.symbol, "rule-failure symbol"),
+    buyExchange: requireExchange(failure.buyExchange),
+    sellExchange: requireExchange(failure.sellExchange),
+    quantity: requirePositiveNumericString(failure.quantity, "rule-failure quantity"),
+    buyNotional: requirePositiveNumericString(failure.buyNotional, "buy notional"),
+    sellNotional: requirePositiveNumericString(failure.sellNotional, "sell notional"),
+    ...(buyMinNotional === undefined ? {} : { buyMinNotional }),
+    ...(sellMinNotional === undefined ? {} : { sellMinNotional }),
+    buyFailures: decodeTradingRuleChecks(failure.buyFailures, "buy rule checks"),
+    sellFailures: decodeTradingRuleChecks(failure.sellFailures, "sell rule checks"),
+  };
+}
+
+function decodeScannerDiagnostics(value: unknown): ScannerDiagnostics {
+  const diagnostics = requireRecord(value, "scanner diagnostics");
+  return {
+    missingQuantity: requireCount(diagnostics.missingQuantity, "missing quantity count"),
+    insufficientExchangeCoverage: requireCount(
+      diagnostics.insufficientExchangeCoverage,
+      "insufficient exchange coverage count",
+    ),
+    missingOrderBook: requireCount(diagnostics.missingOrderBook, "missing order-book count"),
+    disconnected: requireCount(diagnostics.disconnected, "disconnected direction count"),
+    invalidOrderBook: requireCount(
+      diagnostics.invalidOrderBook,
+      "invalid order-book count",
+    ),
+    invalidTimestamp: requireCount(diagnostics.invalidTimestamp, "invalid timestamp count"),
+    staleOrderBook: requireCount(diagnostics.staleOrderBook, "stale order-book count"),
+    depthCalculationFailed: requireCount(
+      diagnostics.depthCalculationFailed,
+      "depth calculation failure count",
+    ),
+    tradingRulesIncomplete: requireCount(
+      diagnostics.tradingRulesIncomplete,
+      "incomplete trading-rule count",
+    ),
+    tradingRulesRejected: requireCount(
+      diagnostics.tradingRulesRejected,
+      "trading-rule rejection count",
+    ),
+    nonProfitable: requireCount(diagnostics.nonProfitable, "non-profitable direction count"),
+  };
+}
+
+export function decodeArbitrage(value: unknown): ArbitragePayload {
   const body = requireRecord(value, "arbitrage");
-  if (!Array.isArray(body.opportunities)) {
+  if (!Array.isArray(body.opportunities) || !Array.isArray(body.ruleFailures)) {
     throw new Error("Unexpected arbitrage response shape.");
   }
   return {
     opportunities: body.opportunities.map((entry) => {
       const opportunity = requireRecord(entry, "arbitrage opportunity");
-      const result = requireRecord(opportunity.result, "opportunity result");
+      const buyExchange = requireExchange(opportunity.buyExchange);
+      const sellExchange = requireExchange(opportunity.sellExchange);
+      if (buyExchange === sellExchange) {
+        throw new Error("An arbitrage opportunity must use two distinct exchanges.");
+      }
+      if (opportunity.executionReady !== false) {
+        throw new Error("Scanner response did not confirm execution is disabled.");
+      }
+      const symbol = requireNonEmptyString(opportunity.symbol, "opportunity symbol");
+      const quantity = requirePositiveNumericString(
+        opportunity.quantity,
+        "opportunity quantity",
+      );
+      const result = decodeDepthProfitResult(opportunity.result);
+      if (result.quantity !== quantity) {
+        throw new Error("Opportunity quantity does not match its depth result.");
+      }
+      const feeVerification = requireString(
+        opportunity.feeVerification,
+        "fee verification status",
+      );
+      if (feeVerification !== "estimated" && feeVerification !== "verified") {
+        throw new Error("Unexpected fee verification status.");
+      }
+      const orderBooks = requireRecord(opportunity.orderBooks, "opportunity order books");
+      const buyBook = decodeExecutionBookSnapshot(orderBooks.buy, "buy order-book snapshot");
+      const sellBook = decodeExecutionBookSnapshot(orderBooks.sell, "sell order-book snapshot");
+      if (
+        buyBook.exchange !== buyExchange ||
+        sellBook.exchange !== sellExchange ||
+        buyBook.symbol !== symbol ||
+        sellBook.symbol !== symbol
+      ) {
+        throw new Error("Opportunity order-book snapshots do not match the trade route.");
+      }
+      const maxAgeMs = requireFiniteNumber(orderBooks.maxAgeMs, "maximum order-book age");
+      if (maxAgeMs <= 0) throw new Error("Unexpected maximum order-book age response shape.");
       return {
-        symbol: requireString(opportunity.symbol, "opportunity symbol"),
-        buyExchange: requireExchange(opportunity.buyExchange),
-        sellExchange: requireExchange(opportunity.sellExchange),
-        netProfit: requireString(result.netProfit, "opportunity P&L"),
+        symbol,
+        buyExchange,
+        sellExchange,
+        quantity,
+        buyBookAgeMs: requireAge(opportunity.buyBookAgeMs, "buy order-book age"),
+        sellBookAgeMs: requireAge(opportunity.sellBookAgeMs, "sell order-book age"),
+        feeVerification,
+        result,
+        detectedAt: requireTimestamp(opportunity.detectedAt, "opportunity timestamp"),
+        executionReady: false,
+        tradingRulesComplete: requireBoolean(
+          opportunity.tradingRulesComplete,
+          "trading-rule completeness",
+        ),
+        orderBooks: { buy: buyBook, sell: sellBook, maxAgeMs },
       };
     }),
+    evaluatedDirections: requireCount(body.evaluatedDirections, "evaluated direction count"),
+    rejectedDirections: requireCount(body.rejectedDirections, "rejected direction count"),
+    skippedMarkets: requireCount(body.skippedMarkets, "skipped market count"),
+    diagnostics: decodeScannerDiagnostics(body.diagnostics),
+    ruleFailures: body.ruleFailures.map(decodeTradingRuleFailure),
   };
 }
 

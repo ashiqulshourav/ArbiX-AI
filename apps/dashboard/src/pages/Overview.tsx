@@ -176,7 +176,7 @@ function OpportunityList({
             <span>{exchangeName(opportunity.buyExchange)} <Icon name="arrow" size={12} /> {exchangeName(opportunity.sellExchange)}</span>
           </div>
           <div className="opportunity-row__profit">
-            <strong>{opportunity.netProfit}</strong>
+            <strong>{opportunity.result.netProfit}</strong>
             <span>{quoteFromSymbol(opportunity.symbol)}</span>
           </div>
         </div>
