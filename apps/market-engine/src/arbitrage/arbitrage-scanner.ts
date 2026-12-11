@@ -33,6 +33,8 @@ export interface ArbitrageOpportunity {
 }
 
 export interface ExecutionBookSnapshot {
+  readonly exchange: ExchangeId;
+  readonly symbol: string;
   readonly observedAt: number;
   readonly valid: boolean;
   readonly connected: boolean;
@@ -303,6 +305,8 @@ export function scanArbitrage(
           tradingRulesComplete,
           orderBooks: {
             buy: freezeExecutionBookSnapshot({
+              exchange: buyExchange,
+              symbol: market.symbol,
               observedAt: buyUpdatedAt,
               valid: buyBook.isValid(),
               connected: buyConnection === "connected",
@@ -310,6 +314,8 @@ export function scanArbitrage(
               bids: buyBook.getBids(),
             }),
             sell: freezeExecutionBookSnapshot({
+              exchange: sellExchange,
+              symbol: market.symbol,
               observedAt: sellUpdatedAt,
               valid: sellBook.isValid(),
               connected: sellConnection === "connected",

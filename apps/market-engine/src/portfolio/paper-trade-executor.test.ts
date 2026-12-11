@@ -102,6 +102,24 @@ function refreshOpportunity(opportunity: ArbitrageOpportunity): ArbitrageOpportu
   };
 }
 
+function createRecoveryRequest(
+  opportunity: ArbitrageOpportunity,
+  recoveryId: string,
+  quantity: string,
+  exchange: "binance" | "bybit",
+) {
+  const book = exchange === opportunity.buyExchange
+    ? opportunity.orderBooks.buy
+    : opportunity.orderBooks.sell;
+  return {
+    recoveryId,
+    exchange,
+    symbol: opportunity.symbol,
+    quantity,
+    book: { ...book, observedAt: Date.now() },
+  };
+}
+
 function setPaperFeeAsset(exchange: "binance" | "bybit" | "okx", asset: PaperFeeAsset | undefined): () => void {
   const original = TRADING_FEES[exchange].paperFeeAsset;
   TRADING_FEES[exchange].paperFeeAsset = asset;
@@ -678,6 +696,7 @@ describe("PaperTradeExecutor", () => {
     });
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    const release = vi.spyOn(capital, "release");
 
     const result = executor.execute(opportunity, market);
 
@@ -1184,25 +1203,353 @@ describe("PaperTradeExecutor", () => {
     });
   });
 
-  it("records zero fills as unresolved without changing wallet balances", () => {
+  it("resolves two zero fills without a trade, risk result or retained reservation", () => {
     opportunity = createOpportunity(market, "0.1");
     const tracker = new ExecutionTracker();
     tracker.setStarting();
     tracker.setRunning();
-    executor = new PaperTradeExecutor(wallet, undefined, undefined, tracker);
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    const walletBefore = wallet.getPortfolioSummary();
+    const transactionsBefore = wallet.getTransactions();
 
     const result = executor.execute(opportunity, market, {
       buy: { status: "zero" },
       sell: { status: "zero" },
     });
 
-    expect(result).toMatchObject({ success: false, unresolved: true });
-    expect(wallet.getBalance("binance", "USDT")).toBe("1000");
-    expect(wallet.getBalance("bybit", "BTC")).toBe("2");
-    expect(tracker.getStatus().unresolvedExecutions[0]).toMatchObject({
-      buyLeg: { status: "zero", filledAmount: "0" },
-      sellLeg: { status: "zero", filledAmount: "0" },
+    expect(result).toMatchObject({ success: false, resolvedWithoutTrade: true, cycleId: "paired-1" });
+    expect(wallet.getPortfolioSummary()).toEqual(walletBefore);
+    expect(wallet.getTransactions()).toEqual(transactionsBefore);
+    expect(executor.getTrades()).toHaveLength(0);
+    expect(riskManager.getStatus()).toMatchObject({ dailyNetProfit: "0", dailyTradeCount: 0, consecutiveFailedTrades: 0 });
+    expect(capital.getStatus().activeGlobalExposure).toBe("0");
+    expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
+    expect(tracker.getStatus()).toMatchObject({ activeExecutionCount: 0, unresolvedExecutionCount: 0 });
+    expect(tracker.getStatus().unresolvedExecutions).toHaveLength(0);
+    expect(executor.getExecutionStatus().resolvedWithoutTradeExecutions[0]).toMatchObject({
+      cycleId: "paired-1",
+      resolution: "zero-fill",
+      buyLeg: { status: "zero", filledAmount: "0", residualBaseExposure: "0" },
+      sellLeg: { status: "zero", filledAmount: "0", residualBaseExposure: "0" },
     });
+
+    const nextCycle = tracker.beginCycle(SYMBOL, "binance", "bybit", "0.1");
+    expect(nextCycle).not.toBeNull();
+    if (!nextCycle) return;
+    tracker.reconcile(
+      nextCycle,
+      { status: "filled", filledAmount: "0.1", residualExposure: "0" },
+      { status: "filled", filledAmount: "0.1", residualExposure: "0" },
+    );
+    expect(tracker.requestStop().state).toBe("STOPPED");
+    expect(tracker.canRestartSafely()).toBe(true);
+  });
+
+  it("repeats zero-fill resolution without duplicate wallet, risk or release effects", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    const release = vi.spyOn(capital, "release");
+    const first = executor.execute(opportunity, market, {
+      buy: { status: "zero" },
+      sell: { status: "zero" },
+    });
+    const transactions = wallet.getTransactions();
+    const repeated = executor.reconcileExecution("paired-1", refreshOpportunity(opportunity), market, {
+      buy: { status: "zero" },
+      sell: { status: "zero" },
+    });
+    const zeroRecovery = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "invalid-zero-recovery", "0.1", "binance",
+    ));
+
+    expect(repeated).toEqual(first);
+    expect(zeroRecovery).toMatchObject({ success: false, reason: "Resolved executions cannot accept another recovery action." });
+    expect(wallet.getTransactions()).toEqual(transactions);
+    expect(executor.getTrades()).toHaveLength(0);
+    expect(capital.getStatus().reservations).toHaveLength(1);
+    expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
+    expect(release).toHaveBeenCalledOnce();
+    expect(riskManager.getStatus()).toMatchObject({ dailyNetProfit: "0", dailyTradeCount: 0, consecutiveFailedTrades: 0 });
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+  });
+
+  it("recovers a filled buy against a zero sell on the buy exchange only", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
+    const initial = executor.execute(opportunity, market, {
+      buy: { status: "filled" },
+      sell: { status: "zero" },
+    });
+    expect(initial).toMatchObject({ success: false, unresolved: true });
+    expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
+    const afterOriginalFill = wallet.getPortfolioSummary();
+    const wrongSnapshotRecovery = executor.recoverExecution("paired-1", {
+      recoveryId: "wrong-snapshot-source",
+      exchange: "binance",
+      symbol: SYMBOL,
+      quantity: "0.1",
+      book: { ...opportunity.orderBooks.sell, observedAt: Date.now() },
+    });
+    expect(wrongSnapshotRecovery).toMatchObject({
+      success: false,
+      reason: "Mismatched sell order-book snapshot market identity.",
+    });
+    const wrongVenueRecovery = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "wrong-venue", "0.1", "bybit",
+    ));
+    expect(wrongVenueRecovery).toMatchObject({
+      success: false,
+      reason: "Recovery market does not match the exchange holding the residual exposure.",
+    });
+    expect(wallet.getPortfolioSummary()).toEqual(afterOriginalFill);
+
+    const recovery = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "recover-buy-surplus", "0.1", "binance",
+    ));
+
+    expect(recovery).toMatchObject({ success: true, resolved: true });
+    if (!recovery.success) return;
+    expect(recovery.recovery).toMatchObject({
+      exchange: "binance",
+      side: "sell",
+      quantity: "0.1",
+      price: "98",
+      committed: true,
+      residualBaseExposure: "0",
+      walletBalancesBefore: { BTC: "0.1" },
+      walletBalancesAfter: { BTC: "0" },
+    });
+    expect(new Decimal(recovery.recovery.feeAmount).gt(0)).toBe(true);
+    expect(recovery.recovery.walletBalancesAfter.USDT).toBeDefined();
+    expect(executor.getTrades()).toHaveLength(0);
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+    expect(tracker.getStatus().state).toBe("RUNNING");
+    expect(executor.getExecutionStatus().resolvedWithoutTradeExecutions[0]?.resolution).toBe("recovered");
+    expect(recovery.execution.buyLeg.residualBaseExposure).toBe("0");
+    expect(recovery.execution.sellLeg.residualBaseExposure).toBe("0");
+    const detached = executor.getExecutionStatus().resolvedWithoutTradeExecutions[0]!;
+    Object.assign(detached.recoveryTransactions[0]!.walletBalancesAfter, { BTC: "999" });
+    expect(executor.getExecutionStatus().resolvedWithoutTradeExecutions[0]?.recoveryTransactions[0]?.walletBalancesAfter.BTC).toBe("0");
+    expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
+    expect(wallet.getBalance("bybit", "BTC")).toBe("2");
+  });
+
+  it("recovers a zero buy and filled sell using only the sell exchange wallet", () => {
+    opportunity = createOpportunity(market, "0.1");
+    wallet = new VirtualWallet({
+      binance: { USDT: "1000" },
+      bybit: { BTC: "2", USDT: "1" },
+    });
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
+    executor.execute(opportunity, market, {
+      buy: { status: "zero" },
+      sell: { status: "filled" },
+    });
+    const binanceBefore = wallet.getExchangeBalances("binance");
+
+    const result = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "buy-back-on-sell-venue", "0.1", "bybit",
+    ));
+
+    expect(result).toMatchObject({ success: true, resolved: true });
+    if (!result.success) return;
+    expect(result.recovery).toMatchObject({ exchange: "bybit", side: "buy", price: "103", committed: true });
+    expect(wallet.getExchangeBalances("binance")).toEqual(binanceBefore);
+    expect(wallet.getBalance("bybit", "BTC")).toBe("2");
+    expect(wallet.getBalance("bybit", "USDT")).toBe("0.8795");
+    expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
+    expect(executor.getTrades()).toHaveLength(0);
+  });
+
+  it("keeps partial residual exposure and capital reserved until repeated recovery completes", () => {
+    market.exchanges.binance!.minNotional = "1";
+    market.exchanges.bybit!.minNotional = "1";
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
+    const initial = executor.execute(opportunity, market, {
+      buy: { status: "partial", filledQuantity: "0.06" },
+      sell: { status: "zero" },
+    });
+    expect(initial).toMatchObject({ success: false, unresolved: true });
+
+    const terminal = executor.reconcileExecution("paired-1", refreshOpportunity(opportunity), market, {
+      buy: { status: "failed", filledQuantity: "0.06" },
+    });
+    expect(terminal).toMatchObject({ success: false, unresolved: true });
+    const partialRecovery = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "recover-part-1", "0.02", "binance",
+    ));
+    expect(partialRecovery).toMatchObject({ success: true, resolved: false });
+    if (!partialRecovery.success) return;
+    expect(partialRecovery.recovery.residualBaseExposure).toBe("0.04");
+    expect(partialRecovery.execution.buyLeg.filledAmount).toBe("0.06");
+    expect(partialRecovery.execution.sellLeg.filledAmount).toBe("0");
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
+
+    const finalRecovery = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "recover-part-2", "0.04", "binance",
+    ));
+    expect(finalRecovery).toMatchObject({ success: true, resolved: true });
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+    expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
+    expect(executor.getTrades()).toHaveLength(0);
+  });
+
+  it("records a failed recovery without changing balances or releasing the reservation", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
+    executor.execute(opportunity, market, {
+      buy: { status: "filled" },
+      sell: { status: "zero" },
+    });
+    wallet.withdraw("binance", "BTC", "0.1");
+    const beforeRecovery = wallet.getExchangeBalances("binance");
+    const transactionCount = wallet.getTransactions().length;
+
+    const failed = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "insufficient-btc", "0.1", "binance",
+    ));
+    expect(failed).toMatchObject({ success: false, unresolved: true, reason: expect.stringContaining("Insufficient BTC balance") });
+    if (failed.success || !("recovery" in failed) || !failed.recovery) return;
+    expect(failed.recovery).toMatchObject({ committed: false, residualBaseExposure: "0.1" });
+    expect(failed.recovery.walletBalancesBefore).toEqual(failed.recovery.walletBalancesAfter);
+    expect(wallet.getExchangeBalances("binance")).toEqual(beforeRecovery);
+    expect(wallet.getTransactions()).toHaveLength(transactionCount);
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+    expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
+
+    const duplicate = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "insufficient-btc", "0.1", "binance",
+    ));
+    expect(duplicate).toEqual(failed);
+    const contradictory = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "insufficient-btc", "0.05", "binance",
+    ));
+    expect(contradictory).toMatchObject({ success: false, unresolved: true, reason: "Recovery ID was already used for a different recovery request." });
+    expect(wallet.getTransactions()).toHaveLength(transactionCount);
+    expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
+  });
+
+  it("rejects recovery for unknown outcomes and leaves exposure unresolved", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    executor = new PaperTradeExecutor(wallet, undefined, undefined, tracker);
+    executor.execute(opportunity, market, {
+      buy: { status: "unknown" },
+      sell: { status: "zero" },
+    });
+    const before = wallet.getPortfolioSummary();
+
+    const result = executor.recoverExecution("paired-1", createRecoveryRequest(
+      opportunity, "cannot-resolve-unknown", "0.1", "binance",
+    ));
+
+    expect(result).toMatchObject({ success: false, unresolved: true, reason: expect.stringContaining("terminal, authoritative") });
+    expect(wallet.getPortfolioSummary()).toEqual(before);
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+  });
+
+  it("does not duplicate a successful recovery or let a later recovery reverse it", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    const riskManager = createRiskManager({ minNetProfit: "0.01" });
+    executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
+    const release = vi.spyOn(capital, "release");
+    executor.execute(opportunity, market, {
+      buy: { status: "filled" },
+      sell: { status: "zero" },
+    });
+    const request = createRecoveryRequest(opportunity, "unique-recovery", "0.1", "binance");
+    const first = executor.recoverExecution("paired-1", request);
+    const balances = wallet.getPortfolioSummary();
+    const transactions = wallet.getTransactions();
+    const riskAfterFirstRecovery = riskManager.getStatus();
+    const repeated = executor.recoverExecution("paired-1", request);
+    const contradictory = executor.recoverExecution("paired-1", {
+      ...request,
+      recoveryId: "another-recovery-after-resolution",
+      quantity: "0.01",
+    });
+
+    expect(repeated).toEqual(first);
+    expect(contradictory).toMatchObject({ success: false, unresolved: true, reason: "Resolved executions cannot accept another recovery action." });
+    expect(wallet.getPortfolioSummary()).toEqual(balances);
+    expect(wallet.getTransactions()).toEqual(transactions);
+    expect(riskManager.getStatus()).toEqual(riskAfterFirstRecovery);
+    expect(riskManager.getStatus().dailyTradeCount).toBe(0);
+    expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
+    expect(release).toHaveBeenCalledOnce();
+    expect(executor.getTrades()).toHaveLength(0);
+  });
+
+  it("does not release reservation when a leg is failed without a completed recovery", () => {
+    opportunity = createOpportunity(market, "0.1");
+    const tracker = new ExecutionTracker();
+    tracker.setStarting();
+    tracker.setRunning();
+    const capital = new CapitalAllocationManager({
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "40", bybit: "10" },
+    });
+    executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
+    const result = executor.execute(opportunity, market, {
+      buy: { status: "filled" },
+      sell: { status: "failed" },
+    });
+
+    expect(result).toMatchObject({ success: false, unresolved: true });
+    expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
   });
 
   it("deducts base-denominated fees from each exchange's own wallet", () => {
@@ -1493,8 +1840,8 @@ describe("PaperTradeExecutor", () => {
       cycleId: "paired-1",
       symbol: SYMBOL,
       expectedQuantity: "0.1",
-      buyLeg: { residualBaseExposure: "0.06", residualQuoteExposure: "5.94" },
-      sellLeg: { residualBaseExposure: "0", residualQuoteExposure: "0" },
+      buyLeg: { residualBaseExposure: "0", residualQuoteExposure: "5.94" },
+      sellLeg: { residualBaseExposure: "0.06", residualQuoteExposure: "0" },
     });
     (status.unresolvedExecutions[0]!.buyLeg as { filledAmount: string }).filledAmount = "999";
     expect(executor.getExecutionStatus().unresolvedExecutions[0]?.buyLeg.filledAmount).toBe("0.04");

@@ -18,7 +18,29 @@ export interface PairedExecutionCycle {
   readonly buyLeg: PairedLegStatus;
   readonly sellLeg: PairedLegStatus;
   readonly status: "active" | "resolved" | "unresolved";
+  readonly resolution: "paired-fill" | "zero-fill" | "recovered" | null;
+  readonly recoveryTransactions: PaperRecoveryRecord[];
   readonly reason: string | null;
+}
+
+export interface PaperRecoveryRecord {
+  readonly recoveryId: string;
+  readonly exchange: string;
+  readonly side: "buy" | "sell";
+  readonly baseAsset: string;
+  readonly quoteAsset: string;
+  readonly quantity: string;
+  readonly price: string;
+  readonly quoteAmount: string;
+  readonly feeAsset: string;
+  readonly feeAmount: string;
+  readonly feeQuoteValue: string;
+  readonly residualBaseExposure: string;
+  readonly walletBalancesBefore: Readonly<Record<string, string>>;
+  readonly walletBalancesAfter: Readonly<Record<string, string>>;
+  readonly committed: boolean;
+  readonly reason: string | null;
+  readonly timestamp: number;
 }
 
 export interface ExecutionTrackerStatus {
@@ -147,6 +169,8 @@ export class ExecutionTracker {
         residualExposure: "0",
       },
       status: "active",
+      resolution: null,
+      recoveryTransactions: [],
       reason: null,
     });
     return id;
@@ -215,6 +239,7 @@ export class ExecutionTracker {
         residualExposure: validatedSell.residualExposure,
       },
       status: nextStatus,
+      resolution: resolved ? "paired-fill" : cycle.resolution,
       reason: resolved
         ? null
         : "Paired execution is incomplete, inconsistent, failed, unknown, or retains residual exposure.",
@@ -222,14 +247,108 @@ export class ExecutionTracker {
     this.cycles.set(cycleId, reconciled);
     this.notifyExecutionWaiters();
 
-    const shutdownCanComplete = this.state === "STOPPING" ||
-      (this.state === "ERROR" && this.errorKind === "shutdown-timeout");
-    if (shutdownCanComplete && !this.shutdownCompletionPending &&
-        this.getActiveCycles().length === 0 &&
-        this.getUnresolvedCycles().length === 0) {
-      this.finishShutdown();
-    }
+    this.tryFinishShutdownAfterReconciliation();
     return this.cloneCycle(reconciled);
+  }
+
+  resolveZeroFillCycle(cycleId: string, walletChangesCommitted: boolean): PairedExecutionCycle {
+    const cycle = this.cycles.get(cycleId);
+    if (!cycle) throw new Error("Paired execution cycle not found.");
+    const isConfirmedZeroFill = cycle.buyLeg.status === "zero" &&
+      cycle.sellLeg.status === "zero" &&
+      new Decimal(cycle.buyLeg.filledAmount).isZero() &&
+      new Decimal(cycle.sellLeg.filledAmount).isZero() &&
+      new Decimal(cycle.buyLeg.residualExposure).isZero() &&
+      new Decimal(cycle.sellLeg.residualExposure).isZero();
+    if (walletChangesCommitted || !isConfirmedZeroFill) {
+      throw new Error("Zero-fill resolution requires two confirmed zero fills and no wallet changes.");
+    }
+    if (cycle.status === "resolved") {
+      if (cycle.resolution === "zero-fill") return this.cloneCycle(cycle);
+      throw new Error("Execution cycle was resolved through a different outcome.");
+    }
+
+    const resolved: PairedExecutionCycle = {
+      ...cycle,
+      status: "resolved",
+      resolution: "zero-fill",
+      reason: "Resolved without trade: both legs confirmed zero fills and wallet balances were unchanged.",
+    };
+    this.cycles.set(cycleId, resolved);
+    this.notifyExecutionWaiters();
+    this.tryFinishShutdownAfterReconciliation();
+    return this.cloneCycle(resolved);
+  }
+
+  recordRecovery(cycleId: string, recovery: PaperRecoveryRecord): PairedExecutionCycle {
+    const cycle = this.cycles.get(cycleId);
+    if (!cycle) throw new Error("Paired execution cycle not found.");
+    const validated = this.validateRecoveryRecord(cycle, recovery);
+    const existing = cycle.recoveryTransactions.find(({ recoveryId }) => recoveryId === validated.recoveryId);
+    if (existing) {
+      if (this.sameRecovery(existing, validated)) return this.cloneCycle(cycle);
+      throw new Error("Recovery ID was already used for a different recovery request.");
+    }
+    this.validateRecoveryWalletEffect(validated);
+    if (cycle.status === "resolved") {
+      throw new Error("Resolved execution cannot accept another recovery transaction.");
+    }
+    if ([cycle.buyLeg.status, cycle.sellLeg.status].some((status) =>
+      status === "pending" || status === "partial" || status === "unknown")) {
+      throw new Error("Recovery requires terminal, authoritative outcomes for both original execution legs.");
+    }
+
+    const buyFilled = new Decimal(cycle.buyLeg.filledAmount);
+    const sellFilled = new Decimal(cycle.sellLeg.filledAmount);
+    const originalImbalance = buyFilled.minus(sellFilled);
+    if (originalImbalance.isZero()) {
+      throw new Error("No residual base exposure is available for recovery.");
+    }
+    const requiredSide = originalImbalance.gt(0) ? "sell" : "buy";
+    const requiredExchange = originalImbalance.gt(0) ? cycle.buyLeg.exchange : cycle.sellLeg.exchange;
+    if (validated.side !== requiredSide || validated.exchange !== requiredExchange) {
+      throw new Error("Recovery must offset the residual on the exchange holding the imbalanced leg.");
+    }
+
+    let outstanding = originalImbalance.abs();
+    for (const previous of cycle.recoveryTransactions) {
+      if (previous.committed) outstanding = new Decimal(previous.residualBaseExposure);
+    }
+    const feeInBase = validated.feeAsset.trim().toUpperCase() === validated.baseAsset
+      ? new Decimal(validated.feeAmount)
+      : new Decimal(0);
+    const exposureOffset = validated.side === "sell"
+      ? new Decimal(validated.quantity).plus(feeInBase)
+      : new Decimal(validated.quantity).minus(feeInBase);
+    if (exposureOffset.lte(0) || exposureOffset.gt(outstanding)) {
+      throw new Error("Recovery quantity exceeds or cannot safely offset the outstanding base exposure.");
+    }
+    const expectedResidual = outstanding.minus(exposureOffset);
+    if (!validated.committed) {
+      if (!new Decimal(validated.residualBaseExposure).eq(outstanding)) {
+        throw new Error("Failed recovery must preserve the existing residual base exposure.");
+      }
+    } else if (!new Decimal(validated.residualBaseExposure).eq(expectedResidual)) {
+      throw new Error("Recovery residual does not match the committed recovery quantity and fee.");
+    }
+
+    const transactions = [...cycle.recoveryTransactions, validated];
+    const resolved = validated.committed && expectedResidual.isZero();
+    const updated: PairedExecutionCycle = {
+      ...cycle,
+      recoveryTransactions: transactions,
+      status: resolved ? "resolved" : "unresolved",
+      resolution: resolved ? "recovered" : cycle.resolution,
+      reason: resolved
+        ? "Residual base exposure was offset by a recorded paper recovery transaction."
+        : validated.committed
+          ? `Paper recovery committed; ${expectedResidual.toString()} base exposure remains.`
+          : `Paper recovery was not committed: ${validated.reason ?? "wallet transaction failed"}`,
+    };
+    this.cycles.set(cycleId, updated);
+    this.notifyExecutionWaiters();
+    this.tryFinishShutdownAfterReconciliation();
+    return this.cloneCycle(updated);
   }
 
   requestStop(options: StopRequestOptions = {}): ExecutionTrackerStatus {
@@ -383,6 +502,139 @@ export class ExecutionTracker {
     return decimal;
   }
 
+  private validateRecoveryRecord(cycle: PairedExecutionCycle, value: PaperRecoveryRecord): PaperRecoveryRecord {
+    if (!value || typeof value !== "object" || typeof value.recoveryId !== "string" ||
+        !value.recoveryId.trim() || typeof value.exchange !== "string" || !value.exchange.trim() ||
+        typeof value.baseAsset !== "string" || !value.baseAsset.trim() ||
+        typeof value.quoteAsset !== "string" || !value.quoteAsset.trim() ||
+        (value.side !== "buy" && value.side !== "sell") || typeof value.feeAsset !== "string" ||
+        !value.feeAsset.trim() || typeof value.committed !== "boolean" ||
+        !Number.isFinite(value.timestamp) || value.timestamp <= 0 ||
+        !(value.reason === null || typeof value.reason === "string")) {
+      throw new Error("Invalid paper recovery record.");
+    }
+    const quantity = this.parseNonNegativeDecimal(value.quantity, "recovery quantity");
+    const price = this.parseNonNegativeDecimal(value.price, "recovery price");
+    const quoteAmount = this.parseNonNegativeDecimal(value.quoteAmount, "recovery quote amount");
+    const feeAmount = this.parseNonNegativeDecimal(value.feeAmount, "recovery fee amount");
+    const feeQuoteValue = this.parseNonNegativeDecimal(value.feeQuoteValue, "recovery fee quote value");
+    const residualBaseExposure = this.parseNonNegativeDecimal(value.residualBaseExposure, "recovery residual exposure");
+    if (quantity.isZero() || price.isZero() || quoteAmount.isZero()) {
+      throw new Error("Recovery quantity, price and quote amount must be positive.");
+    }
+    const cloneBalances = (balances: Readonly<Record<string, string>>, name: string): Readonly<Record<string, string>> => {
+      if (!balances || typeof balances !== "object" || Array.isArray(balances)) {
+        throw new Error(`Invalid ${name} recovery balances.`);
+      }
+      const result: Record<string, string> = {};
+      for (const [asset, amount] of Object.entries(balances)) {
+        if (!asset.trim()) throw new Error(`Invalid ${name} recovery balance asset.`);
+        result[asset] = this.parseNonNegativeDecimal(amount, `${name} recovery balance`).toString();
+      }
+      return Object.freeze(result);
+    };
+    const baseAsset = value.baseAsset.trim().toUpperCase();
+    const quoteAsset = value.quoteAsset.trim().toUpperCase();
+    const symbolBaseAsset = this.baseAssetFromSymbol(cycle.symbol);
+    const symbolQuoteAsset = this.quoteAssetFromSymbol(cycle.symbol);
+    if (!baseAsset || (symbolBaseAsset && baseAsset !== symbolBaseAsset) ||
+        !quoteAsset || (symbolQuoteAsset && quoteAsset !== symbolQuoteAsset)) {
+      throw new Error("Recovery market assets do not match the execution cycle.");
+    }
+    return Object.freeze({
+      ...value,
+      recoveryId: value.recoveryId.trim(),
+      exchange: value.exchange.trim(),
+      baseAsset,
+      quoteAsset,
+      quantity: quantity.toString(),
+      price: price.toString(),
+      quoteAmount: quoteAmount.toString(),
+      feeAsset: value.feeAsset.trim().toUpperCase(),
+      feeAmount: feeAmount.toString(),
+      feeQuoteValue: feeQuoteValue.toString(),
+      residualBaseExposure: residualBaseExposure.toString(),
+      walletBalancesBefore: cloneBalances(value.walletBalancesBefore, "before"),
+      walletBalancesAfter: cloneBalances(value.walletBalancesAfter, "after"),
+    });
+  }
+
+  private sameRecovery(left: PaperRecoveryRecord, right: PaperRecoveryRecord): boolean {
+    const sameBalances = (first: Readonly<Record<string, string>>, second: Readonly<Record<string, string>>): boolean => {
+      const firstKeys = Object.keys(first).sort();
+      const secondKeys = Object.keys(second).sort();
+      return firstKeys.length === secondKeys.length && firstKeys.every((key, index) =>
+        key === secondKeys[index] && first[key] === second[key],
+      );
+    };
+    return left.recoveryId === right.recoveryId &&
+      left.exchange === right.exchange &&
+      left.side === right.side &&
+      left.baseAsset === right.baseAsset &&
+      left.quoteAsset === right.quoteAsset &&
+      left.quantity === right.quantity &&
+      left.price === right.price &&
+      left.quoteAmount === right.quoteAmount &&
+      left.feeAsset === right.feeAsset &&
+      left.feeAmount === right.feeAmount &&
+      left.feeQuoteValue === right.feeQuoteValue &&
+      left.residualBaseExposure === right.residualBaseExposure &&
+      left.committed === right.committed &&
+      left.reason === right.reason &&
+      left.timestamp === right.timestamp &&
+      sameBalances(left.walletBalancesBefore, right.walletBalancesBefore) &&
+      sameBalances(left.walletBalancesAfter, right.walletBalancesAfter);
+  }
+
+  private validateRecoveryWalletEffect(recovery: PaperRecoveryRecord): void {
+    const normalizeBalances = (balances: Readonly<Record<string, string>>): Map<string, Decimal> =>
+      new Map(Object.entries(balances).map(([asset, amount]) => [asset.trim().toUpperCase(), new Decimal(amount)]));
+    const before = normalizeBalances(recovery.walletBalancesBefore);
+    const after = normalizeBalances(recovery.walletBalancesAfter);
+    const assetDeltas = new Map<string, Decimal>();
+    const addDelta = (asset: string, amount: Decimal): void => {
+      const key = asset.trim().toUpperCase();
+      assetDeltas.set(key, (assetDeltas.get(key) ?? new Decimal(0)).plus(amount));
+    };
+    const baseAsset = recovery.baseAsset.toUpperCase();
+    const quoteAsset = recovery.quoteAsset.toUpperCase();
+    const feeAsset = recovery.feeAsset.toUpperCase();
+    const quantity = new Decimal(recovery.quantity);
+    const quoteAmount = new Decimal(recovery.quoteAmount);
+    const feeAmount = new Decimal(recovery.feeAmount);
+    const baseFee = feeAsset === baseAsset ? feeAmount : new Decimal(0);
+    if (recovery.side === "buy") {
+      addDelta(baseAsset, quantity.minus(baseFee));
+      addDelta(quoteAsset, quoteAmount.negated());
+    } else {
+      addDelta(baseAsset, quantity.plus(baseFee).negated());
+      addDelta(quoteAsset, quoteAmount);
+    }
+    if (feeAsset === quoteAsset) addDelta(quoteAsset, feeAmount.negated());
+    else if (feeAsset !== baseAsset) addDelta(feeAsset, feeAmount.negated());
+
+    const allAssets = new Set([...before.keys(), ...after.keys(), ...assetDeltas.keys()]);
+    for (const asset of allAssets) {
+      const beforeBalance = before.get(asset) ?? new Decimal(0);
+      const afterBalance = after.get(asset) ?? new Decimal(0);
+      if (recovery.committed) {
+        if (!beforeBalance.plus(assetDeltas.get(asset) ?? new Decimal(0)).eq(afterBalance)) {
+          throw new Error("Recovery wallet balances do not match the committed paper transaction.");
+        }
+      } else if (!beforeBalance.eq(afterBalance)) {
+        throw new Error("Failed recovery must not change wallet balances.");
+      }
+    }
+  }
+
+  private quoteAssetFromSymbol(symbol: string): string {
+    return symbol.split("/")[1]?.trim().toUpperCase() ?? "";
+  }
+
+  private baseAssetFromSymbol(symbol: string): string {
+    return symbol.split("/")[0]?.trim().toUpperCase() ?? "";
+  }
+
   private matchesReconciliation(
     cycle: PairedExecutionCycle,
     buyLeg: ValidatedLegReconciliation,
@@ -430,7 +682,22 @@ export class ExecutionTracker {
       ...cycle,
       buyLeg: { ...cycle.buyLeg },
       sellLeg: { ...cycle.sellLeg },
+      recoveryTransactions: cycle.recoveryTransactions.map((item) => ({
+        ...item,
+        walletBalancesBefore: { ...item.walletBalancesBefore },
+        walletBalancesAfter: { ...item.walletBalancesAfter },
+      })),
     };
+  }
+
+  private tryFinishShutdownAfterReconciliation(): void {
+    const shutdownCanComplete = this.state === "STOPPING" ||
+      (this.state === "ERROR" && this.errorKind === "shutdown-timeout");
+    if (shutdownCanComplete && !this.shutdownCompletionPending &&
+        this.getActiveCycles().length === 0 &&
+        this.getUnresolvedCycles().length === 0) {
+      this.finishShutdown();
+    }
   }
 
   private finishShutdown(): void {

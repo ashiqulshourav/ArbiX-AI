@@ -14,6 +14,7 @@ import type {
   ExecutionTracker,
   LegStatus,
   PairedExecutionCycle,
+  PaperRecoveryRecord,
 } from "../runtime/execution-tracker.js";
 import {
   CapitalAllocationManager,
@@ -83,8 +84,10 @@ export interface PaperExecutionDiagnostic {
   readonly expectedQuantity: string;
   readonly status: "active" | "unresolved" | "resolved";
   readonly reason: string | null;
+  readonly resolution: "paired-fill" | "zero-fill" | "recovered" | null;
   readonly buyLeg: PaperExecutionLegDiagnostic;
   readonly sellLeg: PaperExecutionLegDiagnostic;
+  readonly recoveryTransactions: PaperRecoveryRecord[];
 }
 
 export interface PaperExecutionStatus {
@@ -92,6 +95,7 @@ export interface PaperExecutionStatus {
   readonly activeExecutions: PaperExecutionDiagnostic[];
   readonly unresolvedExecutionCount: number;
   readonly unresolvedExecutions: PaperExecutionDiagnostic[];
+  readonly resolvedWithoutTradeExecutions: PaperExecutionDiagnostic[];
   readonly mode: "paper-only";
   readonly executionReady: false;
 }
@@ -105,7 +109,39 @@ export type PaperTradeExecutionResult =
       cycleId: string;
       reason: string;
       execution: PaperExecutionDiagnostic;
+    }
+  | {
+      success: false;
+      resolvedWithoutTrade: true;
+      cycleId: string;
+      reason: string;
+      execution: PaperExecutionDiagnostic;
     };
+
+export type PaperRecoveryResult =
+  | { success: false; reason: string }
+  | {
+      success: true;
+      resolved: boolean;
+      recovery: PaperRecoveryRecord;
+      execution: PaperExecutionDiagnostic;
+    }
+  | {
+      success: false;
+      unresolved: true;
+      cycleId: string;
+      reason: string;
+      recovery?: PaperRecoveryRecord;
+      execution: PaperExecutionDiagnostic;
+    };
+
+export interface PaperRecoveryRequest {
+  readonly recoveryId: string;
+  readonly exchange: ExchangeId;
+  readonly symbol: string;
+  readonly quantity: string;
+  readonly book: ExecutionBookSnapshot;
+}
 
 interface InternalLegState {
   status: LegStatus;
@@ -140,6 +176,11 @@ interface ExecutionContext {
   reason: string | null;
   riskFailureRecorded: boolean;
   realizedPnlRecorded: string;
+  recoveryRealizedPnl: string;
+  walletChangesCommitted: boolean;
+  reservationReleased: boolean;
+  resolution: "paired-fill" | "zero-fill" | "recovered" | null;
+  recoveryTransactions: PaperRecoveryRecord[];
   trade: PaperTrade | null;
 }
 
@@ -179,11 +220,15 @@ export class PaperTradeExecutor {
     );
     const active = diagnostics.filter(({ status }) => status === "active");
     const unresolved = diagnostics.filter(({ status }) => status === "unresolved");
+    const resolvedWithoutTrade = diagnostics.filter(({ status, resolution }) =>
+      status === "resolved" && (resolution === "zero-fill" || resolution === "recovered"),
+    );
     return {
       activeExecutionCount: active.length,
       activeExecutions: active.map((item) => this.cloneDiagnostic(item)),
       unresolvedExecutionCount: unresolved.length,
       unresolvedExecutions: unresolved.map((item) => this.cloneDiagnostic(item)),
+      resolvedWithoutTradeExecutions: resolvedWithoutTrade.map((item) => this.cloneDiagnostic(item)),
       mode: "paper-only",
       executionReady: false,
     };
@@ -340,6 +385,11 @@ export class PaperTradeExecutor {
       reason: null,
       riskFailureRecorded: false,
       realizedPnlRecorded: "0",
+      recoveryRealizedPnl: "0",
+      walletChangesCommitted: false,
+      reservationReleased: false,
+      resolution: null,
+      recoveryTransactions: [],
       trade: null,
     };
     this.executions.set(cycleId, context);
@@ -351,8 +401,22 @@ export class PaperTradeExecutor {
     const knownFillCommitted =
       new Decimal(context.buyLeg.filledAmount).gt(0) ||
       new Decimal(context.sellLeg.filledAmount).gt(0);
-    if (knownFillCommitted || context.buyLeg.status === "unknown" || context.sellLeg.status === "unknown") {
+    if (knownFillCommitted || context.buyLeg.status === "unknown" || context.sellLeg.status === "unknown" ||
+        context.buyLeg.status === "zero" || context.sellLeg.status === "zero") {
       this.rememberExecutedOpportunity(opportunityKey);
+    }
+
+    if (context.resolution === "zero-fill" || context.resolution === "recovered") {
+      const released = this.releaseContextReservation(context);
+      return {
+        success: false,
+        resolvedWithoutTrade: true,
+        cycleId,
+        reason: released
+          ? context.reason ?? "Execution resolved without a paired trade."
+          : "Execution resolved without a trade, but its capital reservation release failed and remains observable.",
+        execution: this.cloneDiagnostic(this.toDiagnostic(context)),
+      };
     }
 
     const completedTrade = this.createCompletedTrade(context);
@@ -360,7 +424,7 @@ export class PaperTradeExecutor {
       this.recordTrade(context, completedTrade);
       this.recordRiskSuccess(context, completedTrade.netProfit);
       if (this.isResolved(context)) {
-        this.releaseReservation(context.reservationId, context.reservationOwnership);
+        this.releaseContextReservation(context);
       }
       return { success: true, trade: { ...completedTrade } };
     }
@@ -401,8 +465,14 @@ export class PaperTradeExecutor {
       return { success: false, reason: "Reconciliation market does not match the execution cycle." };
     }
     if (this.isResolved(context)) {
-      this.releaseReservation(context.reservationId, context.reservationOwnership);
-      if (context.trade) return { success: true, trade: { ...context.trade } };
+      if (context.trade) {
+        this.releaseContextReservation(context);
+        return { success: true, trade: { ...context.trade } };
+      }
+      if (context.resolution === "zero-fill" || context.resolution === "recovered") {
+        return this.resolvedWithoutTradeResult(context);
+      }
+      this.releaseContextReservation(context);
       return { success: false, reason: "Execution is already resolved without a profitable trade." };
     }
     let validated: ValidatedOpportunity;
@@ -441,7 +511,7 @@ export class PaperTradeExecutor {
 
     if (context.trade) {
       if (this.isResolved(context)) {
-        this.releaseReservation(context.reservationId, context.reservationOwnership);
+        this.releaseContextReservation(context);
       }
       return { success: true, trade: { ...context.trade } };
     }
@@ -449,9 +519,14 @@ export class PaperTradeExecutor {
     if (
       new Decimal(context.buyLeg.filledAmount).gt(0) ||
       new Decimal(context.sellLeg.filledAmount).gt(0) ||
-      context.buyLeg.status === "unknown" || context.sellLeg.status === "unknown"
+      context.buyLeg.status === "unknown" || context.sellLeg.status === "unknown" ||
+      context.buyLeg.status === "zero" || context.sellLeg.status === "zero"
     ) {
       this.rememberExecutedOpportunity(context.opportunityKey);
+    }
+
+    if (context.resolution === "zero-fill" || context.resolution === "recovered") {
+      return this.resolvedWithoutTradeResult(context);
     }
 
     const trade = this.createCompletedTrade(context);
@@ -459,13 +534,13 @@ export class PaperTradeExecutor {
       this.recordTrade(context, trade);
       this.recordRiskSuccess(context, trade.netProfit);
       if (context.status === "resolved") {
-        this.releaseReservation(context.reservationId, context.reservationOwnership);
+        this.releaseContextReservation(context);
       }
       return { success: true, trade: { ...trade } };
     }
 
     if (context.status === "resolved") {
-      this.releaseReservation(context.reservationId, context.reservationOwnership);
+      this.releaseContextReservation(context);
       this.recordRiskFailure(context);
       return { success: false, reason: "Paired fills resolved without positive net paper P&L." };
     }
@@ -477,6 +552,173 @@ export class PaperTradeExecutor {
       unresolved: true,
       cycleId,
       reason: this.primaryExecutionFailure(context) ?? context.reason ?? "Paper execution remains unresolved after reconciliation.",
+      execution: this.cloneDiagnostic(this.toDiagnostic(context)),
+    };
+  }
+
+  recoverExecution(cycleId: string, request: PaperRecoveryRequest): PaperRecoveryResult {
+    const context = this.executions.get(cycleId);
+    if (!context) return { success: false, reason: "Paper execution cycle not found." };
+    if (!request || typeof request.recoveryId !== "string" || !request.recoveryId.trim()) {
+      return this.recoveryFailure(context, "Recovery ID is required.");
+    }
+    let quantity: Decimal;
+    try {
+      quantity = this.parsePositive(request.quantity, "recovery quantity");
+    } catch (error) {
+      return this.recoveryFailure(context, this.errorMessage(error));
+    }
+    const recoveryId = request.recoveryId.trim();
+    const previous = context.recoveryTransactions.find((item) => item.recoveryId === recoveryId);
+    if (previous) {
+      if (!new Decimal(previous.quantity).eq(quantity) || previous.exchange !== request.exchange ||
+          request.symbol !== context.symbol) {
+        return this.recoveryFailure(context, "Recovery ID was already used for a different recovery request.");
+      }
+      return previous.committed
+        ? { success: true, resolved: context.status === "resolved", recovery: this.cloneRecovery(previous), execution: this.cloneDiagnostic(this.toDiagnostic(context)) }
+        : { success: false, unresolved: true, cycleId, reason: `Paper recovery was not committed: ${previous.reason ?? "wallet transaction failed"}`, recovery: this.cloneRecovery(previous), execution: this.cloneDiagnostic(this.toDiagnostic(context)) };
+    }
+    if (context.status === "resolved" || context.trade) {
+      return this.recoveryFailure(context, "Resolved executions cannot accept another recovery action.");
+    }
+    if ([context.buyLeg.status, context.sellLeg.status].some((status) =>
+      status === "pending" || status === "partial" || status === "unknown")) {
+      return this.recoveryFailure(context, "Recovery requires terminal, authoritative outcomes for both original execution legs.");
+    }
+
+    const buyFilled = new Decimal(context.buyLeg.filledAmount);
+    const sellFilled = new Decimal(context.sellLeg.filledAmount);
+    const imbalance = buyFilled.minus(sellFilled);
+    if (imbalance.isZero()) return this.recoveryFailure(context, "No residual base exposure is available for recovery.");
+    const side = imbalance.gt(0) ? "sell" : "buy";
+    const exchange = side === "sell" ? context.buyExchange : context.sellExchange;
+    if (request.exchange !== exchange || request.symbol !== context.symbol) {
+      return this.recoveryFailure(context, "Recovery market does not match the exchange holding the residual exposure.");
+    }
+    const outstanding = context.recoveryTransactions.length > 0
+      ? new Decimal(context.recoveryTransactions[context.recoveryTransactions.length - 1]!.residualBaseExposure)
+      : imbalance.abs();
+    if (outstanding.isZero()) return this.recoveryFailure(context, "Residual base exposure is already recovered.");
+
+    let price: Decimal;
+    let quoteAmount: Decimal;
+    let fee: FeeCharge;
+    try {
+      this.validateBookSnapshot(request.book, Date.now(), side, DEFAULT_MAX_BOOK_AGE_MS, exchange, context.symbol);
+      const levels = (side === "buy" ? request.book.asks : request.book.bids)
+        .map((level) => ({ price: level.price, quantity: level.quantity }));
+      const vwap = side === "buy"
+        ? calculateBuyVwap(levels, quantity.toString())
+        : calculateSellVwap(levels, quantity.toString());
+      if (!vwap.fullyFilled) throw new Error(`Insufficient ${side} order-book depth for recovery quantity.`);
+      price = new Decimal(vwap.averagePrice);
+      quoteAmount = new Decimal(vwap.totalCost);
+      const exchangeMarket = context.market.exchanges[exchange];
+      if (!exchangeMarket) throw new Error(`Recovery market metadata is missing for ${exchange}.`);
+      const rules = validateMarketOrderRules(exchangeMarket, quantity.toString(), quoteAmount.toString());
+      if (!rules.valid || !rules.complete) throw new Error("Recovery trading rules validation failed.");
+      fee = calculatePaperTakerFee({
+        exchange,
+        feeInfo: getTakerFeeInfo(exchange),
+        quantity: quantity.toString(),
+        notional: quoteAmount.toString(),
+        averagePrice: price.toString(),
+        baseAsset: context.baseAsset,
+        quoteAsset: context.quoteAsset,
+      });
+    } catch (error) {
+      return this.recoveryFailure(context, this.errorMessage(error));
+    }
+
+    const baseFee = fee.asset.toUpperCase() === context.baseAsset.toUpperCase()
+      ? new Decimal(fee.amount)
+      : new Decimal(0);
+    const exposureOffset = side === "sell" ? quantity.plus(baseFee) : quantity.minus(baseFee);
+    if (exposureOffset.lte(0) || exposureOffset.gt(outstanding)) {
+      return this.recoveryFailure(context, "Recovery quantity and base fee exceed the outstanding exposure.");
+    }
+    const residual = outstanding.minus(exposureOffset);
+    const before = this.wallet.getExchangeBalances(exchange);
+    const operations: WalletBatchOperation[] = side === "buy"
+      ? [
+          { exchange, asset: context.quoteAsset, type: "withdrawal", amount: quoteAmount.toString() },
+          { exchange, asset: context.baseAsset, type: "deposit", amount: quantity.toString() },
+        ]
+      : [
+          { exchange, asset: context.baseAsset, type: "withdrawal", amount: quantity.toString() },
+          { exchange, asset: context.quoteAsset, type: "deposit", amount: quoteAmount.toString() },
+        ];
+    if (new Decimal(fee.amount).gt(0)) {
+      operations.push({ exchange, asset: fee.asset, type: "withdrawal", amount: fee.amount });
+    }
+
+    let commitError: string | null = null;
+    try {
+      this.wallet.executeBatch(operations);
+      context.walletChangesCommitted = true;
+    } catch (error) {
+      commitError = this.errorMessage(error);
+    }
+    const after = this.wallet.getExchangeBalances(exchange);
+    const record: PaperRecoveryRecord = Object.freeze({
+      recoveryId,
+      exchange,
+      side,
+      baseAsset: context.baseAsset,
+      quoteAsset: context.quoteAsset,
+      quantity: quantity.toString(),
+      price: price.toString(),
+      quoteAmount: quoteAmount.toString(),
+      feeAsset: fee.asset,
+      feeAmount: fee.amount,
+      feeQuoteValue: fee.quoteValue,
+      residualBaseExposure: commitError ? outstanding.toString() : residual.toString(),
+      walletBalancesBefore: Object.freeze({ ...before }),
+      walletBalancesAfter: Object.freeze({ ...after }),
+      committed: commitError === null,
+      reason: commitError,
+      timestamp: Date.now(),
+    });
+    context.recoveryTransactions.push(record);
+
+    if (this.executionTracker) {
+      try {
+        const cycle = this.executionTracker.recordRecovery(cycleId, record);
+        context.status = cycle.status;
+        context.resolution = cycle.resolution;
+        context.reason = cycle.reason;
+      } catch (error) {
+        context.status = "unresolved";
+        context.reason = `Execution tracker recovery reconciliation failed: ${this.errorMessage(error)}`;
+        this.reportCleanupFailure("Execution tracker recovery reconciliation", error);
+      }
+    } else {
+      context.status = record.committed && residual.isZero() ? "resolved" : "unresolved";
+      context.resolution = context.status === "resolved" ? "recovered" : null;
+      context.reason = context.status === "resolved"
+        ? "Residual base exposure was offset by a recorded paper recovery transaction."
+        : record.committed
+          ? `Paper recovery committed; ${residual.toString()} base exposure remains.`
+          : `Paper recovery was not committed: ${commitError}`;
+    }
+
+    if (record.committed) {
+      context.recoveryRealizedPnl = new Decimal(context.recoveryRealizedPnl)
+        .plus(this.recoveryRealizedPnl(context, record))
+        .toString();
+      this.recordIncompleteRealizedPnl(context);
+      if (context.status === "resolved") this.releaseContextReservation(context);
+      return { success: true, resolved: context.status === "resolved", recovery: this.cloneRecovery(record), execution: this.cloneDiagnostic(this.toDiagnostic(context)) };
+    }
+
+    this.reportCleanupFailure("Paper residual recovery wallet batch", new Error(commitError ?? "Unknown wallet commit failure."));
+    return {
+      success: false,
+      unresolved: true,
+      cycleId,
+      reason: `Paper recovery was not committed: ${commitError}`,
+      recovery: this.cloneRecovery(record),
       execution: this.cloneDiagnostic(this.toDiagnostic(context)),
     };
   }
@@ -524,8 +766,8 @@ export class PaperTradeExecutor {
     if (!Number.isFinite(maxAge) || maxAge <= 0 || maxAge > DEFAULT_MAX_BOOK_AGE_MS) {
       throw new Error("Invalid paper execution order-book age limit.");
     }
-    this.validateBookSnapshot(opportunity.orderBooks?.buy, now, "buy", maxAge);
-    this.validateBookSnapshot(opportunity.orderBooks?.sell, now, "sell", maxAge);
+    this.validateBookSnapshot(opportunity.orderBooks?.buy, now, "buy", maxAge, opportunity.buyExchange, opportunity.symbol);
+    this.validateBookSnapshot(opportunity.orderBooks?.sell, now, "sell", maxAge, opportunity.sellExchange, opportunity.symbol);
 
     const buyLevels = opportunity.orderBooks.buy.asks.map((level) => ({ ...level }));
     const sellLevels = opportunity.orderBooks.sell.bids.map((level) => ({ ...level }));
@@ -642,9 +884,14 @@ export class PaperTradeExecutor {
     now: number,
     side: "buy" | "sell",
     maxAgeMs: number,
+    expectedExchange: ExchangeId,
+    expectedSymbol: string,
   ): void {
     if (!snapshot || !snapshot.valid || !snapshot.connected) {
       throw new Error(`Invalid or disconnected ${side} order-book snapshot.`);
+    }
+    if (snapshot.exchange !== expectedExchange || snapshot.symbol !== expectedSymbol) {
+      throw new Error(`Mismatched ${side} order-book snapshot market identity.`);
     }
     if (!Number.isFinite(snapshot.observedAt) || snapshot.observedAt <= 0) {
       throw new Error(`Invalid ${side} order-book timestamp.`);
@@ -781,7 +1028,10 @@ export class PaperTradeExecutor {
       context.initialOpportunity,
     );
     try {
-      if (operations.length > 0) this.wallet.executeBatch(operations);
+      if (operations.length > 0) {
+        this.wallet.executeBatch(operations);
+        context.walletChangesCommitted = true;
+      }
       const next: InternalLegState = {
         status: plan.status,
         filledAmount: plan.filledAmount.toString(),
@@ -866,14 +1116,23 @@ export class PaperTradeExecutor {
   }
 
   private updateTracker(context: ExecutionContext): void {
+    const zeroFill = context.buyLeg.status === "zero" && context.sellLeg.status === "zero" &&
+      new Decimal(context.buyLeg.filledAmount).isZero() &&
+      new Decimal(context.sellLeg.filledAmount).isZero() &&
+      !context.walletChangesCommitted;
     let trackerCycle: PairedExecutionCycle | undefined;
     if (this.executionTracker) {
       try {
         trackerCycle = this.executionTracker.reconcile(
           context.cycleId,
-          this.toTrackerLeg(context.buyLeg, context.expectedQuantity),
-          this.toTrackerLeg(context.sellLeg, context.expectedQuantity),
+          zeroFill
+            ? { status: "zero", filledAmount: "0", residualExposure: "0" }
+            : this.toTrackerLeg(context.buyLeg, context.expectedQuantity),
+          zeroFill
+            ? { status: "zero", filledAmount: "0", residualExposure: "0" }
+            : this.toTrackerLeg(context.sellLeg, context.expectedQuantity),
         );
+        if (zeroFill) trackerCycle = this.executionTracker.resolveZeroFillCycle(context.cycleId, false);
       } catch (error) {
         context.status = "unresolved";
         context.reason = `Execution tracker reconciliation failed: ${this.errorMessage(error)}`;
@@ -881,7 +1140,17 @@ export class PaperTradeExecutor {
         return;
       }
       context.status = trackerCycle.status;
-      context.reason = context.buyLeg.reason ?? context.sellLeg.reason ?? trackerCycle.reason;
+      context.resolution = trackerCycle.resolution;
+      context.reason = trackerCycle.resolution === "zero-fill" || trackerCycle.resolution === "recovered"
+        ? trackerCycle.reason
+        : context.buyLeg.reason ?? context.sellLeg.reason ?? trackerCycle.reason;
+      return;
+    }
+
+    if (zeroFill) {
+      context.status = "resolved";
+      context.resolution = "zero-fill";
+      context.reason = "Resolved without trade: both legs confirmed zero fills and wallet balances were unchanged.";
       return;
     }
 
@@ -894,6 +1163,7 @@ export class PaperTradeExecutor {
       this.residualExposure(context.sellLeg, expected).isZero();
     if (complete) {
       context.status = "resolved";
+      context.resolution = "paired-fill";
       context.reason = null;
     } else if (context.buyLeg.status === "pending" && context.sellLeg.status === "pending") {
       context.status = "active";
@@ -910,6 +1180,22 @@ export class PaperTradeExecutor {
       filledAmount: leg.filledAmount,
       residualExposure: this.residualExposure(leg, new Decimal(expectedQuantity)).toString(),
     };
+  }
+
+  private residualBaseExposureForLeg(context: ExecutionContext, side: "buy" | "sell"): string {
+    if (context.resolution === "zero-fill") return "0";
+    const expected = new Decimal(context.expectedQuantity);
+    if (context.buyLeg.status === "unknown" || context.sellLeg.status === "unknown") {
+      const leg = side === "buy" ? context.buyLeg : context.sellLeg;
+      return leg.status === "unknown" ? expected.toString() : "0";
+    }
+    const imbalance = new Decimal(context.buyLeg.filledAmount).minus(context.sellLeg.filledAmount);
+    if (imbalance.isZero()) return "0";
+    const outstanding = context.recoveryTransactions.length > 0
+      ? new Decimal(context.recoveryTransactions[context.recoveryTransactions.length - 1]!.residualBaseExposure)
+      : imbalance.abs();
+    if (imbalance.gt(0)) return side === "buy" ? outstanding.toString() : "0";
+    return side === "sell" ? outstanding.toString() : "0";
   }
 
   private residualExposure(leg: InternalLegState, expected: Decimal): Decimal {
@@ -1012,6 +1298,7 @@ export class PaperTradeExecutor {
         .plus(context.sellLeg.feeQuoteValue)
         .negated();
     }
+    cumulativeRealized = cumulativeRealized.plus(context.recoveryRealizedPnl);
     const delta = cumulativeRealized.minus(context.realizedPnlRecorded);
     if (delta.isZero()) return;
     try {
@@ -1035,16 +1322,69 @@ export class PaperTradeExecutor {
   private releaseReservation(
     reservationId: string | undefined,
     ownership: CapitalReservationOwnership | undefined,
-  ): void {
-    if (!reservationId || !this.capitalManager) return;
+  ): boolean {
+    if (!reservationId || !this.capitalManager) return true;
     try {
       const result = this.capitalManager.release(reservationId, ownership);
       if (result.status === "rejected" || result.status === "unknown") {
         throw new Error(`Reservation ${result.status}: ${"reason" in result ? result.reason : result.reservationId}`);
       }
+      return true;
     } catch (error) {
       this.reportCleanupFailure("Capital reservation release", error);
+      return false;
     }
+  }
+
+  private releaseContextReservation(context: ExecutionContext): boolean {
+    if (context.reservationReleased) return true;
+    const released = this.releaseReservation(context.reservationId, context.reservationOwnership);
+    if (released) context.reservationReleased = true;
+    return released;
+  }
+
+  private resolvedWithoutTradeResult(context: ExecutionContext): PaperTradeExecutionResult {
+    const released = this.releaseContextReservation(context);
+    return {
+      success: false,
+      resolvedWithoutTrade: true,
+      cycleId: context.cycleId,
+      reason: released
+        ? context.reason ?? "Execution is already resolved without a trade."
+        : "Execution is safely resolved without a trade, but its capital reservation release failed.",
+      execution: this.cloneDiagnostic(this.toDiagnostic(context)),
+    };
+  }
+
+  private recoveryFailure(context: ExecutionContext, reason: string): PaperRecoveryResult {
+    return {
+      success: false,
+      unresolved: true,
+      cycleId: context.cycleId,
+      reason,
+      execution: this.cloneDiagnostic(this.toDiagnostic(context)),
+    };
+  }
+
+  private recoveryRealizedPnl(context: ExecutionContext, recovery: PaperRecoveryRecord): Decimal {
+    const buyQuantity = new Decimal(context.buyLeg.filledAmount);
+    const sellQuantity = new Decimal(context.sellLeg.filledAmount);
+    const baseFee = recovery.feeAsset.toUpperCase() === context.baseAsset.toUpperCase()
+      ? new Decimal(recovery.feeAmount)
+      : new Decimal(0);
+    const exposureOffset = recovery.side === "sell"
+      ? new Decimal(recovery.quantity).plus(baseFee)
+      : new Decimal(recovery.quantity).minus(baseFee);
+    const explicitFee = baseFee.isZero() ? new Decimal(recovery.feeQuoteValue) : new Decimal(0);
+    if (recovery.side === "sell" && buyQuantity.gt(0)) {
+      const originalBuyBasis = new Decimal(context.buyLeg.filledQuoteAmount).div(buyQuantity).mul(exposureOffset);
+      return new Decimal(recovery.quoteAmount).minus(originalBuyBasis).minus(explicitFee);
+    }
+    if (recovery.side === "buy" && sellQuantity.gt(0)) {
+      const originalSellRevenue = new Decimal(context.sellLeg.filledQuoteAmount).div(sellQuantity).mul(exposureOffset);
+      return originalSellRevenue.minus(recovery.quoteAmount).minus(explicitFee);
+    }
+    return new Decimal(0).minus(explicitFee);
   }
 
   private initialLegState(): InternalLegState {
@@ -1060,18 +1400,21 @@ export class PaperTradeExecutor {
   }
 
   private toDiagnostic(context: ExecutionContext): PaperExecutionDiagnostic {
-    const expected = new Decimal(context.expectedQuantity);
     const createLeg = (leg: InternalLegState, exchange: ExchangeId, expectedQuote: string): PaperExecutionLegDiagnostic => ({
       exchange,
       status: leg.status,
       filledAmount: leg.filledAmount,
-      residualBaseExposure: this.residualExposure(leg, expected).toString(),
-      residualQuoteExposure: new Decimal(expectedQuote).minus(leg.filledQuoteAmount).toString(),
+      residualBaseExposure: this.residualBaseExposureForLeg(context, exchange === context.buyExchange ? "buy" : "sell"),
+      residualQuoteExposure: context.resolution === "zero-fill" || context.resolution === "recovered"
+        ? "0"
+        : new Decimal(expectedQuote).minus(leg.filledQuoteAmount).toString(),
       filledQuoteAmount: leg.filledQuoteAmount,
       feeAsset: leg.feeAsset,
       feeAmount: leg.feeAmount,
       feeQuoteValue: leg.feeQuoteValue,
-      reason: leg.reason,
+      reason: context.resolution === "zero-fill" && leg.status === "zero"
+        ? "Confirmed zero fill; no wallet changes were committed."
+        : leg.reason,
     });
     return {
       cycleId: context.cycleId,
@@ -1081,13 +1424,28 @@ export class PaperTradeExecutor {
       expectedQuantity: context.expectedQuantity,
       status: context.status,
       reason: context.reason,
+      resolution: context.resolution,
       buyLeg: createLeg(context.buyLeg, context.buyExchange, context.expectedBuyCost),
       sellLeg: createLeg(context.sellLeg, context.sellExchange, context.expectedSellRevenue),
+      recoveryTransactions: context.recoveryTransactions.map((item) => this.cloneRecovery(item)),
     };
   }
 
   private cloneDiagnostic(diagnostic: PaperExecutionDiagnostic): PaperExecutionDiagnostic {
-    return { ...diagnostic, buyLeg: { ...diagnostic.buyLeg }, sellLeg: { ...diagnostic.sellLeg } };
+    return {
+      ...diagnostic,
+      buyLeg: { ...diagnostic.buyLeg },
+      sellLeg: { ...diagnostic.sellLeg },
+      recoveryTransactions: diagnostic.recoveryTransactions.map((item) => this.cloneRecovery(item)),
+    };
+  }
+
+  private cloneRecovery(recovery: PaperRecoveryRecord): PaperRecoveryRecord {
+    return {
+      ...recovery,
+      walletBalancesBefore: { ...recovery.walletBalancesBefore },
+      walletBalancesAfter: { ...recovery.walletBalancesAfter },
+    };
   }
 
   private createOpportunityKey(opportunity: ArbitrageOpportunity): string {

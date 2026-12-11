@@ -115,6 +115,82 @@ describe("ExecutionTracker", () => {
     });
   });
 
+  it("resolves confirmed zero fills idempotently and permits new work and safe shutdown", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(
+      cycleId,
+      { status: "zero", filledAmount: "0", residualExposure: "0" },
+      { status: "zero", filledAmount: "0", residualExposure: "0" },
+    );
+
+    const resolved = tracker.resolveZeroFillCycle(cycleId, false);
+    expect(resolved).toMatchObject({ status: "resolved", resolution: "zero-fill" });
+    expect(tracker.resolveZeroFillCycle(cycleId, false)).toEqual(resolved);
+    expect(tracker.getStatus()).toMatchObject({ activeExecutionCount: 0, unresolvedExecutionCount: 0 });
+    expect(tracker.canAcceptExecution()).toBe(true);
+
+    const nextCycle = begin(tracker, "1");
+    tracker.reconcile(nextCycle, leg("filled", "1"), leg("filled", "1"));
+    expect(tracker.requestStop().state).toBe("STOPPED");
+    expect(tracker.canRestartSafely()).toBe(true);
+  });
+
+  it("does not resolve zero fills when wallet changes were committed", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(
+      cycleId,
+      { status: "zero", filledAmount: "0", residualExposure: "0" },
+      { status: "zero", filledAmount: "0", residualExposure: "0" },
+    );
+
+    expect(() => tracker.resolveZeroFillCycle(cycleId, true)).toThrow(
+      "Zero-fill resolution requires two confirmed zero fills and no wallet changes.",
+    );
+    expect(tracker.getStatus().unresolvedExecutions[0]?.status).toBe("unresolved");
+  });
+
+  it("validates recovery wallet changes and records a recovery exactly once", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker, "0.1");
+    tracker.reconcile(
+      cycleId,
+      { status: "filled", filledAmount: "0.1", residualExposure: "0" },
+      { status: "zero", filledAmount: "0", residualExposure: "0.1" },
+    );
+    const recovery = {
+      recoveryId: "tracker-recovery-1",
+      exchange: "binance",
+      side: "sell" as const,
+      baseAsset: "BTC",
+      quoteAsset: "USDT",
+      quantity: "0.1",
+      price: "98",
+      quoteAmount: "9.8",
+      feeAsset: "USDT",
+      feeAmount: "0.0098",
+      feeQuoteValue: "0.0098",
+      residualBaseExposure: "0",
+      walletBalancesBefore: { BTC: "0.1", USDT: "990.1" },
+      walletBalancesAfter: { BTC: "0", USDT: "999.8902" },
+      committed: true,
+      reason: null,
+      timestamp: Date.now(),
+    };
+
+    expect(() => tracker.recordRecovery(cycleId, {
+      ...recovery,
+      walletBalancesAfter: { BTC: "0.01", USDT: "999.8902" },
+    })).toThrow("Recovery wallet balances do not match the committed paper transaction.");
+    expect(tracker.getStatus().unresolvedExecutionCount).toBe(1);
+
+    const resolved = tracker.recordRecovery(cycleId, recovery);
+    expect(resolved).toMatchObject({ status: "resolved", resolution: "recovered" });
+    expect(resolved.recoveryTransactions).toHaveLength(1);
+    expect(tracker.recordRecovery(cycleId, recovery).recoveryTransactions).toHaveLength(1);
+  });
+
   it.each([
     ["both filled with residual exposure", leg("filled", EXPECTED, "0.01"), leg("filled")],
     ["mismatched fills", leg("filled", "1.2"), leg("filled")],

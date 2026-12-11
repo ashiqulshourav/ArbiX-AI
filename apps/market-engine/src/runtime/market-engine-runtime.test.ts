@@ -187,7 +187,8 @@ describe("MarketEngineRuntime lifecycle", () => {
         unresolvedExecutionCount: 1,
         unresolvedExecutions: [{
           cycleId: "paired-1",
-          buyLeg: { residualBaseExposure: "0.06", residualQuoteExposure: "5.94" },
+          buyLeg: { residualBaseExposure: "0", residualQuoteExposure: "5.94" },
+          sellLeg: { residualBaseExposure: "0.06", residualQuoteExposure: "0" },
         }],
       },
     });
