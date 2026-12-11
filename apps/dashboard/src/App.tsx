@@ -7,6 +7,7 @@ import { Markets } from "./pages/Markets";
 import { OrderBooks } from "./pages/OrderBooks";
 import { Overview } from "./pages/Overview";
 import { PaperTrading } from "./pages/PaperTrading";
+import { RiskManagement } from "./pages/RiskManagement";
 
 const upcomingPages: Array<{
   path: string;
@@ -14,12 +15,6 @@ const upcomingPages: Array<{
   description: string;
   icon: IconName;
 }> = [
-  {
-    path: "risk",
-    title: "Risk Management",
-    description: "Paper risk limits, capital utilization, and unresolved cycles.",
-    icon: "risk",
-  },
   {
     path: "system",
     title: "System Monitor",
@@ -68,6 +63,7 @@ export function App() {
           <Route path="scanner" element={<ArbitrageScanner />} />
           <Route path="order-books" element={<OrderBooks />} />
           <Route path="paper-trading" element={<PaperTrading />} />
+          <Route path="risk" element={<RiskManagement />} />
           {upcomingPages.map((page) => (
             <Route
               key={page.path}

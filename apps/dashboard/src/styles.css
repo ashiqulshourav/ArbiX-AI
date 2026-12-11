@@ -2240,6 +2240,55 @@ a:focus-visible {
   font-size: var(--font-small);
 }
 
+.risk-page {
+  max-width: 1680px;
+}
+
+.risk-mode {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+
+.risk-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.risk-status-card {
+  min-width: 0;
+}
+
+.risk-status-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 34px;
+}
+
+.risk-status-value > span:last-child {
+  color: var(--muted);
+  font-size: var(--font-small);
+  line-height: 1.45;
+}
+
+.risk-metrics-section,
+.risk-capital-section {
+  min-width: 0;
+}
+
+.risk-capital-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
 @media (max-width: 1280px) {
   :root { --sidebar-width: 226px; }
   .topbar { padding-right: 25px; padding-left: 25px; }
@@ -2261,6 +2310,7 @@ a:focus-visible {
   .overview-grid--wide-left { grid-template-columns: minmax(0, 1.1fr) minmax(255px, 0.9fr); }
   .markets-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .paper-trading-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .risk-capital-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .order-books-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .markets-filter-note { grid-column: 2; margin-top: -12px; }
   .markets-reset { justify-self: start; }
@@ -2347,6 +2397,8 @@ a:focus-visible {
   .section-card__action { margin-top: 1px; }
   .markets-filters { grid-template-columns: minmax(0, 1fr); gap: 11px; }
   .paper-trading-filters { grid-template-columns: minmax(0, 1fr); gap: 11px; }
+  .risk-status-grid,
+  .risk-capital-grid { grid-template-columns: minmax(0, 1fr); }
   .order-books-filters { grid-template-columns: minmax(0, 1fr); gap: 11px; }
   .markets-filter-note { grid-column: 1; margin-top: -7px; }
   .markets-checkbox { min-height: 34px; }
