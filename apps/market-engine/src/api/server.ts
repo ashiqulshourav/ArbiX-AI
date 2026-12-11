@@ -1,5 +1,6 @@
 import { buildApiApp } from "./app.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { finalizeServerShutdown } from "./server-shutdown.js";
 
 const runtime = new MarketEngineRuntime();
 const app = buildApiApp(runtime);
@@ -20,14 +21,14 @@ async function shutdown(signal: string): Promise<void> {
 
   app.log.info(`Received ${signal}. Shutting down...`);
 
-  try {
-    const finalStatus = await runtime.stop();
-    await app.close();
-    process.exitCode = finalStatus.state === "STOPPED" ? 0 : 1;
-  } catch (error) {
+  const result = await finalizeServerShutdown(
+    () => runtime.stop(),
+    () => app.close(),
+  );
+  for (const error of result.failures) {
     app.log.error(error, "Shutdown failed");
-    process.exitCode = 1;
   }
+  process.exitCode = result.exitCode;
 }
 
 process.once("SIGINT", () => {
@@ -45,7 +46,13 @@ try {
 
   console.log(`ArbiX API listening on http://${host}:${port}`);
 } catch (error) {
-  await runtime.stop();
+  const result = await finalizeServerShutdown(
+    () => runtime.stop(),
+    () => app.close(),
+  );
+  for (const shutdownError of result.failures) {
+    app.log.error(shutdownError, "Shutdown failed");
+  }
   app.log.error(error);
   process.exitCode = 1;
 }

@@ -111,7 +111,7 @@ export function buildApiApp(
     }
   });
 
-  app.post("/control/stop", async () => {
+  app.post("/control/stop", async (_request, reply) => {
     if (!runtime) {
       return {
         status: "not-initialized",
@@ -120,7 +120,18 @@ export function buildApiApp(
       };
     }
     await runtime.stop();
-    return runtime.getStatus();
+    const status = runtime.getStatus();
+    if (status.masterState === "ERROR") {
+      const adapterFailureReason = status.adapterShutdownFailures
+        .map((failure) => `${failure.adapter}: ${failure.reason}`)
+        .join("; ");
+      return reply.code(503).send({
+        error: status.shutdownReason ?? "Runtime shutdown failed.",
+        failureReason: adapterFailureReason || status.shutdownReason,
+        status,
+      });
+    }
+    return status;
   });
 
   app.get("/arbitrage", async (_request, reply) => {

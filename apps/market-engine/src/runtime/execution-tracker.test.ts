@@ -48,6 +48,14 @@ describe("ExecutionTracker", () => {
     expect(error.getStatus().state).toBe("ERROR");
   });
 
+  it("does not complete a deferred shutdown before the external shutdown barrier", () => {
+    const tracker = runningTracker();
+    expect(tracker.requestStop({ deferCompletion: true }).state).toBe("STOPPING");
+    expect(() => tracker.setStopped()).toThrow("Adapter shutdown completion has not been confirmed.");
+    expect(tracker.getStatus().state).toBe("STOPPING");
+    expect(tracker.completeShutdown().state).toBe("STOPPED");
+  });
+
   it("rejects a generic error transition from STOPPED", () => {
     const tracker = new ExecutionTracker();
     expect(() => tracker.setError("unexpected")).toThrow("Bot cannot enter ERROR from STOPPED.");

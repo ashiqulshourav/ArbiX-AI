@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { buildApiApp } from "./app.js";
 
@@ -9,6 +9,7 @@ describe("Market Engine API", () => {
   afterEach(async () => {
     await app?.close();
     app = undefined;
+    vi.restoreAllMocks();
   });
 
   it("returns API health status", async () => {
@@ -118,5 +119,39 @@ describe("Market Engine API", () => {
     });
     expect(stop.statusCode).toBe(200);
     expect(stop.json().executionReady).toBe(false);
+  });
+
+  it("returns a non-2xx response with final status when runtime shutdown is in ERROR", async () => {
+    const runtime = new MarketEngineRuntime();
+    runtime.executionTracker.setStarting();
+    runtime.executionTracker.setRunning();
+    runtime.executionTracker.setError("Adapter shutdown failed: test adapter refused to stop.");
+    vi.spyOn(runtime, "stop").mockResolvedValue(runtime.executionTracker.getStatus());
+    app = buildApiApp(runtime);
+
+    const response = await app.inject({ method: "POST", url: "/control/stop" });
+    const body = response.json();
+
+    expect(response.statusCode).toBe(503);
+    expect(body.failureReason).toBe("Adapter shutdown failed: test adapter refused to stop.");
+    expect(body.status).toMatchObject({
+      masterState: "ERROR",
+      shutdownReason: "Adapter shutdown failed: test adapter refused to stop.",
+      executionReady: false,
+    });
+  });
+
+  it("preserves the successful stop response when shutdown reaches STOPPED", async () => {
+    const runtime = new MarketEngineRuntime();
+    app = buildApiApp(runtime);
+
+    const response = await app.inject({ method: "POST", url: "/control/stop" });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      masterState: "STOPPED",
+      status: "stopped",
+      executionReady: false,
+    });
   });
 });

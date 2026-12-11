@@ -26,6 +26,11 @@ type Adapter = {
   stop(): void;
 };
 
+export interface AdapterShutdownFailure {
+  readonly adapter: string;
+  readonly reason: string;
+}
+
 const DEFAULT_SYMBOLS = [
   "BTC", "ETH", "BNB", "SOL", "XRP",
   "ADA", "DOGE", "TRX", "LINK", "LTC",
@@ -73,6 +78,8 @@ export class MarketEngineRuntime {
   private starting = false;
   private startCancelled = false;
   private startupTask: Promise<void> | null = null;
+  private stopTask: Promise<ReturnType<ExecutionTracker["getStatus"]>> | null = null;
+  private adapterShutdownFailures: AdapterShutdownFailure[] = [];
   private startedAt: string | null = null;
   private startupError: string | null = null;
 
@@ -112,13 +119,22 @@ export class MarketEngineRuntime {
 
   start(): Promise<void> {
     if (this.started || this.starting) return this.startupTask ?? Promise.resolve();
+    if (this.adapterShutdownFailures.length > 0) {
+      return Promise.reject(new Error("Bot cannot restart after an adapter shutdown failure."));
+    }
     if (!this.executionTracker.canRestartSafely()) {
-      throw new Error("Bot cannot restart until graceful shutdown is safe.");
+      return Promise.reject(new Error("Bot cannot restart until graceful shutdown is safe."));
     }
 
+    try {
+      this.executionTracker.setStarting();
+    } catch (error) {
+      return Promise.reject(error);
+    }
     this.starting = true;
     this.startCancelled = false;
-    this.executionTracker.setStarting();
+    this.stopTask = null;
+    this.adapterShutdownFailures = [];
     this.startupError = null;
     this.startupTask = this.startInternal();
     return this.startupTask;
@@ -199,7 +215,10 @@ export class MarketEngineRuntime {
       this.startupError =
         error instanceof Error ? error.message : String(error);
 
-      this.stopAdapters();
+      const shutdownFailures = this.stopAdapters();
+      if (shutdownFailures.length > 0) {
+        this.adapterShutdownFailures = shutdownFailures;
+      }
       if (!this.startCancelled) {
         this.executionTracker.setError(this.startupError);
       }
@@ -210,32 +229,64 @@ export class MarketEngineRuntime {
     }
   }
 
-  async stop() {
+  stop(): Promise<ReturnType<ExecutionTracker["getStatus"]>> {
+    if (this.stopTask) return this.stopTask;
+    this.stopTask = this.stopInternal();
+    return this.stopTask;
+  }
+
+  private async stopInternal(): Promise<ReturnType<ExecutionTracker["getStatus"]>> {
     if (this.starting) this.startCancelled = true;
     this.started = false;
     this.startedAt = null;
-    const stopStatus = this.executionTracker.requestStop();
+    const stopStatus = this.executionTracker.requestStop({ deferCompletion: true });
 
     if (stopStatus.state === "STOPPING") {
-      await this.executionTracker.waitForShutdown();
+      await this.executionTracker.waitForExecutions();
     }
 
     if (this.startupTask) {
       await this.startupTask.catch(() => undefined);
     }
-    this.stopAdapters();
+
+    const shutdownFailures = this.stopAdapters();
+    this.adapterShutdownFailures = shutdownFailures;
+    if (shutdownFailures.length > 0) {
+      const reason = shutdownFailures
+        .map((failure) => `${failure.adapter}: ${failure.reason}`)
+        .join("; ");
+      this.executionTracker.failShutdown(`Adapter shutdown failed: ${reason}`);
+    } else {
+      const finalStatus = this.executionTracker.completeShutdown();
+      if (finalStatus.state === "STOPPING") {
+        await this.executionTracker.waitForShutdown();
+      }
+    }
     return this.executionTracker.getStatus();
   }
 
-  private stopAdapters(): void {
+  private stopAdapters(): AdapterShutdownFailure[] {
+    const failures: AdapterShutdownFailure[] = [];
+    const failedAdapters: Adapter[] = [];
     for (const adapter of [...this.adapters].reverse()) {
       try {
         adapter.stop();
       } catch (error) {
-        console.error("Adapter shutdown failed:", error);
+        const reason = error instanceof Error ? error.message : String(error);
+        failures.push({
+          adapter: adapter.constructor.name || "Unknown adapter",
+          reason,
+        });
+        failedAdapters.push(adapter);
+        try {
+          console.error("Adapter shutdown failed:", adapter.constructor.name, error);
+        } catch {
+          // The failure remains available in adapterShutdownFailures.
+        }
       }
     }
-    this.adapters = [];
+    this.adapters = failedAdapters.reverse();
+    return failures;
   }
 
   getStatus() {
@@ -270,6 +321,7 @@ export class MarketEngineRuntime {
       adapters: {
         configured: this.adapters.length,
       },
+      adapterShutdownFailures: this.adapterShutdownFailures.map((failure) => ({ ...failure })),
       orderBooks: {
         registered: orderBookManager.getCount(),
         status: orderBookManager.getStatus(),

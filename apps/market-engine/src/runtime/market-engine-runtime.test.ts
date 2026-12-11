@@ -2,6 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { discoverMarkets } from "../market/market-discovery.js";
 import { MarketEngineRuntime } from "./market-engine-runtime.js";
 
+const adapterStops = vi.hoisted(() => ({
+  binance: vi.fn(),
+  bybit: vi.fn(),
+  okx: vi.fn(),
+}));
+
 vi.mock("../market/market-discovery.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../market/market-discovery.js")>();
   return {
@@ -9,6 +15,30 @@ vi.mock("../market/market-discovery.js", async (importOriginal) => {
     discoverMarkets: vi.fn(),
   };
 });
+
+vi.mock("../adapters/binance/binance-orderbook-client.js", () => ({
+  BinanceOrderBookClient: class BinanceOrderBookClient {
+    constructor(_markets: unknown[]) {}
+    start(): void {}
+    stop(): void { adapterStops.binance(); }
+  },
+}));
+
+vi.mock("../adapters/bybit/bybit-orderbook-client.js", () => ({
+  BybitOrderBookClient: class BybitOrderBookClient {
+    constructor(_markets: unknown[]) {}
+    start(): void {}
+    stop(): void { adapterStops.bybit(); }
+  },
+}));
+
+vi.mock("../adapters/okx/okx-orderbook-client.js", () => ({
+  OkxOrderBookClient: class OkxOrderBookClient {
+    constructor(_markets: unknown[]) {}
+    start(): void {}
+    stop(): void { adapterStops.okx(); }
+  },
+}));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -28,9 +58,28 @@ function emptyDiscovery() {
   };
 }
 
+function sharedMarketDiscovery() {
+  const markets = (["binance", "bybit", "okx"] as const).map((exchange) => ({
+    exchange,
+    symbol: "BTC/USDT",
+    exchangeSymbol: "BTCUSDT",
+    baseAsset: "BTC",
+    quoteAsset: "USDT",
+  }));
+  return {
+    markets,
+    matchedMarkets: new Map([["BTC/USDT", markets]]),
+    exchangeCounts: { binance: 1, bybit: 1, okx: 1 },
+  };
+}
+
 describe("MarketEngineRuntime lifecycle", () => {
   afterEach(() => {
     vi.mocked(discoverMarkets).mockReset();
+    adapterStops.binance.mockReset();
+    adapterStops.bybit.mockReset();
+    adapterStops.okx.mockReset();
+    vi.restoreAllMocks();
   });
 
   it("cancels startup safely when stop races with asynchronous discovery", async () => {
@@ -40,7 +89,7 @@ describe("MarketEngineRuntime lifecycle", () => {
 
     const startPromise = runtime.start();
     const stopPromise = runtime.stop();
-    expect(runtime.getStatus().masterState).toBe("STOPPED");
+    expect(runtime.getStatus().masterState).toBe("STOPPING");
 
     discovery.resolve(emptyDiscovery());
     await expect(startPromise).rejects.toThrow("Runtime startup was cancelled by a stop request.");
@@ -114,6 +163,137 @@ describe("MarketEngineRuntime lifecycle", () => {
         unresolvedExecutionCount: 1,
         executionReady: false,
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops every adapter and reports a failure when one adapter throws", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    adapterStops.binance.mockImplementation(() => { throw new Error("binance stop failed"); });
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+
+    const status = await runtime.stop();
+
+    expect(adapterStops.binance).toHaveBeenCalledOnce();
+    expect(adapterStops.bybit).toHaveBeenCalledOnce();
+    expect(adapterStops.okx).toHaveBeenCalledOnce();
+    expect(status.state).toBe("ERROR");
+    expect(runtime.getStatus()).toMatchObject({
+      masterState: "ERROR",
+      shutdownReason: "Adapter shutdown failed: BinanceOrderBookClient: binance stop failed",
+      adapterShutdownFailures: [{
+        adapter: "BinanceOrderBookClient",
+        reason: "binance stop failed",
+      }],
+    });
+    expect(runtime.getStatus().executionReady).toBe(false);
+    expect(diagnostic).toHaveBeenCalledOnce();
+    await expect(runtime.start()).rejects.toThrow("Bot cannot restart after an adapter shutdown failure.");
+  });
+
+  it("captures all adapter shutdown failures", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    adapterStops.bybit.mockImplementation(() => { throw new Error("bybit stop failed"); });
+    adapterStops.okx.mockImplementation(() => { throw new Error("okx stop failed"); });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+
+    const status = await runtime.stop();
+
+    expect(status.state).toBe("ERROR");
+    expect(runtime.getStatus().adapterShutdownFailures).toEqual([
+      { adapter: "OkxOrderBookClient", reason: "okx stop failed" },
+      { adapter: "BybitOrderBookClient", reason: "bybit stop failed" },
+    ]);
+    expect(adapterStops.binance).toHaveBeenCalledOnce();
+    expect(adapterStops.bybit).toHaveBeenCalledOnce();
+    expect(adapterStops.okx).toHaveBeenCalledOnce();
+  });
+
+  it("preserves an existing generic error when adapter shutdown also fails", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    adapterStops.bybit.mockImplementation(() => { throw new Error("bybit stop failed"); });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+    runtime.executionTracker.setError("Original runtime failure.");
+
+    const first = runtime.stop();
+    const second = runtime.stop();
+    expect(second).toBe(first);
+    const status = await first;
+    const repeated = await runtime.stop();
+
+    expect(status.state).toBe("ERROR");
+    expect(runtime.getStatus().shutdownReason).toBe("Original runtime failure.");
+    expect(runtime.getStatus().adapterShutdownFailures).toEqual([
+      { adapter: "BybitOrderBookClient", reason: "bybit stop failed" },
+    ]);
+    expect(repeated).toEqual(status);
+    expect(adapterStops.binance).toHaveBeenCalledOnce();
+    expect(adapterStops.bybit).toHaveBeenCalledOnce();
+    expect(adapterStops.okx).toHaveBeenCalledOnce();
+    await expect(runtime.start()).rejects.toThrow("Bot cannot restart after an adapter shutdown failure.");
+  });
+
+  it("shares one adapter shutdown across concurrent callers while cycles reconcile", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+    const cycleId = runtime.executionTracker.beginCycle("BTC/USDT", "binance", "bybit", "0.1");
+    if (!cycleId) throw new Error("Expected execution cycle to start.");
+
+    const first = runtime.stop();
+    const second = runtime.stop();
+    expect(second).toBe(first);
+    expect(adapterStops.binance).not.toHaveBeenCalled();
+    expect(runtime.getStatus().masterState).toBe("STOPPING");
+
+    runtime.executionTracker.reconcile(
+      cycleId,
+      { status: "filled", filledAmount: "0.1", residualExposure: "0" },
+      { status: "filled", filledAmount: "0.1", residualExposure: "0" },
+    );
+    const results = await Promise.all([first, second]);
+
+    expect(results[0].state).toBe("STOPPED");
+    expect(results[1]).toEqual(results[0]);
+    expect(adapterStops.binance).toHaveBeenCalledOnce();
+    expect(adapterStops.bybit).toHaveBeenCalledOnce();
+    expect(adapterStops.okx).toHaveBeenCalledOnce();
+  });
+
+  it("does not recover a timeout after adapter shutdown failure and late reconciliation", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+      adapterStops.binance.mockImplementation(() => { throw new Error("adapter remains open"); });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const runtime = new MarketEngineRuntime({
+        symbols: ["BTC"],
+        gracefulShutdownTimeoutMs: 100,
+      });
+      await runtime.start();
+      const cycleId = runtime.executionTracker.beginCycle("BTC/USDT", "binance", "bybit", "0.1");
+      if (!cycleId) throw new Error("Expected execution cycle to start.");
+
+      const stopPromise = runtime.stop();
+      await vi.advanceTimersByTimeAsync(101);
+      const stopped = await stopPromise;
+      expect(stopped.state).toBe("ERROR");
+      expect(runtime.getStatus().adapterShutdownFailures).toHaveLength(1);
+
+      runtime.executionTracker.reconcile(
+        cycleId,
+        { status: "filled", filledAmount: "0.1", residualExposure: "0" },
+        { status: "filled", filledAmount: "0.1", residualExposure: "0" },
+      );
+      expect(runtime.getStatus().masterState).toBe("ERROR");
+      await expect(runtime.start()).rejects.toThrow("Bot cannot restart after an adapter shutdown failure.");
     } finally {
       vi.useRealTimers();
     }
