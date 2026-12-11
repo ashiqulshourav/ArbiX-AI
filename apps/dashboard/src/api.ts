@@ -24,11 +24,42 @@ export interface EngineStatusPayload {
   startupError: string | null;
   shutdownReason: string | null;
   configuredAdapters: number | null;
+  markets: RuntimeMarketStatus | null;
+}
+
+export interface RuntimeMarketStatus {
+  discovered: number;
+  mapped: number;
+  selected: number;
+  symbols: string[];
+  exchangeCounts: Record<ExchangeId, number>;
+  failedExchanges: ExchangeId[];
+}
+
+export interface SpotMarketMetadata {
+  exchange: ExchangeId;
+  symbol: string;
+  exchangeSymbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  minPrice?: string;
+  maxPrice?: string;
+  priceTickSize?: string;
+  quantityStepSize?: string;
+  marketQuantityStepSize?: string;
+  minQuantity?: string;
+  marketMinQuantity?: string;
+  maxQuantity?: string;
+  marketMaxQuantity?: string;
+  minNotional?: string;
+  maxNotional?: string;
 }
 
 export interface MarketSummary {
   symbol: string;
-  exchanges: ExchangeId[];
+  baseAsset: string;
+  quoteAsset: string;
+  exchanges: Partial<Record<ExchangeId, SpotMarketMetadata>>;
 }
 
 export interface MarketsPayload {
@@ -122,11 +153,25 @@ function requireString(value: unknown, label: string): string {
   return value;
 }
 
+function requireNonEmptyString(value: unknown, label: string): string {
+  const result = requireString(value, label);
+  if (!result.trim()) throw new Error(`Unexpected ${label} response shape.`);
+  return result;
+}
+
 function requireFiniteNumber(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     throw new Error(`Unexpected ${label} response shape.`);
   }
   return value;
+}
+
+function requireCount(value: unknown, label: string): number {
+  const result = requireFiniteNumber(value, label);
+  if (!Number.isInteger(result) || result < 0) {
+    throw new Error(`Unexpected ${label} response shape.`);
+  }
+  return result;
 }
 
 function requireBoolean(value: unknown, label: string): boolean {
@@ -139,6 +184,98 @@ function requireBoolean(value: unknown, label: string): boolean {
 function requireExchange(value: unknown): ExchangeId {
   if (value === "binance" || value === "bybit" || value === "okx") return value;
   throw new Error("Unexpected exchange identifier in API response.");
+}
+
+const MARKET_RULE_FIELDS = [
+  "minPrice",
+  "maxPrice",
+  "priceTickSize",
+  "quantityStepSize",
+  "marketQuantityStepSize",
+  "minQuantity",
+  "marketMinQuantity",
+  "maxQuantity",
+  "marketMaxQuantity",
+  "minNotional",
+  "maxNotional",
+] as const;
+
+const NON_NEGATIVE_NUMERIC_STRING = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function decodeSpotMarketMetadata(
+  value: unknown,
+  exchangeId: ExchangeId,
+  mappedMarket: Pick<MarketSummary, "symbol" | "baseAsset" | "quoteAsset">,
+): SpotMarketMetadata {
+  const market = requireRecord(value, `${exchangeId} market metadata`);
+  const exchange = requireExchange(market.exchange);
+  const symbol = requireNonEmptyString(market.symbol, `${exchangeId} market symbol`);
+  const exchangeSymbol = requireNonEmptyString(
+    market.exchangeSymbol,
+    `${exchangeId} exchange symbol`,
+  );
+  const baseAsset = requireNonEmptyString(market.baseAsset, `${exchangeId} base asset`);
+  const quoteAsset = requireNonEmptyString(market.quoteAsset, `${exchangeId} quote asset`);
+  if (
+    exchange !== exchangeId ||
+    symbol !== mappedMarket.symbol ||
+    baseAsset !== mappedMarket.baseAsset ||
+    quoteAsset !== mappedMarket.quoteAsset
+  ) {
+    throw new Error(`Inconsistent ${exchangeId} market metadata.`);
+  }
+
+  const metadata: SpotMarketMetadata = {
+    exchange,
+    symbol,
+    exchangeSymbol,
+    baseAsset,
+    quoteAsset,
+  };
+  for (const field of MARKET_RULE_FIELDS) {
+    const raw = market[field];
+    if (raw === undefined) continue;
+    if (
+      typeof raw !== "string" ||
+      !NON_NEGATIVE_NUMERIC_STRING.test(raw) ||
+      !Number.isFinite(Number(raw))
+    ) {
+      throw new Error(`Invalid ${field} in ${exchangeId} market metadata.`);
+    }
+    metadata[field] = raw;
+  }
+  return metadata;
+}
+
+function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
+  const markets = requireRecord(value, "runtime market status");
+  if (!Array.isArray(markets.symbols) || !Array.isArray(markets.failedExchanges)) {
+    throw new Error("Unexpected runtime market status response shape.");
+  }
+  const exchangeCountsInput = requireRecord(
+    markets.exchangeCounts,
+    "runtime exchange market counts",
+  );
+  const exchangeCounts: Record<ExchangeId, number> = {
+    binance: requireCount(exchangeCountsInput.binance, "Binance market count"),
+    bybit: requireCount(exchangeCountsInput.bybit, "Bybit market count"),
+    okx: requireCount(exchangeCountsInput.okx, "OKX market count"),
+  };
+  const selected = requireCount(markets.selected, "selected market count");
+  const symbols = markets.symbols.map((symbol) =>
+    requireNonEmptyString(symbol, "selected market symbol")
+  );
+  if (symbols.length !== selected || new Set(symbols).size !== symbols.length) {
+    throw new Error("Runtime selected market symbols do not match the selected count.");
+  }
+  return {
+    discovered: requireCount(markets.discovered, "discovered market count"),
+    mapped: requireCount(markets.mapped, "mapped market count"),
+    selected,
+    symbols,
+    exchangeCounts,
+    failedExchanges: markets.failedExchanges.map(requireExchange),
+  };
 }
 
 export function decodeHealth(value: unknown): HealthPayload {
@@ -178,22 +315,52 @@ function decodeStatus(value: unknown): EngineStatusPayload {
     configuredAdapters: typeof adapters?.configured === "number"
       ? adapters.configured
       : null,
+    markets: body.markets === undefined || body.markets === null
+      ? null
+      : decodeRuntimeMarketStatus(body.markets),
   };
 }
 
-function decodeMarkets(value: unknown): MarketsPayload {
+export function decodeMarkets(value: unknown): MarketsPayload {
   const body = requireRecord(value, "markets");
   if (!Array.isArray(body.markets)) throw new Error("Unexpected markets response shape.");
+  const symbols = new Set<string>();
   const markets = body.markets.map((entry) => {
     const market = requireRecord(entry, "market");
-    const exchanges = requireRecord(market.exchanges, "market exchanges");
+    const symbol = requireNonEmptyString(market.symbol, "market symbol");
+    const baseAsset = requireNonEmptyString(market.baseAsset, "market base asset");
+    const quoteAsset = requireNonEmptyString(market.quoteAsset, "market quote asset");
+    if (quoteAsset !== "USDT" || symbol !== `${baseAsset}/${quoteAsset}`) {
+      throw new Error("Unexpected selected market symbol or quote asset.");
+    }
+    if (symbols.has(symbol)) throw new Error(`Duplicate selected market ${symbol}.`);
+    symbols.add(symbol);
+    const exchangeMetadata = requireRecord(market.exchanges, "market exchanges");
+    const exchanges: MarketSummary["exchanges"] = {};
+    for (const [exchangeKey, metadata] of Object.entries(exchangeMetadata)) {
+      const exchange = requireExchange(exchangeKey);
+      exchanges[exchange] = decodeSpotMarketMetadata(metadata, exchange, {
+        symbol,
+        baseAsset,
+        quoteAsset,
+      });
+    }
+    if (Object.keys(exchanges).length < 2) {
+      throw new Error(`Selected market ${symbol} is not mapped to at least two exchanges.`);
+    }
     return {
-      symbol: requireString(market.symbol, "market symbol"),
-      exchanges: Object.keys(exchanges).map(requireExchange),
+      symbol,
+      baseAsset,
+      quoteAsset,
+      exchanges,
     };
   });
+  const total = requireCount(body.total, "market count");
+  if (total !== markets.length) {
+    throw new Error("Market count does not match the returned selected markets.");
+  }
   return {
-    total: requireFiniteNumber(body.total, "market count"),
+    total,
     markets,
   };
 }

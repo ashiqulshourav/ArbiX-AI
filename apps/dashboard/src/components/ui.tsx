@@ -7,11 +7,17 @@ export type BadgeTone = "positive" | "warning" | "negative" | "neutral" | "teal"
 export function StatusBadge({
   children,
   tone = "neutral",
+  title,
 }: {
   children: ReactNode;
   tone?: BadgeTone;
+  title?: string;
 }) {
-  return <span className={`status-badge status-badge--${tone}`}>{children}</span>;
+  return (
+    <span className={`status-badge status-badge--${tone}`} title={title}>
+      {children}
+    </span>
+  );
 }
 
 export function MetricCard({

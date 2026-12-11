@@ -1,7 +1,112 @@
 import { describe, expect, it } from "vitest";
-import { decodeHealthResponse, getApiJson } from "./api";
+import { decodeHealthResponse, decodeMarkets, getApiJson } from "./api";
+
+function marketMetadata(exchange: string, rules: Record<string, unknown> = {}) {
+  const exchangeSymbols: Record<string, string> = {
+    binance: "BTCUSDT",
+    bybit: "BTCUSDT",
+    okx: "BTC-USDT",
+  };
+  return {
+    exchange,
+    symbol: "BTC/USDT",
+    exchangeSymbol: exchangeSymbols[exchange] ?? "BTCUSDT",
+    baseAsset: "BTC",
+    quoteAsset: "USDT",
+    ...rules,
+  };
+}
+
+function marketsResponse(
+  exchanges: Record<string, unknown> = {
+    binance: marketMetadata("binance", { priceTickSize: "0.01" }),
+    bybit: marketMetadata("bybit", { quantityStepSize: "0.0001" }),
+  },
+) {
+  return {
+    total: 1,
+    markets: [{
+      symbol: "BTC/USDT",
+      baseAsset: "BTC",
+      quoteAsset: "USDT",
+      exchanges,
+    }],
+  };
+}
 
 describe("dashboard API client", () => {
+  it("decodes selected markets and nested exchange-specific rules", () => {
+    const result = decodeMarkets(marketsResponse({
+      binance: marketMetadata("binance", {
+        priceTickSize: "0.01",
+        minNotional: "5",
+      }),
+      bybit: marketMetadata("bybit", { quantityStepSize: "0.0001" }),
+      okx: marketMetadata("okx"),
+    }));
+
+    expect(result.total).toBe(1);
+    expect(result.markets[0].exchanges.binance?.priceTickSize).toBe("0.01");
+    expect(result.markets[0].exchanges.binance?.minNotional).toBe("5");
+    expect(result.markets[0].exchanges.okx?.exchangeSymbol).toBe("BTC-USDT");
+  });
+
+  it("accepts missing optional rule metadata without inventing values", () => {
+    const result = decodeMarkets(marketsResponse());
+
+    expect(result.markets[0].exchanges.binance?.priceTickSize).toBe("0.01");
+    expect(result.markets[0].exchanges.binance?.minNotional).toBeUndefined();
+    expect(result.markets[0].exchanges.bybit?.minPrice).toBeUndefined();
+  });
+
+  it("rejects malformed or inconsistent nested exchange metadata", () => {
+    expect(() =>
+      decodeMarkets(marketsResponse({
+        binance: marketMetadata("binance", { priceTickSize: 0.01 }),
+        bybit: marketMetadata("bybit"),
+      })),
+    ).toThrow("Invalid priceTickSize");
+
+    expect(() =>
+      decodeMarkets(marketsResponse({
+        binance: marketMetadata("binance", { minNotional: "NaN" }),
+        bybit: marketMetadata("bybit"),
+      })),
+    ).toThrow("Invalid minNotional");
+
+    expect(() =>
+      decodeMarkets(marketsResponse({
+        binance: {
+          ...marketMetadata("binance"),
+          exchangeSymbol: "",
+        },
+        bybit: marketMetadata("bybit"),
+      })),
+    ).toThrow("exchange symbol");
+
+    expect(() =>
+      decodeMarkets(marketsResponse({
+        binance: marketMetadata("binance"),
+        bybit: marketMetadata("bybit", { baseAsset: "ETH" }),
+      })),
+    ).toThrow("Inconsistent bybit market metadata");
+  });
+
+  it("rejects invalid exchange IDs and markets not selected on two exchanges", () => {
+    expect(() =>
+      decodeMarkets(marketsResponse({
+        binance: marketMetadata("binance"),
+        gateio: marketMetadata("gateio"),
+      })),
+    ).toThrow("exchange identifier");
+
+    expect(() =>
+      decodeMarkets(marketsResponse({
+        binance: marketMetadata("binance"),
+      })),
+    ).toThrow("at least two exchanges");
+  });
+
   it("uses the same-origin API proxy and accepts only paper-only health data", async () => {
     let requestedUrl = "";
     const fetcher: typeof fetch = async (input) => {

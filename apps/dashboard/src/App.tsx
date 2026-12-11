@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Icon, type IconName } from "./components/icons";
 import { DashboardShell } from "./components/shell";
 import { EmptyState, PageHeader, SectionCard } from "./components/ui";
+import { Markets } from "./pages/Markets";
 import { Overview } from "./pages/Overview";
 
 const upcomingPages: Array<{
@@ -10,12 +11,6 @@ const upcomingPages: Array<{
   description: string;
   icon: IconName;
 }> = [
-  {
-    path: "markets",
-    title: "Markets",
-    description: "Market discovery and mapped exchange coverage.",
-    icon: "markets",
-  },
   {
     path: "scanner",
     title: "Arbitrage Scanner",
@@ -84,6 +79,7 @@ export function App() {
       <Routes>
         <Route element={<DashboardShell />}>
           <Route index element={<Overview />} />
+          <Route path="markets" element={<Markets />} />
           {upcomingPages.map((page) => (
             <Route
               key={page.path}

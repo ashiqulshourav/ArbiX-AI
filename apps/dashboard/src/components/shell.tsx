@@ -75,8 +75,17 @@ export function DashboardShell() {
         ? "warning"
         : "neutral";
   const exchangeDetails = useMemo(() => {
-    const books = snapshot?.orderbooks.data?.orderBooks ?? [];
+    const bookResource = snapshot?.orderbooks;
+    const books = bookResource?.data?.orderBooks ?? null;
     return exchanges.map((exchange) => {
+      if (books === null) {
+        return {
+          exchange,
+          detail: bookResource?.error
+            ? "Order-book telemetry unavailable"
+            : "Order-book telemetry not reported",
+        };
+      }
       const exchangeBooks = books.filter((book) => book.exchange === exchange);
       const validCount = exchangeBooks.filter((book) => book.valid).length;
       return {
