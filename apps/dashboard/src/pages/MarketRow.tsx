@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import type {
   ExchangeId,
   MarketSummary,
@@ -41,17 +42,19 @@ function MarketDetailsPanel({
   market,
   orderBooks,
   orderBookStatusUnavailable,
+  panelRef,
 }: {
   market: MarketSummary;
   orderBooks: readonly OrderBookSummary[] | null;
   orderBookStatusUnavailable: boolean;
+  panelRef: RefObject<HTMLDivElement>;
 }) {
   const exchanges = EXCHANGE_IDS.filter(
     (exchange) => market.exchanges[exchange] !== undefined,
   );
 
   return (
-    <div className="market-details">
+    <div ref={panelRef} className="market-details" style={{ maxWidth: "calc(100vw - 88px)" }}>
       <div className="market-details__heading">
         <div>
           <h3>{market.symbol} market details</h3>
@@ -136,10 +139,17 @@ export function MarketRow({
   orderBookStatusUnavailable: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const detailsPanelRef = useRef<HTMLDivElement>(null);
   const detailsId = `market-details-${market.symbol.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const coverage = orderBooks === null
     ? null
     : getOrderBookCoverage(market, orderBooks);
+
+  useEffect(() => {
+    if (expanded && window.innerWidth <= 760) {
+      detailsPanelRef.current?.scrollIntoView({ block: "nearest", inline: "start" });
+    }
+  }, [expanded]);
 
   return (
     <>
@@ -194,6 +204,7 @@ export function MarketRow({
             market={market}
             orderBooks={orderBooks}
             orderBookStatusUnavailable={orderBookStatusUnavailable}
+            panelRef={detailsPanelRef}
           />
         </td>
       </tr>
