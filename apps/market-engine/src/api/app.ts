@@ -55,31 +55,47 @@ export function buildApiApp(
     if (!runtime) {
       return reply.code(503).send({ error: "Runtime is not initialized." });
     }
-    const body = request.body as {
+    const body = request.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return reply.code(400).send({ error: "Capital update body must be an object." });
+    }
+    const fields = body as Record<string, unknown>;
+    const allowedFields = new Set([
+      "maximumSafetyCapitalLimit",
+      "globalMaxCapitalAllocation",
+      "exchangeAllocations",
+    ]);
+    if (Object.keys(fields).some((field) => !allowedFields.has(field))) {
+      return reply.code(400).send({ error: "Capital update contains an unknown field." });
+    }
+    const update = fields as {
       maximumSafetyCapitalLimit?: unknown;
       globalMaxCapitalAllocation?: unknown;
       exchangeAllocations?: unknown;
     };
-    if (body?.maximumSafetyCapitalLimit !== undefined) {
+    if (update.maximumSafetyCapitalLimit !== undefined) {
       return reply.code(400).send({
         error: "maximumSafetyCapitalLimit is protected startup configuration.",
       });
     }
-    if (body?.globalMaxCapitalAllocation !== undefined &&
-        typeof body.globalMaxCapitalAllocation !== "string") {
+    if (update.globalMaxCapitalAllocation !== undefined &&
+        typeof update.globalMaxCapitalAllocation !== "string") {
       return reply.code(400).send({ error: "Invalid globalMaxCapitalAllocation." });
     }
-    if (body?.exchangeAllocations !== undefined &&
-        (typeof body.exchangeAllocations !== "object" ||
-         body.exchangeAllocations === null ||
-         Array.isArray(body.exchangeAllocations))) {
+    if (update.exchangeAllocations !== undefined &&
+        (typeof update.exchangeAllocations !== "object" ||
+         update.exchangeAllocations === null ||
+         Array.isArray(update.exchangeAllocations))) {
       return reply.code(400).send({ error: "Invalid exchangeAllocations." });
     }
-    const exchangeAllocations = body.exchangeAllocations as
+    const exchangeAllocations = update.exchangeAllocations as
       | Record<string, unknown>
       | undefined;
     if (exchangeAllocations) {
-      for (const value of Object.values(exchangeAllocations)) {
+      for (const [exchange, value] of Object.entries(exchangeAllocations)) {
+        if (exchange !== "binance" && exchange !== "bybit" && exchange !== "okx") {
+          return reply.code(400).send({ error: `Unknown exchange allocation: ${exchange}.` });
+        }
         if (typeof value !== "string") {
           return reply.code(400).send({ error: "Exchange allocations must be strings." });
         }
@@ -89,7 +105,7 @@ export function buildApiApp(
       return {
         capital: runtime.updateCapitalConfig({
           globalMaxCapitalAllocation:
-            body.globalMaxCapitalAllocation as string | undefined,
+            update.globalMaxCapitalAllocation as string | undefined,
           exchangeAllocations: exchangeAllocations as
             | Record<"binance" | "bybit" | "okx", string>
             | undefined,

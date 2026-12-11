@@ -166,6 +166,69 @@ describe("Market Engine API", () => {
     expect(statusResponse.json().capital).not.toHaveProperty("maximumSafetyCapitalLimit");
   });
 
+  it("rejects malformed or unsafe capital update bodies without changing limits", async () => {
+    const runtime = new MarketEngineRuntime({ symbols: [] });
+    app = buildApiApp(runtime);
+    const before = runtime.getCapitalStatus();
+    const payloads: Array<string | Record<string, unknown> | unknown[]> = [
+      "null",
+      [],
+      { globalMaxCapitalAllocation: "-1" },
+      { globalMaxCapitalAllocation: "Infinity" },
+      { exchangeAllocations: { unknown: "1" } },
+      { globalMaxCapitalAllocation: "10", unexpected: true },
+    ];
+
+    for (const payload of payloads) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/capital",
+        payload,
+        ...(payload === "null" ? { headers: { "content-type": "application/json" } } : {}),
+      });
+      expect(response.statusCode).toBe(400);
+      expect(runtime.getCapitalStatus()).toEqual(before);
+    }
+  });
+
+  it("rejects capital reductions below active venue reservations", async () => {
+    const runtime = new MarketEngineRuntime({
+      symbols: [],
+      initialBalances: {
+        binance: { USDT: "1000" },
+        bybit: { BTC: "1" },
+        okx: {},
+      },
+      capital: {
+        globalMaxCapitalAllocation: "50",
+        exchangeAllocations: { binance: "40", bybit: "10" },
+      },
+    });
+    const reservation = runtime.capitalManager.reserve({
+      buyExchange: "binance",
+      sellExchange: "bybit",
+      amount: "5",
+      quoteAsset: "USDT",
+      quantityAsset: "BTC",
+      quantity: "0.1",
+    }, runtime.wallet);
+    if (!reservation.allowed) throw new Error("Expected test capital reservation.");
+    app = buildApiApp(runtime);
+    const before = runtime.getCapitalStatus();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/capital",
+      payload: {
+        globalMaxCapitalAllocation: "10",
+        exchangeAllocations: { binance: "4", bybit: "6" },
+      },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(runtime.getCapitalStatus()).toEqual(before);
+  });
+
   it("returns a non-2xx response with final status when runtime shutdown is in ERROR", async () => {
     const runtime = new MarketEngineRuntime();
     runtime.executionTracker.setStarting();
@@ -183,6 +246,20 @@ describe("Market Engine API", () => {
       masterState: "ERROR",
       shutdownReason: "Adapter shutdown failed: test adapter refused to stop.",
       executionReady: false,
+    });
+  });
+
+  it("reports lifecycle conflicts when startup is rejected", async () => {
+    const runtime = new MarketEngineRuntime({ symbols: [] });
+    vi.spyOn(runtime, "start").mockRejectedValue(new Error("Bot cannot restart while shutdown is pending."));
+    app = buildApiApp(runtime);
+
+    const response = await app.inject({ method: "POST", url: "/control/start" });
+
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({
+      error: "Bot cannot restart while shutdown is pending.",
+      status: { masterState: "STOPPED", executionReady: false },
     });
   });
 

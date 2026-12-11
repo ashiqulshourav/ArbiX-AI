@@ -1,0 +1,178 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  discoverMarkets,
+  fetchBinanceMarkets,
+  fetchBybitMarkets,
+  fetchOkxMarkets,
+} from "./market-discovery.js";
+import { validateMarketOrderRules } from "./trading-rules.js";
+
+function jsonResponse(value: unknown): Response {
+  return new Response(JSON.stringify(value), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("exchange market metadata discovery", () => {
+  it("maps Binance market-order filters and market notional applicability", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      symbols: [{
+        symbol: "BTCUSDT",
+        status: "TRADING",
+        isSpotTradingAllowed: true,
+        baseAsset: "BTC",
+        quoteAsset: "USDT",
+        filters: [
+          { filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "999999", tickSize: "0.01" },
+          { filterType: "LOT_SIZE", minQty: "0.01", maxQty: "20", stepSize: "0.01" },
+          { filterType: "MARKET_LOT_SIZE", minQty: "0.001", maxQty: "10", stepSize: "0.001" },
+          { filterType: "NOTIONAL", minNotional: "5", maxNotional: "100000", applyMinToMarket: "true", applyMaxToMarket: "true" },
+        ],
+      }],
+    })));
+
+    await expect(fetchBinanceMarkets()).resolves.toMatchObject([{
+      priceTickSize: "0.01",
+      minPrice: "0.01",
+      maxPrice: "999999",
+      quantityStepSize: "0.01",
+      marketQuantityStepSize: "0.001",
+      minQuantity: "0.01",
+      marketMinQuantity: "0.001",
+      maxQuantity: "20",
+      marketMaxQuantity: "10",
+      minNotional: "5",
+      maxNotional: "100000",
+    }]);
+  });
+
+  it("does not pass unsupported pagination parameters to Bybit spot discovery", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+      retCode: 0,
+      retMsg: "OK",
+      result: {
+        list: [{
+          symbol: "BTCUSDT",
+          status: "Trading",
+          baseCoin: "BTC",
+          quoteCoin: "USDT",
+          priceFilter: { minPrice: "0.01", maxPrice: "999999", tickSize: "0.01" },
+          lotSizeFilter: {
+            qtyStep: "0.001",
+            minOrderQty: "0.001",
+            maxOrderQty: "10",
+            minOrderAmt: "5",
+            maxOrderAmt: "100000",
+          },
+        }],
+      },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const markets = await fetchBybitMarkets();
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://api.bybit.com/v5/market/instruments-info?category=spot",
+    );
+    expect(markets[0]).toMatchObject({
+      minQuantity: "0.001",
+      maxQuantity: "10",
+      minNotional: "5",
+      maxNotional: "100000",
+    });
+  });
+
+  it("keeps OKX minSz as base quantity and leaves absent quote notional incomplete", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      code: "0",
+      msg: "",
+      data: [{
+        instId: "BTC-USDT",
+        baseCcy: "BTC",
+        quoteCcy: "USDT",
+        state: "live",
+        tickSz: "0.01",
+        lotSz: "0.001",
+        minSz: "0.01",
+      }],
+    })));
+
+    const [market] = await fetchOkxMarkets();
+
+    expect(market).toMatchObject({ minQuantity: "0.01", quantityStepSize: "0.001" });
+    expect(market).not.toHaveProperty("minNotional");
+    const rules = validateMarketOrderRules(market!, "0.1", "10", ["99.99"]);
+    expect(rules.valid).toBe(true);
+    expect(rules.complete).toBe(false);
+    expect(rules.checks).toContainEqual(expect.objectContaining({
+      rule: "minNotional",
+      status: "unavailable",
+    }));
+  });
+
+  it("rejects malformed rule metadata as incomplete or invalid", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      symbols: [{
+        symbol: "BTCUSDT",
+        status: "TRADING",
+        isSpotTradingAllowed: true,
+        baseAsset: "BTC",
+        quoteAsset: "USDT",
+        filters: [
+          { filterType: "PRICE_FILTER", tickSize: "invalid" },
+          { filterType: "LOT_SIZE", stepSize: "0", minQty: "-1" },
+          { filterType: "MIN_NOTIONAL", minNotional: "NaN", applyToMarket: "true" },
+        ],
+      }],
+    })));
+
+    const [market] = await fetchBinanceMarkets();
+    const result = validateMarketOrderRules(market!, "0.1", "10", ["99.99"]);
+
+    expect(result.valid).toBe(false);
+    expect(result.complete).toBe(false);
+    expect(result.errors.length).toBeGreaterThan(0);
+  });
+
+  it("reports failed exchanges rather than presenting them as refreshed metadata", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("bybit.com")) return new Response("", { status: 503 });
+      if (url.includes("binance.com")) {
+        return jsonResponse({
+          symbols: [{
+            symbol: "BTCUSDT",
+            status: "TRADING",
+            isSpotTradingAllowed: true,
+            baseAsset: "BTC",
+            quoteAsset: "USDT",
+            filters: [],
+          }],
+        });
+      }
+      return jsonResponse({
+        code: "0",
+        msg: "",
+        data: [{
+          instId: "BTC-USDT",
+          baseCcy: "BTC",
+          quoteCcy: "USDT",
+          state: "live",
+        }],
+      });
+    }));
+
+    const result = await discoverMarkets();
+
+    expect(result.failedExchanges).toEqual(["bybit"]);
+    expect(result.markets.map(({ exchange }) => exchange)).toEqual(["binance", "okx"]);
+  });
+});

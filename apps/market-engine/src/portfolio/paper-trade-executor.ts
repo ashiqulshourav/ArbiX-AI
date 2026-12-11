@@ -653,7 +653,12 @@ export class PaperTradeExecutor {
       quoteAmount = new Decimal(vwap.totalCost);
       const exchangeMarket = context.market.exchanges[exchange];
       if (!exchangeMarket) throw new Error(`Recovery market metadata is missing for ${exchange}.`);
-      const rules = validateMarketOrderRules(exchangeMarket, quantity.toString(), quoteAmount.toString());
+      const rules = validateMarketOrderRules(
+        exchangeMarket,
+        quantity.toString(),
+        quoteAmount.toString(),
+        levels.map(({ price }) => price),
+      );
       if (!rules.valid || !rules.complete) throw new Error("Recovery trading rules validation failed.");
       fee = calculatePaperTakerFee({
         exchange,
@@ -888,8 +893,18 @@ export class PaperTradeExecutor {
     }
     if (!recomputed.profitable) throw new Error("Trade is not profitable after estimated fees.");
 
-    const buyRules = validateMarketOrderRules(buyMarket, quantity.toString(), recomputed.buyCost);
-    const sellRules = validateMarketOrderRules(sellMarket, quantity.toString(), recomputed.sellRevenue);
+    const buyRules = validateMarketOrderRules(
+      buyMarket,
+      quantity.toString(),
+      recomputed.buyCost,
+      buyLevels.map(({ price }) => price),
+    );
+    const sellRules = validateMarketOrderRules(
+      sellMarket,
+      quantity.toString(),
+      recomputed.sellRevenue,
+      sellLevels.map(({ price }) => price),
+    );
     if (!buyRules.valid || !buyRules.complete || !sellRules.valid || !sellRules.complete) {
       throw new Error("Trading rules validation failed.");
     }

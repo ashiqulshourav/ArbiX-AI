@@ -259,6 +259,11 @@ export class BinanceOrderBookClient {
           `[BINANCE MULTI BOOK] ${state.config.symbol} message error:`,
           error,
         );
+        state.book.invalidate();
+        state.buffer = [];
+        state.syncing = false;
+        this.updateConnectionState(state, "synchronizing");
+        void this.synchronizeSnapshot(state, generation);
       }
     });
 
@@ -270,7 +275,11 @@ export class BinanceOrderBookClient {
         error.message,
       );
 
+      state.book.invalidate();
+      state.buffer = [];
+      state.syncing = false;
       this.updateConnectionState(state, "disconnected");
+      socket.close();
     });
 
     socket.on("close", () => {
@@ -376,7 +385,9 @@ export class BinanceOrderBookClient {
         limit: String(state.config.snapshotLimit ?? 1000),
       });
 
-      const response = await fetch(`${this.restUrl}?${params}`);
+      const response = await fetch(`${this.restUrl}?${params}`, {
+        signal: AbortSignal.timeout(15_000),
+      });
 
       if (!response.ok) {
         throw new Error(`Snapshot HTTP error: ${response.status}`);

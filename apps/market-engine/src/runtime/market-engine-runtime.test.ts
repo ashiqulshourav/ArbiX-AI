@@ -11,6 +11,11 @@ const adapterStops = vi.hoisted(() => ({
   bybit: vi.fn(),
   okx: vi.fn(),
 }));
+const adapterStarts = vi.hoisted(() => ({
+  binance: vi.fn(),
+  bybit: vi.fn(),
+  okx: vi.fn(),
+}));
 
 vi.mock("../market/market-discovery.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../market/market-discovery.js")>();
@@ -23,7 +28,7 @@ vi.mock("../market/market-discovery.js", async (importOriginal) => {
 vi.mock("../adapters/binance/binance-orderbook-client.js", () => ({
   BinanceOrderBookClient: class BinanceOrderBookClient {
     constructor(_markets: unknown[]) {}
-    start(): void {}
+    start(): void { adapterStarts.binance(); }
     async stop(): Promise<void> { await adapterStops.binance(); }
   },
 }));
@@ -31,7 +36,7 @@ vi.mock("../adapters/binance/binance-orderbook-client.js", () => ({
 vi.mock("../adapters/bybit/bybit-orderbook-client.js", () => ({
   BybitOrderBookClient: class BybitOrderBookClient {
     constructor(_markets: unknown[]) {}
-    start(): void {}
+    start(): void { adapterStarts.bybit(); }
     async stop(): Promise<void> { await adapterStops.bybit(); }
   },
 }));
@@ -39,7 +44,7 @@ vi.mock("../adapters/bybit/bybit-orderbook-client.js", () => ({
 vi.mock("../adapters/okx/okx-orderbook-client.js", () => ({
   OkxOrderBookClient: class OkxOrderBookClient {
     constructor(_markets: unknown[]) {}
-    start(): void {}
+    start(): void { adapterStarts.okx(); }
     async stop(): Promise<void> { await adapterStops.okx(); }
   },
 }));
@@ -59,6 +64,7 @@ function emptyDiscovery() {
     markets: [],
     matchedMarkets: new Map(),
     exchangeCounts: { binance: 0, bybit: 0, okx: 0 },
+    failedExchanges: [],
   };
 }
 
@@ -69,11 +75,16 @@ function sharedMarketDiscovery() {
     exchangeSymbol: "BTCUSDT",
     baseAsset: "BTC",
     quoteAsset: "USDT",
+    priceTickSize: "0.01",
+    quantityStepSize: "0.001",
+    minQuantity: "0.001",
+    minNotional: "5",
   }));
   return {
     markets,
     matchedMarkets: new Map([["BTC/USDT", markets]]),
     exchangeCounts: { binance: 1, bybit: 1, okx: 1 },
+    failedExchanges: [],
   };
 }
 
@@ -83,6 +94,9 @@ describe("MarketEngineRuntime lifecycle", () => {
     adapterStops.binance.mockReset();
     adapterStops.bybit.mockReset();
     adapterStops.okx.mockReset();
+    adapterStarts.binance.mockReset();
+    adapterStarts.bybit.mockReset();
+    adapterStarts.okx.mockReset();
     vi.restoreAllMocks();
   });
 
@@ -106,6 +120,69 @@ describe("MarketEngineRuntime lifecycle", () => {
       adapters: { configured: 0 },
       executionReady: false,
     });
+  });
+
+  it("retains the previous metadata snapshot when restart discovery is partial", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+    const previousMarkets = runtime.getMarkets();
+    await runtime.stop();
+
+    vi.mocked(discoverMarkets).mockResolvedValue({
+      ...sharedMarketDiscovery(),
+      markets: sharedMarketDiscovery().markets.filter(({ exchange }) => exchange !== "okx"),
+      failedExchanges: ["okx"],
+    });
+    await expect(runtime.start()).rejects.toThrow(
+      "Market metadata refresh failed for okx; retaining the previous complete metadata snapshot.",
+    );
+    expect(runtime.getMarkets()).toEqual(previousMarkets);
+    expect(runtime.getStatus()).toMatchObject({
+      masterState: "ERROR",
+      startupError: expect.stringContaining("retaining the previous complete metadata snapshot"),
+    });
+  });
+
+  it("does not replace complete metadata with a malformed refresh result", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+    const previousMarkets = runtime.getMarkets();
+    await runtime.stop();
+    const incompleteDiscovery = sharedMarketDiscovery();
+    incompleteDiscovery.markets = incompleteDiscovery.markets.map((market) =>
+      market.exchange === "binance" ? { ...market, minNotional: "not-a-number" } : market,
+    );
+    vi.mocked(discoverMarkets).mockResolvedValue(incompleteDiscovery);
+
+    await expect(runtime.start()).rejects.toThrow(
+      "Market metadata refresh failed for binance; retaining the previous complete metadata snapshot.",
+    );
+    expect(runtime.getMarkets()).toEqual(previousMarkets);
+    expect(runtime.getStatus().masterState).toBe("ERROR");
+  });
+
+  it("stops every adapter if one adapter fails during startup", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    adapterStarts.binance.mockImplementation(() => {
+      throw new Error("binance startup failed");
+    });
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+
+    await expect(runtime.start()).rejects.toThrow("binance startup failed");
+
+    expect(adapterStops.binance).toHaveBeenCalledOnce();
+    expect(adapterStops.bybit).toHaveBeenCalledOnce();
+    expect(adapterStops.okx).toHaveBeenCalledOnce();
+    expect(runtime.getStatus()).toMatchObject({
+      masterState: "ERROR",
+      startupError: "binance startup failed",
+      adapterShutdownFailures: [],
+    });
+    expect(runtime.getStatus().executionReady).toBe(false);
+    expect(diagnostic).not.toHaveBeenCalled();
   });
 
   it("waits for active cycles before completing runtime shutdown", async () => {

@@ -1,3 +1,5 @@
+import { Decimal } from "decimal.js";
+
 export type ExchangeId = "binance" | "bybit" | "okx";
 
 export interface SpotMarket {
@@ -6,10 +8,17 @@ export interface SpotMarket {
   exchangeSymbol: string;
   baseAsset: string;
   quoteAsset: string;
+  minPrice?: string;
+  maxPrice?: string;
   priceTickSize?: string;
   quantityStepSize?: string;
+  marketQuantityStepSize?: string;
   minQuantity?: string;
+  marketMinQuantity?: string;
+  maxQuantity?: string;
+  marketMaxQuantity?: string;
   minNotional?: string;
+  maxNotional?: string;
 }
 
 interface BinanceExchangeInfo {
@@ -36,9 +45,13 @@ interface BybitInstrumentResponse {
         basePrecision?: string;
         qtyStep?: string;
         minOrderQty?: string;
+        maxOrderQty?: string;
         minOrderAmt?: string;
+        maxOrderAmt?: string;
       };
       priceFilter?: {
+        minPrice?: string;
+        maxPrice?: string;
         tickSize?: string;
       };
     }>;
@@ -56,6 +69,7 @@ interface OkxInstrumentResponse {
     tickSz?: string;
     lotSz?: string;
     minSz?: string;
+    maxMktSz?: string;
   }>;
 }
 
@@ -81,6 +95,16 @@ function getFilter(
   return filters?.find((filter) => filter.filterType === filterType);
 }
 
+function activeFilterValue(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  try {
+    if (new Decimal(value).isZero()) return undefined;
+  } catch {
+    return value;
+  }
+  return value;
+}
+
 // ========================================
 // BINANCE SPOT MARKET DISCOVERY
 // ========================================
@@ -101,9 +125,14 @@ export async function fetchBinanceMarkets(): Promise<SpotMarket[]> {
     .map((item) => {
       const priceFilter = getFilter(item.filters, "PRICE_FILTER");
       const lotFilter = getFilter(item.filters, "LOT_SIZE");
-      const notionalFilter =
-        getFilter(item.filters, "NOTIONAL") ??
-        getFilter(item.filters, "MIN_NOTIONAL");
+      const marketLotFilter = getFilter(item.filters, "MARKET_LOT_SIZE");
+      const notionalFilter = getFilter(item.filters, "NOTIONAL");
+      const minNotionalFilter = notionalFilter?.applyMinToMarket === "true"
+        ? notionalFilter
+        : getFilter(item.filters, "MIN_NOTIONAL");
+      const minNotionalAppliesToMarket = minNotionalFilter?.filterType === "NOTIONAL"
+        ? minNotionalFilter.applyMinToMarket === "true"
+        : minNotionalFilter?.applyToMarket === "true";
 
       return {
         exchange: "binance" as const,
@@ -111,10 +140,19 @@ export async function fetchBinanceMarkets(): Promise<SpotMarket[]> {
         exchangeSymbol: item.symbol,
         baseAsset: item.baseAsset,
         quoteAsset: item.quoteAsset,
+        minPrice: priceFilter?.minPrice,
+        maxPrice: priceFilter?.maxPrice,
         priceTickSize: priceFilter?.tickSize,
-        quantityStepSize: lotFilter?.stepSize,
-        minQuantity: lotFilter?.minQty,
-        minNotional: notionalFilter?.minNotional,
+        quantityStepSize: lotFilter?.stepSize ?? activeFilterValue(marketLotFilter?.stepSize),
+        marketQuantityStepSize: activeFilterValue(marketLotFilter?.stepSize),
+        minQuantity: lotFilter?.minQty ?? activeFilterValue(marketLotFilter?.minQty),
+        marketMinQuantity: activeFilterValue(marketLotFilter?.minQty),
+        maxQuantity: lotFilter?.maxQty ?? activeFilterValue(marketLotFilter?.maxQty),
+        marketMaxQuantity: activeFilterValue(marketLotFilter?.maxQty),
+        minNotional: minNotionalAppliesToMarket ? minNotionalFilter?.minNotional : undefined,
+        maxNotional: notionalFilter?.applyMaxToMarket === "true"
+          ? notionalFilter.maxNotional
+          : undefined,
       };
     });
 }
@@ -125,7 +163,7 @@ export async function fetchBinanceMarkets(): Promise<SpotMarket[]> {
 
 export async function fetchBybitMarkets(): Promise<SpotMarket[]> {
   const data = await fetchJson<BybitInstrumentResponse>(
-    "https://api.bybit.com/v5/market/instruments-info?category=spot&limit=1000",
+    "https://api.bybit.com/v5/market/instruments-info?category=spot",
   );
 
   if (data.retCode !== 0) {
@@ -144,10 +182,14 @@ export async function fetchBybitMarkets(): Promise<SpotMarket[]> {
       exchangeSymbol: item.symbol,
       baseAsset: item.baseCoin,
       quoteAsset: item.quoteCoin,
+      minPrice: item.priceFilter?.minPrice,
+      maxPrice: item.priceFilter?.maxPrice,
       priceTickSize: item.priceFilter?.tickSize,
       quantityStepSize: item.lotSizeFilter?.qtyStep,
       minQuantity: item.lotSizeFilter?.minOrderQty,
+      maxQuantity: item.lotSizeFilter?.maxOrderQty,
       minNotional: item.lotSizeFilter?.minOrderAmt,
+      maxNotional: item.lotSizeFilter?.maxOrderAmt,
     }));
 }
 
@@ -179,6 +221,7 @@ export async function fetchOkxMarkets(): Promise<SpotMarket[]> {
       priceTickSize: item.tickSz,
       quantityStepSize: item.lotSz,
       minQuantity: item.minSz,
+      maxQuantity: item.maxMktSz,
     }));
 }
 
@@ -190,6 +233,7 @@ export interface MarketDiscoveryResult {
   markets: SpotMarket[];
   matchedMarkets: Map<string, SpotMarket[]>;
   exchangeCounts: Record<ExchangeId, number>;
+  failedExchanges: ExchangeId[];
 }
 
 export async function discoverMarkets(): Promise<MarketDiscoveryResult> {
@@ -220,6 +264,7 @@ export async function discoverMarkets(): Promise<MarketDiscoveryResult> {
   );
 
   const markets: SpotMarket[] = [];
+  const failedExchanges: ExchangeId[] = [];
 
   const exchangeCounts: Record<ExchangeId, number> = {
     binance: 0,
@@ -246,6 +291,7 @@ export async function discoverMarkets(): Promise<MarketDiscoveryResult> {
         "active USDT spot markets",
       );
     } else {
+      failedExchanges.push(exchange.name);
       console.error(`[ERROR] ${exchange.name.toUpperCase()}:`, result.reason);
     }
   }
@@ -302,5 +348,6 @@ export async function discoverMarkets(): Promise<MarketDiscoveryResult> {
     markets,
     matchedMarkets: sharedMarkets,
     exchangeCounts,
+    failedExchanges,
   };
 }

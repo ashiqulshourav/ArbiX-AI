@@ -2,6 +2,7 @@ import { buildApiApp } from "./app.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { finalizeServerShutdown } from "./server-shutdown.js";
 import { loadCapitalAllocationConfigFromEnvironment } from "../config/capital-allocation-config.js";
+import { resolveApiHost } from "./server-config.js";
 
 const runtime = new MarketEngineRuntime({
   capital: loadCapitalAllocationConfigFromEnvironment(),
@@ -9,7 +10,7 @@ const runtime = new MarketEngineRuntime({
 const app = buildApiApp(runtime);
 
 const port = Number(process.env.API_PORT ?? 3001);
-const host = process.env.API_HOST ?? "127.0.0.1";
+const host = resolveApiHost();
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error(`Invalid API_PORT: ${process.env.API_PORT}`);

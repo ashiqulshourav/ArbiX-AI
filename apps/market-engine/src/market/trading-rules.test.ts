@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SpotMarket } from "./market-discovery.js";
-import { validateTradingRules } from "./trading-rules.js";
+import { validateMarketOrderRules, validateTradingRules } from "./trading-rules.js";
 
 const market: SpotMarket = {
   exchange: "binance",
@@ -89,10 +89,12 @@ describe("Trading Rules Validator", () => {
 
     expect(result.valid).toBe(true);
     expect(result.complete).toBe(false);
-    expect(result.checks).toHaveLength(4);
-    expect(result.checks.every((check) => check.status === "unavailable")).toBe(
-      true,
-    );
+    expect(result.checks.filter(({ status }) => status === "unavailable").map(({ rule }) => rule)).toEqual([
+      "priceTickSize",
+      "quantityStepSize",
+      "minQuantity",
+      "minNotional",
+    ]);
   });
 
   it("rejects zero price", () => {
@@ -115,5 +117,36 @@ describe("Trading Rules Validator", () => {
 
     expect(result.valid).toBe(false);
     expect(result.notional).toBeNull();
+  });
+
+  it("requires complete price, quantity, and quote-notional rules for market orders", () => {
+    const result = validateMarketOrderRules(market, "0.001", "50", ["50000.005"]);
+
+    expect(result.valid).toBe(false);
+    expect(result.complete).toBe(false);
+    expect(result.checks).toContainEqual(expect.objectContaining({
+      rule: "priceTickSize",
+      status: "failed",
+    }));
+  });
+
+  it("enforces configured maximum quantity and notional limits", () => {
+    const boundedMarket = {
+      ...market,
+      maxQuantity: "0.001",
+      maxNotional: "49",
+    };
+
+    const result = validateMarketOrderRules(boundedMarket, "0.002", "50", ["50000.00"]);
+
+    expect(result.valid).toBe(false);
+    expect(result.checks).toContainEqual(expect.objectContaining({
+      rule: "maxQuantity",
+      status: "failed",
+    }));
+    expect(result.checks).toContainEqual(expect.objectContaining({
+      rule: "maxNotional",
+      status: "failed",
+    }));
   });
 });

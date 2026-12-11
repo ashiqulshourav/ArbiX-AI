@@ -70,6 +70,15 @@ vi.mock("ws", () => ({ default: FakeWebSocket }));
 
 const clients: Array<{ stop(): Promise<void> }> = [];
 
+function openSocket(socket: InstanceType<typeof FakeWebSocket>): void {
+  socket.readyState = FakeWebSocket.OPEN;
+  socket.emit("open");
+}
+
+function sendMessage(socket: InstanceType<typeof FakeWebSocket>, message: unknown): void {
+  socket.emit("message", { toString: () => JSON.stringify(message) });
+}
+
 afterEach(async () => {
   for (const socket of FakeWebSocket.instances) {
     if (socket.readyState !== FakeWebSocket.CLOSED) socket.emit("close");
@@ -173,5 +182,158 @@ describe("order book adapter asynchronous shutdown", () => {
     });
 
     expect(client.getBook("BTC/USDT")).toBeNull();
+  });
+
+  it("invalidates Bybit books on reset and stale snapshots before reconnecting", async () => {
+    vi.useFakeTimers();
+    const client = new BybitOrderBookClient([
+      { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },
+    ]);
+    clients.push(client);
+    client.start();
+    const firstSocket = FakeWebSocket.instances[0];
+    if (!firstSocket) throw new Error("Expected Bybit socket.");
+    openSocket(firstSocket);
+    const topic = "orderbook.50.BTCUSDT";
+    sendMessage(firstSocket, {
+      topic,
+      type: "snapshot",
+      data: { s: "BTCUSDT", b: [["100", "1"]], a: [["101", "1"]], u: 10, seq: 100, ts: 1 },
+    });
+    expect(client.getBook("BTC/USDT")).not.toBeNull();
+
+    sendMessage(firstSocket, {
+      topic,
+      type: "delta",
+      data: { s: "BTCUSDT", b: [["100", "2"]], a: [], u: 1, seq: 101, ts: 2 },
+    });
+    expect(client.getBook("BTC/USDT")).toBeNull();
+    firstSocket.emit("close");
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const secondSocket = FakeWebSocket.instances[1];
+    if (!secondSocket) throw new Error("Expected Bybit reconnect.");
+    openSocket(secondSocket);
+    sendMessage(secondSocket, {
+      topic,
+      type: "delta",
+      data: { s: "BTCUSDT", b: [["100", "3"]], a: [], u: 11, seq: 102, ts: 4 },
+    });
+    expect(client.getBook("BTC/USDT")).toBeNull();
+    sendMessage(secondSocket, {
+      topic,
+      type: "snapshot",
+      data: { s: "BTCUSDT", b: [["110", "1"]], a: [["111", "1"]], u: 12, seq: 103, ts: 5 },
+    });
+    expect(client.getBook("BTC/USDT")?.bids[0]?.price).toBe("110");
+    sendMessage(firstSocket, {
+      topic,
+      type: "snapshot",
+      data: { s: "BTCUSDT", b: [["200", "1"]], a: [["201", "1"]], u: 20, seq: 200, ts: 3 },
+    });
+    expect(client.getBook("BTC/USDT")?.bids[0]?.price).toBe("110");
+  });
+
+  it("invalidates OKX books on sequence gaps and stale snapshots", () => {
+    const client = new OkxOrderBookClient([
+      { symbol: "BTC/USDT", exchangeSymbol: "BTC-USDT" },
+    ]);
+    clients.push(client);
+    client.start();
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("Expected OKX socket.");
+    openSocket(socket);
+    sendMessage(socket, {
+      action: "snapshot",
+      arg: { instId: "BTC-USDT" },
+      data: [{ bids: [["100", "1"]], asks: [["101", "1"]], seqId: 10, prevSeqId: -1, ts: "1" }],
+    });
+    expect(client.getBook("BTC/USDT")).not.toBeNull();
+
+    sendMessage(socket, {
+      action: "snapshot",
+      arg: { instId: "BTC-USDT" },
+      data: [{ bids: [["90", "1"]], asks: [["91", "1"]], seqId: 9, prevSeqId: -1, ts: "2" }],
+    });
+    expect(client.getBook("BTC/USDT")).toBeNull();
+    expect(socket.closeCalls).toBe(1);
+  });
+
+  it("invalidates Bybit books when an order-book level is malformed", () => {
+    const client = new BybitOrderBookClient([
+      { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },
+    ]);
+    clients.push(client);
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    client.start();
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("Expected Bybit socket.");
+    openSocket(socket);
+    sendMessage(socket, {
+      topic: "orderbook.50.BTCUSDT",
+      type: "snapshot",
+      data: { s: "BTCUSDT", b: [["100", "1"]], a: [["101", "1"]], u: 10, seq: 100, ts: 1 },
+    });
+    expect(client.getBook("BTC/USDT")).not.toBeNull();
+
+    sendMessage(socket, {
+      topic: "orderbook.50.BTCUSDT",
+      type: "delta",
+      data: { s: "BTCUSDT", b: [["100"]], a: [], u: 11, seq: 101, ts: 2 },
+    });
+
+    expect(client.getBook("BTC/USDT")).toBeNull();
+    expect(orderBookManager.getConnectionState("bybit", "BTC/USDT")).toBe("synchronizing");
+    expect(socket.closeCalls).toBe(1);
+    expect(diagnostic).toHaveBeenCalled();
+  });
+
+  it("ignores a delayed Binance snapshot after shutdown", async () => {
+    let resolveSnapshot!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
+      resolveSnapshot = resolve;
+    })));
+    const client = new BinanceOrderBookClient([
+      { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },
+    ]);
+    clients.push(client);
+    client.start();
+    const socket = FakeWebSocket.instances[0];
+    if (!socket) throw new Error("Expected Binance socket.");
+    openSocket(socket);
+    await Promise.resolve();
+
+    const stop = client.stop();
+    socket.emit("close");
+    await stop;
+    resolveSnapshot(new Response(JSON.stringify({
+      lastUpdateId: 10,
+      bids: [["100", "1"]],
+      asks: [["101", "1"]],
+    }), { status: 200 }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(client.getBook("BTC/USDT")).toBeNull();
+  });
+
+  it("cleans heartbeat timers across repeated Bybit start and stop", async () => {
+    vi.useFakeTimers();
+    const client = new BybitOrderBookClient([
+      { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },
+    ]);
+    clients.push(client);
+
+    for (let iteration = 0; iteration < 2; iteration++) {
+      client.start();
+      const socket = FakeWebSocket.instances[iteration];
+      if (!socket) throw new Error("Expected Bybit socket.");
+      openSocket(socket);
+      expect(vi.getTimerCount()).toBe(1);
+      const stop = client.stop();
+      socket.emit("close");
+      await stop;
+      expect(vi.getTimerCount()).toBe(0);
+    }
   });
 });

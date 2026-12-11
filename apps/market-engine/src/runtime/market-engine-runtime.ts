@@ -1,7 +1,9 @@
+import { Decimal } from "decimal.js";
 import {
   discoverMarkets,
   type ExchangeId,
   type MarketDiscoveryResult,
+  type SpotMarket,
 } from "../market/market-discovery.js";
 
 import {
@@ -153,6 +155,18 @@ export class MarketEngineRuntime {
       const discovery = await discoverMarkets();
       if (this.startCancelled) {
         throw new Error("Runtime startup was cancelled by a stop request.");
+      }
+      const incompleteRefreshes = this.discovery
+        ? this.findIncompleteMetadataRefreshes(this.discovery.markets, discovery.markets)
+        : [];
+      const failedExchanges = new Set([
+        ...discovery.failedExchanges,
+        ...incompleteRefreshes,
+      ]);
+      if (this.discovery && failedExchanges.size > 0) {
+        throw new Error(
+          `Market metadata refresh failed for ${[...failedExchanges].join(", ")}; retaining the previous complete metadata snapshot.`,
+        );
       }
       const mapping = mapMarkets(discovery.markets);
 
@@ -306,6 +320,22 @@ export class MarketEngineRuntime {
     return failures;
   }
 
+  private findIncompleteMetadataRefreshes(
+    previousMarkets: readonly SpotMarket[],
+    refreshedMarkets: readonly SpotMarket[],
+  ): ExchangeId[] {
+    const refreshedByNativeSymbol = new Map(
+      refreshedMarkets.map((market) => [`${market.exchange}:${market.exchangeSymbol}`, market]),
+    );
+    const failed = new Set<ExchangeId>();
+    for (const previous of previousMarkets) {
+      if (!hasCompleteMarketRules(previous)) continue;
+      const refreshed = refreshedByNativeSymbol.get(`${previous.exchange}:${previous.exchangeSymbol}`);
+      if (refreshed && !hasCompleteMarketRules(refreshed)) failed.add(previous.exchange);
+    }
+    return [...failed];
+  }
+
   getStatus() {
     const exchangeCounts = this.discovery?.exchangeCounts ?? {
       binance: 0,
@@ -335,6 +365,7 @@ export class MarketEngineRuntime {
         selected: this.selectedMarkets.length,
         symbols: this.selectedMarkets.map((market) => market.symbol),
         exchangeCounts,
+        failedExchanges: this.discovery?.failedExchanges ?? [],
       },
       adapters: {
         configured: this.adapters.length,
@@ -386,5 +417,42 @@ export class MarketEngineRuntime {
       manager: orderBookManager,
     });
   }
+}
+
+function hasCompleteMarketRules(market: SpotMarket): boolean {
+  const parsePositive = (value: string | undefined): Decimal | null => {
+    if (value === undefined || value.trim() === "") return null;
+    try {
+      const parsed = new Decimal(value);
+      return parsed.isFinite() && parsed.gt(0) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const tickSize = parsePositive(market.priceTickSize);
+  const quantityStep = parsePositive(market.quantityStepSize);
+  const minQuantity = parsePositive(market.minQuantity);
+  const minNotional = parsePositive(market.minNotional);
+  if (!tickSize || !quantityStep || !minQuantity || !minNotional) return false;
+
+  const minPrice = parsePositive(market.minPrice);
+  const maxPrice = parsePositive(market.maxPrice);
+  const maxQuantity = parsePositive(market.maxQuantity);
+  const maxNotional = parsePositive(market.maxNotional);
+  const marketQuantityStep = parsePositive(market.marketQuantityStepSize);
+  const marketMinQuantity = parsePositive(market.marketMinQuantity);
+  const marketMaxQuantity = parsePositive(market.marketMaxQuantity);
+  if ((market.minPrice !== undefined && !minPrice) ||
+      (market.maxPrice !== undefined && !maxPrice) ||
+      (market.maxQuantity !== undefined && !maxQuantity) ||
+      (market.maxNotional !== undefined && !maxNotional) ||
+      (market.marketQuantityStepSize !== undefined && !marketQuantityStep) ||
+      (market.marketMinQuantity !== undefined && !marketMinQuantity) ||
+      (market.marketMaxQuantity !== undefined && !marketMaxQuantity)) return false;
+
+  return (!minPrice || !maxPrice || minPrice.lte(maxPrice)) &&
+    (!maxQuantity || minQuantity.lte(maxQuantity)) &&
+    (!maxNotional || minNotional.lte(maxNotional)) &&
+    (!marketMaxQuantity || (marketMinQuantity ?? minQuantity).lte(marketMaxQuantity));
 }
 

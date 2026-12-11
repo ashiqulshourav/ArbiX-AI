@@ -18,6 +18,7 @@ interface OkxBookData {
 
 interface OkxBookEvent {
   action: "snapshot" | "update";
+  arg: { instId: string };
   data: OkxBookData[];
 }
 
@@ -234,11 +235,14 @@ export class OkxOrderBookClient {
             parsed,
           );
 
-          socket.close();
+          this.invalidateBook(state, generation, new Error("OKX subscription was rejected."));
           return;
         }
 
         if (!parsed.action || !parsed.data) return;
+        if (parsed.arg?.instId !== state.config.exchangeSymbol) {
+          throw new Error("OKX order-book symbol does not match the subscription.");
+        }
 
         this.handleBookEvent(state, parsed as OkxBookEvent, generation);
       } catch (error) {
@@ -246,6 +250,7 @@ export class OkxOrderBookClient {
           `[OKX MULTI BOOK] ${state.config.symbol} message error:`,
           error,
         );
+        this.invalidateBook(state, generation, error);
       }
     });
 
@@ -257,7 +262,7 @@ export class OkxOrderBookClient {
         error.message,
       );
 
-      this.updateConnectionState(state, "disconnected");
+      this.invalidateBook(state, generation, error);
     });
 
     socket.on("close", () => {
@@ -282,57 +287,70 @@ export class OkxOrderBookClient {
     event: OkxBookEvent,
     generation: number,
   ): void {
-    const data = event.data?.[0];
-
-    if (!data) return;
-
-    if (event.action === "snapshot") {
-      state.book.loadSnapshot({
-        bids: this.parseLevels(data.bids),
-        asks: this.parseLevels(data.asks),
-        updateId: data.seqId,
-      });
-
-      this.updateConnectionState(state, "connected");
-
-      console.log(`[OKX MULTI BOOK] ${state.config.symbol} synchronized.`);
-
-      return;
-    }
-
-    if (!state.book.isValid()) return;
-
-    const currentSequence = state.book.getUpdateId();
-
-    if (data.prevSeqId !== currentSequence) {
-      console.error(
-        `[OKX MULTI BOOK] ${state.config.symbol} sequence gap. ` +
-          `Expected ${currentSequence}, received ${data.prevSeqId}.`,
-      );
-
-      state.book.invalidate();
-
-      this.updateConnectionState(state, "synchronizing");
-
-      if (generation === state.connectionGeneration) {
-        state.socket?.close();
+    if (this.stopped || generation !== state.connectionGeneration) return;
+    try {
+      const data = event.data?.[0];
+      if (!data) throw new Error("Missing OKX order-book data.");
+      if (!Number.isSafeInteger(data.seqId) || !Number.isSafeInteger(data.prevSeqId)) {
+        throw new Error("Invalid OKX sequence ID.");
       }
 
-      return;
-    }
+      if (event.action === "snapshot") {
+        if (state.book.isValid() && data.seqId < state.book.getUpdateId()) {
+          throw new Error("Stale OKX order-book snapshot.");
+        }
+        state.book.loadSnapshot({
+          bids: this.parseLevels(data.bids),
+          asks: this.parseLevels(data.asks),
+          updateId: data.seqId,
+        });
 
-    state.book.applyUpdate(
-      this.parseLevels(data.bids),
-      this.parseLevels(data.asks),
-      data.seqId,
-    );
+        this.updateConnectionState(state, "connected");
+
+        console.log(`[OKX MULTI BOOK] ${state.config.symbol} synchronized.`);
+
+        return;
+      }
+
+      if (event.action !== "update") throw new Error("Unknown OKX order-book action.");
+      if (!state.book.isValid()) return;
+
+      const currentSequence = state.book.getUpdateId();
+      if (data.seqId <= currentSequence) return;
+
+      if (data.prevSeqId !== currentSequence) {
+        throw new Error(
+          `OKX order-book sequence gap: expected ${currentSequence}, received ${data.prevSeqId}.`,
+        );
+      }
+
+      state.book.applyUpdate(
+        this.parseLevels(data.bids),
+        this.parseLevels(data.asks),
+        data.seqId,
+      );
+    } catch (error) {
+      this.invalidateBook(state, generation, error);
+    }
   }
 
   private parseLevels(levels: string[][]) {
-    return levels.map(([price, quantity]) => ({
-      price,
-      quantity,
-    }));
+    if (!Array.isArray(levels)) throw new Error("Invalid OKX order-book levels.");
+    return levels.map((level) => {
+      if (!Array.isArray(level) || level.length < 2 ||
+          typeof level[0] !== "string" || typeof level[1] !== "string") {
+        throw new Error("Malformed OKX order-book level.");
+      }
+      return { price: level[0], quantity: level[1] };
+    });
+  }
+
+  private invalidateBook(state: SymbolState, generation: number, error: unknown): void {
+    if (this.stopped || generation !== state.connectionGeneration) return;
+    console.error(`[OKX MULTI BOOK] ${state.config.symbol} book invalid:`, error);
+    state.book.invalidate();
+    this.updateConnectionState(state, "synchronizing");
+    state.socket?.close();
   }
 
   private startHeartbeat(state: SymbolState, generation: number): void {

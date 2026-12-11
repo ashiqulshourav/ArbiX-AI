@@ -241,12 +241,14 @@ export function scanArbitrage(
           buyMarket,
           quantity,
           result.buyCost,
+          buyBook.getAsks().map(({ price }) => price),
         );
 
         const sellRules = validateMarketOrderRules(
           sellMarket,
           quantity,
           result.sellRevenue,
+          sellBook.getBids().map(({ price }) => price),
         );
 
         const tradingRulesComplete = buyRules.complete && sellRules.complete;

@@ -68,4 +68,16 @@ describe("Binance sequence replay", () => {
     expect(result).toBe(true);
     expect(book.getUpdateId()).toBe(103);
   });
+
+  it("replays a large ordered update batch without losing the final sequence", () => {
+    const book = createBook();
+    const events = Array.from({ length: 1_000 }, (_, index) => {
+      const updateId = 101 + index;
+      return createEvent(updateId, updateId);
+    });
+
+    expect(replayBinanceDepthEvents(book, events)).toBe(true);
+    expect(book.getUpdateId()).toBe(1_100);
+    expect(book.getBestBid()?.quantity).toBe("2");
+  });
 });

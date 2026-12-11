@@ -225,8 +225,7 @@ export class BybitOrderBookClient {
 
         if (parsed.success === false) {
           console.error("[BYBIT MULTI BOOK] WebSocket request failed:", parsed);
-
-          socket.close();
+          this.invalidateConnection(generation);
           return;
         }
 
@@ -249,6 +248,7 @@ export class BybitOrderBookClient {
         this.handleBookEvent(state, event, generation);
       } catch (error) {
         console.error("[BYBIT MULTI BOOK] Message processing error:", error);
+        this.invalidateConnection(generation);
       }
     });
 
@@ -265,6 +265,7 @@ export class BybitOrderBookClient {
       });
 
       response.on("end", () => {
+        if (this.stopped || generation !== this.connectionGeneration) return;
         console.error(
           `[BYBIT MULTI BOOK] Handshake rejected: HTTP ${statusCode}`,
           {
@@ -294,6 +295,7 @@ export class BybitOrderBookClient {
       if (generation !== this.connectionGeneration) return;
 
       console.error("[BYBIT MULTI BOOK] WebSocket error:", error.message);
+      this.invalidateConnection(generation);
     });
 
     socket.on("close", () => {
@@ -344,69 +346,81 @@ export class BybitOrderBookClient {
   ): void {
     if (generation !== this.connectionGeneration) return;
 
-    const data = event.data;
+    try {
+      const data = event.data;
+      if (!data || !Array.isArray(data.b) || !Array.isArray(data.a)) {
+        throw new Error("Invalid Bybit order-book event.");
+      }
+      if (data.s !== state.config.exchangeSymbol || !Number.isSafeInteger(data.u)) {
+        throw new Error("Invalid Bybit symbol or update ID.");
+      }
 
-    if (!data || !Array.isArray(data.b) || !Array.isArray(data.a)) {
-      return;
-    }
+      if (event.type === "snapshot") {
+        if (state.book.isValid() && data.u !== 1 && data.u < state.book.getUpdateId()) {
+          throw new Error("Stale Bybit order-book snapshot.");
+        }
+        state.book.loadSnapshot({
+          bids: this.parseLevels(data.b),
+          asks: this.parseLevels(data.a),
+          updateId: data.u,
+        });
 
-    if (event.type === "snapshot") {
-      state.book.loadSnapshot({
-        bids: this.parseLevels(data.b),
-        asks: this.parseLevels(data.a),
-        updateId: data.u,
-      });
+        this.updateConnectionState(state, "connected");
 
-      this.updateConnectionState(state, "connected");
+        console.log(`[BYBIT MULTI BOOK] ${state.config.symbol} synchronized.`);
 
-      console.log(`[BYBIT MULTI BOOK] ${state.config.symbol} synchronized.`);
+        return;
+      }
 
-      return;
-    }
+      if (event.type !== "delta") throw new Error("Unknown Bybit order-book event type.");
+      if (!state.book.isValid()) return;
 
-    if (event.type !== "delta" || !state.book.isValid()) {
-      return;
-    }
+      // Bybit uses update ID 1 to indicate a book reset; its stream does not
+      // promise contiguous update IDs, so other gaps cannot be inferred safely.
+      if (data.u === 1) {
+        console.warn(
+          `[BYBIT MULTI BOOK] ${state.config.symbol} reset detected. Reconnecting shared socket.`,
+        );
 
-    // Bybit uses update ID 1 to indicate a book reset.
-    // A fresh snapshot is required before accepting more deltas.
-    if (data.u === 1) {
-      console.warn(
-        `[BYBIT MULTI BOOK] ${state.config.symbol} reset detected. Reconnecting shared socket.`,
+        state.book.invalidate();
+        this.updateConnectionState(state, "synchronizing");
+
+        this.socket?.close();
+        return;
+      }
+
+      const currentUpdateId = state.book.getUpdateId();
+      if (data.u <= currentUpdateId) return;
+
+      state.book.applyUpdate(
+        this.parseLevels(data.b),
+        this.parseLevels(data.a),
+        data.u,
       );
-
-      state.book.invalidate();
-      this.updateConnectionState(state, "synchronizing");
-
-      this.socket?.close();
-      return;
+    } catch (error) {
+      console.error(`[BYBIT MULTI BOOK] ${state.config.symbol} book invalid:`, error);
+      this.invalidateConnection(generation);
     }
-
-    const currentUpdateId = state.book.getUpdateId();
-
-    // Ignore old or duplicate updates.
-    if (data.u <= currentUpdateId) return;
-
-    state.book.applyUpdate(
-      this.parseLevels(data.b),
-      this.parseLevels(data.a),
-      data.u,
-    );
   }
 
   private parseLevels(levels: string[][]) {
-    return levels
-      .filter(
-        (level) =>
-          Array.isArray(level) &&
-          level.length >= 2 &&
-          typeof level[0] === "string" &&
-          typeof level[1] === "string",
-      )
-      .map(([price, quantity]) => ({
-        price,
-        quantity,
-      }));
+    if (!Array.isArray(levels)) throw new Error("Invalid Bybit order-book levels.");
+    return levels.map((level) => {
+      if (!Array.isArray(level) || level.length < 2 ||
+          typeof level[0] !== "string" || typeof level[1] !== "string") {
+        throw new Error("Malformed Bybit order-book level.");
+      }
+      return { price: level[0], quantity: level[1] };
+    });
+  }
+
+  private invalidateConnection(generation: number): void {
+    if (this.stopped || generation !== this.connectionGeneration) return;
+    for (const state of this.states.values()) {
+      state.book.invalidate();
+      this.updateConnectionState(state, "synchronizing");
+    }
+    this.socket?.close();
   }
 
   private startHeartbeat(generation: number): void {
