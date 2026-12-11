@@ -71,6 +71,8 @@ export class MarketEngineRuntime {
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
+  private startCancelled = false;
+  private startupTask: Promise<void> | null = null;
   private startedAt: string | null = null;
   private startupError: string | null = null;
 
@@ -108,18 +110,26 @@ export class MarketEngineRuntime {
     );
   }
 
-  async start(): Promise<void> {
-    if (this.started || this.starting) return;
+  start(): Promise<void> {
+    if (this.started || this.starting) return this.startupTask ?? Promise.resolve();
     if (!this.executionTracker.canRestartSafely()) {
       throw new Error("Bot cannot restart until graceful shutdown is safe.");
     }
 
     this.starting = true;
+    this.startCancelled = false;
     this.executionTracker.setStarting();
     this.startupError = null;
+    this.startupTask = this.startInternal();
+    return this.startupTask;
+  }
 
+  private async startInternal(): Promise<void> {
     try {
       const discovery = await discoverMarkets();
+      if (this.startCancelled) {
+        throw new Error("Runtime startup was cancelled by a stop request.");
+      }
       const mapping = mapMarkets(discovery.markets);
 
       this.discovery = discovery;
@@ -190,18 +200,31 @@ export class MarketEngineRuntime {
         error instanceof Error ? error.message : String(error);
 
       this.stopAdapters();
-      this.executionTracker.setError(this.startupError);
+      if (!this.startCancelled) {
+        this.executionTracker.setError(this.startupError);
+      }
       throw error;
     } finally {
       this.starting = false;
+      this.startupTask = null;
     }
   }
 
-  stop(): void {
-    this.stopAdapters();
+  async stop() {
+    if (this.starting) this.startCancelled = true;
     this.started = false;
     this.startedAt = null;
-    this.executionTracker.requestStop();
+    const stopStatus = this.executionTracker.requestStop();
+
+    if (stopStatus.state === "STOPPING") {
+      await this.executionTracker.waitForShutdown();
+    }
+
+    if (this.startupTask) {
+      await this.startupTask.catch(() => undefined);
+    }
+    this.stopAdapters();
+    return this.executionTracker.getStatus();
   }
 
   private stopAdapters(): void {
@@ -229,6 +252,7 @@ export class MarketEngineRuntime {
       masterState: trackerStatus.state,
       shutdownReason: trackerStatus.reason,
       activeExecutionCount: trackerStatus.activeExecutionCount,
+      activeExecutions: trackerStatus.activeExecutions,
       unresolvedExecutionCount: trackerStatus.unresolvedExecutionCount,
       unresolvedExecutions: trackerStatus.unresolvedExecutions,
       service: "arbix-market-engine",

@@ -31,11 +31,46 @@ describe("ExecutionTracker", () => {
     expect(tracker.getStatus().state).toBe("STOPPED");
   });
 
+  it("rejects setStopped unless an initiated shutdown has no unsafe cycles", () => {
+    const running = runningTracker();
+    expect(() => running.setStopped()).toThrow("Bot can only enter STOPPED from STOPPING.");
+    expect(running.getStatus().state).toBe("RUNNING");
+
+    const stopping = runningTracker();
+    begin(stopping);
+    stopping.requestStop();
+    expect(() => stopping.setStopped()).toThrow("Shutdown cannot complete while executions are active or unresolved.");
+    expect(stopping.getStatus().state).toBe("STOPPING");
+
+    const error = runningTracker();
+    error.setError("runtime failure");
+    expect(() => error.setStopped()).toThrow("Bot can only enter STOPPED from STOPPING.");
+    expect(error.getStatus().state).toBe("ERROR");
+  });
+
+  it("rejects a generic error transition from STOPPED", () => {
+    const tracker = new ExecutionTracker();
+    expect(() => tracker.setError("unexpected")).toThrow("Bot cannot enter ERROR from STOPPED.");
+    expect(tracker.getStatus().state).toBe("STOPPED");
+  });
+
   it("accepts STARTING to RUNNING", () => {
     const tracker = new ExecutionTracker();
     tracker.setStarting();
     tracker.setRunning();
     expect(tracker.getStatus().state).toBe("RUNNING");
+  });
+
+  it("rejects STARTING from RUNNING and STOPPING", () => {
+    const running = runningTracker();
+    expect(() => running.setStarting()).toThrow();
+    expect(running.getStatus().state).toBe("RUNNING");
+
+    const stopping = runningTracker();
+    begin(stopping);
+    stopping.requestStop();
+    expect(() => stopping.setStarting()).toThrow();
+    expect(stopping.getStatus().state).toBe("STOPPING");
   });
 
   it.each(["RUNNING", "STOPPING", "ERROR"] as const)(
@@ -393,6 +428,28 @@ describe("ExecutionTracker", () => {
     }
   });
 
+  it("does not recover a shutdown timeout until every affected cycle is resolved", () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = runningTracker(100);
+      const firstId = begin(tracker, "1");
+      const secondId = tracker.beginCycle("ETH/USDT", "okx", "bybit", "2");
+      if (!secondId) throw new Error("Expected second cycle to start.");
+      tracker.requestStop();
+      vi.advanceTimersByTime(101);
+
+      tracker.reconcile(firstId, leg("filled", "1"), leg("filled", "1"));
+      expect(tracker.getStatus().state).toBe("ERROR");
+      expect(tracker.getStatus().activeExecutionCount).toBe(1);
+
+      tracker.reconcile(secondId, leg("filled", "2"), leg("filled", "2"));
+      expect(tracker.getStatus().state).toBe("STOPPED");
+      expect(tracker.canRestartSafely()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tracks and reconciles multiple simultaneous cycles independently", () => {
     const tracker = runningTracker();
     const firstId = begin(tracker, "1");
@@ -410,6 +467,34 @@ describe("ExecutionTracker", () => {
       activeExecutionCount: 0,
       unresolvedExecutionCount: 0,
     });
+  });
+
+  it("exposes detached details for every active cycle", () => {
+    const tracker = runningTracker();
+    const firstId = begin(tracker, "1");
+    const secondId = tracker.beginCycle("ETH/USDT", "okx", "binance", "2");
+    if (!secondId) throw new Error("Expected second cycle to start.");
+    tracker.reconcile(firstId, leg("pending", "0.4", "0.6"), leg("pending", "0.2", "0.8"));
+
+    const status = tracker.getStatus();
+    expect(status.activeExecutions).toHaveLength(2);
+    expect(status.activeExecutions[0]).toMatchObject({
+      id: firstId,
+      symbol: "BTC/USDT",
+      expectedQuantity: "1",
+      buyLeg: { exchange: "binance", status: "pending", filledAmount: "0.4", residualExposure: "0.6" },
+      sellLeg: { exchange: "bybit", status: "pending", filledAmount: "0.2", residualExposure: "0.8" },
+      status: "active",
+    });
+    expect(status.activeExecutions[1]).toMatchObject({
+      id: secondId,
+      symbol: "ETH/USDT",
+      expectedQuantity: "2",
+      status: "active",
+    });
+
+    Object.assign(status.activeExecutions[0].buyLeg, { filledAmount: "999" });
+    expect(tracker.getStatus().activeExecutions[0].buyLeg.filledAmount).toBe("0.4");
   });
 
   it("returns detached status and reconciliation objects", () => {

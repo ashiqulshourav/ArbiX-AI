@@ -21,9 +21,9 @@ async function shutdown(signal: string): Promise<void> {
   app.log.info(`Received ${signal}. Shutting down...`);
 
   try {
-    runtime.stop();
+    const finalStatus = await runtime.stop();
     await app.close();
-    process.exitCode = 0;
+    process.exitCode = finalStatus.state === "STOPPED" ? 0 : 1;
   } catch (error) {
     app.log.error(error, "Shutdown failed");
     process.exitCode = 1;
@@ -45,7 +45,7 @@ try {
 
   console.log(`ArbiX API listening on http://${host}:${port}`);
 } catch (error) {
-  runtime.stop();
+  await runtime.stop();
   app.log.error(error);
   process.exitCode = 1;
 }

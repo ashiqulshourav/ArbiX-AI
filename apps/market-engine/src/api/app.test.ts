@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
+import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { buildApiApp } from "./app.js";
 
 describe("Market Engine API", () => {
@@ -37,6 +38,57 @@ describe("Market Engine API", () => {
     const body = response.json();
 
     expect(body.executionReady).toBe(false);
+  });
+
+  it("exposes active and unresolved execution details in status", async () => {
+    const runtime = new MarketEngineRuntime({ symbols: [] });
+    runtime.executionTracker.setStarting();
+    runtime.executionTracker.setRunning();
+    const activeId = runtime.executionTracker.beginCycle(
+      "BTC/USDT",
+      "binance",
+      "bybit",
+      "0.1",
+    );
+    const unresolvedId = runtime.executionTracker.beginCycle(
+      "ETH/USDT",
+      "okx",
+      "bybit",
+      "2",
+    );
+    if (!activeId || !unresolvedId) throw new Error("Expected test cycles to start.");
+    runtime.executionTracker.reconcile(
+      unresolvedId,
+      { status: "unknown", filledAmount: "0.5", residualExposure: "1.5" },
+      { status: "pending", filledAmount: "0", residualExposure: "0" },
+    );
+    app = buildApiApp(runtime);
+
+    const response = await app.inject("/status");
+    const body = response.json();
+
+    expect(response.statusCode).toBe(200);
+    expect(body).toMatchObject({
+      activeExecutionCount: 1,
+      unresolvedExecutionCount: 1,
+      mode: "paper-only",
+      executionReady: false,
+      activeExecutions: [{
+        id: activeId,
+        symbol: "BTC/USDT",
+        buyLeg: { exchange: "binance", status: "pending" },
+        sellLeg: { exchange: "bybit", status: "pending" },
+        expectedQuantity: "0.1",
+        status: "active",
+      }],
+      unresolvedExecutions: [{
+        id: unresolvedId,
+        symbol: "ETH/USDT",
+        buyLeg: { exchange: "okx", status: "unknown", filledAmount: "0.5", residualExposure: "1.5" },
+        expectedQuantity: "2",
+        status: "unresolved",
+      }],
+    });
   });
 
   it("returns 404 for unknown routes", async () => {

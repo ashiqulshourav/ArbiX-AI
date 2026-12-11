@@ -119,7 +119,7 @@ export function buildApiApp(
         executionReady: false,
       };
     }
-    runtime.stop();
+    await runtime.stop();
     return runtime.getStatus();
   });
 

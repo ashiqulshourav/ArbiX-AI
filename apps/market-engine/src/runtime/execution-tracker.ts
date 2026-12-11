@@ -25,6 +25,7 @@ export interface ExecutionTrackerStatus {
   readonly state: MasterBotState;
   readonly reason: string | null;
   readonly activeExecutionCount: number;
+  readonly activeExecutions: PairedExecutionCycle[];
   readonly unresolvedExecutionCount: number;
   readonly unresolvedExecutions: PairedExecutionCycle[];
   readonly mode: "paper-only";
@@ -52,6 +53,7 @@ export class ExecutionTracker {
   private nextCycleId = 1;
   private timeout: NodeJS.Timeout | null = null;
   private readonly cycles = new Map<string, PairedExecutionCycle>();
+  private readonly shutdownWaiters = new Set<(status: ExecutionTrackerStatus) => void>();
   private readonly timeoutMs: number;
 
   constructor(timeoutMs = 30_000) {
@@ -80,22 +82,24 @@ export class ExecutionTracker {
   }
 
   setStopped(): void {
-    if (this.getUnresolvedCycles().length > 0 || this.getActiveCycles().length > 0) {
-      this.state = "ERROR";
-      this.reason = "Shutdown blocked by active or unresolved paired execution.";
-      return;
+    if (this.state !== "STOPPING") {
+      throw new Error("Bot can only enter STOPPED from STOPPING.");
     }
-    this.clearTimeout();
-    this.state = "STOPPED";
-    this.reason = null;
-    this.errorKind = null;
+    this.finishShutdown();
   }
 
   setError(reason: string): void {
+    if (this.state === "STOPPED") {
+      throw new Error("Bot cannot enter ERROR from STOPPED.");
+    }
+    if (this.state === "ERROR") {
+      throw new Error("Bot is already in ERROR.");
+    }
     this.clearTimeout();
     this.state = "ERROR";
     this.reason = reason;
     this.errorKind = "runtime";
+    this.notifyShutdownWaiters();
   }
 
   canAcceptExecution(): boolean {
@@ -210,7 +214,7 @@ export class ExecutionTracker {
         (this.state === "ERROR" && this.errorKind === "shutdown-timeout")) &&
         this.getActiveCycles().length === 0 &&
         this.getUnresolvedCycles().length === 0) {
-      this.setStopped();
+      this.finishShutdown();
     }
     return this.cloneCycle(reconciled);
   }
@@ -224,13 +228,11 @@ export class ExecutionTracker {
       this.state = "ERROR";
       this.reason = "Shutdown blocked by unresolved paired execution.";
       this.errorKind = "unresolved-execution";
+      this.notifyShutdownWaiters();
       return this.getStatus();
     }
     if (this.getActiveCycles().length === 0) {
-      this.clearTimeout();
-      this.state = "STOPPED";
-      this.reason = null;
-      this.errorKind = null;
+      this.finishShutdown();
       return this.getStatus();
     }
 
@@ -242,16 +244,19 @@ export class ExecutionTracker {
       this.reason = "Graceful shutdown timed out with unresolved active execution.";
       this.errorKind = "shutdown-timeout";
       this.timeout = null;
+      this.notifyShutdownWaiters();
     }, this.timeoutMs);
     return this.getStatus();
   }
 
   getStatus(): ExecutionTrackerStatus {
+    const active = this.getActiveCycles();
     const unresolved = this.getUnresolvedCycles();
     return {
       state: this.state,
       reason: this.reason,
-      activeExecutionCount: this.getActiveCycles().length,
+      activeExecutionCount: active.length,
+      activeExecutions: active.map((cycle) => this.cloneCycle(cycle)),
       unresolvedExecutionCount: unresolved.length,
       unresolvedExecutions: unresolved.map((cycle) => this.cloneCycle(cycle)),
       mode: "paper-only",
@@ -263,6 +268,13 @@ export class ExecutionTracker {
     return this.state === "STOPPED" &&
       this.getUnresolvedCycles().length === 0 &&
       this.getActiveCycles().length === 0;
+  }
+
+  waitForShutdown(): Promise<ExecutionTrackerStatus> {
+    if (this.state !== "STOPPING") return Promise.resolve(this.getStatus());
+    return new Promise((resolve) => {
+      this.shutdownWaiters.add(resolve);
+    });
   }
 
   private validateLegReconciliation(value: unknown): ValidatedLegReconciliation {
@@ -348,6 +360,24 @@ export class ExecutionTracker {
       buyLeg: { ...cycle.buyLeg },
       sellLeg: { ...cycle.sellLeg },
     };
+  }
+
+  private finishShutdown(): void {
+    if (this.getActiveCycles().length > 0 || this.getUnresolvedCycles().length > 0) {
+      throw new Error("Shutdown cannot complete while executions are active or unresolved.");
+    }
+    this.clearTimeout();
+    this.state = "STOPPED";
+    this.reason = null;
+    this.errorKind = null;
+    this.notifyShutdownWaiters();
+  }
+
+  private notifyShutdownWaiters(): void {
+    if (this.state === "STOPPING") return;
+    const status = this.getStatus();
+    for (const resolve of this.shutdownWaiters) resolve(status);
+    this.shutdownWaiters.clear();
   }
 
   private getActiveCycles(): PairedExecutionCycle[] {
