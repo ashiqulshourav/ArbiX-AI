@@ -4,6 +4,7 @@ import {
   decodeHealthResponse,
   decodeMarkets,
   getApiJson,
+  postEngineControl,
 } from "./api";
 import { scannerOpportunityFixture, scannerPayloadFixture } from "./test/arbitrage-fixtures";
 
@@ -265,5 +266,55 @@ describe("dashboard API client", () => {
     await expect(
       getApiJson("/arbitrage", (value) => value, undefined, fetcher),
     ).rejects.toThrow("/arbitrage: Runtime is not initialized.");
+  });
+
+  it("posts lifecycle commands and decodes the paper-only engine status", async () => {
+    let request: RequestInit | undefined;
+    let requestedUrl = "";
+    const fetcher: typeof fetch = async (input, init) => {
+      requestedUrl = String(input);
+      request = init;
+      return new Response(JSON.stringify({
+        status: "running",
+        masterState: "RUNNING",
+        mode: "paper-only",
+        executionReady: false,
+        activeExecutionCount: 0,
+        unresolvedExecutionCount: 0,
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const result = await postEngineControl("start", fetcher);
+
+    expect(requestedUrl).toBe("/api/control/start");
+    expect(request?.method).toBe("POST");
+    expect(result.masterState).toBe("RUNNING");
+    expect(result.executionReady).toBe(false);
+  });
+
+  it("preserves shutdown failure details and HTTP status from lifecycle errors", async () => {
+    const fetcher: typeof fetch = async () => new Response(JSON.stringify({
+      error: "Runtime shutdown failed.",
+      failureReason: "BinanceOrderBookClient: stop timed out.",
+      status: {
+        status: "error",
+        masterState: "ERROR",
+        mode: "paper-only",
+        executionReady: false,
+        activeExecutionCount: 1,
+        unresolvedExecutionCount: 1,
+        shutdownReason: "Runtime shutdown failed.",
+      },
+    }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    });
+
+    await expect(postEngineControl("stop", fetcher)).rejects.toThrow(
+      "POST /control/stop: Runtime shutdown failed.; BinanceOrderBookClient: stop timed out. (HTTP 503).",
+    );
   });
 });

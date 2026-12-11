@@ -1,6 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation, useOutletContext } from "react-router-dom";
-import { loadOverview, type ExchangeId, type OverviewSnapshot } from "../api";
+import {
+  loadOverview,
+  postEngineControl,
+  type EngineControlAction,
+  type ExchangeId,
+  type OverviewSnapshot,
+} from "../api";
 import { Icon, type IconName } from "./icons";
 import { ExchangeStatus, StatusBadge } from "./ui";
 
@@ -21,6 +27,7 @@ function useOverviewSnapshot() {
   const [refreshing, setRefreshing] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const refreshWaiters = useRef<Array<() => void>>([]);
 
   useEffect(() => {
     let active = true;
@@ -34,6 +41,7 @@ function useOverviewSnapshot() {
       setSnapshot(next);
       setLastUpdated(Date.now());
       setRefreshing(false);
+      refreshWaiters.current.splice(0).forEach((resolve) => resolve());
       timer = window.setTimeout(() => void refresh(), 15_000);
     };
 
@@ -49,8 +57,178 @@ function useOverviewSnapshot() {
     snapshot,
     refreshing,
     lastUpdated,
-    refresh: () => setRefreshKey((key) => key + 1),
+    refresh: () =>
+      new Promise<void>((resolve) => {
+        refreshWaiters.current.push(resolve);
+        setRefreshKey((key) => key + 1);
+      }),
   };
+}
+
+function EngineControl({
+  snapshot,
+  refresh,
+}: {
+  snapshot: OverviewSnapshot | null;
+  refresh: () => Promise<void>;
+}) {
+  const [pendingAction, setPendingAction] = useState<EngineControlAction | null>(null);
+  const [commandError, setCommandError] = useState<string | null>(null);
+  const [stopConfirmationOpen, setStopConfirmationOpen] = useState(false);
+  const commandInFlight = useRef(false);
+  const statusResource = snapshot?.status;
+  const engineStatus = statusResource?.error ? null : statusResource?.data ?? null;
+  const masterState = engineStatus?.masterState ?? null;
+  const stateLabel = !snapshot
+    ? "Loading"
+    : statusResource?.error
+      ? "Unavailable"
+      : masterState ?? "Not reported";
+  const stateTone = masterState === "RUNNING"
+    ? "positive"
+    : masterState === "ERROR"
+      ? "negative"
+      : masterState === "STARTING" || masterState === "STOPPING"
+        ? "warning"
+        : "neutral";
+  const canStart = masterState === "STOPPED" && !pendingAction && !statusResource?.error;
+  const canStop =
+    (masterState === "RUNNING" || masterState === "STARTING") &&
+    !pendingAction &&
+    !statusResource?.error;
+  const valueText = (value: number | null | undefined) => {
+    if (!snapshot) return "Loading";
+    if (statusResource?.error) return "Unavailable";
+    return value === null || value === undefined ? "Not reported" : value.toLocaleString();
+  };
+  const shutdownReason = !snapshot
+    ? "Loading"
+    : statusResource?.error
+      ? "Unavailable"
+      : engineStatus?.shutdownReason ?? "Not reported";
+  const executionReady = !snapshot
+    ? "Loading"
+    : statusResource?.error
+      ? "Unavailable"
+      : engineStatus
+        ? String(engineStatus.executionReady)
+        : "Not reported";
+
+  const runCommand = async (action: EngineControlAction) => {
+    if (commandInFlight.current) return;
+    commandInFlight.current = true;
+    setPendingAction(action);
+    setCommandError(null);
+    try {
+      const result = await postEngineControl(action);
+      if (result.masterState === "ERROR") {
+        throw new Error(result.shutdownReason ?? "The engine reported ERROR.");
+      }
+    } catch (error) {
+      setCommandError(error instanceof Error ? error.message : String(error));
+    }
+
+    try {
+      await refresh();
+    } catch (error) {
+      const refreshError = error instanceof Error ? error.message : String(error);
+      setCommandError((current) =>
+        current ? `${current}\nDashboard refresh failed: ${refreshError}` : `Dashboard refresh failed: ${refreshError}`,
+      );
+    } finally {
+      commandInFlight.current = false;
+      setPendingAction(null);
+    }
+  };
+
+  return (
+    <>
+      <section className="engine-control" aria-label="Engine Control">
+        <div className="engine-control__summary">
+          <div className="engine-control__state">
+            <span className={`system-pulse system-pulse--${stateTone}`} />
+            <span className="engine-control__label">Engine</span>
+            <strong>{stateLabel}</strong>
+          </div>
+          <div className="engine-control__metrics">
+            <span>Active: {valueText(engineStatus?.activeExecutionCount)}</span>
+            <span>Unresolved: {valueText(engineStatus?.unresolvedExecutionCount)}</span>
+            <span>executionReady: {executionReady}</span>
+          </div>
+          <div className="engine-control__shutdown">
+            Shutdown reason: <span>{shutdownReason}</span>
+          </div>
+        </div>
+        <div className="engine-control__actions">
+          <button
+            type="button"
+            className="engine-control__button engine-control__button--start"
+            disabled={!canStart}
+            onClick={() => void runCommand("start")}
+          >
+            {pendingAction === "start" ? "Starting..." : "Start"}
+          </button>
+          <button
+            type="button"
+            className="engine-control__button engine-control__button--stop"
+            disabled={!canStop}
+            onClick={() => setStopConfirmationOpen(true)}
+          >
+            {pendingAction === "stop" ? "Stopping..." : "Stop"}
+          </button>
+        </div>
+        {commandError ? (
+          <div className="engine-control__error" role="alert">
+            {commandError}
+          </div>
+        ) : null}
+        {snapshot && statusResource?.error ? (
+          <div className="engine-control__error" role="alert">
+            GET /status: {statusResource.error}
+          </div>
+        ) : null}
+      </section>
+      {stopConfirmationOpen ? (
+        <div className="engine-control-dialog-backdrop">
+          <div
+            className="engine-control-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="engine-stop-dialog-title"
+          >
+            <h2 id="engine-stop-dialog-title">Stop the paper engine?</h2>
+            <p>
+              Graceful shutdown waits for active executions to resolve. It will not force-cancel them.
+            </p>
+            <div className="engine-control-dialog__metrics">
+              <span>Active executions: {valueText(engineStatus?.activeExecutionCount)}</span>
+              <span>Unresolved executions: {valueText(engineStatus?.unresolvedExecutionCount)}</span>
+            </div>
+            <div className="engine-control-dialog__actions">
+              <button
+                type="button"
+                className="engine-control__button"
+                onClick={() => setStopConfirmationOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="engine-control__button engine-control__button--stop"
+                disabled={!canStop}
+                onClick={() => {
+                  setStopConfirmationOpen(false);
+                  void runCommand("stop");
+                }}
+              >
+                Confirm stop
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 export function DashboardShell() {
@@ -63,17 +241,6 @@ export function DashboardShell() {
   }, [location.pathname]);
 
   const activePage = navigation.find((item) => item.path === location.pathname);
-  const engineStatus = snapshot?.status.data;
-  const engineState = engineStatus
-    ? engineStatus.masterState ?? engineStatus.status.toUpperCase()
-    : null;
-  const systemTone = engineState === "RUNNING"
-    ? "positive"
-    : engineState === "ERROR"
-      ? "negative"
-      : engineState
-        ? "warning"
-        : "neutral";
   const exchangeDetails = useMemo(() => {
     const bookResource = snapshot?.orderbooks;
     const books = bookResource?.data?.orderBooks ?? null;
@@ -183,10 +350,7 @@ export function DashboardShell() {
               })}
             </div>
             <span className="topbar__divider" />
-            <div className="topbar__system">
-              <span className={`system-pulse system-pulse--${systemTone}`} />
-              <span>{engineState ?? "API status unavailable"}</span>
-            </div>
+            <EngineControl snapshot={snapshot} refresh={refresh} />
             <StatusBadge tone="teal">PAPER MODE</StatusBadge>
           </div>
         </header>
@@ -203,7 +367,7 @@ export interface DashboardOutletContext {
   snapshot: OverviewSnapshot | null;
   refreshing: boolean;
   lastUpdated: number | null;
-  refresh: () => void;
+  refresh: () => Promise<void>;
 }
 
 export function useDashboardContext(): DashboardOutletContext {

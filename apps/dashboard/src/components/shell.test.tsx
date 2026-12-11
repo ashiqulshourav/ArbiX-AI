@@ -1,0 +1,194 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EngineStatusPayload, OverviewSnapshot } from "../api";
+import { loadOverview, postEngineControl } from "../api";
+import "../styles.css";
+import { DashboardShell } from "./shell";
+
+vi.mock("../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api")>();
+  return {
+    ...actual,
+    loadOverview: vi.fn(),
+    postEngineControl: vi.fn(),
+  };
+});
+
+afterEach(cleanup);
+
+function engineStatus(
+  masterState: string,
+  overrides: Partial<EngineStatusPayload> = {},
+): EngineStatusPayload {
+  return {
+    status: masterState.toLowerCase(),
+    masterState,
+    mode: "paper-only",
+    executionReady: false,
+    activeExecutionCount: 2,
+    unresolvedExecutionCount: 1,
+    startupError: null,
+    shutdownReason: null,
+    configuredAdapters: 3,
+    markets: null,
+    ...overrides,
+  };
+}
+
+function snapshot(status: EngineStatusPayload): OverviewSnapshot {
+  return {
+    health: { data: null, error: null },
+    status: { data: status, error: null },
+    markets: { data: null, error: null },
+    orderbooks: { data: { orderBooks: [] }, error: null },
+    risk: { data: null, error: null },
+    portfolio: { data: { trades: [], portfolio: null }, error: null },
+    capital: { data: null, error: null },
+    arbitrage: { data: null, error: null },
+  };
+}
+
+function renderShell() {
+  return render(
+    <MemoryRouter
+      initialEntries={["/"]}
+      future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+    >
+      <Routes>
+        <Route element={<DashboardShell />}>
+          <Route index element={<div>Dashboard route</div>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+const mockLoadOverview = vi.mocked(loadOverview);
+const mockPostEngineControl = vi.mocked(postEngineControl);
+
+beforeEach(() => {
+  mockLoadOverview.mockReset();
+  mockPostEngineControl.mockReset();
+  mockLoadOverview.mockResolvedValue(snapshot(engineStatus("RUNNING")));
+  mockPostEngineControl.mockImplementation(async (action) =>
+    engineStatus(action === "start" ? "RUNNING" : "STOPPED"),
+  );
+});
+
+describe("DashboardShell engine controls", () => {
+  it("shows status details and refreshes the shared snapshot after Start", async () => {
+    mockLoadOverview
+      .mockResolvedValueOnce(snapshot(engineStatus("STOPPED")))
+      .mockResolvedValueOnce(snapshot(engineStatus("RUNNING")));
+    renderShell();
+
+    await screen.findByText("STOPPED");
+    expect(screen.getByText("Active: 2")).toBeTruthy();
+    expect(screen.getByText("Unresolved: 1")).toBeTruthy();
+    expect(screen.getByText("executionReady: false")).toBeTruthy();
+    expect(screen.getByText(/Shutdown reason:/).textContent).toContain("Not reported");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+
+    await waitFor(() => expect(mockPostEngineControl).toHaveBeenCalledWith("start"));
+    await screen.findByText("RUNNING");
+    await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledTimes(2));
+  });
+
+  it("requires confirmation before Stop and refreshes to the confirmed stopped state", async () => {
+    mockLoadOverview
+      .mockResolvedValueOnce(snapshot(engineStatus("RUNNING")))
+      .mockResolvedValueOnce(snapshot(engineStatus("STOPPED", {
+        activeExecutionCount: 0,
+        unresolvedExecutionCount: 0,
+        shutdownReason: "Graceful shutdown complete.",
+      })));
+    renderShell();
+
+    await screen.findByText("RUNNING");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "will not force-cancel them",
+    );
+    expect(mockPostEngineControl).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm stop" }));
+
+    await waitFor(() => expect(mockPostEngineControl).toHaveBeenCalledWith("stop"));
+    await screen.findByText("STOPPED");
+    expect(screen.getByText(/Shutdown reason:/).textContent).toContain(
+      "Graceful shutdown complete.",
+    );
+    await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledTimes(2));
+  });
+
+  it("disables controls and prevents duplicate submissions while a command is pending", async () => {
+    let resolveCommand: ((status: EngineStatusPayload) => void) | undefined;
+    mockLoadOverview
+      .mockResolvedValueOnce(snapshot(engineStatus("STOPPED")))
+      .mockResolvedValueOnce(snapshot(engineStatus("RUNNING")));
+    mockPostEngineControl.mockReturnValue(new Promise((resolve) => {
+      resolveCommand = resolve;
+    }));
+    renderShell();
+
+    await screen.findByText("STOPPED");
+    const startButton = screen.getByRole("button", { name: "Start" });
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    fireEvent.click(startButton);
+
+    expect((startButton as HTMLButtonElement).disabled).toBe(true);
+    expect((stopButton as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Starting...")).toBeTruthy();
+    expect(mockPostEngineControl).toHaveBeenCalledTimes(1);
+
+    resolveCommand?.(engineStatus("RUNNING"));
+    await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledTimes(2));
+    await screen.findByText("RUNNING");
+  });
+
+  it("shows shutdown failures and does not offer a restart after ERROR", async () => {
+    mockLoadOverview
+      .mockResolvedValueOnce(snapshot(engineStatus("RUNNING")))
+      .mockResolvedValueOnce(snapshot(engineStatus("ERROR", {
+        activeExecutionCount: 1,
+        unresolvedExecutionCount: 1,
+        shutdownReason: "Adapter shutdown failed.",
+      })));
+    mockPostEngineControl.mockRejectedValue(
+      new Error("POST /control/stop: Adapter shutdown failed. (HTTP 503)."),
+    );
+    renderShell();
+
+    await screen.findByText("RUNNING");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm stop" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "POST /control/stop: Adapter shutdown failed. (HTTP 503).",
+    );
+    await screen.findByText("ERROR");
+    expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Stop" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/Shutdown reason:/).textContent).toContain(
+      "Adapter shutdown failed.",
+    );
+    await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledTimes(2));
+  });
+
+  it.each(["STARTING", "STOPPING"] as const)("shows %s without enabling conflicting controls", async (state) => {
+    mockLoadOverview.mockResolvedValue(snapshot(engineStatus(state)));
+    renderShell();
+
+    await screen.findByText(state);
+    expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Stop" }) as HTMLButtonElement).disabled).toBe(
+      state === "STOPPING",
+    );
+  });
+});

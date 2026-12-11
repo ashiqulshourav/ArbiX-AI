@@ -250,9 +250,10 @@ a:focus-visible {
   z-index: 10;
   top: 0;
   display: flex;
-  height: 68px;
+  min-height: 68px;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 35px;
   border-bottom: 1px solid var(--line);
   background: rgba(11, 14, 17, 0.94);
@@ -283,7 +284,9 @@ a:focus-visible {
 }
 
 .topbar__right {
-  gap: 18px;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .topbar__exchange-status {
@@ -359,6 +362,167 @@ a:focus-visible {
   font-family: "DM Mono", monospace;
   font-size: var(--font-caption);
   text-transform: uppercase;
+}
+
+.engine-control {
+  display: grid;
+  min-width: 360px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--text-secondary);
+  font-size: var(--font-caption);
+}
+
+.engine-control__summary {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.engine-control__state,
+.engine-control__metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.engine-control__state strong {
+  color: var(--text);
+  font-family: "DM Mono", monospace;
+  font-size: var(--font-caption);
+  font-weight: 650;
+}
+
+.engine-control__label {
+  color: var(--text-secondary);
+}
+
+.engine-control__shutdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.engine-control__shutdown span {
+  color: var(--text);
+}
+
+.engine-control__actions,
+.engine-control-dialog__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.engine-control__actions {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.engine-control__button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: var(--text);
+  cursor: pointer;
+  font-size: var(--font-caption);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.engine-control__button:hover:not(:disabled) {
+  border-color: var(--amber);
+}
+
+.engine-control__button--start {
+  border-color: rgba(14, 203, 129, 0.38);
+  color: var(--green);
+}
+
+.engine-control__button--start:hover:not(:disabled) {
+  background: rgba(14, 203, 129, 0.08);
+}
+
+.engine-control__button--stop {
+  border-color: rgba(246, 70, 93, 0.38);
+  color: var(--red);
+}
+
+.engine-control__button--stop:hover:not(:disabled) {
+  background: rgba(246, 70, 93, 0.08);
+}
+
+.engine-control__button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.engine-control__error {
+  grid-column: 1 / -1;
+  max-width: 620px;
+  padding: 5px 8px;
+  border: 1px solid rgba(246, 70, 93, 0.3);
+  border-radius: 5px;
+  background: rgba(246, 70, 93, 0.07);
+  color: var(--red);
+  font-size: var(--font-caption);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.engine-control-dialog-backdrop {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.68);
+}
+
+.engine-control-dialog {
+  width: min(440px, 100%);
+  padding: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.4);
+}
+
+.engine-control-dialog h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--font-section-title);
+}
+
+.engine-control-dialog p {
+  margin: 10px 0;
+  color: var(--text-secondary);
+  font-size: var(--font-small);
+  line-height: 1.55;
+}
+
+.engine-control-dialog__metrics {
+  display: grid;
+  gap: 5px;
+  padding: 10px 0 16px;
+  color: var(--text);
+  font-family: "DM Mono", monospace;
+  font-size: var(--font-caption);
+}
+
+.engine-control-dialog__actions {
+  justify-content: flex-end;
 }
 
 .system-pulse {
@@ -2427,6 +2591,8 @@ a:focus-visible {
 @media (max-width: 1280px) {
   :root { --sidebar-width: 226px; }
   .topbar { padding-right: 25px; padding-left: 25px; }
+  .topbar__exchange-status,
+  .topbar__divider { display: none; }
   .main-content { padding-right: 25px; padding-left: 25px; }
   .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .metric-grid.metric-grid--four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -2478,15 +2644,19 @@ a:focus-visible {
   }
   .shell-main { margin-left: 0; }
   .topbar {
-    height: 60px;
-    padding: 0 19px;
+    height: auto;
+    min-height: 60px;
+    align-items: stretch;
+    flex-direction: column;
+    padding: 9px 19px;
   }
-  .topbar__leading { gap: 10px; }
+  .topbar__leading { width: 100%; gap: 10px; }
   .topbar__menu { display: inline-flex; }
-  .topbar__right { gap: 10px; }
+  .topbar__right { width: 100%; justify-content: space-between; gap: 8px; }
   .topbar__exchange-status { display: none; }
   .topbar__divider { display: none; }
   .topbar__system { font-size: var(--font-caption); }
+  .engine-control { min-width: 0; flex: 1; }
   .main-content { padding: 25px 19px 24px; }
   .overview-grid,
   .overview-grid--wide-left { grid-template-columns: minmax(0, 1fr); }
@@ -2496,12 +2666,18 @@ a:focus-visible {
 
 @media (max-width: 540px) {
   body { min-width: 320px; }
-  .topbar { padding: 0 14px; }
+  .topbar { gap: 8px; padding: 8px 14px; }
   .breadcrumbs { gap: 7px; font-size: var(--font-caption); }
   .breadcrumbs > span:first-child,
   .breadcrumbs__slash { display: none; }
   .topbar__system { max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topbar__right .status-badge { font-size: var(--font-caption); padding: 5px 7px; }
+  .engine-control { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .engine-control__summary { gap: 3px 8px; }
+  .engine-control__metrics { flex-wrap: wrap; font-size: 10px; white-space: normal; }
+  .engine-control__actions { gap: 4px; }
+  .engine-control__button { min-height: 29px; padding: 0 8px; }
+  .engine-control__shutdown { grid-column: 1 / -1; }
   .main-content { padding: 23px 13px 20px; }
   .overview-page { gap: 13px; }
   .scanner-filters { grid-template-columns: minmax(0, 1fr); gap: 10px; }

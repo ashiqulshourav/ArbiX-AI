@@ -810,6 +810,38 @@ export async function getApiJson<T>(
   return decode(value);
 }
 
+export type EngineControlAction = "start" | "stop";
+
+export async function postEngineControl(
+  action: EngineControlAction,
+  fetcher: typeof fetch = fetch,
+): Promise<EngineStatusPayload> {
+  const path = `/control/${action}`;
+  const response = await fetcher(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: { Accept: "application/json" },
+  });
+  let value: unknown;
+  try {
+    value = await response.json() as unknown;
+  } catch {
+    throw new Error(`POST ${path} returned invalid JSON (HTTP ${response.status}).`);
+  }
+  if (!response.ok) {
+    const body = isRecord(value) ? value : null;
+    const status = body && isRecord(body.status) ? body.status : null;
+    const details = [
+      body && typeof body.error === "string" ? body.error : null,
+      body && typeof body.failureReason === "string" ? body.failureReason : null,
+      status && typeof status.shutdownReason === "string" ? status.shutdownReason : null,
+    ].filter((detail): detail is string => detail !== null);
+    throw new Error(
+      `POST ${path}: ${details.length > 0 ? [...new Set(details)].join("; ") : `HTTP ${response.status}`} (HTTP ${response.status}).`,
+    );
+  }
+  return decodeStatus(value);
+}
+
 export const decodeHealthResponse = decodeHealth;
 
 async function loadResource<T>(
