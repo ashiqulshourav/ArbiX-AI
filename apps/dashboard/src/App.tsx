@@ -4,6 +4,7 @@ import { DashboardShell } from "./components/shell";
 import { EmptyState, PageHeader, SectionCard } from "./components/ui";
 import { ArbitrageScanner } from "./pages/ArbitrageScanner";
 import { Markets } from "./pages/Markets";
+import { OrderBooks } from "./pages/OrderBooks";
 import { Overview } from "./pages/Overview";
 
 const upcomingPages: Array<{
@@ -12,12 +13,6 @@ const upcomingPages: Array<{
   description: string;
   icon: IconName;
 }> = [
-  {
-    path: "order-books",
-    title: "Order Books",
-    description: "Exchange book freshness, validity, and depth.",
-    icon: "books",
-  },
   {
     path: "paper-trading",
     title: "Paper Trading",
@@ -76,6 +71,7 @@ export function App() {
           <Route index element={<Overview />} />
           <Route path="markets" element={<Markets />} />
           <Route path="scanner" element={<ArbitrageScanner />} />
+          <Route path="order-books" element={<OrderBooks />} />
           {upcomingPages.map((page) => (
             <Route
               key={page.path}
