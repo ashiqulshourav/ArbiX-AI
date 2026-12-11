@@ -1,57 +1,12 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { Icon, type IconName } from "./components/icons";
 import { DashboardShell } from "./components/shell";
-import { EmptyState, PageHeader, SectionCard } from "./components/ui";
 import { ArbitrageScanner } from "./pages/ArbitrageScanner";
 import { Markets } from "./pages/Markets";
 import { OrderBooks } from "./pages/OrderBooks";
 import { Overview } from "./pages/Overview";
 import { PaperTrading } from "./pages/PaperTrading";
 import { RiskManagement } from "./pages/RiskManagement";
-
-const upcomingPages: Array<{
-  path: string;
-  title: string;
-  description: string;
-  icon: IconName;
-}> = [
-  {
-    path: "system",
-    title: "System Monitor",
-    description: "Engine lifecycle and adapter health telemetry.",
-    icon: "system",
-  },
-];
-
-function FoundationPage({
-  title,
-  description,
-  icon,
-}: {
-  title: string;
-  description: string;
-  icon: IconName;
-}) {
-  return (
-    <div className="overview-page">
-      <PageHeader
-        eyebrow="DASHBOARD FOUNDATION"
-        title={title}
-        description={description}
-      />
-      <SectionCard title={`${title} workspace`} subtitle="This route is active">
-        <div className="foundation-placeholder">
-          <span className="foundation-placeholder__icon"><Icon name={icon} size={22} /></span>
-          <EmptyState
-            title="Page implementation is out of scope for this phase"
-            description="Navigation and direct URLs are working. Detailed page workflows are intentionally reserved for a later phase."
-          />
-          <span className="foundation-placeholder__note">No trading controls are available.</span>
-        </div>
-      </SectionCard>
-    </div>
-  );
-}
+import { SystemMonitor } from "./pages/SystemMonitor";
 
 export function App() {
   return (
@@ -64,19 +19,7 @@ export function App() {
           <Route path="order-books" element={<OrderBooks />} />
           <Route path="paper-trading" element={<PaperTrading />} />
           <Route path="risk" element={<RiskManagement />} />
-          {upcomingPages.map((page) => (
-            <Route
-              key={page.path}
-              path={page.path}
-              element={
-                <FoundationPage
-                  title={page.title}
-                  description={page.description}
-                  icon={page.icon}
-                />
-              }
-            />
-          ))}
+          <Route path="system" element={<SystemMonitor />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
