@@ -1,17 +1,26 @@
 import { Decimal } from "decimal.js";
-import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
-import { getTakerFeeInfo } from "../config/trading-fees.js";
+import type { ArbitrageOpportunity, ExecutionBookSnapshot } from "../arbitrage/arbitrage-scanner.js";
+import { calculateBuyVwap, calculateSellVwap } from "../arbitrage/vwap-calculator.js";
+import {
+  calculatePaperTakerFee,
+  getTakerFeeInfo,
+  type FeeCharge,
+} from "../config/trading-fees.js";
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
 import type { RiskManager } from "../risk/risk-manager.js";
-import type { ExecutionTracker } from "../runtime/execution-tracker.js";
+import type {
+  ExecutionTracker,
+  LegStatus,
+  PairedExecutionCycle,
+} from "../runtime/execution-tracker.js";
 import {
   CapitalAllocationManager,
   type CapitalReservation,
   type CapitalReservationOwnership,
 } from "./capital-allocation-manager.js";
-import { VirtualWallet } from "./virtual-wallet.js";
+import { VirtualWallet, type WalletBatchOperation } from "./virtual-wallet.js";
 
 export interface PaperTrade {
   readonly id: string;
@@ -25,8 +34,13 @@ export interface PaperTrade {
   readonly sellPrice: string;
   readonly buyCost: string;
   readonly sellRevenue: string;
+  /** Fee values converted to quote for P&L, using the configured paper model. */
   readonly buyFee: string;
   readonly sellFee: string;
+  readonly buyFeeAsset: string;
+  readonly buyFeeAmount: string;
+  readonly sellFeeAsset: string;
+  readonly sellFeeAmount: string;
   readonly totalFees: string;
   readonly netProfit: string;
   readonly feeVerification: "estimated" | "verified";
@@ -34,21 +48,119 @@ export interface PaperTrade {
   readonly executionReady: false;
 }
 
+export type PaperLegOutcome =
+  | { readonly status: "filled" }
+  | { readonly status: "partial"; readonly filledQuantity: string }
+  | { readonly status: "zero" }
+  | { readonly status: "failed"; readonly filledQuantity?: string }
+  | { readonly status: "unknown" }
+  | { readonly status: "pending"; readonly filledQuantity?: string };
+
+export interface PaperExecutionOutcomes {
+  readonly buy?: PaperLegOutcome;
+  readonly sell?: PaperLegOutcome;
+}
+
+export interface PaperExecutionLegDiagnostic {
+  readonly exchange: ExchangeId;
+  readonly status: LegStatus;
+  readonly filledAmount: string;
+  readonly residualBaseExposure: string;
+  /** Outstanding quote notional relative to the scan snapshot; signed overrun is retained. */
+  readonly residualQuoteExposure: string;
+  readonly filledQuoteAmount: string;
+  readonly feeAsset: string | null;
+  readonly feeAmount: string;
+  readonly feeQuoteValue: string;
+  readonly reason: string | null;
+}
+
+export interface PaperExecutionDiagnostic {
+  readonly cycleId: string;
+  readonly symbol: string;
+  readonly buyExchange: ExchangeId;
+  readonly sellExchange: ExchangeId;
+  readonly expectedQuantity: string;
+  readonly status: "active" | "unresolved" | "resolved";
+  readonly reason: string | null;
+  readonly buyLeg: PaperExecutionLegDiagnostic;
+  readonly sellLeg: PaperExecutionLegDiagnostic;
+}
+
+export interface PaperExecutionStatus {
+  readonly activeExecutionCount: number;
+  readonly activeExecutions: PaperExecutionDiagnostic[];
+  readonly unresolvedExecutionCount: number;
+  readonly unresolvedExecutions: PaperExecutionDiagnostic[];
+  readonly mode: "paper-only";
+  readonly executionReady: false;
+}
+
 export type PaperTradeExecutionResult =
-  | {
-      success: true;
-      trade: PaperTrade;
-    }
+  | { success: true; trade: PaperTrade }
+  | { success: false; reason: string }
   | {
       success: false;
+      unresolved: true;
+      cycleId: string;
       reason: string;
+      execution: PaperExecutionDiagnostic;
     };
+
+interface InternalLegState {
+  status: LegStatus;
+  filledAmount: string;
+  filledQuoteAmount: string;
+  feeAsset: string | null;
+  feeAmount: string;
+  feeQuoteValue: string;
+  reason: string | null;
+}
+
+interface ExecutionContext {
+  readonly cycleId: string;
+  readonly opportunityKey: string;
+  readonly symbol: string;
+  readonly baseAsset: string;
+  readonly quoteAsset: string;
+  readonly buyExchange: ExchangeId;
+  readonly sellExchange: ExchangeId;
+  readonly expectedQuantity: string;
+  readonly expectedBuyCost: string;
+  readonly expectedSellRevenue: string;
+  readonly buyBook: ExecutionBookSnapshot;
+  readonly sellBook: ExecutionBookSnapshot;
+  readonly initialOpportunity: ArbitrageOpportunity;
+  readonly market: MappedMarket;
+  readonly reservationId: string | undefined;
+  readonly reservationOwnership: CapitalReservationOwnership | undefined;
+  buyLeg: InternalLegState;
+  sellLeg: InternalLegState;
+  status: "active" | "unresolved" | "resolved";
+  reason: string | null;
+  riskFailureRecorded: boolean;
+  realizedPnlRecorded: string;
+  trade: PaperTrade | null;
+}
+
+interface PlannedLegUpdate {
+  readonly status: LegStatus;
+  readonly filledAmount: Decimal;
+  readonly deltaAmount: Decimal;
+  readonly deltaQuote: Decimal;
+  readonly deltaFee: FeeCharge | null;
+  readonly averagePrice: string;
+}
+
+const DEFAULT_MAX_BOOK_AGE_MS = 2_000;
 
 export class PaperTradeExecutor {
   private readonly trades: PaperTrade[] = [];
   private readonly executedOpportunityKeys = new Set<string>();
+  private readonly executions = new Map<string, ExecutionContext>();
   private readonly maxRememberedOpportunities = 1_000;
   private nextTradeId = 1;
+  private nextLocalCycleId = 1;
 
   constructor(
     private readonly wallet: VirtualWallet,
@@ -59,6 +171,923 @@ export class PaperTradeExecutor {
 
   getTrades(): PaperTrade[] {
     return this.trades.map((trade) => ({ ...trade }));
+  }
+
+  getExecutionStatus(): PaperExecutionStatus {
+    const diagnostics = [...this.executions.values()].map((execution) =>
+      this.toDiagnostic(execution),
+    );
+    const active = diagnostics.filter(({ status }) => status === "active");
+    const unresolved = diagnostics.filter(({ status }) => status === "unresolved");
+    return {
+      activeExecutionCount: active.length,
+      activeExecutions: active.map((item) => this.cloneDiagnostic(item)),
+      unresolvedExecutionCount: unresolved.length,
+      unresolvedExecutions: unresolved.map((item) => this.cloneDiagnostic(item)),
+      mode: "paper-only",
+      executionReady: false,
+    };
+  }
+
+  execute(
+    opportunity: ArbitrageOpportunity,
+    market: MappedMarket,
+    outcomes: PaperExecutionOutcomes = {},
+  ): PaperTradeExecutionResult {
+    const opportunityKey = this.createOpportunityKey(opportunity);
+    let validated: ValidatedOpportunity;
+    try {
+      validated = this.validateOpportunity(opportunity, market);
+    } catch (error) {
+      return { success: false, reason: this.errorMessage(error) };
+    }
+
+    if (this.riskManager) {
+      const riskCheck = this.riskManager.evaluate(opportunity);
+      if (!riskCheck.allowed) {
+        return {
+          success: false,
+          reason: `Risk check failed: ${riskCheck.reasons.join(" ")}`,
+        };
+      }
+    }
+
+    if (this.executedOpportunityKeys.has(opportunityKey)) {
+      return { success: false, reason: "Duplicate opportunity already executed." };
+    }
+
+    if (this.executionTracker && !this.executionTracker.canAcceptExecution()) {
+      return {
+        success: false,
+        reason: "Bot is stopped, stopping, or has unresolved paper execution; no new cycle is accepted.",
+      };
+    }
+
+    const expected = new Decimal(opportunity.quantity);
+    let buyPlan: PlannedLegUpdate;
+    let sellPlan: PlannedLegUpdate;
+    try {
+      buyPlan = this.planLegUpdate(
+        { status: "pending", filledAmount: "0", filledQuoteAmount: "0", feeAmount: "0", feeQuoteValue: "0", feeAsset: null, reason: null },
+        outcomes.buy,
+        true,
+        expected,
+        validated.buyLevels,
+        "buy",
+        opportunity,
+        market,
+      );
+      sellPlan = this.planLegUpdate(
+        { status: "pending", filledAmount: "0", filledQuoteAmount: "0", feeAmount: "0", feeQuoteValue: "0", feeAsset: null, reason: null },
+        outcomes.sell,
+        true,
+        expected,
+        validated.sellLevels,
+        "sell",
+        opportunity,
+        market,
+      );
+    } catch (error) {
+      return { success: false, reason: this.errorMessage(error) };
+    }
+
+    const requiredQuote = new Decimal(opportunity.result.buyCost)
+      .plus(opportunity.result.buyFee)
+      .toString();
+
+    // Preserve the legacy all-or-nothing preflight for the default full-fill simulation.
+    // Explicit outcomes model independent exchange legs, so one leg may still commit if
+    // the other exchange wallet rejects its own atomic batch.
+    if (!outcomes.buy && !outcomes.sell) {
+      const buyOperations = this.createWalletOperations("buy", buyPlan, market, opportunity);
+      const sellOperations = this.createWalletOperations("sell", sellPlan, market, opportunity);
+      const buyBalanceError = this.validateWalletOperations(buyOperations);
+      const sellBalanceError = this.validateWalletOperations(sellOperations);
+      if (buyBalanceError || sellBalanceError) {
+        return { success: false, reason: buyBalanceError ?? sellBalanceError ?? "Insufficient wallet balance." };
+      }
+    }
+
+    let reservationId: string | undefined;
+    let reservationOwnership: CapitalReservationOwnership | undefined;
+    if (this.capitalManager) {
+      const request: CapitalReservation = {
+        buyExchange: opportunity.buyExchange,
+        sellExchange: opportunity.sellExchange,
+        amount: requiredQuote,
+        quoteAsset: market.quoteAsset,
+        quantityAsset: market.baseAsset,
+        quantity: opportunity.quantity,
+      };
+      const capitalCheck = this.capitalManager.reserve(request, this.wallet);
+      if (!capitalCheck.allowed) {
+        return { success: false, reason: `Capital allocation rejected: ${capitalCheck.reason}` };
+      }
+      reservationId = capitalCheck.reservationId;
+      reservationOwnership = {
+        buyExchange: opportunity.buyExchange,
+        sellExchange: opportunity.sellExchange,
+      };
+    }
+
+    const cycleId = this.executionTracker?.beginCycle(
+      market.symbol,
+      opportunity.buyExchange,
+      opportunity.sellExchange,
+      opportunity.quantity,
+    ) ?? `paper-cycle-${this.nextLocalCycleId++}`;
+    if (!cycleId) {
+      if (reservationId) this.releaseReservation(reservationId, reservationOwnership);
+      return { success: false, reason: "Bot is stopped or stopping; no new paper trade cycle is accepted." };
+    }
+
+    if (reservationId) {
+      const association = this.capitalManager?.associateExecution(reservationId, cycleId);
+      if (!association?.associated) {
+        this.reportCleanupFailure(
+          "Capital reservation association",
+          new Error("Reservation could not be associated with the paper execution cycle."),
+        );
+        return { success: false, reason: "Capital reservation could not be associated with the execution cycle." };
+      }
+      reservationOwnership = {
+        buyExchange: opportunity.buyExchange,
+        sellExchange: opportunity.sellExchange,
+        executionId: cycleId,
+      };
+    }
+
+    const context: ExecutionContext = {
+      cycleId,
+      opportunityKey,
+      symbol: market.symbol,
+      baseAsset: market.baseAsset,
+      quoteAsset: market.quoteAsset,
+      buyExchange: opportunity.buyExchange,
+      sellExchange: opportunity.sellExchange,
+      expectedQuantity: expected.toString(),
+      expectedBuyCost: opportunity.result.buyCost,
+      expectedSellRevenue: opportunity.result.sellRevenue,
+      buyBook: opportunity.orderBooks.buy,
+      sellBook: opportunity.orderBooks.sell,
+      initialOpportunity: opportunity,
+      market,
+      reservationId,
+      reservationOwnership,
+      buyLeg: this.initialLegState(),
+      sellLeg: this.initialLegState(),
+      status: "active",
+      reason: null,
+      riskFailureRecorded: false,
+      realizedPnlRecorded: "0",
+      trade: null,
+    };
+    this.executions.set(cycleId, context);
+
+    this.applyLegPlan(context, "buy", buyPlan);
+    this.applyLegPlan(context, "sell", sellPlan);
+    this.updateTracker(context);
+
+    const knownFillCommitted =
+      new Decimal(context.buyLeg.filledAmount).gt(0) ||
+      new Decimal(context.sellLeg.filledAmount).gt(0);
+    if (knownFillCommitted || context.buyLeg.status === "unknown" || context.sellLeg.status === "unknown") {
+      this.rememberExecutedOpportunity(opportunityKey);
+    }
+
+    const completedTrade = this.createCompletedTrade(context);
+    if (completedTrade) {
+      this.recordTrade(context, completedTrade);
+      this.recordRiskSuccess(context, completedTrade.netProfit);
+      if (this.isResolved(context)) {
+        this.releaseReservation(context.reservationId, context.reservationOwnership);
+      }
+      return { success: true, trade: { ...completedTrade } };
+    }
+
+    this.recordRiskFailure(context);
+    this.recordIncompleteRealizedPnl(context);
+    const diagnostic = this.toDiagnostic(context);
+    return {
+      success: false,
+      unresolved: true,
+      cycleId,
+      reason: this.primaryExecutionFailure(context) ?? context.reason ?? "Paper execution is incomplete and remains unresolved.",
+      execution: this.cloneDiagnostic(diagnostic),
+    };
+  }
+
+  /**
+   * Apply a later paper reconciliation using a fresh scanner snapshot. Filled amounts
+   * supplied for partial legs are cumulative; only their increment is applied to wallets.
+   */
+  reconcileExecution(
+    cycleId: string,
+    opportunity: ArbitrageOpportunity,
+    market: MappedMarket,
+    outcomes: PaperExecutionOutcomes,
+  ): PaperTradeExecutionResult {
+    const context = this.executions.get(cycleId);
+    if (!context) return { success: false, reason: "Paper execution cycle not found." };
+    if (
+      opportunity.symbol !== context.symbol ||
+      opportunity.buyExchange !== context.buyExchange ||
+      opportunity.sellExchange !== context.sellExchange ||
+      opportunity.quantity !== context.expectedQuantity ||
+      market.symbol !== context.symbol ||
+      market.baseAsset !== context.baseAsset ||
+      market.quoteAsset !== context.quoteAsset
+    ) {
+      return { success: false, reason: "Reconciliation market does not match the execution cycle." };
+    }
+    if (this.isResolved(context)) {
+      this.releaseReservation(context.reservationId, context.reservationOwnership);
+      if (context.trade) return { success: true, trade: { ...context.trade } };
+      return { success: false, reason: "Execution is already resolved without a profitable trade." };
+    }
+    let validated: ValidatedOpportunity;
+    let buyPlan: PlannedLegUpdate;
+    let sellPlan: PlannedLegUpdate;
+    try {
+      validated = this.validateOpportunity(opportunity, market);
+      const expected = new Decimal(context.expectedQuantity);
+      buyPlan = this.planLegUpdate(
+        context.buyLeg,
+        outcomes.buy,
+        false,
+        expected,
+        validated.buyLevels,
+        "buy",
+        opportunity,
+        market,
+      );
+      sellPlan = this.planLegUpdate(
+        context.sellLeg,
+        outcomes.sell,
+        false,
+        expected,
+        validated.sellLevels,
+        "sell",
+        opportunity,
+        market,
+      );
+    } catch (error) {
+      return { success: false, reason: this.errorMessage(error) };
+    }
+
+    this.applyLegPlan(context, "buy", buyPlan);
+    this.applyLegPlan(context, "sell", sellPlan);
+    this.updateTracker(context);
+
+    if (context.trade) {
+      if (this.isResolved(context)) {
+        this.releaseReservation(context.reservationId, context.reservationOwnership);
+      }
+      return { success: true, trade: { ...context.trade } };
+    }
+
+    if (
+      new Decimal(context.buyLeg.filledAmount).gt(0) ||
+      new Decimal(context.sellLeg.filledAmount).gt(0) ||
+      context.buyLeg.status === "unknown" || context.sellLeg.status === "unknown"
+    ) {
+      this.rememberExecutedOpportunity(context.opportunityKey);
+    }
+
+    const trade = this.createCompletedTrade(context);
+    if (trade) {
+      this.recordTrade(context, trade);
+      this.recordRiskSuccess(context, trade.netProfit);
+      if (context.status === "resolved") {
+        this.releaseReservation(context.reservationId, context.reservationOwnership);
+      }
+      return { success: true, trade: { ...trade } };
+    }
+
+    if (context.status === "resolved") {
+      this.releaseReservation(context.reservationId, context.reservationOwnership);
+      this.recordRiskFailure(context);
+      return { success: false, reason: "Paired fills resolved without positive net paper P&L." };
+    }
+
+    this.recordIncompleteRealizedPnl(context);
+    this.recordRiskFailure(context);
+    return {
+      success: false,
+      unresolved: true,
+      cycleId,
+      reason: this.primaryExecutionFailure(context) ?? context.reason ?? "Paper execution remains unresolved after reconciliation.",
+      execution: this.cloneDiagnostic(this.toDiagnostic(context)),
+    };
+  }
+
+  private validateOpportunity(
+    opportunity: ArbitrageOpportunity,
+    market: MappedMarket,
+  ): ValidatedOpportunity {
+    if (opportunity.executionReady !== false) {
+      throw new Error("Live execution is not supported.");
+    }
+    if (!opportunity.tradingRulesComplete) {
+      throw new Error("Trading rules are incomplete.");
+    }
+    if (
+      opportunity.symbol !== market.symbol || !market.symbol ||
+      !market.baseAsset || !market.quoteAsset
+    ) {
+      throw new Error("Market mismatch.");
+    }
+    if (
+      !market.exchanges[opportunity.buyExchange] ||
+      !market.exchanges[opportunity.sellExchange] ||
+      opportunity.buyExchange === opportunity.sellExchange
+    ) {
+      throw new Error("Invalid exchange configuration.");
+    }
+    const buyMarket = market.exchanges[opportunity.buyExchange];
+    const sellMarket = market.exchanges[opportunity.sellExchange];
+    if (
+      !buyMarket || !sellMarket ||
+      buyMarket.exchange !== opportunity.buyExchange ||
+      sellMarket.exchange !== opportunity.sellExchange ||
+      buyMarket.symbol !== market.symbol || sellMarket.symbol !== market.symbol ||
+      buyMarket.baseAsset !== market.baseAsset || sellMarket.baseAsset !== market.baseAsset ||
+      buyMarket.quoteAsset !== market.quoteAsset || sellMarket.quoteAsset !== market.quoteAsset
+    ) {
+      throw new Error("Exchange market metadata mismatch.");
+    }
+
+    const quantity = this.parsePositive(opportunity.quantity, "quantity");
+    const now = Date.now();
+    if (!opportunity.orderBooks) throw new Error("Execution order-book snapshot is missing.");
+    const maxAge = opportunity.orderBooks.maxAgeMs;
+    if (!Number.isFinite(maxAge) || maxAge <= 0 || maxAge > DEFAULT_MAX_BOOK_AGE_MS) {
+      throw new Error("Invalid paper execution order-book age limit.");
+    }
+    this.validateBookSnapshot(opportunity.orderBooks?.buy, now, "buy", maxAge);
+    this.validateBookSnapshot(opportunity.orderBooks?.sell, now, "sell", maxAge);
+
+    const buyLevels = opportunity.orderBooks.buy.asks.map((level) => ({ ...level }));
+    const sellLevels = opportunity.orderBooks.sell.bids.map((level) => ({ ...level }));
+    const buyVwap = calculateBuyVwap(buyLevels, quantity.toString());
+    const sellVwap = calculateSellVwap(sellLevels, quantity.toString());
+    if (!buyVwap.fullyFilled || !sellVwap.fullyFilled) {
+      throw new Error("Insufficient order-book depth for the requested paper execution quantity.");
+    }
+
+    const buyFeeInfo = getTakerFeeInfo(opportunity.buyExchange);
+    const sellFeeInfo = getTakerFeeInfo(opportunity.sellExchange);
+    const recomputed = this.calculateOpportunity(
+      opportunity,
+      market,
+      buyLevels,
+      sellLevels,
+      buyFeeInfo,
+      sellFeeInfo,
+    );
+    const result = opportunity.result;
+    const numericFields = [
+      "quantity", "buyAveragePrice", "sellAveragePrice", "buyCost", "sellRevenue",
+      "buyFee", "sellFee", "totalFees", "grossProfit", "netProfit", "netRoi",
+      "buyFeeAmount", "sellFeeAmount",
+    ] as const;
+    for (const field of numericFields) {
+      if (!this.parseNonNegative(result[field], `opportunity ${field}`).eq(recomputed[field])) {
+        throw new Error("Opportunity calculations are inconsistent with the order-book snapshot.");
+      }
+    }
+    if (
+      result.buyFeeAsset !== recomputed.buyFeeAsset ||
+      result.sellFeeAsset !== recomputed.sellFeeAsset ||
+      result.profitable !== recomputed.profitable ||
+      result.fullyFilled !== true || recomputed.fullyFilled !== true ||
+      result.profitable !== new Decimal(result.netProfit).gt(0)
+    ) {
+      throw new Error("Opportunity calculations are inconsistent with the fee model or order-book snapshot.");
+    }
+    if (!recomputed.profitable) throw new Error("Trade is not profitable after estimated fees.");
+
+    const buyRules = validateMarketOrderRules(buyMarket, quantity.toString(), recomputed.buyCost);
+    const sellRules = validateMarketOrderRules(sellMarket, quantity.toString(), recomputed.sellRevenue);
+    if (!buyRules.valid || !buyRules.complete || !sellRules.valid || !sellRules.complete) {
+      throw new Error("Trading rules validation failed.");
+    }
+
+    return { buyLevels, sellLevels, buyMarket, sellMarket };
+  }
+
+  private calculateOpportunity(
+    opportunity: ArbitrageOpportunity,
+    market: MappedMarket,
+    buyLevels: Array<{ price: string; quantity: string }>,
+    sellLevels: Array<{ price: string; quantity: string }>,
+    buyFeeInfo = getTakerFeeInfo(opportunity.buyExchange),
+    sellFeeInfo = getTakerFeeInfo(opportunity.sellExchange),
+  ): ArbitrageOpportunity["result"] {
+    const quantity = this.parsePositive(opportunity.quantity, "quantity");
+    const buy = calculateBuyVwap(buyLevels, quantity.toString());
+    const sell = calculateSellVwap(sellLevels, quantity.toString());
+    if (!buy.fullyFilled || !sell.fullyFilled) {
+      throw new Error("Insufficient order-book depth for the requested paper execution quantity.");
+    }
+    const buyFee = calculatePaperTakerFee({
+      exchange: opportunity.buyExchange,
+      feeInfo: buyFeeInfo,
+      quantity: quantity.toString(),
+      notional: buy.totalCost,
+      averagePrice: buy.averagePrice,
+      baseAsset: market.baseAsset,
+      quoteAsset: market.quoteAsset,
+    });
+    const sellFee = calculatePaperTakerFee({
+      exchange: opportunity.sellExchange,
+      feeInfo: sellFeeInfo,
+      quantity: quantity.toString(),
+      notional: sell.totalCost,
+      averagePrice: sell.averagePrice,
+      baseAsset: market.baseAsset,
+      quoteAsset: market.quoteAsset,
+    });
+    const buyCost = new Decimal(buy.totalCost);
+    const sellRevenue = new Decimal(sell.totalCost);
+    const buyFeeQuote = new Decimal(buyFee.quoteValue);
+    const sellFeeQuote = new Decimal(sellFee.quoteValue);
+    const totalFees = buyFeeQuote.plus(sellFeeQuote);
+    const grossProfit = sellRevenue.minus(buyCost);
+    const netProfit = grossProfit.minus(totalFees);
+    const netRoi = buyCost.gt(0) ? netProfit.div(buyCost).mul(100) : new Decimal(0);
+    return {
+      quantity: quantity.toString(),
+      buyAveragePrice: buy.averagePrice,
+      sellAveragePrice: sell.averagePrice,
+      buyCost: buyCost.toString(),
+      sellRevenue: sellRevenue.toString(),
+      buyFee: buyFeeQuote.toString(),
+      sellFee: sellFeeQuote.toString(),
+      buyFeeAmount: buyFee.amount,
+      buyFeeAsset: buyFee.asset,
+      sellFeeAmount: sellFee.amount,
+      sellFeeAsset: sellFee.asset,
+      totalFees: totalFees.toString(),
+      grossProfit: grossProfit.toString(),
+      netProfit: netProfit.toString(),
+      netRoi: netRoi.toString(),
+      profitable: netProfit.gt(0),
+      fullyFilled: true,
+    };
+  }
+
+  private validateBookSnapshot(
+    snapshot: ExecutionBookSnapshot | undefined,
+    now: number,
+    side: "buy" | "sell",
+    maxAgeMs: number,
+  ): void {
+    if (!snapshot || !snapshot.valid || !snapshot.connected) {
+      throw new Error(`Invalid or disconnected ${side} order-book snapshot.`);
+    }
+    if (!Number.isFinite(snapshot.observedAt) || snapshot.observedAt <= 0) {
+      throw new Error(`Invalid ${side} order-book timestamp.`);
+    }
+    const age = now - snapshot.observedAt;
+    if (age < 0 || age > maxAgeMs) {
+      throw new Error(`Stale ${side} order-book snapshot.`);
+    }
+    const levels = side === "buy" ? snapshot.asks : snapshot.bids;
+    if (!Array.isArray(levels) || levels.length === 0) {
+      throw new Error(`Missing ${side} order-book depth.`);
+    }
+    let previousPrice: Decimal | undefined;
+    for (const level of levels) {
+      const price = this.parsePositive(level.price, `${side} order-book price`);
+      const amount = this.parsePositive(level.quantity, `${side} order-book quantity`);
+      if (previousPrice) {
+        const outOfOrder = side === "buy" ? price.lt(previousPrice) : price.gt(previousPrice);
+        if (outOfOrder) throw new Error(`Invalid ${side} order-book price ordering.`);
+      }
+      previousPrice = price;
+      void amount;
+    }
+  }
+
+  private planLegUpdate(
+    current: InternalLegState,
+    outcome: PaperLegOutcome | undefined,
+    initial: boolean,
+    expected: Decimal,
+    levels: Array<{ price: string; quantity: string }>,
+    side: "buy" | "sell",
+    opportunity: ArbitrageOpportunity,
+    market: MappedMarket,
+  ): PlannedLegUpdate {
+    const currentAmount = new Decimal(current.filledAmount);
+    if (!outcome && !initial) {
+      return {
+        status: current.status,
+        filledAmount: currentAmount,
+        deltaAmount: new Decimal(0),
+        deltaQuote: new Decimal(0),
+        deltaFee: null,
+        averagePrice: "0",
+      };
+    }
+    let status: LegStatus;
+    let target = currentAmount;
+    const effectiveOutcome: PaperLegOutcome = outcome ?? { status: "filled" };
+
+    switch (effectiveOutcome.status) {
+      case "filled":
+        status = "filled";
+        target = expected;
+        break;
+      case "partial":
+        status = "partial";
+        target = this.parsePositive(effectiveOutcome.filledQuantity, "partial filled quantity");
+        if (target.gte(expected)) throw new Error("Partial fill must be less than the expected quantity.");
+        break;
+      case "zero":
+        status = "zero";
+        target = new Decimal(0);
+        if (!currentAmount.isZero()) throw new Error("A zero-fill update cannot discard previously recorded fills.");
+        break;
+      case "failed":
+        status = "failed";
+        target = "filledQuantity" in effectiveOutcome && effectiveOutcome.filledQuantity !== undefined
+          ? this.parseNonNegative(effectiveOutcome.filledQuantity, "failed leg cumulative fill")
+          : currentAmount;
+        if (target.gte(expected)) throw new Error("A failed leg cannot report the complete expected quantity.");
+        break;
+      case "unknown":
+        status = "unknown";
+        target = currentAmount;
+        break;
+      case "pending":
+        status = "pending";
+        target = "filledQuantity" in effectiveOutcome && effectiveOutcome.filledQuantity !== undefined
+          ? this.parseNonNegative(effectiveOutcome.filledQuantity, "pending leg cumulative fill")
+          : currentAmount;
+        break;
+      default:
+        throw new Error("Invalid paper leg outcome.");
+    }
+
+    if (target.lt(currentAmount) || target.gt(expected)) {
+      throw new Error("Cumulative filled quantity cannot decrease or exceed expected quantity.");
+    }
+    if ((current.status === "filled" || current.status === "failed" || current.status === "zero") &&
+        status !== current.status) {
+      throw new Error(`Terminal ${current.status} execution leg cannot change outcome.`);
+    }
+    if (current.status === "filled" && !target.eq(currentAmount)) {
+      throw new Error("A filled execution leg cannot receive additional fills.");
+    }
+    if (current.status !== "pending" && status === "pending") {
+      throw new Error(`Execution leg cannot regress from ${current.status} to pending.`);
+    }
+    const deltaAmount = target.minus(currentAmount);
+    let deltaQuote = new Decimal(0);
+    let deltaFee: FeeCharge | null = null;
+    let averagePrice = "0";
+    if (deltaAmount.gt(0)) {
+      const vwap = side === "buy"
+        ? calculateBuyVwap(levels, deltaAmount.toString())
+        : calculateSellVwap(levels, deltaAmount.toString());
+      if (!vwap.fullyFilled) throw new Error(`Insufficient ${side} order-book depth for the reported fill.`);
+      deltaQuote = new Decimal(vwap.totalCost);
+      averagePrice = vwap.averagePrice;
+      deltaFee = calculatePaperTakerFee({
+        exchange: side === "buy" ? opportunity.buyExchange : opportunity.sellExchange,
+        feeInfo: getTakerFeeInfo(side === "buy" ? opportunity.buyExchange : opportunity.sellExchange),
+        quantity: deltaAmount.toString(),
+        notional: deltaQuote.toString(),
+        averagePrice,
+        baseAsset: market.baseAsset,
+        quoteAsset: market.quoteAsset,
+      });
+    }
+    return { status, filledAmount: target, deltaAmount, deltaQuote, deltaFee, averagePrice };
+  }
+
+  private applyLegPlan(
+    context: ExecutionContext,
+    side: "buy" | "sell",
+    plan: PlannedLegUpdate,
+  ): void {
+    const current = side === "buy" ? context.buyLeg : context.sellLeg;
+    const operations = this.createWalletOperations(
+      side,
+      plan,
+      context.market,
+      context.initialOpportunity,
+    );
+    try {
+      if (operations.length > 0) this.wallet.executeBatch(operations);
+      const next: InternalLegState = {
+        status: plan.status,
+        filledAmount: plan.filledAmount.toString(),
+        filledQuoteAmount: new Decimal(current.filledQuoteAmount).plus(plan.deltaQuote).toString(),
+        feeAsset: plan.deltaFee?.asset ?? current.feeAsset,
+        feeAmount: new Decimal(current.feeAmount).plus(plan.deltaFee?.amount ?? "0").toString(),
+        feeQuoteValue: new Decimal(current.feeQuoteValue).plus(plan.deltaFee?.quoteValue ?? "0").toString(),
+        reason: plan.status === "unknown"
+          ? "Execution result is unknown; reconciliation is required."
+          : plan.status === "partial"
+            ? "Execution has a partial fill; reconciliation is required."
+            : plan.status === "zero"
+              ? "Execution returned zero fills; reconciliation is required."
+              : plan.status === "failed"
+                ? "Execution leg failed; reconciliation is required."
+                : null,
+      };
+      if (side === "buy") context.buyLeg = next;
+      else context.sellLeg = next;
+    } catch (error) {
+      const failed: InternalLegState = {
+        ...current,
+        status: "failed",
+        reason: this.errorMessage(error),
+      };
+      if (side === "buy") context.buyLeg = failed;
+      else context.sellLeg = failed;
+      this.reportCleanupFailure(`${side} paper wallet leg`, error);
+    }
+  }
+
+  private createWalletOperations(
+    side: "buy" | "sell",
+    plan: PlannedLegUpdate,
+    market: MappedMarket,
+    opportunity: ArbitrageOpportunity,
+  ): WalletBatchOperation[] {
+    if (plan.deltaAmount.isZero()) return [];
+    const exchange = side === "buy" ? opportunity.buyExchange : opportunity.sellExchange;
+    const operations: WalletBatchOperation[] = side === "buy"
+      ? [
+          { exchange, asset: market.quoteAsset, type: "withdrawal", amount: plan.deltaQuote.toString() },
+          { exchange, asset: market.baseAsset, type: "deposit", amount: plan.deltaAmount.toString() },
+        ]
+      : [
+          { exchange, asset: market.baseAsset, type: "withdrawal", amount: plan.deltaAmount.toString() },
+          { exchange, asset: market.quoteAsset, type: "deposit", amount: plan.deltaQuote.toString() },
+        ];
+    if (plan.deltaFee && new Decimal(plan.deltaFee.amount).gt(0)) {
+      operations.push({
+        exchange,
+        asset: plan.deltaFee.asset,
+        type: "withdrawal",
+        amount: plan.deltaFee.amount,
+      });
+    }
+    return operations;
+  }
+
+  private validateWalletOperations(operations: readonly WalletBatchOperation[]): string | null {
+    const changes = new Map<string, { exchange: ExchangeId; asset: string; delta: Decimal }>();
+    for (const operation of operations) {
+      const key = `${operation.exchange}:${operation.asset.toUpperCase()}`;
+      const current = changes.get(key) ?? {
+        exchange: operation.exchange,
+        asset: operation.asset.toUpperCase(),
+        delta: new Decimal(0),
+      };
+      const amount = new Decimal(operation.amount);
+      current.delta = operation.type === "deposit"
+        ? current.delta.plus(amount)
+        : current.delta.minus(amount);
+      changes.set(key, current);
+    }
+    for (const item of changes.values()) {
+      const balance = new Decimal(this.wallet.getBalance(item.exchange, item.asset));
+      if (balance.plus(item.delta).lt(0)) {
+        return `Insufficient ${item.asset} balance on ${item.exchange}.`;
+      }
+    }
+    return null;
+  }
+
+  private updateTracker(context: ExecutionContext): void {
+    let trackerCycle: PairedExecutionCycle | undefined;
+    if (this.executionTracker) {
+      try {
+        trackerCycle = this.executionTracker.reconcile(
+          context.cycleId,
+          this.toTrackerLeg(context.buyLeg, context.expectedQuantity),
+          this.toTrackerLeg(context.sellLeg, context.expectedQuantity),
+        );
+      } catch (error) {
+        context.status = "unresolved";
+        context.reason = `Execution tracker reconciliation failed: ${this.errorMessage(error)}`;
+        this.reportCleanupFailure("Execution tracker reconciliation", error);
+        return;
+      }
+      context.status = trackerCycle.status;
+      context.reason = context.buyLeg.reason ?? context.sellLeg.reason ?? trackerCycle.reason;
+      return;
+    }
+
+    const expected = new Decimal(context.expectedQuantity);
+    const complete = context.buyLeg.status === "filled" &&
+      context.sellLeg.status === "filled" &&
+      new Decimal(context.buyLeg.filledAmount).eq(expected) &&
+      new Decimal(context.sellLeg.filledAmount).eq(expected) &&
+      this.residualExposure(context.buyLeg, expected).isZero() &&
+      this.residualExposure(context.sellLeg, expected).isZero();
+    if (complete) {
+      context.status = "resolved";
+      context.reason = null;
+    } else if (context.buyLeg.status === "pending" && context.sellLeg.status === "pending") {
+      context.status = "active";
+      context.reason = "Paired paper execution is awaiting further reconciliation.";
+    } else {
+      context.status = "unresolved";
+      context.reason = "Paired paper execution is incomplete, failed, unknown, or retains residual exposure.";
+    }
+  }
+
+  private toTrackerLeg(leg: InternalLegState, expectedQuantity: string) {
+    return {
+      status: leg.status,
+      filledAmount: leg.filledAmount,
+      residualExposure: this.residualExposure(leg, new Decimal(expectedQuantity)).toString(),
+    };
+  }
+
+  private residualExposure(leg: InternalLegState, expected: Decimal): Decimal {
+    if (leg.status === "unknown") return expected;
+    return Decimal.max(new Decimal(0), expected.minus(leg.filledAmount));
+  }
+
+  private isResolved(context: ExecutionContext): boolean {
+    return context.status === "resolved";
+  }
+
+  private primaryExecutionFailure(context: ExecutionContext): string | null {
+    return context.buyLeg.reason ?? context.sellLeg.reason;
+  }
+
+  private createCompletedTrade(context: ExecutionContext): PaperTrade | null {
+    const expected = new Decimal(context.expectedQuantity);
+    if (
+      context.buyLeg.status !== "filled" || context.sellLeg.status !== "filled" ||
+      !new Decimal(context.buyLeg.filledAmount).eq(expected) ||
+      !new Decimal(context.sellLeg.filledAmount).eq(expected) ||
+      !this.residualExposure(context.buyLeg, expected).isZero() ||
+      !this.residualExposure(context.sellLeg, expected).isZero()
+    ) return null;
+
+    const buyCost = new Decimal(context.buyLeg.filledQuoteAmount);
+    const sellRevenue = new Decimal(context.sellLeg.filledQuoteAmount);
+    const buyFee = new Decimal(context.buyLeg.feeQuoteValue);
+    const sellFee = new Decimal(context.sellLeg.feeQuoteValue);
+    const totalFees = buyFee.plus(sellFee);
+    const netProfit = sellRevenue.minus(buyCost).minus(totalFees);
+    if (!netProfit.gt(0)) return null;
+
+    return Object.freeze({
+      id: `paper-${this.nextTradeId}`,
+      symbol: context.symbol,
+      baseAsset: context.baseAsset,
+      quoteAsset: context.quoteAsset,
+      buyExchange: context.buyExchange,
+      sellExchange: context.sellExchange,
+      quantity: expected.toString(),
+      buyPrice: buyCost.div(expected).toString(),
+      sellPrice: sellRevenue.div(expected).toString(),
+      buyCost: buyCost.toString(),
+      sellRevenue: sellRevenue.toString(),
+      buyFee: buyFee.toString(),
+      sellFee: sellFee.toString(),
+      buyFeeAsset: context.buyLeg.feeAsset ?? context.quoteAsset,
+      buyFeeAmount: context.buyLeg.feeAmount,
+      sellFeeAsset: context.sellLeg.feeAsset ?? context.quoteAsset,
+      sellFeeAmount: context.sellLeg.feeAmount,
+      totalFees: totalFees.toString(),
+      netProfit: netProfit.toString(),
+      // No account-specific fee asset or rate verification is available here.
+      feeVerification: "estimated",
+      executedAt: Date.now(),
+      executionReady: false,
+    });
+  }
+
+  private recordTrade(context: ExecutionContext, trade: PaperTrade): void {
+    if (context.trade) return;
+    context.trade = trade;
+    if (!this.trades.some((item) => item.id === trade.id)) {
+      this.trades.push(trade);
+      this.nextTradeId++;
+    }
+    this.rememberExecutedOpportunity(context.opportunityKey);
+  }
+
+  private recordRiskSuccess(context: ExecutionContext, netProfit: string): void {
+    if (!this.riskManager) return;
+    try {
+      const remainingPnl = new Decimal(netProfit).minus(context.realizedPnlRecorded);
+      this.riskManager.recordExecution(true, remainingPnl.toString());
+      context.realizedPnlRecorded = new Decimal(netProfit).toString();
+    } catch (error) {
+      this.reportCleanupFailure("Risk success bookkeeping", error);
+    }
+    context.riskFailureRecorded = false;
+  }
+
+  private recordIncompleteRealizedPnl(context: ExecutionContext): void {
+    if (!this.riskManager) return;
+    const buyQuantity = new Decimal(context.buyLeg.filledAmount);
+    const sellQuantity = new Decimal(context.sellLeg.filledAmount);
+    const matchedQuantity = Decimal.min(buyQuantity, sellQuantity);
+    let cumulativeRealized = new Decimal(0);
+    if (buyQuantity.gt(0) && sellQuantity.gt(0) && matchedQuantity.gt(0)) {
+      const matchedBuyCost = new Decimal(context.buyLeg.filledQuoteAmount)
+        .mul(matchedQuantity).div(buyQuantity);
+      const matchedSellRevenue = new Decimal(context.sellLeg.filledQuoteAmount)
+        .mul(matchedQuantity).div(sellQuantity);
+      cumulativeRealized = matchedSellRevenue
+        .minus(matchedBuyCost)
+        .minus(context.buyLeg.feeQuoteValue)
+        .minus(context.sellLeg.feeQuoteValue);
+    } else {
+      cumulativeRealized = new Decimal(context.buyLeg.feeQuoteValue)
+        .plus(context.sellLeg.feeQuoteValue)
+        .negated();
+    }
+    const delta = cumulativeRealized.minus(context.realizedPnlRecorded);
+    if (delta.isZero()) return;
+    try {
+      this.riskManager.recordRealizedPnl(delta.toString());
+      context.realizedPnlRecorded = cumulativeRealized.toString();
+    } catch (error) {
+      this.reportCleanupFailure("Risk realized P&L bookkeeping", error);
+    }
+  }
+
+  private recordRiskFailure(context: ExecutionContext): void {
+    if (!this.riskManager || context.riskFailureRecorded) return;
+    context.riskFailureRecorded = true;
+    try {
+      this.riskManager.recordExecution(false);
+    } catch (error) {
+      this.reportCleanupFailure("Risk failure bookkeeping", error);
+    }
+  }
+
+  private releaseReservation(
+    reservationId: string | undefined,
+    ownership: CapitalReservationOwnership | undefined,
+  ): void {
+    if (!reservationId || !this.capitalManager) return;
+    try {
+      const result = this.capitalManager.release(reservationId, ownership);
+      if (result.status === "rejected" || result.status === "unknown") {
+        throw new Error(`Reservation ${result.status}: ${"reason" in result ? result.reason : result.reservationId}`);
+      }
+    } catch (error) {
+      this.reportCleanupFailure("Capital reservation release", error);
+    }
+  }
+
+  private initialLegState(): InternalLegState {
+    return {
+      status: "pending",
+      filledAmount: "0",
+      filledQuoteAmount: "0",
+      feeAsset: null,
+      feeAmount: "0",
+      feeQuoteValue: "0",
+      reason: null,
+    };
+  }
+
+  private toDiagnostic(context: ExecutionContext): PaperExecutionDiagnostic {
+    const expected = new Decimal(context.expectedQuantity);
+    const createLeg = (leg: InternalLegState, exchange: ExchangeId, expectedQuote: string): PaperExecutionLegDiagnostic => ({
+      exchange,
+      status: leg.status,
+      filledAmount: leg.filledAmount,
+      residualBaseExposure: this.residualExposure(leg, expected).toString(),
+      residualQuoteExposure: new Decimal(expectedQuote).minus(leg.filledQuoteAmount).toString(),
+      filledQuoteAmount: leg.filledQuoteAmount,
+      feeAsset: leg.feeAsset,
+      feeAmount: leg.feeAmount,
+      feeQuoteValue: leg.feeQuoteValue,
+      reason: leg.reason,
+    });
+    return {
+      cycleId: context.cycleId,
+      symbol: context.symbol,
+      buyExchange: context.buyExchange,
+      sellExchange: context.sellExchange,
+      expectedQuantity: context.expectedQuantity,
+      status: context.status,
+      reason: context.reason,
+      buyLeg: createLeg(context.buyLeg, context.buyExchange, context.expectedBuyCost),
+      sellLeg: createLeg(context.sellLeg, context.sellExchange, context.expectedSellRevenue),
+    };
+  }
+
+  private cloneDiagnostic(diagnostic: PaperExecutionDiagnostic): PaperExecutionDiagnostic {
+    return { ...diagnostic, buyLeg: { ...diagnostic.buyLeg }, sellLeg: { ...diagnostic.sellLeg } };
   }
 
   private createOpportunityKey(opportunity: ArbitrageOpportunity): string {
@@ -77,478 +1106,42 @@ export class PaperTradeExecutor {
 
   private rememberExecutedOpportunity(key: string): void {
     this.executedOpportunityKeys.add(key);
-
     if (this.executedOpportunityKeys.size > this.maxRememberedOpportunities) {
       const oldestKey = this.executedOpportunityKeys.values().next().value;
-
-      if (oldestKey !== undefined) {
-        this.executedOpportunityKeys.delete(oldestKey);
-      }
+      if (oldestKey !== undefined) this.executedOpportunityKeys.delete(oldestKey);
     }
   }
 
-  execute(
-    opportunity: ArbitrageOpportunity,
-    market: MappedMarket,
-  ): PaperTradeExecutionResult {
-    let executionAttempted = false;
-    let executionCommitted = false;
-    let capitalReservationId: string | undefined;
-    let capitalReservationOwnership: CapitalReservationOwnership | undefined;
-    let capitalReservationReleaseAttempted = false;
-    let cycleId: string | undefined;
-    let riskSuccessBookkeepingAttempted = false;
+  private parsePositive(value: string, name: string): Decimal {
+    const decimal = this.parseNonNegative(value, name);
+    if (decimal.isZero()) throw new Error(`${name} must be greater than zero.`);
+    return decimal;
+  }
 
-    let committedTrade: PaperTrade | undefined;
-    let committedOpportunityKey: string | undefined;
-
-    const releaseCapitalReservation = (): void => {
-      if (!capitalReservationId || capitalReservationReleaseAttempted) return;
-      capitalReservationReleaseAttempted = true;
-      try {
-        const result = this.capitalManager?.release(
-          capitalReservationId,
-          capitalReservationOwnership,
-        );
-        if (!result) {
-          throw new Error("Capital manager is unavailable for reservation release.");
-        }
-        if (result.status === "rejected" || result.status === "unknown") {
-          throw new Error(
-            `Reservation ${result.status}: ${"reason" in result ? result.reason : result.reservationId}`,
-          );
-        }
-      } catch (error) {
-        this.reportCleanupFailure("Capital reservation release", error);
-      }
-    };
-
+  private parseNonNegative(value: string, name: string): Decimal {
+    if (typeof value !== "string" || value.trim() === "") throw new Error(`Invalid ${name}.`);
+    let decimal: Decimal;
     try {
-      if (opportunity.executionReady !== false) {
-        return { success: false, reason: "Live execution is not supported." };
-      }
-
-      if (
-        opportunity.symbol !== market.symbol ||
-        !market.symbol ||
-        !market.baseAsset ||
-        !market.quoteAsset
-      ) {
-        return { success: false, reason: "Market mismatch." };
-      }
-
-      if (
-        !market.exchanges[opportunity.buyExchange] ||
-        !market.exchanges[opportunity.sellExchange] ||
-        opportunity.buyExchange === opportunity.sellExchange
-      ) {
-        return { success: false, reason: "Invalid exchange configuration." };
-      }
-
-      const quantity = new Decimal(opportunity.quantity);
-      const buyCost = new Decimal(opportunity.result.buyCost);
-      const sellRevenue = new Decimal(opportunity.result.sellRevenue);
-      const buyPrice = new Decimal(opportunity.result.buyAveragePrice);
-      const sellPrice = new Decimal(opportunity.result.sellAveragePrice);
-
-      if (
-        !quantity.isFinite() ||
-        !buyCost.isFinite() ||
-        !sellRevenue.isFinite() ||
-        !buyPrice.isFinite() ||
-        !sellPrice.isFinite() ||
-        quantity.lte(0) ||
-        buyCost.lte(0) ||
-        sellRevenue.lte(0) ||
-        buyPrice.lte(0) ||
-        sellPrice.lte(0) ||
-        opportunity.result.quantity !== opportunity.quantity ||
-        !opportunity.result.fullyFilled
-      ) {
-        return { success: false, reason: "Invalid trade calculation." };
-      }
-
-      const buyFeeInfo = getTakerFeeInfo(opportunity.buyExchange);
-      const sellFeeInfo = getTakerFeeInfo(opportunity.sellExchange);
-
-      const buyFee = buyCost.mul(String(buyFeeInfo.taker));
-      const sellFee = sellRevenue.mul(String(sellFeeInfo.taker));
-
-      const totalFees = buyFee.plus(sellFee);
-      const grossProfit = sellRevenue.minus(buyCost);
-      const netProfit = grossProfit.minus(totalFees);
-
-      const reportedBuyFee = new Decimal(opportunity.result.buyFee);
-      const reportedSellFee = new Decimal(opportunity.result.sellFee);
-      const reportedTotalFees = new Decimal(opportunity.result.totalFees);
-      const reportedGrossProfit = new Decimal(opportunity.result.grossProfit);
-      const reportedNetProfit = new Decimal(opportunity.result.netProfit);
-      const reportedNetRoi = new Decimal(opportunity.result.netRoi);
-
-      const reportedValues = [
-        reportedBuyFee,
-        reportedSellFee,
-        reportedTotalFees,
-        reportedGrossProfit,
-        reportedNetProfit,
-        reportedNetRoi,
-      ];
-
-      if (reportedValues.some((value) => !value.isFinite())) {
-        return {
-          success: false,
-          reason: "Invalid opportunity calculation values.",
-        };
-      }
-
-      const expectedNetRoi = netProfit.div(buyCost).mul(100);
-
-      const calculationsMatch =
-        reportedBuyFee.eq(buyFee) &&
-        reportedSellFee.eq(sellFee) &&
-        reportedTotalFees.eq(totalFees) &&
-        reportedGrossProfit.eq(grossProfit) &&
-        reportedNetProfit.eq(netProfit) &&
-        reportedNetRoi.eq(expectedNetRoi) &&
-        opportunity.result.profitable === netProfit.gt(0);
-
-      if (!calculationsMatch) {
-        return {
-          success: false,
-          reason: "Opportunity calculations are inconsistent.",
-        };
-      }
-
-      if (!netProfit.gt(0)) {
-        return {
-          success: false,
-          reason: "Trade is not profitable after fees.",
-        };
-      }
-
-      const buyExchange = opportunity.buyExchange;
-      const sellExchange = opportunity.sellExchange;
-
-      const buyMarket = market.exchanges[buyExchange];
-      const sellMarket = market.exchanges[sellExchange];
-
-      if (!buyMarket || !sellMarket) {
-        return { success: false, reason: "Market metadata unavailable." };
-      }
-
-      if (
-        buyMarket.exchange !== buyExchange ||
-        sellMarket.exchange !== sellExchange ||
-        buyMarket.symbol !== market.symbol ||
-        sellMarket.symbol !== market.symbol ||
-        buyMarket.baseAsset !== market.baseAsset ||
-        sellMarket.baseAsset !== market.baseAsset ||
-        buyMarket.quoteAsset !== market.quoteAsset ||
-        sellMarket.quoteAsset !== market.quoteAsset
-      ) {
-        return {
-          success: false,
-          reason: "Exchange market metadata mismatch.",
-        };
-      }
-
-      const buyRules = validateMarketOrderRules(
-        buyMarket,
-        quantity.toString(),
-        buyCost.toString(),
-      );
-
-      const sellRules = validateMarketOrderRules(
-        sellMarket,
-        quantity.toString(),
-        sellRevenue.toString(),
-      );
-
-      if (
-        !buyRules.valid ||
-        !buyRules.complete ||
-        !sellRules.valid ||
-        !sellRules.complete
-      ) {
-        return {
-          success: false,
-          reason: "Trading rules validation failed.",
-        };
-      }
-
-      const requiredQuoteBalance = buyCost.plus(buyFee);
-      const availableQuoteBalance = new Decimal(
-        this.wallet.getBalance(buyExchange, market.quoteAsset),
-      );
-
-      const availableBaseBalance = new Decimal(
-        this.wallet.getBalance(sellExchange, market.baseAsset),
-      );
-
-      if (availableQuoteBalance.lt(requiredQuoteBalance)) {
-        return {
-          success: false,
-          reason: `Insufficient ${market.quoteAsset} balance on ${buyExchange}.`,
-        };
-      }
-
-      if (availableBaseBalance.lt(quantity)) {
-        return {
-          success: false,
-          reason: `Insufficient ${market.baseAsset} balance on ${sellExchange}.`,
-        };
-      }
-
-      // Risk validation happens after trade validation and before wallet mutation.
-      if (this.riskManager) {
-        const riskCheck = this.riskManager.evaluate(opportunity);
-
-        if (!riskCheck.allowed) {
-          return {
-            success: false,
-            reason: `Risk check failed: ${riskCheck.reasons.join(" ")}`,
-          };
-        }
-      }
-
-      if (this.executionTracker && !this.executionTracker.canAcceptExecution()) {
-        return {
-          success: false,
-          reason: "Bot is stopped or stopping; no new paper trade cycle is accepted.",
-        };
-      }
-
-      const opportunityKey = this.createOpportunityKey(opportunity);
-
-      if (this.executedOpportunityKeys.has(opportunityKey)) {
-        return {
-          success: false,
-          reason: "Duplicate opportunity already executed.",
-        };
-      }
-
-      if (this.capitalManager) {
-        const capitalReservation: CapitalReservation = {
-          buyExchange,
-          sellExchange,
-          amount: requiredQuoteBalance.toString(),
-          quoteAsset: market.quoteAsset,
-          quantityAsset: market.baseAsset,
-          quantity: quantity.toString(),
-        };
-
-        const capitalCheck = this.capitalManager.reserve(
-          capitalReservation,
-          this.wallet,
-        );
-
-        if (!capitalCheck.allowed) {
-          return {
-            success: false,
-            reason: `Capital allocation rejected: ${capitalCheck.reason}`,
-          };
-        }
-        capitalReservationId = capitalCheck.reservationId;
-        capitalReservationOwnership = { buyExchange, sellExchange };
-      }
-
-      if (this.executionTracker) {
-        cycleId = this.executionTracker.beginCycle(
-          market.symbol,
-          buyExchange,
-          sellExchange,
-          quantity.toString(),
-        ) ?? undefined;
-
-        if (!cycleId) {
-          releaseCapitalReservation();
-          return {
-            success: false,
-            reason: "Bot is stopped or stopping; no new paper trade cycle is accepted.",
-          };
-        }
-
-        if (capitalReservationId) {
-          const association = this.capitalManager?.associateExecution(
-            capitalReservationId,
-            cycleId,
-          );
-          if (!association?.associated) {
-            throw new Error("Capital reservation could not be associated with its execution cycle.");
-          }
-          capitalReservationOwnership = {
-            buyExchange,
-            sellExchange,
-            executionId: cycleId,
-          };
-        }
-      }
-
-      const netSellRevenue = sellRevenue.minus(sellFee);
-
-      const trade: PaperTrade = Object.freeze({
-        id: `paper-${this.nextTradeId}`,
-        symbol: market.symbol,
-        baseAsset: market.baseAsset,
-        quoteAsset: market.quoteAsset,
-        buyExchange,
-        sellExchange,
-        quantity: quantity.toString(),
-        buyPrice: buyPrice.toString(),
-        sellPrice: sellPrice.toString(),
-        buyCost: buyCost.toString(),
-        sellRevenue: sellRevenue.toString(),
-        buyFee: buyFee.toString(),
-        sellFee: sellFee.toString(),
-        totalFees: totalFees.toString(),
-        netProfit: netProfit.toString(),
-        feeVerification:
-          buyFeeInfo.status === "verified" && sellFeeInfo.status === "verified"
-            ? "verified"
-            : "estimated",
-        executedAt: Date.now(),
-        executionReady: false,
-      });
-
-      committedTrade = trade;
-      committedOpportunityKey = opportunityKey;
-
-      // The wallet batch is the only operation treated as an execution attempt.
-      executionAttempted = true;
-
-      this.wallet.executeBatch([
-        {
-          exchange: buyExchange,
-          asset: market.quoteAsset,
-          type: "withdrawal",
-          amount: requiredQuoteBalance.toString(),
-        },
-        {
-          exchange: buyExchange,
-          asset: market.baseAsset,
-          type: "deposit",
-          amount: quantity.toString(),
-        },
-        {
-          exchange: sellExchange,
-          asset: market.baseAsset,
-          type: "withdrawal",
-          amount: quantity.toString(),
-        },
-        {
-          exchange: sellExchange,
-          asset: market.quoteAsset,
-          type: "deposit",
-          amount: netSellRevenue.toString(),
-        },
-      ]);
-
-      executionCommitted = true;
-      if (cycleId) {
-        this.executionTracker?.reconcile(
-          cycleId,
-          {
-            status: "filled",
-            filledAmount: quantity.toString(),
-            residualExposure: "0",
-          },
-          {
-            status: "filled",
-            filledAmount: quantity.toString(),
-            residualExposure: "0",
-          },
-        );
-      }
-      if (capitalReservationId) {
-        releaseCapitalReservation();
-      }
-
-      // The wallet commit is the definitive execution success boundary.
-      // Record the trade before performing additional bookkeeping.
-      this.trades.push(trade);
-      this.nextTradeId++;
-
-      this.rememberExecutedOpportunity(opportunityKey);
-
-      if (this.riskManager) {
-        riskSuccessBookkeepingAttempted = true;
-        this.riskManager.recordExecution(true, netProfit.toString());
-      }
-
-      return {
-        success: true,
-        trade: { ...trade },
-      };
-    } catch (error) {
-      if (executionCommitted && committedTrade) {
-        this.reportCleanupFailure("Post-commit bookkeeping", error);
-
-        // The wallet is authoritative after commit. Finish remaining bookkeeping
-        // independently, while preserving any unresolved tracker state.
-        releaseCapitalReservation();
-        if (this.riskManager && !riskSuccessBookkeepingAttempted) {
-          riskSuccessBookkeepingAttempted = true;
-          try {
-            this.riskManager.recordExecution(true, committedTrade.netProfit);
-          } catch (bookkeepingError) {
-            this.reportCleanupFailure("Post-commit risk bookkeeping", bookkeepingError);
-          }
-        }
-
-        const trade = committedTrade;
-
-        if (!this.trades.some((item) => item.id === trade.id)) {
-          this.trades.push(trade);
-          this.nextTradeId++;
-        }
-        if (committedOpportunityKey) {
-          this.rememberExecutedOpportunity(committedOpportunityKey);
-        }
-
-        return {
-          success: true,
-          trade: { ...trade },
-        };
-      }
-
-      if (cycleId && !executionCommitted) {
-        try {
-          this.executionTracker?.reconcile(
-            cycleId,
-            {
-              status: "failed",
-              filledAmount: "0",
-              residualExposure: "0",
-            },
-            {
-              status: "failed",
-              filledAmount: "0",
-              residualExposure: "0",
-            },
-          );
-        } catch (cleanupError) {
-          this.reportCleanupFailure("Execution tracker cleanup", cleanupError);
-        }
-      }
-      releaseCapitalReservation();
-
-      if (executionAttempted && !executionCommitted && this.riskManager) {
-        try {
-          this.riskManager.recordExecution(false);
-        } catch (cleanupError) {
-          this.reportCleanupFailure("Risk failure bookkeeping", cleanupError);
-        }
-      }
-
-      return {
-        success: false,
-        reason:
-          error instanceof Error ? error.message : "Unknown paper trade error.",
-      };
+      decimal = new Decimal(value);
+    } catch {
+      throw new Error(`Invalid ${name}.`);
     }
+    if (!decimal.isFinite() || decimal.isNegative()) throw new Error(`Invalid ${name}.`);
+    return decimal;
+  }
+
+  private errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : "Unknown paper execution error.";
   }
 
   private reportCleanupFailure(operation: string, error: unknown): void {
     console.error(`[PaperTradeExecutor] ${operation} failed:`, error);
   }
+}
+
+interface ValidatedOpportunity {
+  readonly buyLevels: Array<{ price: string; quantity: string }>;
+  readonly sellLevels: Array<{ price: string; quantity: string }>;
+  readonly buyMarket: NonNullable<MappedMarket["exchanges"][ExchangeId]>;
+  readonly sellMarket: NonNullable<MappedMarket["exchanges"][ExchangeId]>;
 }

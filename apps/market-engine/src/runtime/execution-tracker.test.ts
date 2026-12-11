@@ -148,6 +148,40 @@ describe("ExecutionTracker", () => {
     expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
   });
 
+  it("keeps partial fills unresolved and accepts only monotonic partial recovery", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    const first = tracker.reconcile(
+      cycleId,
+      { status: "partial", filledAmount: "0.4", residualExposure: "0.85" },
+      leg("pending", "0", EXPECTED),
+    );
+    expect(first.status).toBe("unresolved");
+    expect(tracker.beginCycle("ETH/USDT", "binance", "okx", "1")).toBeNull();
+
+    const recovered = tracker.reconcile(
+      cycleId,
+      { status: "partial", filledAmount: "0.8", residualExposure: "0.45" },
+      leg("pending", "0", EXPECTED),
+    );
+    expect(recovered.buyLeg.filledAmount).toBe("0.8");
+    expect(recovered.status).toBe("unresolved");
+  });
+
+  it("does not allow a zero-fill leg to become filled later", () => {
+    const tracker = runningTracker();
+    const cycleId = begin(tracker);
+    tracker.reconcile(
+      cycleId,
+      { status: "zero", filledAmount: "0", residualExposure: EXPECTED },
+      leg("pending", "0", EXPECTED),
+    );
+    const before = tracker.getStatus();
+
+    expect(() => tracker.reconcile(cycleId, leg("filled"), leg("filled"))).toThrow();
+    expect(tracker.getStatus()).toEqual(before);
+  });
+
   it.each([
     ["negative filled amount", leg("filled", "-1"), leg("filled")],
     ["negative residual exposure", leg("filled", EXPECTED, "-0.1"), leg("filled")],

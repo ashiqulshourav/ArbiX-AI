@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { discoverMarkets } from "../market/market-discovery.js";
+import type { MappedMarket } from "../market/market-mapper.js";
+import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
+import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import { OrderBook } from "../orderbook/order-book.js";
 import { MarketEngineRuntime } from "./market-engine-runtime.js";
 
 const adapterStops = vi.hoisted(() => ({
@@ -128,6 +132,65 @@ describe("MarketEngineRuntime lifecycle", () => {
 
     expect(status.state).toBe("STOPPED");
     expect(runtime.getStatus().activeExecutions).toEqual([]);
+  });
+
+  it("includes per-leg paper residual exposure in runtime status", () => {
+    const market: MappedMarket = {
+      symbol: "BTC/USDT",
+      baseAsset: "BTC",
+      quoteAsset: "USDT",
+      exchanges: {
+        binance: {
+          exchange: "binance", symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT",
+          baseAsset: "BTC", quoteAsset: "USDT", priceTickSize: "0.01",
+          quantityStepSize: "0.001", minQuantity: "0.001", minNotional: "5",
+        },
+        bybit: {
+          exchange: "bybit", symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT",
+          baseAsset: "BTC", quoteAsset: "USDT", priceTickSize: "0.01",
+          quantityStepSize: "0.001", minQuantity: "0.001", minNotional: "5",
+        },
+      },
+    };
+    const manager = new MultiCoinOrderBookManager();
+    const buyBook = new OrderBook();
+    buyBook.loadSnapshot({ updateId: 1, bids: [{ price: "98", quantity: "2" }], asks: [{ price: "99", quantity: "2" }] });
+    const sellBook = new OrderBook();
+    sellBook.loadSnapshot({ updateId: 1, bids: [{ price: "102", quantity: "2" }], asks: [{ price: "103", quantity: "2" }] });
+    manager.register("binance", market.symbol, buyBook);
+    manager.register("bybit", market.symbol, sellBook);
+    manager.setConnectionState("binance", market.symbol, "connected");
+    manager.setConnectionState("bybit", market.symbol, "connected");
+    const opportunity = scanArbitrage({
+      markets: [market],
+      quantities: { "BTC/USDT": "0.1" },
+      manager,
+      now: Date.now(),
+    }).opportunities.find((item) => item.buyExchange === "binance" && item.sellExchange === "bybit");
+    if (!opportunity) throw new Error("Expected a test opportunity.");
+
+    const runtime = new MarketEngineRuntime({
+      initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" }, okx: {} },
+      capital: { globalMaxCapitalAllocation: "50", exchangeAllocations: { binance: "40", bybit: "10" } },
+    });
+    runtime.executionTracker.setStarting();
+    runtime.executionTracker.setRunning();
+    runtime.paperExecutor.execute(opportunity, market, {
+      buy: { status: "partial", filledQuantity: "0.04" },
+      sell: { status: "filled" },
+    });
+
+    expect(runtime.getStatus()).toMatchObject({
+      mode: "paper-only",
+      executionReady: false,
+      paperExecutions: {
+        unresolvedExecutionCount: 1,
+        unresolvedExecutions: [{
+          cycleId: "paired-1",
+          buyLeg: { residualBaseExposure: "0.06", residualQuoteExposure: "5.94" },
+        }],
+      },
+    });
   });
 
   it("rejects capital limit reductions while executions are active or unresolved", () => {

@@ -1,7 +1,7 @@
 import { Decimal } from "decimal.js";
 
 export type MasterBotState = "STOPPED" | "STARTING" | "RUNNING" | "STOPPING" | "ERROR";
-export type LegStatus = "pending" | "filled" | "failed" | "unknown";
+export type LegStatus = "pending" | "partial" | "zero" | "filled" | "failed" | "unknown";
 
 export interface PairedLegStatus {
   readonly exchange: string;
@@ -113,7 +113,7 @@ export class ExecutionTracker {
   }
 
   canAcceptExecution(): boolean {
-    return this.state === "RUNNING";
+    return this.state === "RUNNING" && this.getUnresolvedCycles().length === 0;
   }
 
   beginCycle(
@@ -187,6 +187,7 @@ export class ExecutionTracker {
     // A failure/unknown result or a terminal filled leg with an incorrect amount or
     // residual is unresolved. Pending legs remain active while reconciliation continues.
     const invalidTerminalResult = [validatedBuy, validatedSell].some((leg) =>
+      leg.status === "partial" || leg.status === "zero" ||
       leg.status === "failed" || leg.status === "unknown" ||
       leg.filledAmountDecimal.gt(expected) ||
       (leg.status === "filled" &&
@@ -351,7 +352,7 @@ export class ExecutionTracker {
       throw new Error("Invalid execution leg status.");
     }
     const status = value.status;
-    if (status !== "pending" && status !== "filled" &&
+    if (status !== "pending" && status !== "partial" && status !== "zero" && status !== "filled" &&
         status !== "failed" && status !== "unknown") {
       throw new Error("Invalid execution leg status.");
     }
@@ -403,8 +404,11 @@ export class ExecutionTracker {
       existing.filledAmount === incoming.filledAmount &&
       existing.residualExposure === incoming.residualExposure;
     const allowed = existing.status === "pending" ||
+      (existing.status === "partial" &&
+        (incoming.status === "partial" || incoming.status === "filled" || incoming.status === "failed" || incoming.status === "unknown")) ||
       (existing.status === "unknown" &&
-        (incoming.status === "unknown" || incoming.status === "filled" || incoming.status === "failed")) ||
+        (incoming.status === "unknown" || incoming.status === "partial" || incoming.status === "zero" || incoming.status === "filled" || incoming.status === "failed")) ||
+      (existing.status === "zero" && sameResult) ||
       ((existing.status === "filled" || existing.status === "failed") && sameResult);
 
     if (!allowed) {

@@ -323,6 +323,7 @@ export class MarketEngineRuntime {
       activeExecutions: trackerStatus.activeExecutions,
       unresolvedExecutionCount: trackerStatus.unresolvedExecutionCount,
       unresolvedExecutions: trackerStatus.unresolvedExecutions,
+      paperExecutions: this.paperExecutor.getExecutionStatus(),
       service: "arbix-market-engine",
       mode: "paper-only",
       executionReady: false,

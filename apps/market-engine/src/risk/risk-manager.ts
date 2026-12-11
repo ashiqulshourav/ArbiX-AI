@@ -186,6 +186,19 @@ export class RiskManager {
     this.tradeCooldown.recordSuccess(now);
   }
 
+  /** Add realized paper P&L from an incomplete paired cycle without counting a completed trade. */
+  recordRealizedPnl(amount: string, now = Date.now()): void {
+    this.refreshDailyState(now);
+    let realized: Decimal;
+    try {
+      realized = new Decimal(amount);
+    } catch {
+      throw new Error("Invalid realized P&L.");
+    }
+    if (!realized.isFinite()) throw new Error("Invalid realized P&L.");
+    this.dailyNetProfit = this.dailyNetProfit.plus(realized);
+  }
+
   getStatus(now = Date.now()): RiskManagerStatus {
     this.refreshDailyState(now);
 

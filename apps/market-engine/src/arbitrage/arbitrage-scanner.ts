@@ -7,6 +7,7 @@ import {
   MultiCoinOrderBookManager,
   orderBookManager,
 } from "../orderbook/multi-coin-orderbook-manager.js";
+import type { PriceLevel } from "../orderbook/order-book.js";
 import { calculateDepthProfit } from "./depth-profit-calculator.js";
 
 const EXCHANGES: ExchangeId[] = ["binance", "bybit", "okx"];
@@ -23,6 +24,20 @@ export interface ArbitrageOpportunity {
   detectedAt: number;
   executionReady: false;
   tradingRulesComplete: boolean;
+  /** Detached, timestamped data used to revalidate conservative paper fills. */
+  orderBooks: {
+    buy: ExecutionBookSnapshot;
+    sell: ExecutionBookSnapshot;
+    maxAgeMs: number;
+  };
+}
+
+export interface ExecutionBookSnapshot {
+  readonly observedAt: number;
+  readonly valid: boolean;
+  readonly connected: boolean;
+  readonly asks: readonly PriceLevel[];
+  readonly bids: readonly PriceLevel[];
 }
 
 export interface ScannerDiagnostics {
@@ -199,6 +214,12 @@ export function scanArbitrage(
           quantity,
           buyFeeRate: String(buyFee.taker),
           sellFeeRate: String(sellFee.taker),
+          buyFeeInfo: buyFee,
+          sellFeeInfo: sellFee,
+          buyExchange,
+          sellExchange,
+          baseAsset: market.baseAsset,
+          quoteAsset: market.quoteAsset,
         });
 
         if (!result) {
@@ -274,21 +295,36 @@ export function scanArbitrage(
           quantity,
           buyBookAgeMs,
           sellBookAgeMs,
-          feeVerification:
-            buyFee.status === "verified" && sellFee.status === "verified"
-              ? "verified"
-              : "estimated",
+          // The scanner only uses configured estimates; it has no account fee data.
+          feeVerification: "estimated",
           result,
           detectedAt: now,
           executionReady: false,
           tradingRulesComplete,
+          orderBooks: {
+            buy: freezeExecutionBookSnapshot({
+              observedAt: buyUpdatedAt,
+              valid: buyBook.isValid(),
+              connected: buyConnection === "connected",
+              asks: buyBook.getAsks(),
+              bids: buyBook.getBids(),
+            }),
+            sell: freezeExecutionBookSnapshot({
+              observedAt: sellUpdatedAt,
+              valid: sellBook.isValid(),
+              connected: sellConnection === "connected",
+              asks: sellBook.getAsks(),
+              bids: sellBook.getBids(),
+            }),
+            maxAgeMs: maxBookAgeMs,
+          },
         });
       }
     }
   }
 
   opportunities.sort((a, b) =>
-    new Decimal(b.result.netProfit).minus(a.result.netProfit).toNumber(),
+    new Decimal(b.result.netProfit).comparedTo(new Decimal(a.result.netProfit)),
   );
 
   return {
@@ -299,4 +335,14 @@ export function scanArbitrage(
     diagnostics,
     ruleFailures,
   };
+}
+
+function freezeExecutionBookSnapshot(snapshot: ExecutionBookSnapshot): ExecutionBookSnapshot {
+  const asks = snapshot.asks.map((level) => Object.freeze({ ...level }));
+  const bids = snapshot.bids.map((level) => Object.freeze({ ...level }));
+  return Object.freeze({
+    ...snapshot,
+    asks: Object.freeze(asks),
+    bids: Object.freeze(bids),
+  });
 }
