@@ -6,6 +6,7 @@ import { ArbitrageScanner } from "./pages/ArbitrageScanner";
 import { Markets } from "./pages/Markets";
 import { OrderBooks } from "./pages/OrderBooks";
 import { Overview } from "./pages/Overview";
+import { PaperTrading } from "./pages/PaperTrading";
 
 const upcomingPages: Array<{
   path: string;
@@ -13,12 +14,6 @@ const upcomingPages: Array<{
   description: string;
   icon: IconName;
 }> = [
-  {
-    path: "paper-trading",
-    title: "Paper Trading",
-    description: "Simulated execution history and cycle state.",
-    icon: "paper",
-  },
   {
     path: "risk",
     title: "Risk Management",
@@ -72,6 +67,7 @@ export function App() {
           <Route path="markets" element={<Markets />} />
           <Route path="scanner" element={<ArbitrageScanner />} />
           <Route path="order-books" element={<OrderBooks />} />
+          <Route path="paper-trading" element={<PaperTrading />} />
           {upcomingPages.map((page) => (
             <Route
               key={page.path}

@@ -2182,6 +2182,64 @@ a:focus-visible {
   color: var(--text);
 }
 
+.paper-trading-page {
+  max-width: 1680px;
+}
+
+.paper-trading-mode {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+
+.paper-trading-section,
+.paper-wallet-section {
+  min-width: 0;
+}
+
+.paper-trading-filters {
+  display: grid;
+  grid-template-columns: minmax(210px, 1.3fr) repeat(2, minmax(160px, 0.8fr)) auto;
+  align-items: end;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.paper-trading-symbol {
+  color: var(--text);
+  font-family: "DM Mono", monospace;
+}
+
+.paper-trading-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.paper-trading-route > span {
+  color: var(--teal);
+}
+
+.paper-trading-pnl {
+  color: var(--text);
+  font-family: "DM Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-trading-id {
+  display: inline-block;
+  max-width: 260px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-family: "DM Mono", monospace;
+  font-size: var(--font-small);
+}
+
 @media (max-width: 1280px) {
   :root { --sidebar-width: 226px; }
   .topbar { padding-right: 25px; padding-left: 25px; }
@@ -2191,6 +2249,7 @@ a:focus-visible {
   .metric-grid.metric-grid--order-books { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .overview-grid--wide-left { grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr); }
   .scanner-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .paper-trading-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .scanner-filter--search { grid-column: span 2; }
   .scanner-reset { justify-self: start; }
 }
@@ -2201,6 +2260,7 @@ a:focus-visible {
   .topbar__right { gap: 12px; }
   .overview-grid--wide-left { grid-template-columns: minmax(0, 1.1fr) minmax(255px, 0.9fr); }
   .markets-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .paper-trading-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .order-books-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .markets-filter-note { grid-column: 2; margin-top: -12px; }
   .markets-reset { justify-self: start; }
@@ -2286,10 +2346,12 @@ a:focus-visible {
   .section-card__header p { max-width: none; font-size: var(--font-body); line-height: 1.45; }
   .section-card__action { margin-top: 1px; }
   .markets-filters { grid-template-columns: minmax(0, 1fr); gap: 11px; }
+  .paper-trading-filters { grid-template-columns: minmax(0, 1fr); gap: 11px; }
   .order-books-filters { grid-template-columns: minmax(0, 1fr); gap: 11px; }
   .markets-filter-note { grid-column: 1; margin-top: -7px; }
   .markets-checkbox { min-height: 34px; }
   .markets-reset { width: 100%; }
+  .paper-trading-filters .markets-reset { width: 100%; }
   .order-books-filters .markets-reset { width: 100%; }
   .markets-result-count { white-space: normal; text-align: right; }
   .market-details__heading { flex-direction: column; }
