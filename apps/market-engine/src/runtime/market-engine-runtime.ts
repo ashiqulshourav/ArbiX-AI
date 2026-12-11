@@ -1,0 +1,296 @@
+import {
+  discoverMarkets,
+  type ExchangeId,
+  type MarketDiscoveryResult,
+} from "../market/market-discovery.js";
+
+import {
+  mapMarkets,
+  type MappedMarket,
+  type MarketMappingResult,
+} from "../market/market-mapper.js";
+
+import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
+import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.js";
+import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
+import { VirtualWallet } from "../portfolio/virtual-wallet.js";
+import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
+import { RiskManager } from "../risk/risk-manager.js";
+import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
+import { CapitalAllocationManager, type CapitalAllocationConfig } from "../portfolio/capital-allocation-manager.js";
+import { ExecutionTracker } from "./execution-tracker.js";
+
+type Adapter = {
+  start(): void;
+  stop(): void;
+};
+
+const DEFAULT_SYMBOLS = [
+  "BTC", "ETH", "BNB", "SOL", "XRP",
+  "ADA", "DOGE", "TRX", "LINK", "LTC",
+  "AVAX", "DOT", "BCH", "UNI", "TON",
+];
+
+const DEFAULT_SCAN_QUANTITIES: Record<string, string> = {
+  "BTC/USDT": "0.0005",
+  "ETH/USDT": "0.005",
+  "BNB/USDT": "0.02",
+  "LTC/USDT": "0.1",
+  "ADA/USDT": "20",
+  "XRP/USDT": "20",
+  "TRX/USDT": "200",
+  "LINK/USDT": "1",
+  "DOGE/USDT": "200",
+  "BCH/USDT": "0.02",
+  "SOL/USDT": "0.1",
+  "DOT/USDT": "2",
+  "UNI/USDT": "2",
+  "AVAX/USDT": "0.5",
+};
+export interface MarketEngineRuntimeConfig {
+  risk?: {
+    maxTradeExposure?: string;
+    maxDailyLoss?: string;
+    minNetProfit?: string;
+    maxConsecutiveFailedTrades?: number;
+    cooldownMs?: number;
+    maxDailyTrades?: number;
+  };
+  quantities?: Record<string, string>;
+  symbols?: string[];
+  initialBalances?: Record<ExchangeId, Record<string, string>>;
+  capital?: CapitalAllocationConfig;
+  gracefulShutdownTimeoutMs?: number;
+}
+
+export class MarketEngineRuntime {
+  private discovery: MarketDiscoveryResult | null = null;
+  private mapping: MarketMappingResult | null = null;
+  private selectedMarkets: MappedMarket[] = [];
+  private adapters: Adapter[] = [];
+  private started = false;
+  private starting = false;
+  private startedAt: string | null = null;
+  private startupError: string | null = null;
+
+  readonly wallet: VirtualWallet;
+  readonly riskManager: RiskManager;
+  readonly paperExecutor: PaperTradeExecutor;
+  readonly capitalManager: CapitalAllocationManager;
+  readonly executionTracker: ExecutionTracker;
+
+  constructor(
+    private readonly config: MarketEngineRuntimeConfig = {},
+  ) {
+    this.wallet = new VirtualWallet(config.initialBalances ?? {});
+
+    this.riskManager = new RiskManager({
+      maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
+      maxDailyLoss: config.risk?.maxDailyLoss ?? "25",
+      minNetProfit: config.risk?.minNetProfit ?? "0.01",
+      maxConsecutiveFailedTrades:
+        config.risk?.maxConsecutiveFailedTrades ?? 3,
+      cooldownMs: config.risk?.cooldownMs ?? 60_000,
+      maxDailyTrades: config.risk?.maxDailyTrades ?? 20,
+    });
+
+    this.capitalManager = new CapitalAllocationManager(config.capital);
+    this.executionTracker = new ExecutionTracker(
+      config.gracefulShutdownTimeoutMs ?? 30_000,
+    );
+
+    this.paperExecutor = new PaperTradeExecutor(
+      this.wallet,
+      this.riskManager,
+      this.capitalManager,
+      this.executionTracker,
+    );
+  }
+
+  async start(): Promise<void> {
+    if (this.started || this.starting) return;
+    if (!this.executionTracker.canRestartSafely()) {
+      throw new Error("Bot cannot restart until graceful shutdown is safe.");
+    }
+
+    this.starting = true;
+    this.executionTracker.setStarting();
+    this.startupError = null;
+
+    try {
+      const discovery = await discoverMarkets();
+      const mapping = mapMarkets(discovery.markets);
+
+      this.discovery = discovery;
+      this.mapping = mapping;
+
+      const allowedSymbols = new Set(
+        this.config.symbols ?? DEFAULT_SYMBOLS,
+      );
+
+      // Only selected crypto markets available on at least two exchanges.
+      this.selectedMarkets = mapping.markets.filter((market) => {
+        const exchangeCount = Object.values(market.exchanges)
+          .filter(Boolean).length;
+
+        return (
+          allowedSymbols.has(market.baseAsset) &&
+          exchangeCount >= 2 &&
+          market.quoteAsset === "USDT"
+        );
+      });
+
+      const adapters: Adapter[] = [];
+
+      const binanceMarkets = this.selectedMarkets.flatMap((market) => {
+        const spot = market.exchanges.binance;
+        return spot
+          ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }]
+          : [];
+      });
+
+      const bybitMarkets = this.selectedMarkets.flatMap((market) => {
+        const spot = market.exchanges.bybit;
+        return spot
+          ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }]
+          : [];
+      });
+
+      const okxMarkets = this.selectedMarkets.flatMap((market) => {
+        const spot = market.exchanges.okx;
+        return spot
+          ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }]
+          : [];
+      });
+
+      if (binanceMarkets.length) {
+        adapters.push(new BinanceOrderBookClient(binanceMarkets));
+      }
+
+      if (bybitMarkets.length) {
+        adapters.push(new BybitOrderBookClient(bybitMarkets));
+      }
+
+      if (okxMarkets.length) {
+        adapters.push(new OkxOrderBookClient(okxMarkets));
+      }
+
+      this.adapters = adapters;
+
+      for (const adapter of this.adapters) {
+        adapter.start();
+      }
+
+      this.started = true;
+      this.startedAt = new Date().toISOString();
+      this.executionTracker.setRunning();
+    } catch (error) {
+      this.startupError =
+        error instanceof Error ? error.message : String(error);
+
+      this.stopAdapters();
+      this.executionTracker.setError(this.startupError);
+      throw error;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  stop(): void {
+    this.stopAdapters();
+    this.started = false;
+    this.startedAt = null;
+    this.executionTracker.requestStop();
+  }
+
+  private stopAdapters(): void {
+    for (const adapter of [...this.adapters].reverse()) {
+      try {
+        adapter.stop();
+      } catch (error) {
+        console.error("Adapter shutdown failed:", error);
+      }
+    }
+    this.adapters = [];
+  }
+
+  getStatus() {
+    const exchangeCounts = this.discovery?.exchangeCounts ?? {
+      binance: 0,
+      bybit: 0,
+      okx: 0,
+    };
+
+    const trackerStatus = this.executionTracker.getStatus();
+
+    return {
+      status: trackerStatus.state.toLowerCase(),
+      masterState: trackerStatus.state,
+      shutdownReason: trackerStatus.reason,
+      activeExecutionCount: trackerStatus.activeExecutionCount,
+      unresolvedExecutionCount: trackerStatus.unresolvedExecutionCount,
+      unresolvedExecutions: trackerStatus.unresolvedExecutions,
+      service: "arbix-market-engine",
+      mode: "paper-only",
+      executionReady: false,
+      startedAt: this.startedAt,
+      startupError: this.startupError,
+      markets: {
+        discovered: this.discovery?.markets.length ?? 0,
+        mapped: this.mapping?.totalMarkets ?? 0,
+        selected: this.selectedMarkets.length,
+        symbols: this.selectedMarkets.map((market) => market.symbol),
+        exchangeCounts,
+      },
+      adapters: {
+        configured: this.adapters.length,
+      },
+      orderBooks: {
+        registered: orderBookManager.getCount(),
+        status: orderBookManager.getStatus(),
+      },
+    };
+  }
+
+  getMarkets(): MappedMarket[] {
+    return this.selectedMarkets;
+  }
+
+  getOrderBooks() {
+    return orderBookManager.getStatus();
+  }
+
+  getRiskStatus() {
+    return this.riskManager.getStatus();
+  }
+
+  getPortfolio() {
+    return this.wallet.getPortfolioSummary();
+  }
+
+  getCapitalStatus() {
+    return this.capitalManager.getStatus();
+  }
+
+  updateCapitalConfig(config: CapitalAllocationConfig) {
+    return this.capitalManager.updateConfig(config);
+  }
+
+  getTrades() {
+    return this.paperExecutor.getTrades();
+  }
+
+  scan() {
+    if (!this.mapping) {
+      throw new Error("Market discovery has not completed.");
+    }
+
+    return scanArbitrage({
+      markets: this.selectedMarkets,
+      quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities },
+      manager: orderBookManager,
+    });
+  }
+}
+

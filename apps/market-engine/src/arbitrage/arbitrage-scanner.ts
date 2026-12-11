@@ -1,0 +1,302 @@
+import { Decimal } from "decimal.js";
+import { getTakerFeeInfo } from "../config/trading-fees.js";
+import type { ExchangeId } from "../market/market-discovery.js";
+import type { MappedMarket } from "../market/market-mapper.js";
+import { validateMarketOrderRules } from "../market/trading-rules.js";
+import {
+  MultiCoinOrderBookManager,
+  orderBookManager,
+} from "../orderbook/multi-coin-orderbook-manager.js";
+import { calculateDepthProfit } from "./depth-profit-calculator.js";
+
+const EXCHANGES: ExchangeId[] = ["binance", "bybit", "okx"];
+
+export interface ArbitrageOpportunity {
+  symbol: string;
+  buyExchange: ExchangeId;
+  sellExchange: ExchangeId;
+  quantity: string;
+  buyBookAgeMs: number;
+  sellBookAgeMs: number;
+  feeVerification: "estimated" | "verified";
+  result: NonNullable<ReturnType<typeof calculateDepthProfit>>;
+  detectedAt: number;
+  executionReady: false;
+  tradingRulesComplete: boolean;
+}
+
+export interface ScannerDiagnostics {
+  missingQuantity: number;
+  insufficientExchangeCoverage: number;
+  missingOrderBook: number;
+  disconnected: number;
+  invalidOrderBook: number;
+  invalidTimestamp: number;
+  staleOrderBook: number;
+  depthCalculationFailed: number;
+  tradingRulesIncomplete: number;
+  tradingRulesRejected: number;
+  nonProfitable: number;
+}
+
+export type TradingRuleFailure = {
+  symbol: string;
+  buyExchange: ExchangeId;
+  sellExchange: ExchangeId;
+  quantity: string;
+  buyNotional: string;
+  sellNotional: string;
+  buyMinNotional: string | undefined;
+  sellMinNotional: string | undefined;
+  buyFailures: ReturnType<typeof validateMarketOrderRules>["checks"];
+  sellFailures: ReturnType<typeof validateMarketOrderRules>["checks"];
+};
+
+export interface ArbitrageScanResult {
+  opportunities: ArbitrageOpportunity[];
+  evaluatedDirections: number;
+  rejectedDirections: number;
+  skippedMarkets: number;
+  diagnostics: ScannerDiagnostics;
+  ruleFailures: TradingRuleFailure[];
+}
+
+export interface ArbitrageScannerConfig {
+  markets: MappedMarket[];
+  quantities: Record<string, string>;
+  manager?: MultiCoinOrderBookManager;
+  maxBookAgeMs?: number;
+  now?: number;
+}
+
+export function scanArbitrage(
+  config: ArbitrageScannerConfig,
+): ArbitrageScanResult {
+  const manager = config.manager ?? orderBookManager;
+  const maxBookAgeMs = config.maxBookAgeMs ?? 2000;
+  const now = config.now ?? Date.now();
+
+  if (!Number.isFinite(maxBookAgeMs) || maxBookAgeMs <= 0) {
+    throw new Error("maxBookAgeMs must be greater than zero");
+  }
+
+  if (!Number.isFinite(now) || now <= 0) {
+    throw new Error("Invalid scan timestamp");
+  }
+
+  const opportunities: ArbitrageOpportunity[] = [];
+  const ruleFailures: TradingRuleFailure[] = [];
+
+  const diagnostics: ScannerDiagnostics = {
+    missingQuantity: 0,
+    insufficientExchangeCoverage: 0,
+    missingOrderBook: 0,
+    disconnected: 0,
+    invalidOrderBook: 0,
+    invalidTimestamp: 0,
+    staleOrderBook: 0,
+    depthCalculationFailed: 0,
+    tradingRulesIncomplete: 0,
+    tradingRulesRejected: 0,
+    nonProfitable: 0,
+  };
+
+  let evaluatedDirections = 0;
+  let rejectedDirections = 0;
+  let skippedMarkets = 0;
+
+  const reject = (reason: keyof ScannerDiagnostics) => {
+    diagnostics[reason]++;
+    rejectedDirections++;
+  };
+
+  for (const market of config.markets) {
+    const quantity = config.quantities[market.symbol];
+
+    if (!quantity) {
+      skippedMarkets++;
+      diagnostics.missingQuantity++;
+      continue;
+    }
+
+    const quantityDecimal = new Decimal(quantity);
+
+    if (!quantityDecimal.isFinite() || quantityDecimal.lte(0)) {
+      throw new Error(`Invalid quantity for ${market.symbol}`);
+    }
+
+    const availableExchanges = EXCHANGES.filter(
+      (exchange) => market.exchanges[exchange] !== undefined,
+    );
+
+    if (availableExchanges.length < 2) {
+      skippedMarkets++;
+      diagnostics.insufficientExchangeCoverage++;
+      continue;
+    }
+
+    for (const buyExchange of availableExchanges) {
+      for (const sellExchange of availableExchanges) {
+        if (buyExchange === sellExchange) continue;
+
+        const buyBook = manager.get(buyExchange, market.symbol);
+        const sellBook = manager.get(sellExchange, market.symbol);
+
+        if (!buyBook || !sellBook) {
+          reject("missingOrderBook");
+          continue;
+        }
+
+        const buyConnection = manager.getConnectionState(
+          buyExchange,
+          market.symbol,
+        );
+
+        const sellConnection = manager.getConnectionState(
+          sellExchange,
+          market.symbol,
+        );
+
+        if (buyConnection !== "connected" || sellConnection !== "connected") {
+          reject("disconnected");
+          continue;
+        }
+
+        if (!buyBook.isValid() || !sellBook.isValid()) {
+          reject("invalidOrderBook");
+          continue;
+        }
+
+        const buyUpdatedAt = buyBook.getLastUpdatedAt();
+        const sellUpdatedAt = sellBook.getLastUpdatedAt();
+
+        if (buyUpdatedAt <= 0 || sellUpdatedAt <= 0) {
+          reject("invalidTimestamp");
+          continue;
+        }
+
+        const buyBookAgeMs = now - buyUpdatedAt;
+        const sellBookAgeMs = now - sellUpdatedAt;
+
+        if (
+          buyBookAgeMs < 0 ||
+          sellBookAgeMs < 0 ||
+          buyBookAgeMs > maxBookAgeMs ||
+          sellBookAgeMs > maxBookAgeMs
+        ) {
+          reject("staleOrderBook");
+          continue;
+        }
+
+        const buyFee = getTakerFeeInfo(buyExchange);
+        const sellFee = getTakerFeeInfo(sellExchange);
+
+        evaluatedDirections++;
+
+        const result = calculateDepthProfit({
+          buyAsks: buyBook.getAsks(),
+          sellBids: sellBook.getBids(),
+          quantity,
+          buyFeeRate: String(buyFee.taker),
+          sellFeeRate: String(sellFee.taker),
+        });
+
+        if (!result) {
+          reject("depthCalculationFailed");
+          continue;
+        }
+
+        const buyMarket = market.exchanges[buyExchange];
+        const sellMarket = market.exchanges[sellExchange];
+
+        if (!buyMarket || !sellMarket) {
+          reject("tradingRulesIncomplete");
+          continue;
+        }
+
+        const buyRules = validateMarketOrderRules(
+          buyMarket,
+          quantity,
+          result.buyCost,
+        );
+
+        const sellRules = validateMarketOrderRules(
+          sellMarket,
+          quantity,
+          result.sellRevenue,
+        );
+
+        const tradingRulesComplete = buyRules.complete && sellRules.complete;
+
+        if (!tradingRulesComplete) {
+          diagnostics.tradingRulesIncomplete++;
+        }
+
+        // Known rule violations must always reject the direction.
+        const buyFailures = buyRules.checks.filter(
+          (check) => check.status === "failed",
+        );
+
+        const sellFailures = sellRules.checks.filter(
+          (check) => check.status === "failed",
+        );
+
+        if (buyFailures.length > 0 || sellFailures.length > 0) {
+          ruleFailures.push({
+            symbol: market.symbol,
+            buyExchange,
+            sellExchange,
+            quantity,
+            buyNotional: result.buyCost,
+            sellNotional: result.sellRevenue,
+            buyMinNotional: buyMarket.minNotional,
+            sellMinNotional: sellMarket.minNotional,
+            buyFailures,
+            sellFailures,
+          });
+
+          reject("tradingRulesRejected");
+          continue;
+        }
+        if (!tradingRulesComplete) {
+          reject("tradingRulesIncomplete");
+          continue;
+        }
+        if (!result.profitable) {
+          reject("nonProfitable");
+          continue;
+        }
+
+        opportunities.push({
+          symbol: market.symbol,
+          buyExchange,
+          sellExchange,
+          quantity,
+          buyBookAgeMs,
+          sellBookAgeMs,
+          feeVerification:
+            buyFee.status === "verified" && sellFee.status === "verified"
+              ? "verified"
+              : "estimated",
+          result,
+          detectedAt: now,
+          executionReady: false,
+          tradingRulesComplete,
+        });
+      }
+    }
+  }
+
+  opportunities.sort((a, b) =>
+    new Decimal(b.result.netProfit).minus(a.result.netProfit).toNumber(),
+  );
+
+  return {
+    opportunities,
+    evaluatedDirections,
+    rejectedDirections,
+    skippedMarkets,
+    diagnostics,
+    ruleFailures,
+  };
+}

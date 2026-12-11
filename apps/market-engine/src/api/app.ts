@@ -1,0 +1,146 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import type { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+
+export function buildApiApp(
+  runtime?: MarketEngineRuntime,
+): FastifyInstance {
+  const app = Fastify({
+    logger: false,
+  });
+
+  app.get("/health", async () => ({
+    status: "ok",
+    service: "arbix-market-engine",
+    timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.floor(process.uptime()),
+    mode: "paper-only",
+    executionReady: false,
+  }));
+
+  app.get("/status", async () => {
+    if (!runtime) {
+      return {
+        status: "not-initialized",
+        mode: "paper-only",
+        executionReady: false,
+      };
+    }
+
+    return runtime.getStatus();
+  });
+
+  app.get("/markets", async () => ({
+    total: runtime?.getMarkets().length ?? 0,
+    markets: runtime?.getMarkets() ?? [],
+  }));
+
+  app.get("/orderbooks", async () => ({
+    orderBooks: runtime?.getOrderBooks() ?? [],
+  }));
+
+  app.get("/risk", async () => ({
+    risk: runtime?.getRiskStatus() ?? null,
+  }));
+
+  app.get("/portfolio", async () => ({
+    portfolio: runtime?.getPortfolio() ?? null,
+    trades: runtime?.getTrades() ?? [],
+  }));
+
+  app.get("/capital", async () => ({
+    capital: runtime?.getCapitalStatus() ?? null,
+  }));
+
+  app.post("/capital", async (request, reply) => {
+    if (!runtime) {
+      return reply.code(503).send({ error: "Runtime is not initialized." });
+    }
+    const body = request.body as {
+      globalMaxCapitalAllocation?: unknown;
+      exchangeAllocations?: unknown;
+    };
+    if (body?.globalMaxCapitalAllocation !== undefined &&
+        typeof body.globalMaxCapitalAllocation !== "string") {
+      return reply.code(400).send({ error: "Invalid globalMaxCapitalAllocation." });
+    }
+    if (body?.exchangeAllocations !== undefined &&
+        (typeof body.exchangeAllocations !== "object" ||
+         body.exchangeAllocations === null ||
+         Array.isArray(body.exchangeAllocations))) {
+      return reply.code(400).send({ error: "Invalid exchangeAllocations." });
+    }
+    const exchangeAllocations = body.exchangeAllocations as
+      | Record<string, unknown>
+      | undefined;
+    if (exchangeAllocations) {
+      for (const value of Object.values(exchangeAllocations)) {
+        if (typeof value !== "string") {
+          return reply.code(400).send({ error: "Exchange allocations must be strings." });
+        }
+      }
+    }
+    try {
+      return {
+        capital: runtime.updateCapitalConfig({
+          globalMaxCapitalAllocation:
+            body.globalMaxCapitalAllocation as string | undefined,
+          exchangeAllocations: exchangeAllocations as
+            | Record<"binance" | "bybit" | "okx", string>
+            | undefined,
+        }),
+      };
+    } catch (error) {
+      return reply.code(400).send({
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  app.post("/control/start", async (_request, reply) => {
+    if (!runtime) {
+      return reply.code(503).send({ error: "Runtime is not initialized." });
+    }
+    try {
+      await runtime.start();
+      return runtime.getStatus();
+    } catch (error) {
+      return reply.code(409).send({
+        error: error instanceof Error ? error.message : String(error),
+        status: runtime.getStatus(),
+      });
+    }
+  });
+
+  app.post("/control/stop", async () => {
+    if (!runtime) {
+      return {
+        status: "not-initialized",
+        mode: "paper-only",
+        executionReady: false,
+      };
+    }
+    runtime.stop();
+    return runtime.getStatus();
+  });
+
+  app.get("/arbitrage", async (_request, reply) => {
+    if (!runtime) {
+      return reply.code(503).send({
+        error: "Runtime is not initialized.",
+      });
+    }
+
+    try {
+      return runtime.scan();
+    } catch (error) {
+      return reply.code(503).send({
+        error:
+          error instanceof Error
+            ? error.message
+            : String(error),
+      });
+    }
+  });
+
+  return app;
+}

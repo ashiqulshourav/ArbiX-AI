@@ -1,0 +1,11 @@
+{
+  "name": "arbix-ai",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.28.0",
+  "scripts": {
+    "dev:engine": "pnpm --filter @arbix/market-engine dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

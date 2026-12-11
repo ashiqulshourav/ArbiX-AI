@@ -1,0 +1,263 @@
+﻿import { Decimal } from "decimal.js";
+import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
+import { TradeCooldown } from "./trade-cooldown.js";
+
+export interface RiskManagerConfig {
+  readonly maxTradeExposure: string;
+  readonly maxDailyLoss: string;
+  readonly minNetProfit: string;
+  readonly maxConsecutiveFailedTrades: number;
+  readonly cooldownMs?: number;
+  readonly maxDailyTrades?: number;
+}
+
+export interface RiskCheckResult {
+  readonly allowed: boolean;
+  readonly reasons: string[];
+}
+
+export interface RiskManagerStatus {
+  readonly dailyNetProfit: string;
+  readonly consecutiveFailedTrades: number;
+  readonly paused: boolean;
+  readonly date: string;
+  readonly coolingDown: boolean;
+  readonly cooldownUntil: number | null;
+  readonly remainingCooldownMs: number;
+  readonly dailyTradeCount: number;
+  readonly maxDailyTrades: number | null;
+}
+
+export class RiskManager {
+  private dailyNetProfit = new Decimal(0);
+  private dailyTradeCount = 0;
+  private currentDate: string;
+
+  private readonly maxTradeExposure: Decimal;
+  private readonly maxDailyLoss: Decimal;
+  private readonly minNetProfit: Decimal;
+  private readonly tradeCooldown: TradeCooldown;
+  private readonly maxDailyTrades: number | null;
+
+  constructor(private readonly config: RiskManagerConfig) {
+    this.maxTradeExposure = this.parsePositiveConfig(
+      config.maxTradeExposure,
+      "maxTradeExposure",
+    );
+
+    this.maxDailyLoss = this.parsePositiveConfig(
+      config.maxDailyLoss,
+      "maxDailyLoss",
+    );
+
+    this.minNetProfit = this.parseNonNegativeConfig(
+      config.minNetProfit,
+      "minNetProfit",
+    );
+
+    if (
+      !Number.isInteger(config.maxConsecutiveFailedTrades) ||
+      config.maxConsecutiveFailedTrades <= 0
+    ) {
+      throw new Error("Invalid maxConsecutiveFailedTrades");
+    }
+
+    if (
+      config.maxDailyTrades !== undefined &&
+      (!Number.isInteger(config.maxDailyTrades) || config.maxDailyTrades <= 0)
+    ) {
+      throw new Error("Invalid maxDailyTrades");
+    }
+
+    this.maxDailyTrades = config.maxDailyTrades ?? null;
+
+    this.tradeCooldown = new TradeCooldown({
+      maxConsecutiveFailures: config.maxConsecutiveFailedTrades,
+      cooldownMs: config.cooldownMs ?? 60_000,
+    });
+
+    this.currentDate = this.getUtcDate(Date.now());
+  }
+
+  evaluate(
+    opportunity: ArbitrageOpportunity,
+    now = Date.now(),
+  ): RiskCheckResult {
+    this.refreshDailyState(now);
+
+    const reasons: string[] = [];
+    const cooldownStatus = this.tradeCooldown.getStatus(now);
+
+    if (
+      this.maxDailyTrades !== null &&
+      this.dailyTradeCount >= this.maxDailyTrades
+    ) {
+      reasons.push("Maximum daily trade limit reached.");
+    }
+
+    if (cooldownStatus.coolingDown) {
+      reasons.push(
+        `Trade cooldown active. Retry in ${cooldownStatus.remainingMs}ms.`,
+      );
+    }
+
+    if (this.dailyNetProfit.lte(this.maxDailyLoss.negated())) {
+      reasons.push("Maximum daily loss limit reached.");
+    }
+
+    let exposure: Decimal;
+    let buyFee: Decimal;
+    let netProfit: Decimal;
+
+    try {
+      const buyCost = new Decimal(opportunity.result.buyCost);
+      buyFee = new Decimal(opportunity.result.buyFee);
+      netProfit = new Decimal(opportunity.result.netProfit);
+
+      exposure = buyCost.plus(buyFee);
+    } catch {
+      return {
+        allowed: false,
+        reasons: ["Invalid opportunity risk values."],
+      };
+    }
+
+    if (
+      !exposure.isFinite() ||
+      !buyFee.isFinite() ||
+      !netProfit.isFinite() ||
+      exposure.lte(0) ||
+      buyFee.lt(0)
+    ) {
+      return {
+        allowed: false,
+        reasons: ["Invalid opportunity risk values."],
+      };
+    }
+
+    if (exposure.gt(this.maxTradeExposure)) {
+      reasons.push("Maximum trade exposure exceeded.");
+    }
+
+    if (netProfit.lt(this.minNetProfit)) {
+      reasons.push("Minimum net profit requirement not met.");
+    }
+
+    if (opportunity.result.profitable !== true || !netProfit.gt(0)) {
+      reasons.push("Opportunity is not profitable.");
+    }
+
+    return {
+      allowed: reasons.length === 0,
+      reasons,
+    };
+  }
+
+  recordExecution(
+    success: boolean,
+    netProfit?: string,
+    now = Date.now(),
+  ): void {
+    this.refreshDailyState(now);
+
+    if (!success) {
+      this.tradeCooldown.recordFailure(now);
+      return;
+    }
+
+    if (netProfit === undefined) {
+      throw new Error("Net profit is required for successful execution.");
+    }
+
+    let profit: Decimal;
+
+    try {
+      profit = new Decimal(netProfit);
+    } catch {
+      throw new Error("Invalid execution net profit.");
+    }
+
+    if (!profit.isFinite()) {
+      throw new Error("Invalid execution net profit.");
+    }
+
+    this.dailyNetProfit = this.dailyNetProfit.plus(profit);
+    this.dailyTradeCount += 1;
+    this.tradeCooldown.recordSuccess(now);
+  }
+
+  getStatus(now = Date.now()): RiskManagerStatus {
+    this.refreshDailyState(now);
+
+    const cooldownStatus = this.tradeCooldown.getStatus(now);
+
+    return {
+      dailyNetProfit: this.dailyNetProfit.toString(),
+      consecutiveFailedTrades: cooldownStatus.consecutiveFailures,
+      paused:
+        this.dailyNetProfit.lte(this.maxDailyLoss.negated()) ||
+        cooldownStatus.coolingDown,
+      date: this.currentDate,
+      coolingDown: cooldownStatus.coolingDown,
+      cooldownUntil: cooldownStatus.cooldownUntil,
+      remainingCooldownMs: cooldownStatus.remainingMs,
+      dailyTradeCount: this.dailyTradeCount,
+      maxDailyTrades: this.maxDailyTrades,
+    };
+  }
+
+  private refreshDailyState(now: number): void {
+    if (!Number.isFinite(now)) {
+      throw new Error("Invalid timestamp.");
+    }
+
+    const date = this.getUtcDate(now);
+
+    if (date !== this.currentDate) {
+      this.currentDate = date;
+      this.dailyNetProfit = new Decimal(0);
+      this.dailyTradeCount = 0;
+    }
+  }
+
+  private getUtcDate(timestamp: number): string {
+    return new Date(timestamp).toISOString().slice(0, 10);
+  }
+
+  private parsePositiveConfig(value: string, name: string): Decimal {
+    const decimal = this.parseConfig(value, name);
+
+    if (decimal.lte(0)) {
+      throw new Error(`${name} must be greater than zero.`);
+    }
+
+    return decimal;
+  }
+
+  private parseNonNegativeConfig(value: string, name: string): Decimal {
+    const decimal = this.parseConfig(value, name);
+
+    if (decimal.lt(0)) {
+      throw new Error(`${name} cannot be negative.`);
+    }
+
+    return decimal;
+  }
+
+  private parseConfig(value: string, name: string): Decimal {
+    let decimal: Decimal;
+
+    try {
+      decimal = new Decimal(value);
+    } catch {
+      throw new Error(`Invalid ${name}.`);
+    }
+
+    if (!decimal.isFinite()) {
+      throw new Error(`Invalid ${name}.`);
+    }
+
+    return decimal;
+  }
+}
+

@@ -1,0 +1,383 @@
+﻿import WebSocket from "ws";
+import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
+import { OrderBook } from "../../orderbook/order-book.js";
+
+export interface BybitOrderBookConfig {
+  symbol: string;
+  exchangeSymbol: string;
+}
+
+interface BybitBookData {
+  s: string;
+  b: string[][];
+  a: string[][];
+  u: number;
+  seq: number;
+  ts: number;
+}
+
+interface BybitBookEvent {
+  topic: string;
+  type: "snapshot" | "delta";
+  data: BybitBookData;
+}
+
+interface SymbolState {
+  config: BybitOrderBookConfig;
+  book: OrderBook;
+  socket: WebSocket | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  heartbeatTimer: ReturnType<typeof setInterval> | null;
+  lastMessageAt: number;
+  connectionGeneration: number;
+}
+
+type ConnectionState =
+  | "connecting"
+  | "synchronizing"
+  | "connected"
+  | "disconnected";
+
+export class BybitOrderBookClient {
+  private readonly wsUrl = "wss://stream.bybit.com/v5/public/spot";
+
+  private states = new Map<string, SymbolState>();
+  private stopped = true;
+  private registered = true;
+
+  constructor(configs: BybitOrderBookConfig[]) {
+    if (configs.length === 0) {
+      throw new Error("At least one Bybit symbol is required");
+    }
+
+    for (const config of configs) {
+      if (this.states.has(config.symbol)) {
+        throw new Error(`Duplicate symbol: ${config.symbol}`);
+      }
+
+      const state: SymbolState = {
+        config,
+        book: new OrderBook(),
+        socket: null,
+        reconnectTimer: null,
+        heartbeatTimer: null,
+        lastMessageAt: 0,
+        connectionGeneration: 0,
+      };
+
+      this.states.set(config.symbol, state);
+
+      orderBookManager.register("bybit", config.symbol, state.book);
+    }
+  }
+
+  private updateConnectionState(
+    state: SymbolState,
+    connectionState: ConnectionState,
+  ): void {
+    orderBookManager.setConnectionState(
+      "bybit",
+      state.config.symbol,
+      connectionState,
+    );
+  }
+
+  start(): void {
+    if (!this.stopped) return;
+
+    if (!this.registered) {
+      for (const state of this.states.values()) {
+        orderBookManager.register("bybit", state.config.symbol, state.book);
+      }
+
+      this.registered = true;
+    }
+
+    this.stopped = false;
+
+    for (const state of this.states.values()) {
+      this.connect(state);
+    }
+  }
+
+  stop(): void {
+    if (this.stopped && !this.registered) return;
+
+    this.stopped = true;
+
+    for (const state of this.states.values()) {
+      state.connectionGeneration++;
+
+      this.updateConnectionState(state, "disconnected");
+
+      if (state.reconnectTimer) {
+        clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = null;
+      }
+
+      this.stopHeartbeat(state);
+
+      state.book.invalidate();
+
+      const socket = state.socket;
+      state.socket = null;
+
+      if (socket?.readyState === WebSocket.CONNECTING) {
+        socket.terminate();
+      } else if (
+        socket?.readyState === WebSocket.OPEN ||
+        socket?.readyState === WebSocket.CLOSING
+      ) {
+        socket.close();
+      }
+    }
+
+    if (this.registered) {
+      for (const state of this.states.values()) {
+        orderBookManager.remove("bybit", state.config.symbol);
+      }
+
+      this.registered = false;
+    }
+  }
+
+  private connect(state: SymbolState): void {
+    if (this.stopped) return;
+
+    const generation = ++state.connectionGeneration;
+
+    this.updateConnectionState(state, "connecting");
+
+    console.log(`[BYBIT MULTI BOOK] Connecting ${state.config.symbol}...`);
+
+    const socket = new WebSocket(this.wsUrl, {
+      handshakeTimeout: 10000,
+      perMessageDeflate: false,
+    });
+
+    state.socket = socket;
+
+    socket.on("open", () => {
+      if (this.stopped || generation !== state.connectionGeneration) {
+        return;
+      }
+
+      this.updateConnectionState(state, "synchronizing");
+
+      console.log(`[BYBIT MULTI BOOK] ${state.config.symbol} connected.`);
+
+      state.lastMessageAt = Date.now();
+
+      this.startHeartbeat(state, generation);
+
+      socket.send(
+        JSON.stringify({
+          op: "subscribe",
+          args: [`orderbook.50.${state.config.exchangeSymbol}`],
+        }),
+      );
+    });
+
+    socket.on("message", (rawData) => {
+      if (this.stopped || generation !== state.connectionGeneration) {
+        return;
+      }
+
+      state.lastMessageAt = Date.now();
+
+      try {
+        const parsed = JSON.parse(rawData.toString());
+
+        if (parsed.op === "ping" || parsed.op === "pong") return;
+
+        if (parsed.op === "subscribe") {
+          if (!parsed.success) {
+            console.error(
+              `[BYBIT MULTI BOOK] ${state.config.symbol} subscription failed:`,
+              parsed,
+            );
+
+            socket.close();
+          }
+
+          return;
+        }
+
+        if (parsed.success === false) {
+          console.error(
+            `[BYBIT MULTI BOOK] ${state.config.symbol} error:`,
+            parsed,
+          );
+
+          socket.close();
+          return;
+        }
+
+        if (!parsed.topic || !parsed.type || !parsed.data) return;
+
+        const event = parsed as BybitBookEvent;
+
+        this.handleBookEvent(state, event, generation);
+      } catch (error) {
+        console.error(
+          `[BYBIT MULTI BOOK] ${state.config.symbol} message error:`,
+          error,
+        );
+      }
+    });
+
+    socket.on("error", (error) => {
+      console.error(
+        `[BYBIT MULTI BOOK] ${state.config.symbol} WebSocket error:`,
+        error.message,
+      );
+    });
+
+    socket.on("close", () => {
+      if (generation !== state.connectionGeneration) return;
+
+      console.warn(`[BYBIT MULTI BOOK] ${state.config.symbol} disconnected.`);
+
+      state.socket = null;
+
+      this.updateConnectionState(state, "disconnected");
+
+      this.stopHeartbeat(state);
+
+      state.book.invalidate();
+
+      this.scheduleReconnect(state, generation);
+    });
+  }
+
+  private handleBookEvent(
+    state: SymbolState,
+    event: BybitBookEvent,
+    generation: number,
+  ): void {
+    if (generation !== state.connectionGeneration) return;
+
+    const data = event.data;
+
+    if (!data) return;
+
+    if (event.type === "snapshot") {
+      state.book.loadSnapshot({
+        bids: this.parseLevels(data.b),
+        asks: this.parseLevels(data.a),
+        updateId: data.u,
+      });
+
+      this.updateConnectionState(state, "connected");
+
+      console.log(`[BYBIT MULTI BOOK] ${state.config.symbol} synchronized.`);
+
+      return;
+    }
+
+    if (event.type !== "delta" || !state.book.isValid()) return;
+
+    const currentUpdateId = state.book.getUpdateId();
+
+    // Ignore old or duplicate updates.
+    if (data.u <= currentUpdateId) return;
+
+    // Bybit uses update ID 1 to indicate an order book reset.
+    if (data.u === 1) {
+      console.warn(
+        `[BYBIT MULTI BOOK] ${state.config.symbol} book reset detected.`,
+      );
+
+      state.book.invalidate();
+
+      this.updateConnectionState(state, "synchronizing");
+
+      if (generation === state.connectionGeneration) {
+        state.socket?.close();
+      }
+
+      return;
+    }
+
+    state.book.applyUpdate(
+      this.parseLevels(data.b),
+      this.parseLevels(data.a),
+      data.u,
+    );
+  }
+
+  private parseLevels(levels: string[][]) {
+    return levels.map(([price, quantity]) => ({
+      price,
+      quantity,
+    }));
+  }
+
+  private startHeartbeat(state: SymbolState, generation: number): void {
+    this.stopHeartbeat(state);
+
+    state.heartbeatTimer = setInterval(() => {
+      if (this.stopped || generation !== state.connectionGeneration) {
+        return;
+      }
+
+      const socket = state.socket;
+
+      if (socket?.readyState !== WebSocket.OPEN) return;
+
+      if (Date.now() - state.lastMessageAt > 40000) {
+        console.warn(
+          `[BYBIT MULTI BOOK] ${state.config.symbol} heartbeat timeout.`,
+        );
+
+        socket.close();
+        return;
+      }
+
+      socket.send(JSON.stringify({ op: "ping" }));
+    }, 20000);
+  }
+
+  private stopHeartbeat(state: SymbolState): void {
+    if (state.heartbeatTimer) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+  }
+
+  private scheduleReconnect(state: SymbolState, generation: number): void {
+    if (
+      this.stopped ||
+      generation !== state.connectionGeneration ||
+      state.reconnectTimer
+    ) {
+      return;
+    }
+
+    state.reconnectTimer = setTimeout(() => {
+      state.reconnectTimer = null;
+
+      if (this.stopped || generation !== state.connectionGeneration) {
+        return;
+      }
+
+      this.connect(state);
+    }, 2000);
+  }
+
+  getBook(symbol: string) {
+    const state = this.states.get(symbol);
+
+    if (!state) return null;
+
+    const snapshot = state.book.getSnapshot(100);
+
+    if (!snapshot) return null;
+
+    return {
+      ...snapshot,
+      lastUpdatedAt: state.book.getLastUpdatedAt(),
+    };
+  }
+}
+

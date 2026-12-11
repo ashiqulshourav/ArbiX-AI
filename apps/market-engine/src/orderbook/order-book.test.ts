@@ -1,0 +1,202 @@
+import { assert, describe, it } from "vitest";
+
+import { OrderBook, type OrderBookSnapshot } from "./order-book.js";
+
+describe("OrderBook", () => {
+  it("loads an initial snapshot", () => {
+    const book = new OrderBook();
+
+    const snapshot: OrderBookSnapshot = {
+      updateId: 100,
+      bids: [
+        { price: "100", quantity: "2" },
+        { price: "99", quantity: "3" },
+      ],
+      asks: [
+        { price: "101", quantity: "4" },
+        { price: "102", quantity: "5" },
+      ],
+    };
+
+    book.loadSnapshot(snapshot);
+
+    assert.equal(book.isValid(), true);
+    assert.equal(book.getUpdateId(), 100);
+    assert.equal(book.getBestBid()?.price, "100");
+    assert.equal(book.getBestAsk()?.price, "101");
+  });
+
+  it("sorts bids in descending price order", () => {
+    const book = new OrderBook();
+
+    book.loadSnapshot({
+      updateId: 1,
+      bids: [
+        { price: "99", quantity: "1" },
+        { price: "101", quantity: "1" },
+        { price: "100", quantity: "1" },
+      ],
+      asks: [],
+    });
+
+    assert.deepEqual(
+      book.getBids(3).map((level) => level.price),
+      ["101", "100", "99"],
+    );
+  });
+
+  it("sorts asks in ascending price order", () => {
+    const book = new OrderBook();
+
+    book.loadSnapshot({
+      updateId: 1,
+      bids: [],
+      asks: [
+        { price: "102", quantity: "1" },
+        { price: "100", quantity: "1" },
+        { price: "101", quantity: "1" },
+      ],
+    });
+
+    assert.deepEqual(
+      book.getAsks(3).map((level) => level.price),
+      ["100", "101", "102"],
+    );
+  });
+
+  it("updates existing price levels", () => {
+    const book = new OrderBook();
+
+    book.loadSnapshot({
+      updateId: 1,
+      bids: [{ price: "100", quantity: "2" }],
+      asks: [],
+    });
+
+    book.applyUpdate([{ price: "100", quantity: "5" }], [], 2);
+
+    assert.equal(book.getBestBid()?.quantity, "5");
+    assert.equal(book.getUpdateId(), 2);
+  });
+
+  it("deletes price levels when quantity becomes zero", () => {
+    const book = new OrderBook();
+
+    book.loadSnapshot({
+      updateId: 1,
+      bids: [{ price: "100", quantity: "2" }],
+      asks: [],
+    });
+
+    book.applyUpdate([{ price: "100", quantity: "0" }], [], 2);
+
+    assert.equal(book.getBestBid(), undefined);
+  });
+
+  it("invalidates the order book", () => {
+    const book = new OrderBook();
+
+    book.loadSnapshot({
+      updateId: 1,
+      bids: [],
+      asks: [],
+    });
+
+    book.invalidate();
+
+    assert.equal(book.isValid(), false);
+    assert.equal(book.getSnapshot(), null);
+  });
+
+  it("rejects updates when the book is invalid", () => {
+    const book = new OrderBook();
+
+    assert.throws(
+      () => book.applyUpdate([{ price: "100", quantity: "1" }], [], 1),
+      /Cannot update an invalid order book/,
+    );
+  });
+});
+
+it("rejects zero or negative prices", () => {
+  const book = new OrderBook();
+
+  assert.throws(
+    () =>
+      book.loadSnapshot({
+        updateId: 1,
+        bids: [{ price: "0", quantity: "1" }],
+        asks: [],
+      }),
+    /Invalid order book price or quantity/,
+  );
+
+  assert.throws(
+    () =>
+      book.loadSnapshot({
+        updateId: 1,
+        bids: [{ price: "-100", quantity: "1" }],
+        asks: [],
+      }),
+    /Invalid order book price or quantity/,
+  );
+});
+
+it("rejects negative quantities", () => {
+  const book = new OrderBook();
+
+  assert.throws(
+    () =>
+      book.loadSnapshot({
+        updateId: 1,
+        bids: [{ price: "100", quantity: "-1" }],
+        asks: [],
+      }),
+    /Invalid order book price or quantity/,
+  );
+});
+
+it("ignores zero quantity levels in snapshots", () => {
+  const book = new OrderBook();
+
+  book.loadSnapshot({
+    updateId: 1,
+    bids: [{ price: "100", quantity: "0" }],
+    asks: [],
+  });
+
+  assert.equal(book.getBestBid(), undefined);
+});
+
+it("preserves the existing book after an invalid update", () => {
+  const book = new OrderBook();
+
+  book.loadSnapshot({
+    updateId: 1,
+    bids: [{ price: "100", quantity: "2" }],
+    asks: [],
+  });
+
+  assert.throws(() =>
+    book.applyUpdate([{ price: "101", quantity: "-5" }], [], 2),
+  );
+
+  assert.equal(book.getBestBid()?.price, "100");
+  assert.equal(book.getBestBid()?.quantity, "2");
+  assert.equal(book.getUpdateId(), 1);
+  assert.equal(book.isValid(), true);
+});
+
+it("rejects invalid update IDs", () => {
+  const book = new OrderBook();
+
+  assert.throws(
+    () =>
+      book.loadSnapshot({
+        updateId: -1,
+        bids: [],
+        asks: [],
+      }),
+    /Invalid order book update ID/,
+  );
+});
