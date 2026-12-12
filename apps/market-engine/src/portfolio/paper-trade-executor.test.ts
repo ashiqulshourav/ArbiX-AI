@@ -219,9 +219,10 @@ describe("PaperTradeExecutor", () => {
         globalMaxCapitalAllocation: "50",
         exchangeAllocations: { binance: "25", bybit: "25" },
       });
+      const riskManager = createRiskManager({ minNetProfit: "0.01" });
       executor = new PaperTradeExecutor(
         wallet,
-        undefined,
+        riskManager,
         capital,
         tracker,
         new ExecutionPersistenceRepository(database),
@@ -245,7 +246,178 @@ describe("PaperTradeExecutor", () => {
         SELECT COUNT(*) AS count FROM execution_legs
         WHERE status = 'filled' AND filled_amount = '0.1'
       `).get()).toEqual({ count: 2 });
+      expect(database.connection.prepare(
+        "SELECT quantity, net_profit, execution_ready FROM paper_trades",
+      ).get()).toEqual({
+        quantity: "0.1",
+        net_profit: result.trade.netProfit,
+        execution_ready: 0,
+      });
+      expect(database.connection.prepare(
+        "SELECT daily_net_profit, daily_trade_count FROM risk_daily_state",
+      ).get()).toEqual({
+        daily_net_profit: result.trade.netProfit,
+        daily_trade_count: 1,
+      });
+      expect(database.connection.prepare(
+        "SELECT event_type, amount FROM risk_accounting_events",
+      ).get()).toEqual({ event_type: "trade_success", amount: result.trade.netProfit });
+      const cycleId = (database.connection.prepare(
+        "SELECT id FROM execution_cycles",
+      ).get() as { id: string }).id;
+      expect(executor.reconcileExecution(cycleId, smallOpportunity, market, {}).success).toBe(true);
+      expect(riskManager.getStatus().dailyTradeCount).toBe(1);
+      expect(database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM paper_trades",
+      ).get()).toEqual({ count: 1 });
       expect(result.trade.executionReady).toBe(false);
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("persists recovery once and retries tracker reconciliation without another wallet batch or P&L", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-paper-recovery-"));
+    const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+    try {
+      opportunity = createOpportunity(market, "0.1");
+      const tracker = new ExecutionTracker(100);
+      tracker.setStarting();
+      tracker.setRunning();
+      const capital = new CapitalAllocationManager({
+        globalMaxCapitalAllocation: "50",
+        exchangeAllocations: { binance: "25", bybit: "25" },
+      });
+      const riskManager = createRiskManager({ minNetProfit: "0.01" });
+      executor = new PaperTradeExecutor(
+        wallet,
+        riskManager,
+        capital,
+        tracker,
+        new ExecutionPersistenceRepository(database),
+      );
+      const execution = executor.execute(opportunity, market, {
+        buy: { status: "filled" },
+        sell: { status: "failed" },
+      });
+      expect(execution).toMatchObject({ success: false, unresolved: true });
+      if (execution.success || !("cycleId" in execution)) return;
+
+      const request = createRecoveryRequest(opportunity, "durable-recovery-1", "0.1", "binance");
+      vi.spyOn(tracker, "recordRecovery").mockImplementationOnce(() => {
+        throw new Error("temporary tracker reconciliation failure");
+      });
+      const first = executor.recoverExecution(execution.cycleId, request);
+      expect(first).toMatchObject({ success: false, unresolved: true });
+      expect(database.connection.prepare(`
+        SELECT committed, residual_base_exposure FROM paper_recoveries
+        WHERE recovery_id = 'durable-recovery-1'
+      `).get()).toEqual({ committed: 1, residual_base_exposure: "0" });
+      expect(database.connection.prepare(`
+        SELECT status, resolution FROM execution_cycles
+      `).get()).toEqual({ status: "unresolved", resolution: null });
+      expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
+
+      const transactionCount = (database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM wallet_transactions",
+      ).get() as { count: number }).count;
+      const pnlBeforeRetry = riskManager.getStatus().dailyNetProfit;
+      const retry = executor.recoverExecution(execution.cycleId, request);
+      expect(retry).toMatchObject({ success: true, resolved: true });
+      expect(database.connection.prepare(`
+        SELECT status, resolution FROM execution_cycles
+      `).get()).toEqual({ status: "resolved", resolution: "recovered" });
+      expect(database.connection.prepare(`
+        SELECT status FROM capital_reservations
+      `).get()).toEqual({ status: "RELEASED" });
+      expect(database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM wallet_transactions",
+      ).get()).toEqual({ count: transactionCount });
+
+      const pnlAfterRetry = riskManager.getStatus().dailyNetProfit;
+      expect(pnlAfterRetry).not.toBe(pnlBeforeRetry);
+      const duplicate = executor.recoverExecution(execution.cycleId, request);
+      expect(duplicate).toMatchObject({ success: true, resolved: true });
+      expect(riskManager.getStatus().dailyNetProfit).toBe(pnlAfterRetry);
+      expect(database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM paper_recoveries",
+      ).get()).toEqual({ count: 1 });
+      expect(database.connection.prepare(`
+        SELECT COUNT(*) AS count FROM wallet_transactions
+        WHERE recovery_id = 'durable-recovery-1'
+      `).get()).toEqual({ count: 3 });
+      expect(database.connection.prepare(`
+        SELECT event_type, recovery_id FROM risk_accounting_events
+        WHERE recovery_id = 'durable-recovery-1'
+      `).get()).toEqual({ event_type: "realized_pnl", recovery_id: "durable-recovery-1" });
+      expect(database.connection.prepare(`
+        SELECT event_type, COUNT(*) AS count FROM risk_accounting_events
+        GROUP BY event_type ORDER BY event_type
+      `).all()).toEqual([
+        { event_type: "execution_failure", count: 1 },
+        { event_type: "realized_pnl", count: 2 },
+      ]);
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("durably records a failed recovery without wallet changes or repeat attempts", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-paper-failed-recovery-"));
+    const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+    try {
+      opportunity = createOpportunity(market, "0.1");
+      const tracker = new ExecutionTracker(100);
+      tracker.setStarting();
+      tracker.setRunning();
+      const capital = new CapitalAllocationManager({
+        globalMaxCapitalAllocation: "50",
+        exchangeAllocations: { binance: "25", bybit: "25" },
+      });
+      executor = new PaperTradeExecutor(
+        wallet,
+        createRiskManager({ minNetProfit: "0.01" }),
+        capital,
+        tracker,
+        new ExecutionPersistenceRepository(database),
+      );
+      const execution = executor.execute(opportunity, market, {
+        buy: { status: "filled" },
+        sell: { status: "failed" },
+      });
+      expect(execution).toMatchObject({ success: false, unresolved: true });
+      if (execution.success || !("cycleId" in execution)) return;
+
+      const balancesBefore = wallet.getPortfolioSummary();
+      const failBatch = vi.fn(() => {
+        throw new Error("simulated wallet failure");
+      });
+      wallet.executeBatchWithCommit = failBatch;
+      const request = createRecoveryRequest(opportunity, "durable-failed-1", "0.1", "binance");
+      const failed = executor.recoverExecution(execution.cycleId, request);
+      expect(failed).toMatchObject({ success: false, unresolved: true });
+      expect(wallet.getPortfolioSummary()).toEqual(balancesBefore);
+      expect(database.connection.prepare(`
+        SELECT committed, reason, wallet_balances_before_json, wallet_balances_after_json
+        FROM paper_recoveries WHERE recovery_id = 'durable-failed-1'
+      `).get()).toMatchObject({
+        committed: 0,
+        reason: "simulated wallet failure",
+      });
+      expect(database.connection.prepare(`
+        SELECT COUNT(*) AS count FROM wallet_transactions
+        WHERE recovery_id = 'durable-failed-1'
+      `).get()).toEqual({ count: 0 });
+
+      const retry = executor.recoverExecution(execution.cycleId, request);
+      expect(retry).toMatchObject({ success: false, unresolved: true });
+      expect(failBatch).toHaveBeenCalledTimes(1);
+      expect(database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM paper_recoveries",
+      ).get()).toEqual({ count: 1 });
+      expect(capital.getStatus().reservations[0]?.status).toBe("ACTIVE");
     } finally {
       database.close();
       rmSync(directory, { recursive: true, force: true });

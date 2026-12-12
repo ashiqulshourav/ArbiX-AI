@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineStatusPayload, OverviewSnapshot } from "../api";
 import { loadOverview, postEngineControl } from "../api";
@@ -51,17 +51,32 @@ function snapshot(status: EngineStatusPayload): OverviewSnapshot {
   };
 }
 
-function renderShell() {
+function NavigationHistoryControls() {
+  const navigate = useNavigate();
+  return (
+    <div>
+      <button onClick={() => navigate("/scanner")}>Go to scanner</button>
+      <button onClick={() => navigate(-1)}>Browser back</button>
+      <button onClick={() => navigate(1)}>Browser forward</button>
+    </div>
+  );
+}
+
+function renderShell(initialPath = "/", withHistoryControls = false) {
   return render(
     <MemoryRouter
-      initialEntries={["/"]}
+      initialEntries={[initialPath]}
       future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
     >
       <Routes>
         <Route element={<DashboardShell />}>
           <Route index element={<div>Dashboard route</div>} />
+          <Route path="markets" element={<div>Markets route</div>} />
+          <Route path="scanner" element={<div>Scanner route</div>} />
+          <Route path="risk" element={<div>Risk route</div>} />
         </Route>
       </Routes>
+      {withHistoryControls ? <NavigationHistoryControls /> : null}
     </MemoryRouter>,
   );
 }
@@ -79,6 +94,37 @@ beforeEach(() => {
 });
 
 describe("DashboardShell engine controls", () => {
+  it("marks the directly loaded route active and follows browser back and forward", () => {
+    renderShell("/risk");
+    const riskLink = screen.getByRole("link", { name: "Risk Management" });
+    expect(riskLink.className).toContain("nav-link--active");
+    expect(riskLink.querySelector(".nav-link__active-mark")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Overview" }).className)
+      .not.toContain("nav-link--active");
+
+    cleanup();
+    renderShell("/", true);
+    fireEvent.click(screen.getByRole("button", { name: "Go to scanner" }));
+    expect(screen.getByRole("link", { name: "Arbitrage Scanner" }).className)
+      .toContain("nav-link--active");
+    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    expect(screen.getByRole("link", { name: "Overview" }).className)
+      .toContain("nav-link--active");
+    fireEvent.click(screen.getByRole("button", { name: "Browser forward" }));
+    expect(screen.getByRole("link", { name: "Arbitrage Scanner" }).className)
+      .toContain("nav-link--active");
+  });
+
+  it("only renders the mobile close control while the mobile menu is open", () => {
+    const { container } = renderShell();
+    expect(container.querySelector(".sidebar__close")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    const closeButton = container.querySelector<HTMLButtonElement>(".sidebar__close");
+    expect(closeButton).not.toBeNull();
+    fireEvent.click(closeButton!);
+    expect(container.querySelector(".sidebar__close")).toBeNull();
+  });
+
   it("shows status details and refreshes the shared snapshot after Start", async () => {
     mockLoadOverview
       .mockResolvedValueOnce(snapshot(engineStatus("STOPPED")))

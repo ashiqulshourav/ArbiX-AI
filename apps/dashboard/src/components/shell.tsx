@@ -276,14 +276,16 @@ export function DashboardShell() {
         <div className="brand">
           <span className="brand__mark"><span /><span /><span /></span>
           <span className="brand__wordmark">ArbiX<span>-AI</span></span>
-          <button
-            className="icon-button sidebar__close"
-            type="button"
-            aria-label="Close navigation"
-            onClick={() => setMobileOpen(false)}
-          >
-            <Icon name="close" />
-          </button>
+          {mobileOpen ? (
+            <button
+              className="icon-button sidebar__close"
+              type="button"
+              aria-label="Close navigation"
+              onClick={() => setMobileOpen(false)}
+            >
+              <Icon name="close" />
+            </button>
+          ) : null}
         </div>
 
         <div className="sidebar__section-label">WORKSPACE</div>
@@ -297,7 +299,7 @@ export function DashboardShell() {
             >
               <Icon name={item.icon} size={18} />
               <span>{item.label}</span>
-              {item.path === "/" ? <span className="nav-link__active-mark" /> : null}
+              <span className="nav-link__active-mark" aria-hidden="true" />
             </NavLink>
           ))}
         </nav>

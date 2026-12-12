@@ -167,11 +167,16 @@ a:focus-visible {
 }
 
 .nav-link__active-mark {
+  display: none;
   width: 4px;
   height: 18px;
   margin-left: auto;
   border-radius: 5px;
   background: var(--teal);
+}
+
+.nav-link--active .nav-link__active-mark {
+  display: block;
 }
 
 .sidebar__spacer {

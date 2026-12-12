@@ -6,6 +6,7 @@ import type {
   WalletTransaction,
 } from "../portfolio/virtual-wallet.js";
 import type { ExchangeId } from "../market/market-discovery.js";
+import type { PaperRecoveryRecord } from "../runtime/execution-tracker.js";
 import type { EngineDatabase } from "./database.js";
 
 export type PersistedLegStatus =
@@ -68,6 +69,72 @@ export interface PersistExecutionProgress {
   readonly contextJson: string;
   readonly expectedQuantity: string;
   readonly flags: ExecutionPersistenceFlags;
+  readonly paperTrade?: PersistedPaperTrade;
+  readonly riskState?: PersistedRiskDailyState;
+  readonly accountingEvents?: readonly PersistedRiskAccountingEvent[];
+}
+
+export interface PersistedPaperTrade {
+  readonly id: string;
+  readonly symbol: string;
+  readonly baseAsset: string;
+  readonly quoteAsset: string;
+  readonly buyExchange: ExchangeId;
+  readonly sellExchange: ExchangeId;
+  readonly quantity: string;
+  readonly buyPrice: string;
+  readonly sellPrice: string;
+  readonly buyCost: string;
+  readonly sellRevenue: string;
+  readonly buyFee: string;
+  readonly sellFee: string;
+  readonly buyFeeAsset: string;
+  readonly buyFeeAmount: string;
+  readonly sellFeeAsset: string;
+  readonly sellFeeAmount: string;
+  readonly totalFees: string;
+  readonly netProfit: string;
+  readonly feeVerification: "estimated" | "verified";
+  readonly executedAt: number;
+  readonly executionReady: false;
+}
+
+export interface PersistedRiskDailyState {
+  readonly date: string;
+  readonly dailyNetProfit: string;
+  readonly dailyTradeCount: number;
+  readonly consecutiveFailedTrades: number;
+  readonly cooldownUntil: number | null;
+  readonly updatedAt: number;
+}
+
+export interface PersistedRiskAccountingEvent {
+  readonly idempotencyKey: string;
+  readonly executionId: string;
+  readonly recoveryId: string | null;
+  readonly eventType: "trade_success" | "execution_failure" | "realized_pnl";
+  readonly amount: string | null;
+  readonly timestamp: number;
+}
+
+export interface PersistRecoveryBatch {
+  readonly cycleId: string;
+  readonly record: PaperRecoveryRecord;
+  readonly walletBatch: WalletBatchPlan | null;
+  readonly contextJson: string;
+  readonly flags: ExecutionPersistenceFlags;
+}
+
+export interface PersistRecoveryResolution {
+  readonly cycleId: string;
+  readonly recoveryId: string;
+  readonly status: "resolved" | "unresolved";
+  readonly resolution: "recovered" | null;
+  readonly reason: string | null;
+  readonly contextJson: string;
+  readonly flags: ExecutionPersistenceFlags;
+  readonly riskState?: PersistedRiskDailyState;
+  readonly accountingEvents?: readonly PersistedRiskAccountingEvent[];
 }
 
 interface WalletTransactionRow {
@@ -285,7 +352,7 @@ export class ExecutionPersistenceRepository {
     validateLeg(update.leg);
     const contextJson = canonicalContextJson(update.contextJson);
     const batch = update.walletBatch;
-    if (batch) this.validateWalletBatch(update.leg, batch);
+    if (batch) this.validateWalletBatch(update.leg.exchange, batch);
 
     this.transaction((database) => {
       const current = database.prepare(
@@ -376,6 +443,12 @@ export class ExecutionPersistenceRepository {
     if (progress.status !== "resolved" && progress.resolution !== null) {
       throw new Error("Unresolved execution progress cannot carry a resolution.");
     }
+    if (progress.paperTrade) {
+      if (progress.status !== "resolved" || progress.resolution !== "paired-fill") {
+        throw new Error("A paper trade can only be persisted for a resolved paired fill.");
+      }
+      this.validatePaperTrade(progress.paperTrade);
+    }
     this.validateResolution(progress);
 
     this.transaction((database) => {
@@ -386,25 +459,137 @@ export class ExecutionPersistenceRepository {
       `).run(progress.status, progress.resolution, progress.reason, progress.cycleId);
       if (result.changes !== 1) throw new Error("Execution cycle was not created before progress persistence.");
       for (const leg of progress.legs) insertLeg(database, progress.cycleId, leg);
-      const contextResult = database.prepare(`
-        UPDATE execution_context
-        SET context_json = ?, risk_failure_recorded = ?, realized_pnl_recorded = ?,
-          recovery_realized_pnl = ?, wallet_changes_committed = ?,
-          reservation_released = ?, updated_at = ?
-        WHERE cycle_id = ?
-      `).run(
-        contextJson,
-        progress.flags.riskFailureRecorded ? 1 : 0,
-        canonicalDecimal(progress.flags.realizedPnlRecorded, "realized P&L"),
-        canonicalDecimal(progress.flags.recoveryRealizedPnl, "recovery realized P&L"),
-        progress.flags.walletChangesCommitted ? 1 : 0,
-        progress.flags.reservationReleased ? 1 : 0,
-        Date.now(),
-        progress.cycleId,
-      );
-      if (contextResult.changes !== 1) {
-        throw new Error("Execution context was not created before progress persistence.");
+      if (progress.paperTrade) {
+        this.persistPaperTrade(database, progress.cycleId, progress.paperTrade);
       }
+      this.persistRiskAccounting(
+        database,
+        progress.cycleId,
+        progress.riskState,
+        progress.accountingEvents ?? [],
+      );
+      this.updateExecutionContext(
+        database,
+        progress.cycleId,
+        contextJson,
+        progress.flags,
+      );
+    });
+  }
+
+  persistRecoveryBatch(update: PersistRecoveryBatch): void {
+    const record = update.record;
+    const contextJson = canonicalContextJson(update.contextJson);
+    this.validateRecoveryRecord(record, update.walletBatch);
+
+    this.transaction((database) => {
+      const cycle = database.prepare(`
+        SELECT status FROM execution_cycles WHERE id = ?
+      `).get(update.cycleId) as { status: string } | undefined;
+      if (!cycle || cycle.status === "resolved") {
+        throw new Error("Recovery requires an existing unresolved execution cycle.");
+      }
+
+      const existing = database.prepare(`
+        SELECT * FROM paper_recoveries WHERE recovery_id = ?
+      `).get(record.recoveryId);
+      if (existing) {
+        this.assertSameRecovery(existing as Record<string, unknown>, update);
+        if (update.walletBatch) {
+          this.assertRecoveryBatchReplay(database, update);
+        }
+        return;
+      }
+
+      database.prepare(`
+        INSERT INTO paper_recoveries (
+          recovery_id, idempotency_key, cycle_id, exchange, side, base_asset,
+          quote_asset, quantity, price, quote_amount, fee_asset, fee_amount,
+          fee_quote_value, residual_base_exposure, wallet_balances_before_json,
+          wallet_balances_after_json, committed, reason, timestamp
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        record.recoveryId,
+        `paper-recovery:${record.recoveryId}`,
+        update.cycleId,
+        record.exchange,
+        record.side,
+        record.baseAsset,
+        record.quoteAsset,
+        record.quantity,
+        record.price,
+        record.quoteAmount,
+        record.feeAsset,
+        record.feeAmount,
+        record.feeQuoteValue,
+        record.residualBaseExposure,
+        canonicalContextJson(JSON.stringify(record.walletBalancesBefore)),
+        canonicalContextJson(JSON.stringify(record.walletBalancesAfter)),
+        record.committed ? 1 : 0,
+        record.reason,
+        record.timestamp,
+      );
+      if (update.walletBatch) {
+        this.persistWalletBatch(
+          database,
+          update.cycleId,
+          `recovery:${record.recoveryId}`,
+          record.recoveryId,
+          update.walletBatch,
+        );
+      }
+      database.prepare(`
+        UPDATE execution_cycles SET status = 'unresolved', resolution = NULL, reason = ?
+        WHERE id = ?
+      `).run(
+        record.committed
+          ? "Recovery is durably recorded; tracker reconciliation is pending."
+          : `Paper recovery was not committed: ${record.reason ?? "wallet transaction failed"}`,
+        update.cycleId,
+      );
+      this.updateExecutionContext(
+        database,
+        update.cycleId,
+        contextJson,
+        update.flags,
+      );
+    });
+  }
+
+  persistRecoveryResolution(update: PersistRecoveryResolution): void {
+    const contextJson = canonicalContextJson(update.contextJson);
+    if ((update.status === "resolved") !== (update.resolution === "recovered")) {
+      throw new Error("Recovery resolution status and outcome do not match.");
+    }
+
+    this.transaction((database) => {
+      const recovery = database.prepare(`
+        SELECT committed, residual_base_exposure FROM paper_recoveries
+        WHERE recovery_id = ? AND cycle_id = ?
+      `).get(update.recoveryId, update.cycleId) as
+        { committed: number; residual_base_exposure: string } | undefined;
+      if (!recovery) throw new Error("Recovery must be durably recorded before reconciliation.");
+      if (update.status === "resolved" &&
+          (recovery.committed !== 1 || !new Decimal(recovery.residual_base_exposure).isZero())) {
+        throw new Error("Recovery cannot resolve before its committed record closes residual exposure.");
+      }
+      const result = database.prepare(`
+        UPDATE execution_cycles SET status = ?, resolution = ?, reason = ?
+        WHERE id = ?
+      `).run(update.status, update.resolution, update.reason, update.cycleId);
+      if (result.changes !== 1) throw new Error("Execution cycle is missing during recovery reconciliation.");
+      this.persistRiskAccounting(
+        database,
+        update.cycleId,
+        update.riskState,
+        update.accountingEvents ?? [],
+      );
+      this.updateExecutionContext(
+        database,
+        update.cycleId,
+        contextJson,
+        update.flags,
+      );
     });
   }
 
@@ -414,8 +599,18 @@ export class ExecutionPersistenceRepository {
         SELECT status, resolution FROM execution_cycles WHERE id = ?
       `).get(cycleId) as { status: string; resolution: string | null } | undefined;
       if (!cycle || cycle.status !== "resolved" ||
-          (cycle.resolution !== "paired-fill" && cycle.resolution !== "zero-fill")) {
+          (cycle.resolution !== "paired-fill" && cycle.resolution !== "zero-fill" &&
+           cycle.resolution !== "recovered")) {
         throw new Error("Capital reservation cannot be released before a supported cycle resolution.");
+      }
+      if (cycle.resolution === "recovered") {
+        const recovery = database.prepare(`
+          SELECT 1 FROM paper_recoveries
+          WHERE cycle_id = ? AND committed = 1 AND residual_base_exposure = '0'
+        `).get(cycleId);
+        if (!recovery) {
+          throw new Error("Recovered reservation cannot be released without a committed zero-residual recovery.");
+        }
       }
 
       const reservation = database.prepare(`
@@ -472,6 +667,333 @@ export class ExecutionPersistenceRepository {
     }
   }
 
+  private validateRecoveryRecord(
+    record: PaperRecoveryRecord,
+    walletBatch: WalletBatchPlan | null,
+  ): void {
+    if (!record.recoveryId.trim() || record.exchange === "" ||
+        !Number.isSafeInteger(record.timestamp) || record.timestamp <= 0 ||
+        record.committed !== (walletBatch !== null) ||
+        (!record.committed && (!record.reason ||
+          canonicalContextJson(JSON.stringify(record.walletBalancesBefore)) !==
+          canonicalContextJson(JSON.stringify(record.walletBalancesAfter))))) {
+      throw new Error("Persisted recovery record is inconsistent with its wallet batch.");
+    }
+    for (const [label, value] of [
+      ["recovery quantity", record.quantity],
+      ["recovery price", record.price],
+      ["recovery quote amount", record.quoteAmount],
+      ["recovery fee amount", record.feeAmount],
+      ["recovery fee quote value", record.feeQuoteValue],
+      ["recovery residual exposure", record.residualBaseExposure],
+    ] as const) {
+      canonicalDecimal(value, label);
+    }
+    for (const balances of [record.walletBalancesBefore, record.walletBalancesAfter]) {
+      for (const amount of Object.values(balances)) canonicalDecimal(amount, "recovery wallet balance");
+    }
+    if (walletBatch) {
+      this.validateWalletBatch(record.exchange, walletBatch);
+      for (const change of walletBatch.balanceChanges) {
+        const asset = change.asset.toUpperCase();
+        if (!new Decimal(record.walletBalancesBefore[asset] ?? "0").eq(change.balanceBefore) ||
+            !new Decimal(record.walletBalancesAfter[asset] ?? "0").eq(change.balanceAfter)) {
+          throw new Error("Recovery wallet snapshot does not match the committed wallet batch.");
+        }
+      }
+    }
+  }
+
+  private assertSameRecovery(
+    existing: Record<string, unknown>,
+    update: PersistRecoveryBatch,
+  ): void {
+    const record = update.record;
+    const matches =
+      existing.idempotency_key === `paper-recovery:${record.recoveryId}` &&
+      existing.cycle_id === update.cycleId &&
+      existing.exchange === record.exchange &&
+      existing.side === record.side &&
+      existing.base_asset === record.baseAsset &&
+      existing.quote_asset === record.quoteAsset &&
+      existing.quantity === record.quantity &&
+      existing.price === record.price &&
+      existing.quote_amount === record.quoteAmount &&
+      existing.fee_asset === record.feeAsset &&
+      existing.fee_amount === record.feeAmount &&
+      existing.fee_quote_value === record.feeQuoteValue &&
+      existing.residual_base_exposure === record.residualBaseExposure &&
+      existing.wallet_balances_before_json === canonicalContextJson(
+        JSON.stringify(record.walletBalancesBefore),
+      ) &&
+      existing.wallet_balances_after_json === canonicalContextJson(
+        JSON.stringify(record.walletBalancesAfter),
+      ) &&
+      existing.committed === (record.committed ? 1 : 0) &&
+      existing.reason === record.reason &&
+      existing.timestamp === record.timestamp;
+    if (!matches) {
+      throw new Error("Recovery ID was reused for different durable recovery details.");
+    }
+  }
+
+  private assertRecoveryBatchReplay(
+    database: EngineDatabase["connection"],
+    update: PersistRecoveryBatch,
+  ): void {
+    const key = `recovery:${update.record.recoveryId}`;
+    const rows = database.prepare(`
+      SELECT exchange, asset, type, amount, balance_after, timestamp
+      FROM wallet_transactions WHERE batch_id = ? ORDER BY batch_index
+    `).all(key) as WalletTransactionRow[];
+    if (rows.length !== update.walletBatch!.transactions.length ||
+        rows.some((row, index) => !sameTransaction(row, update.walletBatch!.transactions[index]!))) {
+      throw new Error("Recovery ID was reused for a different wallet batch.");
+    }
+  }
+
+  private persistWalletBatch(
+    database: EngineDatabase["connection"],
+    cycleId: string,
+    batchKey: string,
+    recoveryId: string,
+    batch: WalletBatchPlan,
+  ): void {
+    for (const change of batch.balanceChanges) {
+      const currentBalance = database.prepare(`
+        SELECT balance FROM wallet_balances WHERE exchange = ? AND asset = ?
+      `).get(change.exchange, change.asset) as { balance: string } | undefined;
+      if (currentBalance && currentBalance.balance !== change.balanceBefore) {
+        throw new Error(
+          `Persisted ${change.asset} balance on ${change.exchange} does not match the wallet.`,
+        );
+      }
+      database.prepare(`
+        INSERT INTO wallet_balances (exchange, asset, balance, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(exchange, asset) DO UPDATE SET
+          balance = excluded.balance,
+          updated_at = excluded.updated_at
+      `).run(change.exchange, change.asset, change.balanceAfter, Date.now());
+    }
+
+    const insertTransaction = database.prepare(`
+      INSERT INTO wallet_transactions (
+        id, batch_id, batch_index, batch_idempotency_key, idempotency_key,
+        execution_id, recovery_id, exchange, asset, type, amount, balance_after, timestamp
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    batch.transactions.forEach((transaction, index) => {
+      insertTransaction.run(
+        randomUUID(),
+        batchKey,
+        index,
+        index === 0 ? batchKey : null,
+        `${batchKey}:${index}`,
+        cycleId,
+        recoveryId,
+        transaction.exchange,
+        transaction.asset,
+        transaction.type,
+        canonicalDecimal(transaction.amount, "wallet transaction amount"),
+        canonicalDecimal(transaction.balanceAfter, "wallet transaction balance"),
+        transaction.timestamp,
+      );
+    });
+  }
+
+  private persistPaperTrade(
+    database: EngineDatabase["connection"],
+    cycleId: string,
+    trade: PersistedPaperTrade,
+  ): void {
+    const idempotencyKey = `paper-trade:${cycleId}`;
+    const existing = database.prepare(`
+      SELECT * FROM paper_trades WHERE cycle_id = ?
+    `).get(cycleId) as Record<string, unknown> | undefined;
+    if (existing) {
+      const matches =
+        existing.id === trade.id &&
+        existing.idempotency_key === idempotencyKey &&
+        existing.symbol === trade.symbol &&
+        existing.base_asset === trade.baseAsset &&
+        existing.quote_asset === trade.quoteAsset &&
+        existing.buy_exchange === trade.buyExchange &&
+        existing.sell_exchange === trade.sellExchange &&
+        existing.quantity === trade.quantity &&
+        existing.buy_price === trade.buyPrice &&
+        existing.sell_price === trade.sellPrice &&
+        existing.buy_cost === trade.buyCost &&
+        existing.sell_revenue === trade.sellRevenue &&
+        existing.buy_fee === trade.buyFee &&
+        existing.sell_fee === trade.sellFee &&
+        existing.buy_fee_asset === trade.buyFeeAsset &&
+        existing.buy_fee_amount === trade.buyFeeAmount &&
+        existing.sell_fee_asset === trade.sellFeeAsset &&
+        existing.sell_fee_amount === trade.sellFeeAmount &&
+        existing.total_fees === trade.totalFees &&
+        existing.net_profit === trade.netProfit &&
+        existing.fee_verification === trade.feeVerification &&
+        existing.executed_at === trade.executedAt &&
+        existing.execution_ready === 0;
+      if (!matches) throw new Error("Execution cycle already has a different durable paper trade.");
+      return;
+    }
+
+    const decimals = [
+      trade.quantity, trade.buyPrice, trade.sellPrice, trade.buyCost,
+      trade.sellRevenue, trade.buyFee, trade.sellFee, trade.buyFeeAmount,
+      trade.sellFeeAmount, trade.totalFees, trade.netProfit,
+    ];
+    for (const value of decimals) canonicalDecimal(value, "paper trade amount");
+    if (trade.executionReady !== false) throw new Error("Live-ready paper trades cannot be persisted.");
+    database.prepare(`
+      INSERT INTO paper_trades (
+        id, idempotency_key, cycle_id, symbol, base_asset, quote_asset,
+        buy_exchange, sell_exchange, quantity, buy_price, sell_price, buy_cost,
+        sell_revenue, buy_fee, sell_fee, buy_fee_asset, buy_fee_amount,
+        sell_fee_asset, sell_fee_amount, total_fees, net_profit,
+        fee_verification, executed_at, execution_ready
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+    `).run(
+      trade.id,
+      idempotencyKey,
+      cycleId,
+      trade.symbol,
+      trade.baseAsset,
+      trade.quoteAsset,
+      trade.buyExchange,
+      trade.sellExchange,
+      trade.quantity,
+      trade.buyPrice,
+      trade.sellPrice,
+      trade.buyCost,
+      trade.sellRevenue,
+      trade.buyFee,
+      trade.sellFee,
+      trade.buyFeeAsset,
+      trade.buyFeeAmount,
+      trade.sellFeeAsset,
+      trade.sellFeeAmount,
+      trade.totalFees,
+      trade.netProfit,
+      trade.feeVerification,
+      trade.executedAt,
+    );
+  }
+
+  private validatePaperTrade(trade: PersistedPaperTrade): void {
+    if (!trade.id || !trade.symbol || !Number.isSafeInteger(trade.executedAt)) {
+      throw new Error("Invalid durable paper trade identity.");
+    }
+    for (const value of [
+      trade.quantity, trade.buyPrice, trade.sellPrice, trade.buyCost,
+      trade.sellRevenue, trade.buyFee, trade.sellFee, trade.buyFeeAmount,
+      trade.sellFeeAmount, trade.totalFees, trade.netProfit,
+    ]) canonicalDecimal(value, "paper trade amount");
+    if (trade.executionReady !== false) throw new Error("Live-ready paper trades cannot be persisted.");
+  }
+
+  private persistRiskAccounting(
+    database: EngineDatabase["connection"],
+    cycleId: string,
+    state: PersistedRiskDailyState | undefined,
+    events: readonly PersistedRiskAccountingEvent[],
+  ): void {
+    for (const event of events) {
+      if (event.executionId !== cycleId || !event.idempotencyKey.trim()) {
+        throw new Error("Risk accounting event does not match its execution cycle.");
+      }
+      if (event.amount !== null) canonicalDecimal(event.amount, "risk accounting amount");
+      const existing = database.prepare(`
+        SELECT execution_id, recovery_id, event_type, amount, timestamp
+        FROM risk_accounting_events WHERE idempotency_key = ?
+      `).get(event.idempotencyKey) as {
+        execution_id: string | null;
+        recovery_id: string | null;
+        event_type: string;
+        amount: string | null;
+        timestamp: number;
+      } | undefined;
+      if (existing) {
+        if (existing.execution_id !== cycleId ||
+            existing.recovery_id !== event.recoveryId ||
+            existing.event_type !== event.eventType ||
+            existing.amount !== event.amount ||
+            existing.timestamp !== event.timestamp) {
+          throw new Error("Risk accounting idempotency key was reused for different values.");
+        }
+        continue;
+      }
+      database.prepare(`
+        INSERT INTO risk_accounting_events (
+          id, idempotency_key, execution_id, recovery_id, event_type, amount, timestamp
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        randomUUID(),
+        event.idempotencyKey,
+        cycleId,
+        event.recoveryId,
+        event.eventType,
+        event.amount,
+        event.timestamp,
+      );
+    }
+
+    if (!state) return;
+    canonicalDecimal(state.dailyNetProfit, "daily net P&L");
+    if (!Number.isInteger(state.dailyTradeCount) || state.dailyTradeCount < 0 ||
+        !Number.isInteger(state.consecutiveFailedTrades) || state.consecutiveFailedTrades < 0 ||
+        !Number.isSafeInteger(state.updatedAt) ||
+        (state.cooldownUntil !== null && !Number.isSafeInteger(state.cooldownUntil))) {
+      throw new Error("Invalid persisted daily risk state.");
+    }
+    database.prepare(`
+      INSERT INTO risk_daily_state (
+        date, daily_net_profit, daily_trade_count, consecutive_failed_trades,
+        cooldown_until, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(date) DO UPDATE SET
+        daily_net_profit = excluded.daily_net_profit,
+        daily_trade_count = excluded.daily_trade_count,
+        consecutive_failed_trades = excluded.consecutive_failed_trades,
+        cooldown_until = excluded.cooldown_until,
+        updated_at = excluded.updated_at
+    `).run(
+      state.date,
+      state.dailyNetProfit,
+      state.dailyTradeCount,
+      state.consecutiveFailedTrades,
+      state.cooldownUntil,
+      state.updatedAt,
+    );
+  }
+
+  private updateExecutionContext(
+    database: EngineDatabase["connection"],
+    cycleId: string,
+    contextJson: string,
+    flags: ExecutionPersistenceFlags,
+  ): void {
+    const result = database.prepare(`
+      UPDATE execution_context
+      SET context_json = ?, risk_failure_recorded = ?, realized_pnl_recorded = ?,
+        recovery_realized_pnl = ?, wallet_changes_committed = ?,
+        reservation_released = ?, updated_at = ?
+      WHERE cycle_id = ?
+    `).run(
+      contextJson,
+      flags.riskFailureRecorded ? 1 : 0,
+      canonicalDecimal(flags.realizedPnlRecorded, "realized P&L"),
+      canonicalDecimal(flags.recoveryRealizedPnl, "recovery realized P&L"),
+      flags.walletChangesCommitted ? 1 : 0,
+      flags.reservationReleased ? 1 : 0,
+      Date.now(),
+      cycleId,
+    );
+    if (result.changes !== 1) throw new Error("Execution context was not created before persistence.");
+  }
+
   private transaction<T>(work: (database: EngineDatabase["connection"]) => T): T {
     this.assertUsable();
     try {
@@ -492,13 +1014,13 @@ export class ExecutionPersistenceRepository {
     }
   }
 
-  private validateWalletBatch(leg: PersistedExecutionLeg, batch: WalletBatchPlan): void {
+  private validateWalletBatch(exchange: string, batch: WalletBatchPlan): void {
     if (batch.transactions.length === 0 || batch.balanceChanges.length === 0) {
       throw new Error("Persisted wallet batch must contain transactions and balance changes.");
     }
     const balances = new Map<string, { before: Decimal; current: Decimal; after: Decimal }>();
     for (const change of batch.balanceChanges) {
-      if (change.exchange !== leg.exchange) {
+      if (change.exchange !== exchange) {
         throw new Error("Wallet batch exchange does not match its execution leg.");
       }
       const before = new Decimal(canonicalDecimal(change.balanceBefore, "wallet balance before"));
@@ -512,7 +1034,7 @@ export class ExecutionPersistenceRepository {
     }
 
     for (const transaction of batch.transactions) {
-      if (transaction.exchange !== leg.exchange ||
+      if (transaction.exchange !== exchange ||
           (transaction.type !== "deposit" && transaction.type !== "withdrawal")) {
         throw new Error("Wallet transaction identity does not match its execution leg.");
       }
