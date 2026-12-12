@@ -126,6 +126,53 @@ export class VirtualWallet {
       .map((transaction) => ({ ...transaction }));
   }
 
+  restorePersistentState(
+    balances: readonly { exchange: ExchangeId; asset: string; balance: string }[],
+    transactions: readonly WalletTransaction[],
+  ): void {
+    if (this.transactions.length > 0) {
+      throw new Error("Cannot hydrate a wallet after transactions have been applied.");
+    }
+    const restoredBalances = new Map<string, Decimal>();
+    for (const item of balances) {
+      const asset = this.normalizeAsset(item.asset);
+      const key = `${item.exchange}:${asset}`;
+      const balance = this.parseAmount(item.balance);
+      if (balance.isNegative() || restoredBalances.has(key)) {
+        throw new Error(`Invalid or duplicate persisted wallet balance for ${key}.`);
+      }
+      restoredBalances.set(key, balance);
+    }
+    const restoredTransactions: WalletTransaction[] = [];
+    const transactionIds = new Set<string>();
+    let highestLocalId = 0;
+    for (const item of transactions) {
+      const amount = this.parsePositiveAmount(item.amount);
+      const balanceAfter = this.parseAmount(item.balanceAfter);
+      if (balanceAfter.isNegative() || transactionIds.has(item.id) ||
+          (item.type !== "deposit" && item.type !== "withdrawal")) {
+        throw new Error(`Invalid persisted wallet transaction ${item.id}.`);
+      }
+      transactionIds.add(item.id);
+      const localId = /^tx-(\d+)$/.exec(item.id);
+      if (localId) highestLocalId = Math.max(highestLocalId, Number(localId[1]));
+      restoredTransactions.push(Object.freeze({
+        ...item,
+        asset: this.normalizeAsset(item.asset),
+        amount: amount.toString(),
+        balanceAfter: balanceAfter.toString(),
+      }));
+    }
+    for (const [exchangeAsset, balance] of restoredBalances) {
+      const separator = exchangeAsset.indexOf(":");
+      const exchange = exchangeAsset.slice(0, separator) as ExchangeId;
+      const asset = exchangeAsset.slice(separator + 1);
+      this.getOrCreateExchange(exchange).set(asset, balance);
+    }
+    this.transactions.push(...restoredTransactions);
+    this.nextTransactionId = highestLocalId + 1;
+  }
+
   executeBatch(operations: readonly WalletBatchOperation[]): void {
     this.executeBatchWithCommit(operations, () => {});
   }

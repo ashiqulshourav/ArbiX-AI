@@ -28,6 +28,14 @@ export interface RiskManagerStatus {
   readonly maxDailyTrades: number | null;
 }
 
+export interface PersistedRiskDailyState {
+  readonly date: string;
+  readonly dailyNetProfit: string;
+  readonly dailyTradeCount: number;
+  readonly consecutiveFailedTrades: number;
+  readonly cooldownUntil: number | null;
+}
+
 export class RiskManager {
   private dailyNetProfit = new Decimal(0);
   private dailyTradeCount = 0;
@@ -38,6 +46,7 @@ export class RiskManager {
   private readonly minNetProfit: Decimal;
   private readonly tradeCooldown: TradeCooldown;
   private readonly maxDailyTrades: number | null;
+  private persistentStateRestored = false;
 
   constructor(private readonly config: RiskManagerConfig) {
     this.maxTradeExposure = this.parsePositiveConfig(
@@ -197,6 +206,45 @@ export class RiskManager {
     }
     if (!realized.isFinite()) throw new Error("Invalid realized P&L.");
     this.dailyNetProfit = this.dailyNetProfit.plus(realized);
+  }
+
+  restorePersistentState(
+    state: PersistedRiskDailyState | undefined,
+    now = Date.now(),
+  ): void {
+    if (this.persistentStateRestored) {
+      throw new Error("Risk state has already been hydrated.");
+    }
+    if (!Number.isSafeInteger(now) || now < 0) throw new Error("Invalid risk hydration timestamp.");
+    const today = this.getUtcDate(now);
+    this.currentDate = today;
+    if (state) {
+      const stateDateTimestamp = Date.parse(`${state.date}T00:00:00.000Z`);
+      if (!Number.isFinite(stateDateTimestamp) ||
+          this.getUtcDate(stateDateTimestamp) !== state.date || state.date > today) {
+        throw new Error("Invalid persisted risk state date.");
+      }
+      let profit: Decimal;
+      try {
+        profit = new Decimal(state.dailyNetProfit);
+      } catch {
+        throw new Error("Invalid persisted daily net P&L.");
+      }
+      if (!profit.isFinite() || !Number.isInteger(state.dailyTradeCount) ||
+          state.dailyTradeCount < 0) {
+        throw new Error("Invalid persisted daily risk state.");
+      }
+      if (state.date === today) {
+        this.dailyNetProfit = profit;
+        this.dailyTradeCount = state.dailyTradeCount;
+      }
+      this.tradeCooldown.restorePersistentState(
+        state.consecutiveFailedTrades,
+        state.cooldownUntil,
+        now,
+      );
+    }
+    this.persistentStateRestored = true;
   }
 
   getStatus(now = Date.now()): RiskManagerStatus {

@@ -7,7 +7,7 @@ import {
   getTakerFeeInfo,
   type FeeCharge,
 } from "../config/trading-fees.js";
-import type { ExchangeId } from "../market/market-discovery.js";
+import type { ExchangeId, SpotMarket } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
 import type { RiskManager } from "../risk/risk-manager.js";
@@ -37,6 +37,8 @@ import {
   type PersistedRiskAccountingEvent,
   type PersistedRiskDailyState,
   type PersistedExecutionLeg,
+  PersistedExecutionState,
+  PersistedRuntimeState,
 } from "../persistence/execution-persistence-repository.js";
 
 export interface PaperTrade {
@@ -217,6 +219,166 @@ interface PlannedLegUpdate {
 
 const DEFAULT_MAX_BOOK_AGE_MS = 2_000;
 
+function persistedRecord(value: unknown, label: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Invalid persisted ${label}.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function persistedString(value: unknown, label: string): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`Invalid persisted ${label}.`);
+  return value;
+}
+
+function persistedNumber(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    throw new Error(`Invalid persisted ${label}.`);
+  }
+  return value;
+}
+
+function persistedExchange(value: unknown, label: string): ExchangeId {
+  if (value !== "binance" && value !== "bybit" && value !== "okx") {
+    throw new Error(`Invalid persisted ${label}.`);
+  }
+  return value;
+}
+
+function persistedBook(
+  value: unknown,
+  exchange: ExchangeId,
+  symbol: string,
+): ExecutionBookSnapshot {
+  const book = persistedRecord(value, "order-book snapshot");
+  if (book.exchange !== exchange || book.symbol !== symbol ||
+      typeof book.valid !== "boolean" || typeof book.connected !== "boolean" ||
+      !Number.isSafeInteger(book.observedAt) ||
+      !Array.isArray(book.asks) || !Array.isArray(book.bids)) {
+    throw new Error("Persisted order-book identity is inconsistent with its execution.");
+  }
+  const levels = (items: unknown[]): Array<{ price: string; quantity: string }> =>
+    items.map((item) => {
+      const level = persistedRecord(item, "order-book level");
+      const price = persistedString(level.price, "order-book price");
+      const quantity = persistedString(level.quantity, "order-book quantity");
+      if (!new Decimal(price).gt(0) || !new Decimal(quantity).gt(0)) {
+        throw new Error("Persisted order-book levels must be positive.");
+      }
+      return { price, quantity };
+    });
+  return {
+    exchange,
+    symbol,
+    observedAt: book.observedAt as number,
+    valid: book.valid,
+    connected: book.connected,
+    asks: levels(book.asks),
+    bids: levels(book.bids),
+  };
+}
+
+function persistedSpotMarket(
+  value: unknown,
+  exchange: ExchangeId,
+  symbol: string,
+  baseAsset: string,
+  quoteAsset: string,
+): SpotMarket {
+  const market = persistedRecord(value, "spot market");
+  if (market.exchange !== exchange || market.symbol !== symbol ||
+      market.baseAsset !== baseAsset || market.quoteAsset !== quoteAsset) {
+    throw new Error("Persisted exchange market identity is inconsistent with its execution.");
+  }
+  const exchangeSymbol = persistedString(market.exchangeSymbol, "exchange symbol");
+  const result: SpotMarket = { exchange, symbol, exchangeSymbol, baseAsset, quoteAsset };
+  for (const key of [
+    "minPrice", "maxPrice", "priceTickSize", "quantityStepSize",
+    "marketQuantityStepSize", "minQuantity", "marketMinQuantity",
+    "maxQuantity", "marketMaxQuantity", "minNotional", "maxNotional",
+  ] as const) {
+    const item = market[key];
+    if (item !== undefined) result[key] = persistedString(item, key);
+  }
+  return result;
+}
+
+function persistedOpportunity(
+  value: unknown,
+  symbol: string,
+  buyExchange: ExchangeId,
+  sellExchange: ExchangeId,
+  quantity: string,
+  buyBook: ExecutionBookSnapshot,
+  sellBook: ExecutionBookSnapshot,
+): ArbitrageOpportunity {
+  const opportunity = persistedRecord(value, "opportunity");
+  const result = persistedRecord(opportunity.result, "opportunity result");
+  const fields = [
+    "quantity", "buyAveragePrice", "sellAveragePrice", "buyCost", "sellRevenue",
+    "buyFee", "sellFee", "totalFees", "grossProfit", "netProfit", "netRoi",
+    "buyFeeAmount", "sellFeeAmount",
+  ] as const;
+  const amounts = Object.fromEntries(fields.map((field) => [
+    field,
+    persistedString(result[field], `opportunity ${field}`),
+  ])) as Pick<ArbitrageOpportunity["result"], typeof fields[number]>;
+  for (const [field, amount] of Object.entries(amounts)) {
+    let decimal: Decimal;
+    try {
+      decimal = new Decimal(amount);
+    } catch {
+      throw new Error(`Invalid persisted opportunity ${field}.`);
+    }
+    if (!decimal.isFinite()) throw new Error(`Invalid persisted opportunity ${field}.`);
+  }
+  if (!new Decimal(amounts.quantity).gt(0) ||
+      !new Decimal(amounts.buyCost).gt(0) ||
+      !new Decimal(amounts.sellRevenue).gt(0) ||
+      !new Decimal(amounts.buyFee).gte(0) ||
+      !new Decimal(amounts.sellFee).gte(0) ||
+      !new Decimal(amounts.netProfit).gt(0)) {
+    throw new Error("Persisted opportunity financial values are inconsistent.");
+  }
+  const buyFeeAsset = persistedString(result.buyFeeAsset, "buy fee asset");
+  const sellFeeAsset = persistedString(result.sellFeeAsset, "sell fee asset");
+  if (opportunity.feeVerification !== "estimated" && opportunity.feeVerification !== "verified") {
+    throw new Error("Invalid persisted opportunity fee verification state.");
+  }
+  if (opportunity.symbol !== symbol || opportunity.buyExchange !== buyExchange ||
+      opportunity.sellExchange !== sellExchange || opportunity.quantity !== quantity ||
+      opportunity.executionReady !== false || opportunity.tradingRulesComplete !== true ||
+      result.profitable !== true || result.fullyFilled !== true) {
+    throw new Error("Persisted opportunity identity or paper-only state is invalid.");
+  }
+  const orderBooks = persistedRecord(opportunity.orderBooks, "opportunity order books");
+  const maxAgeMs = orderBooks.maxAgeMs;
+  if (typeof maxAgeMs !== "number" || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0 ||
+      maxAgeMs > DEFAULT_MAX_BOOK_AGE_MS) {
+    throw new Error("Invalid persisted opportunity order-book age.");
+  }
+  return {
+    symbol,
+    buyExchange,
+    sellExchange,
+    quantity,
+    buyBookAgeMs: persistedNumber(opportunity.buyBookAgeMs, "buy book age"),
+    sellBookAgeMs: persistedNumber(opportunity.sellBookAgeMs, "sell book age"),
+    feeVerification: opportunity.feeVerification,
+    result: {
+      ...amounts,
+      buyFeeAsset,
+      sellFeeAsset,
+      profitable: true,
+      fullyFilled: true,
+    },
+    detectedAt: persistedNumber(opportunity.detectedAt, "opportunity timestamp"),
+    executionReady: false,
+    tradingRulesComplete: true,
+    orderBooks: { buy: buyBook, sell: sellBook, maxAgeMs },
+  };
+}
+
 export class PaperTradeExecutor {
   private readonly trades: PaperTrade[] = [];
   private readonly executedOpportunityKeys = new Set<string>();
@@ -231,8 +393,24 @@ export class PaperTradeExecutor {
     private readonly capitalManager?: CapitalAllocationManager,
     private readonly executionTracker?: ExecutionTracker,
     private readonly executionPersistence?: ExecutionPersistenceRepository,
+    hydratedState?: PersistedRuntimeState,
+    skipPersistenceInitialization = false,
   ) {
-    executionPersistence?.initializeSession();
+    if (executionPersistence && !skipPersistenceInitialization) {
+      const state = executionPersistence.initializeSession();
+      const persistedRecords = state.walletBalances.length > 0 ||
+        state.walletTransactions.length > 0 ||
+        state.executions.length > 0 ||
+        state.riskDailyStates.length > 0 ||
+        state.accountingEvents.length > 0;
+      if (persistedRecords && !hydratedState) {
+        throw new Error("Persisted runtime state must be hydrated by MarketEngineRuntime before execution.");
+      }
+      if (hydratedState && state !== hydratedState) {
+        throw new Error("Executor hydration snapshot does not match the initialized persistence session.");
+      }
+    }
+    if (hydratedState) this.hydratePersistedState(hydratedState);
   }
 
   getTrades(): PaperTrade[] {
@@ -257,6 +435,140 @@ export class PaperTradeExecutor {
       mode: "paper-only",
       executionReady: false,
     };
+  }
+
+  private hydratePersistedState(state: PersistedRuntimeState): void {
+    for (const persisted of state.executions) {
+      const saved = persisted.context;
+      const cycleId = persisted.cycleId;
+      const symbol = persistedString(saved.symbol, "execution symbol");
+      const baseAsset = persistedString(saved.baseAsset, "base asset");
+      const quoteAsset = persistedString(saved.quoteAsset, "quote asset");
+      const buyExchange = persistedExchange(saved.buyExchange, "buy exchange");
+      const sellExchange = persistedExchange(saved.sellExchange, "sell exchange");
+      const opportunityKey = persistedString(saved.opportunityKey, "opportunity key");
+      const expectedQuantity = persisted.expectedQuantity;
+      const buyBook = persistedBook(saved.buyBook, buyExchange, symbol);
+      const sellBook = persistedBook(saved.sellBook, sellExchange, symbol);
+      const marketValue = persistedRecord(saved.market, "mapped market");
+      if (marketValue.symbol !== symbol || marketValue.baseAsset !== baseAsset ||
+          marketValue.quoteAsset !== quoteAsset) {
+        throw new Error(`Persisted market context does not match execution ${cycleId}.`);
+      }
+      const exchangeMarkets = persistedRecord(marketValue.exchanges, "exchange markets");
+      const market: MappedMarket = {
+        symbol,
+        baseAsset,
+        quoteAsset,
+        exchanges: {
+          [buyExchange]: persistedSpotMarket(
+            exchangeMarkets[buyExchange], buyExchange, symbol, baseAsset, quoteAsset,
+          ),
+          [sellExchange]: persistedSpotMarket(
+            exchangeMarkets[sellExchange], sellExchange, symbol, baseAsset, quoteAsset,
+          ),
+        },
+      };
+      const initialOpportunity = persistedOpportunity(
+        saved.initialOpportunity,
+        symbol,
+        buyExchange,
+        sellExchange,
+        expectedQuantity,
+        buyBook,
+        sellBook,
+      );
+      const buyLeg = persisted.legs[0];
+      const sellLeg = persisted.legs[1];
+      const asInternalLeg = (leg: PersistedExecutionLeg): InternalLegState => ({
+        status: leg.status,
+        filledAmount: leg.filledAmount,
+        filledQuoteAmount: leg.filledQuoteAmount,
+        feeAsset: leg.feeAsset,
+        feeAmount: leg.feeAmount,
+        feeQuoteValue: leg.feeQuoteValue,
+        reason: leg.reason,
+      });
+      const reservationId = persisted.reservation?.id;
+      let reservationOwnership: CapitalReservationOwnership | undefined;
+      if (persisted.reservation) {
+        reservationOwnership = {
+          buyExchange: persisted.reservation.buyExchange,
+          sellExchange: persisted.reservation.sellExchange,
+          executionId: cycleId,
+        };
+      } else if (saved.reservationOwnership !== undefined && saved.reservationOwnership !== null) {
+        throw new Error(`Persisted reservation ownership has no reservation for ${cycleId}.`);
+      }
+      const accountedRecoveryIds = saved.accountedRecoveryIds;
+      const accountedRiskEventKeys = saved.accountedRiskEventKeys;
+      if (!Array.isArray(accountedRecoveryIds) ||
+          !accountedRecoveryIds.every((item) => typeof item === "string") ||
+          !Array.isArray(accountedRiskEventKeys) ||
+          !accountedRiskEventKeys.every((item) => typeof item === "string") ||
+          saved.pendingAccountingEvents === undefined ||
+          !Array.isArray(saved.pendingAccountingEvents) ||
+          saved.pendingAccountingEvents.length !== 0 ||
+          saved.recoveryPersistenceUncertainIds === undefined ||
+          !Array.isArray(saved.recoveryPersistenceUncertainIds) ||
+          saved.recoveryPersistenceUncertainIds.length !== 0) {
+        throw new Error(`Persisted accounting state is incomplete for execution ${cycleId}.`);
+      }
+      const status = persisted.status === "active" ? "unresolved" : persisted.status;
+      const resolution = persisted.status === "active" ? null : persisted.resolution;
+      const trade = persisted.trade ? { ...persisted.trade } : null;
+      const context: ExecutionContext = {
+        cycleId,
+        opportunityKey,
+        symbol,
+        baseAsset,
+        quoteAsset,
+        buyExchange,
+        sellExchange,
+        expectedQuantity,
+        expectedBuyCost: persistedString(saved.expectedBuyCost, "expected buy cost"),
+        expectedSellRevenue: persistedString(saved.expectedSellRevenue, "expected sell revenue"),
+        buyBook,
+        sellBook,
+        initialOpportunity,
+        market,
+        reservationId,
+        reservationOwnership,
+        buyLeg: asInternalLeg(buyLeg),
+        sellLeg: asInternalLeg(sellLeg),
+        status,
+        reason: persisted.status === "active"
+          ? "Process stopped before execution became terminal; reconciliation is required."
+          : persisted.reason,
+        riskFailureRecorded: saved.riskFailureRecorded === true,
+        riskSuccessRecorded: saved.riskSuccessRecorded === true,
+        realizedPnlRecorded: persistedString(saved.realizedPnlRecorded, "realized P&L state"),
+        recoveryRealizedPnl: persistedString(saved.recoveryRealizedPnl, "recovery P&L state"),
+        accountedRecoveryIds: new Set(accountedRecoveryIds as string[]),
+        accountedRiskEventKeys: new Set(accountedRiskEventKeys as string[]),
+        pendingAccountingEvents: [],
+        accountingEventSequence: persistedNumber(saved.accountingEventSequence, "accounting sequence"),
+        recoveryPersistenceUncertainIds: new Set(),
+        walletChangesCommitted: saved.walletChangesCommitted === true,
+        reservationReleased: saved.reservationReleased === true,
+        resolution,
+        recoveryTransactions: persisted.recoveries.map((record) => this.cloneRecovery(record)),
+        trade,
+      };
+      if (saved.riskFailureRecorded !== true && saved.riskFailureRecorded !== false ||
+          saved.riskSuccessRecorded !== true && saved.riskSuccessRecorded !== false ||
+          saved.walletChangesCommitted !== true && saved.walletChangesCommitted !== false ||
+          saved.reservationReleased !== true && saved.reservationReleased !== false) {
+        throw new Error(`Persisted execution flags are invalid for ${cycleId}.`);
+      }
+      this.executions.set(cycleId, context);
+      this.executedOpportunityKeys.add(opportunityKey);
+      if (trade) {
+        this.trades.push(trade);
+        const tradeSequence = /^paper-(\d+)$/.exec(trade.id);
+        if (tradeSequence) this.nextTradeId = Math.max(this.nextTradeId, Number(tradeSequence[1]) + 1);
+      }
+    }
   }
 
   execute(

@@ -134,6 +134,54 @@ export class ExecutionTracker {
     this.notifyExecutionWaiters();
   }
 
+  restoreCycles(cycles: readonly PairedExecutionCycle[]): void {
+    if (this.state !== "STOPPED" || this.cycles.size > 0) {
+      throw new Error("Execution tracker can only hydrate before runtime activity.");
+    }
+    for (const persisted of cycles) {
+      if (!persisted.id.trim() || this.cycles.has(persisted.id)) {
+        throw new Error(`Invalid or duplicate persisted execution ${persisted.id}.`);
+      }
+      const expected = this.parseNonNegativeDecimal(persisted.expectedQuantity, "expected quantity");
+      if (expected.isZero()) throw new Error(`Invalid persisted expected quantity for ${persisted.id}.`);
+      for (const leg of [persisted.buyLeg, persisted.sellLeg]) {
+        const filled = this.parseNonNegativeDecimal(leg.filledAmount, "filled amount");
+        const residual = this.parseNonNegativeDecimal(leg.residualExposure, "residual exposure");
+        if (filled.gt(expected) || residual.gt(expected)) {
+          throw new Error(`Persisted execution amounts exceed expected quantity for ${persisted.id}.`);
+        }
+      }
+      const interrupted = persisted.status === "active";
+      const restored: PairedExecutionCycle = {
+        ...persisted,
+        expectedQuantity: expected.toString(),
+        status: interrupted ? "unresolved" : persisted.status,
+        resolution: interrupted ? null : persisted.resolution,
+        reason: interrupted
+          ? "Process stopped before execution became terminal; reconciliation is required."
+          : persisted.reason,
+        recoveryTransactions: persisted.recoveryTransactions.map((record) => ({
+          ...record,
+          walletBalancesBefore: { ...record.walletBalancesBefore },
+          walletBalancesAfter: { ...record.walletBalancesAfter },
+        })),
+      };
+      this.cycles.set(restored.id, restored);
+      const localCycleId = /^paired-(\d+)$/.exec(restored.id);
+      if (localCycleId) this.nextCycleId = Math.max(this.nextCycleId, Number(localCycleId[1]) + 1);
+    }
+    this.notifyExecutionWaiters();
+  }
+
+  failStartupRecovery(reason: string): void {
+    if (this.state !== "STOPPED" || !reason.trim()) {
+      throw new Error("Startup recovery can only fail from STOPPED.");
+    }
+    this.state = "ERROR";
+    this.reason = reason;
+    this.errorKind = "runtime";
+  }
+
   canAcceptExecution(): boolean {
     return this.state === "RUNNING" && this.getUnresolvedCycles().length === 0;
   }
@@ -312,8 +360,27 @@ export class ExecutionTracker {
     const validated = this.validateRecoveryRecord(cycle, recovery);
     const existing = cycle.recoveryTransactions.find(({ recoveryId }) => recoveryId === validated.recoveryId);
     if (existing) {
-      if (this.sameRecovery(existing, validated)) return this.cloneCycle(cycle);
-      throw new Error("Recovery ID was already used for a different recovery request.");
+      if (!this.sameRecovery(existing, validated)) {
+        throw new Error("Recovery ID was already used for a different recovery request.");
+      }
+      const latest = cycle.recoveryTransactions[cycle.recoveryTransactions.length - 1];
+      if (latest?.recoveryId !== validated.recoveryId) return this.cloneCycle(cycle);
+      const resolved = latest.committed &&
+        new Decimal(latest.residualBaseExposure).isZero();
+      const reconciled: PairedExecutionCycle = {
+        ...cycle,
+        status: resolved ? "resolved" : "unresolved",
+        resolution: resolved ? "recovered" : null,
+        reason: resolved
+          ? "Residual base exposure was offset by a recorded paper recovery transaction."
+          : latest.committed
+            ? `Paper recovery committed; ${latest.residualBaseExposure} base exposure remains.`
+            : `Paper recovery was not committed: ${latest.reason ?? "wallet transaction failed"}`,
+      };
+      this.cycles.set(cycleId, reconciled);
+      this.notifyExecutionWaiters();
+      this.tryFinishShutdownAfterReconciliation();
+      return this.cloneCycle(reconciled);
     }
     const expectedResidual = this.validateRecoveryDetails(cycle, validated);
 

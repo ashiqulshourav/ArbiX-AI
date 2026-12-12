@@ -16,6 +16,7 @@ import { CapitalAllocationManager } from "./capital-allocation-manager.js";
 import { ExecutionTracker } from "../runtime/execution-tracker.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
+import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { TRADING_FEES, type PaperFeeAsset } from "../config/trading-fees.js";
 
 const SYMBOL = "BTC/USDT";
@@ -154,6 +155,41 @@ function createRiskManager(
     maxConsecutiveFailedTrades: 3,
     ...overrides,
   });
+}
+
+function persistExecutionInDatabase(directory: string, unresolved = false): EngineDatabase {
+  const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+  const market = createMarket();
+  const opportunity = createOpportunity(market, "0.1");
+  const tracker = new ExecutionTracker();
+  tracker.setStarting();
+  tracker.setRunning();
+  const capital = new CapitalAllocationManager({
+    globalMaxCapitalAllocation: "50",
+    exchangeAllocations: { binance: "40", bybit: "10" },
+  });
+  const executor = new PaperTradeExecutor(
+    createWallet(),
+    createRiskManager({ minNetProfit: "0.01" }),
+    capital,
+    tracker,
+    new ExecutionPersistenceRepository(database),
+  );
+  const result = executor.execute(
+    opportunity,
+    market,
+    unresolved
+      ? {
+          buy: { status: "partial", filledQuantity: "0.04" },
+          sell: { status: "filled" },
+        }
+      : {},
+  );
+  if (unresolved ? !("unresolved" in result) : !result.success) {
+    database.close();
+    throw new Error("Could not create the persisted execution fixture.");
+  }
+  return database;
 }
 
 describe("PaperTradeExecutor", () => {
@@ -1955,6 +1991,216 @@ describe("PaperTradeExecutor", () => {
       expect(result.trade.feeVerification).toBe("estimated");
     } finally {
       restore();
+    }
+  });
+
+  it("hydrates a clean persisted restart once without duplicating wallet, trade, or risk state", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-clean-restart-"));
+    let database: EngineDatabase | undefined;
+    try {
+      database = persistExecutionInDatabase(directory);
+      const expectedTransactions = database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM wallet_transactions",
+      ).get() as { count: number };
+      database.close();
+      database = undefined;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+        const runtime = new MarketEngineRuntime({
+          symbols: [],
+          initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" } },
+          capital: {
+            globalMaxCapitalAllocation: "50",
+            exchangeAllocations: { binance: "40", bybit: "10" },
+          },
+          executionPersistence: new ExecutionPersistenceRepository(database),
+        });
+        expect(runtime.paperExecutor.getTrades()).toHaveLength(1);
+        expect(runtime.paperExecutor.getTrades()[0]?.netProfit).toBe("0.2799");
+        expect(runtime.wallet.getTransactions()).toHaveLength(expectedTransactions.count);
+        expect(runtime.riskManager.getStatus()).toMatchObject({
+          dailyNetProfit: "0.2799",
+          dailyTradeCount: 1,
+        });
+        expect(runtime.executionTracker.canRestartSafely()).toBe(true);
+        expect(runtime.getStatus()).toMatchObject({
+          masterState: "STOPPED",
+          unresolvedExecutionCount: 0,
+          executionReady: false,
+        });
+        database.close();
+        database = undefined;
+      }
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("restores unresolved executions and keeps their reservations active", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-unresolved-restart-"));
+    let database: EngineDatabase | undefined;
+    try {
+      database = persistExecutionInDatabase(directory, true);
+      database.close();
+      database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      const runtime = new MarketEngineRuntime({
+        symbols: [],
+        initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" } },
+        capital: {
+          globalMaxCapitalAllocation: "50",
+          exchangeAllocations: { binance: "40", bybit: "10" },
+        },
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      expect(runtime.getStatus()).toMatchObject({
+        masterState: "ERROR",
+        unresolvedExecutionCount: 1,
+        executionReady: false,
+      });
+      expect(runtime.paperExecutor.getExecutionStatus().unresolvedExecutionCount).toBe(1);
+      expect(runtime.capitalManager.getStatus().reservations[0]?.status).toBe("ACTIVE");
+      await expect(runtime.start()).rejects.toThrow(/unresolved; restart is blocked/);
+      expect(database.connection.prepare(
+        "SELECT status FROM capital_reservations",
+      ).get()).toEqual({ status: "ACTIVE" });
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("retries a committed recovery after restart without repeating its wallet batch", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-recovery-restart-"));
+    let database: EngineDatabase | undefined;
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      const localMarket = createMarket();
+      const localOpportunity = createOpportunity(localMarket, "0.1");
+      const localWallet = createWallet();
+      const localRisk = createRiskManager({ minNetProfit: "0.01" });
+      const localCapital = new CapitalAllocationManager({
+        globalMaxCapitalAllocation: "50",
+        exchangeAllocations: { binance: "40", bybit: "10" },
+      });
+      const localTracker = new ExecutionTracker();
+      localTracker.setStarting();
+      localTracker.setRunning();
+      const localExecutor = new PaperTradeExecutor(
+        localWallet,
+        localRisk,
+        localCapital,
+        localTracker,
+        new ExecutionPersistenceRepository(database),
+      );
+      localExecutor.execute(localOpportunity, localMarket, {
+        buy: { status: "filled" },
+        sell: { status: "zero" },
+      });
+      const cycleId = localTracker.getStatus().unresolvedExecutions[0]?.id;
+      expect(cycleId).toBeDefined();
+      const recordRecovery = vi.spyOn(localTracker, "recordRecovery").mockImplementationOnce(() => {
+        throw new Error("Injected tracker reconciliation failure.");
+      });
+      const request = createRecoveryRequest(localOpportunity, "restart-recovery-1", "0.1", "binance");
+      const failedAttempt = localExecutor.recoverExecution(cycleId!, request);
+      expect(failedAttempt).toMatchObject({ success: false, unresolved: true });
+      const durableTransactionCount = database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM wallet_transactions",
+      ).get() as { count: number };
+      expect(recordRecovery).toHaveBeenCalledOnce();
+      database.close();
+      database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+
+      const runtime = new MarketEngineRuntime({
+        symbols: [],
+        initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" } },
+        capital: {
+          globalMaxCapitalAllocation: "50",
+          exchangeAllocations: { binance: "40", bybit: "10" },
+        },
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      expect(runtime.executionTracker.getStatus().unresolvedExecutionCount).toBe(1);
+      expect(runtime.capitalManager.getStatus().reservations[0]?.status).toBe("ACTIVE");
+      const balancesBeforeRetry = runtime.wallet.getPortfolioSummary();
+      const pnlBeforeRetry = runtime.riskManager.getStatus().dailyNetProfit;
+
+      const retried = runtime.paperExecutor.recoverExecution(cycleId!, request);
+
+      expect(retried).toMatchObject({ success: true, resolved: true });
+      expect(runtime.wallet.getPortfolioSummary()).toEqual(balancesBeforeRetry);
+      expect(runtime.riskManager.getStatus().dailyNetProfit).not.toBe(pnlBeforeRetry);
+      expect(runtime.executionTracker.getStatus().unresolvedExecutionCount).toBe(0);
+      expect(runtime.capitalManager.getStatus().reservations[0]?.status).toBe("RELEASED");
+      expect(database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM wallet_transactions",
+      ).get()).toEqual(durableTransactionCount);
+      expect(database.connection.prepare(
+        "SELECT COUNT(*) AS count FROM paper_recoveries WHERE recovery_id = 'restart-recovery-1'",
+      ).get()).toEqual({ count: 1 });
+    } finally {
+      database?.close();
+      report.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed without repairing a persisted wallet ledger mismatch", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-corrupt-ledger-"));
+    let database: EngineDatabase | undefined;
+    try {
+      database = persistExecutionInDatabase(directory);
+      database.connection.prepare(`
+        UPDATE wallet_balances SET balance = '999'
+        WHERE exchange = 'binance' AND asset = 'USDT'
+      `).run();
+      database.close();
+      database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      const runtime = new MarketEngineRuntime({
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      expect(runtime.getStatus()).toMatchObject({
+        masterState: "ERROR",
+        startupError: expect.stringContaining("wallet balance does not match its ledger"),
+        executionReady: false,
+      });
+      expect(database.connection.prepare(`
+        SELECT balance FROM wallet_balances WHERE exchange = 'binance' AND asset = 'USDT'
+      `).get()).toEqual({ balance: "999" });
+      await expect(runtime.start()).rejects.toThrow(/wallet balance does not match its ledger/);
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed when a persisted reservation no longer matches its execution", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-reservation-mismatch-"));
+    let database: EngineDatabase | undefined;
+    try {
+      database = persistExecutionInDatabase(directory);
+      database.connection.prepare(`
+        UPDATE capital_reservations SET buy_exchange = 'okx'
+      `).run();
+      database.close();
+      database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      const runtime = new MarketEngineRuntime({
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      expect(runtime.getStatus()).toMatchObject({
+        masterState: "ERROR",
+        startupError: expect.stringContaining("reservation ownership/status mismatch"),
+        executionReady: false,
+      });
+      expect(database.connection.prepare(
+        "SELECT buy_exchange, status FROM capital_reservations",
+      ).get()).toEqual({ buy_exchange: "okx", status: "RELEASED" });
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 

@@ -117,6 +117,52 @@ export interface PersistedRiskAccountingEvent {
   readonly timestamp: number;
 }
 
+export interface PersistedWalletBalance {
+  readonly exchange: ExchangeId;
+  readonly asset: string;
+  readonly balance: string;
+}
+
+export interface PersistedWalletTransaction {
+  readonly id: string;
+  readonly batchId: string;
+  readonly batchIndex: number;
+  readonly batchIdempotencyKey: string | null;
+  readonly idempotencyKey: string;
+  readonly executionId: string | null;
+  readonly recoveryId: string | null;
+  readonly exchange: ExchangeId;
+  readonly asset: string;
+  readonly type: "deposit" | "withdrawal";
+  readonly amount: string;
+  readonly balanceAfter: string;
+  readonly timestamp: number;
+}
+
+export interface PersistedExecutionState {
+  readonly cycleId: string;
+  readonly symbol: string;
+  readonly expectedQuantity: string;
+  readonly startedAt: number;
+  readonly status: "active" | "resolved" | "unresolved";
+  readonly resolution: "paired-fill" | "zero-fill" | "recovered" | null;
+  readonly reason: string | null;
+  readonly legs: readonly [PersistedExecutionLeg, PersistedExecutionLeg];
+  readonly context: Record<string, unknown>;
+  readonly opportunityKey: string;
+  readonly reservation: CapitalReservationRecord | null;
+  readonly recoveries: readonly PaperRecoveryRecord[];
+  readonly trade: PersistedPaperTrade | null;
+}
+
+export interface PersistedRuntimeState {
+  readonly walletBalances: readonly PersistedWalletBalance[];
+  readonly walletTransactions: readonly PersistedWalletTransaction[];
+  readonly executions: readonly PersistedExecutionState[];
+  readonly riskDailyStates: readonly PersistedRiskDailyState[];
+  readonly accountingEvents: readonly PersistedRiskAccountingEvent[];
+}
+
 export interface PersistRecoveryBatch {
   readonly cycleId: string;
   readonly record: PaperRecoveryRecord;
@@ -144,6 +190,15 @@ interface WalletTransactionRow {
   readonly amount: string;
   readonly balance_after: string;
   readonly timestamp: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) &&
+    Object.values(value).every((entry) => typeof entry === "string");
 }
 
 function canonicalDecimal(value: string, label: string): string {
@@ -245,28 +300,19 @@ function sameTransaction(
 
 export class ExecutionPersistenceRepository {
   private sessionInitialized = false;
+  private sessionState: PersistedRuntimeState | null = null;
   private transactionFailed = false;
   private transactionFailure: unknown;
 
   constructor(private readonly database: EngineDatabase) {}
 
-  initializeSession(): void {
+  initializeSession(): PersistedRuntimeState {
     this.assertUsable();
-    if (this.sessionInitialized) return;
-    const hasPersistedState = this.database.connection.prepare(`
-      SELECT
-        EXISTS(SELECT 1 FROM execution_cycles) OR
-        EXISTS(SELECT 1 FROM wallet_balances) OR
-        EXISTS(SELECT 1 FROM wallet_transactions) OR
-        EXISTS(SELECT 1 FROM capital_reservations)
-      AS present
-    `).get() as { present: number };
-    if (hasPersistedState.present) {
-      throw new Error(
-        "Persisted execution state exists; startup hydration and recovery are not implemented.",
-      );
-    }
+    if (this.sessionInitialized) return this.sessionState!;
+    const snapshot = this.loadAndValidateRuntimeState();
+    this.sessionState = snapshot;
     this.sessionInitialized = true;
+    return snapshot;
   }
 
   createExecution(execution: CreatePersistedExecution): void {
@@ -639,6 +685,765 @@ export class ExecutionPersistenceRepository {
     });
   }
 
+  private loadAndValidateRuntimeState(): PersistedRuntimeState {
+    const database = this.database.connection;
+    const integrity = database.pragma("integrity_check") as Array<{ integrity_check: string }>;
+    if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok") {
+      throw new Error("Persisted SQLite integrity check failed during startup hydration.");
+    }
+    if ((database.pragma("foreign_key_check") as unknown[]).length > 0) {
+      throw new Error("Persisted SQLite foreign-key check failed during startup hydration.");
+    }
+
+    const walletBalances = database.prepare(`
+      SELECT exchange, asset, balance FROM wallet_balances ORDER BY exchange, asset
+    `).all() as Array<{ exchange: string; asset: string; balance: string }>;
+    const walletTransactions = database.prepare(`
+      SELECT rowid AS sequence, id, batch_id AS batchId, batch_index AS batchIndex,
+        batch_idempotency_key AS batchIdempotencyKey,
+        idempotency_key AS idempotencyKey, execution_id AS executionId,
+        recovery_id AS recoveryId, exchange, asset, type, amount,
+        balance_after AS balanceAfter, timestamp
+      FROM wallet_transactions ORDER BY rowid
+    `).all() as Array<PersistedWalletTransaction & { sequence: number }>;
+    const cycles = database.prepare(`
+      SELECT id, symbol, expected_quantity, started_at, status, resolution, reason
+      FROM execution_cycles ORDER BY rowid
+    `).all() as Array<{
+      id: string; symbol: string; expected_quantity: string; started_at: number;
+      status: string; resolution: string | null; reason: string | null;
+    }>;
+    const legs = database.prepare(`
+      SELECT cycle_id, leg, exchange, status, filled_amount, residual_exposure,
+        filled_quote_amount, fee_asset, fee_amount, fee_quote_value, reason
+      FROM execution_legs ORDER BY cycle_id, leg
+    `).all() as Array<{
+      cycle_id: string; leg: string; exchange: string; status: string;
+      filled_amount: string; residual_exposure: string; filled_quote_amount: string;
+      fee_asset: string | null; fee_amount: string; fee_quote_value: string;
+      reason: string | null;
+    }>;
+    const contexts = database.prepare(`
+      SELECT cycle_id, opportunity_key, context_json, risk_failure_recorded,
+        realized_pnl_recorded, recovery_realized_pnl, wallet_changes_committed,
+        reservation_released
+      FROM execution_context
+    `).all() as Array<{
+      cycle_id: string; opportunity_key: string; context_json: string;
+      risk_failure_recorded: number; realized_pnl_recorded: string;
+      recovery_realized_pnl: string; wallet_changes_committed: number;
+      reservation_released: number;
+    }>;
+    const reservations = database.prepare(`
+      SELECT id, execution_id, buy_exchange, sell_exchange, amount, quote_asset,
+        quantity_asset, quantity, status
+      FROM capital_reservations
+    `).all() as Array<{
+      id: string; execution_id: string | null; buy_exchange: string;
+      sell_exchange: string; amount: string; quote_asset: string;
+      quantity_asset: string; quantity: string; status: string;
+    }>;
+    const recoveries = database.prepare(`
+      SELECT recovery_id, idempotency_key, cycle_id, exchange, side, base_asset,
+        quote_asset, quantity, price, quote_amount, fee_asset, fee_amount,
+        fee_quote_value, residual_base_exposure, wallet_balances_before_json,
+        wallet_balances_after_json, committed, reason, timestamp
+      FROM paper_recoveries ORDER BY rowid
+    `).all() as Array<Record<string, unknown>>;
+    const paperTradeRows = database.prepare(`
+      SELECT * FROM paper_trades ORDER BY rowid
+    `).all() as Array<Record<string, unknown>>;
+    const riskDailyStates = database.prepare(`
+      SELECT date, daily_net_profit, daily_trade_count, consecutive_failed_trades,
+        cooldown_until, updated_at
+      FROM risk_daily_state ORDER BY date
+    `).all() as Array<{
+      date: string; daily_net_profit: string; daily_trade_count: number;
+      consecutive_failed_trades: number; cooldown_until: number | null; updated_at: number;
+    }>;
+    const eventRows = database.prepare(`
+      SELECT idempotency_key, execution_id, recovery_id, event_type, amount, timestamp
+      FROM risk_accounting_events ORDER BY timestamp, id
+    `).all() as Array<{
+      idempotency_key: string; execution_id: string | null; recovery_id: string | null;
+      event_type: string; amount: string | null; timestamp: number;
+    }>;
+
+    const executionById = new Map<string, PersistedExecutionState>();
+    const legsByCycle = new Map<string, Map<string, PersistedExecutionLeg>>();
+    for (const row of legs) {
+      if (!["buy", "sell"].includes(row.leg) ||
+          !["binance", "bybit", "okx"].includes(row.exchange) ||
+          !["pending", "partial", "zero", "filled", "failed", "unknown"].includes(row.status)) {
+        throw new Error(`Invalid persisted execution leg in cycle ${row.cycle_id}.`);
+      }
+      const leg: PersistedExecutionLeg = {
+        side: row.leg as "buy" | "sell",
+        exchange: row.exchange as ExchangeId,
+        status: row.status as PersistedLegStatus,
+        filledAmount: canonicalDecimal(row.filled_amount, "filled amount"),
+        residualExposure: canonicalDecimal(row.residual_exposure, "residual exposure"),
+        filledQuoteAmount: canonicalDecimal(row.filled_quote_amount, "filled quote amount"),
+        feeAsset: row.fee_asset,
+        feeAmount: canonicalDecimal(row.fee_amount, "fee amount"),
+        feeQuoteValue: canonicalDecimal(row.fee_quote_value, "fee quote value"),
+        reason: row.reason,
+      };
+      if (["filledAmount", "residualExposure", "filledQuoteAmount", "feeAmount", "feeQuoteValue"]
+        .some((key) => new Decimal(leg[key as keyof PersistedExecutionLeg] as string).isNegative())) {
+        throw new Error(`Negative persisted execution amount in cycle ${row.cycle_id}.`);
+      }
+      const cycleLegs = legsByCycle.get(row.cycle_id) ?? new Map<string, PersistedExecutionLeg>();
+      if (cycleLegs.has(row.leg)) throw new Error(`Duplicate persisted leg in cycle ${row.cycle_id}.`);
+      cycleLegs.set(row.leg, leg);
+      legsByCycle.set(row.cycle_id, cycleLegs);
+    }
+
+    const contextByCycle = new Map(contexts.map((row) => [row.cycle_id, row]));
+    const reservationsByCycle = new Map<string, CapitalReservationRecord>();
+    for (const row of reservations) {
+      if (!row.execution_id || !["binance", "bybit", "okx"].includes(row.buy_exchange) ||
+          !["binance", "bybit", "okx"].includes(row.sell_exchange) ||
+          !["ACTIVE", "RELEASED"].includes(row.status)) {
+        throw new Error(`Invalid persisted capital reservation ${row.id}.`);
+      }
+      canonicalDecimal(row.amount, "reservation amount");
+      canonicalDecimal(row.quantity, "reservation quantity");
+      if (!new Decimal(row.amount).gt(0) || !new Decimal(row.quantity).gt(0) ||
+          row.buy_exchange === row.sell_exchange) {
+        throw new Error(`Invalid persisted capital reservation ${row.id}.`);
+      }
+      if (reservationsByCycle.has(row.execution_id)) {
+        throw new Error(`Multiple persisted reservations belong to cycle ${row.execution_id}.`);
+      }
+      reservationsByCycle.set(row.execution_id, {
+        id: row.id,
+        executionId: row.execution_id,
+        buyExchange: row.buy_exchange as ExchangeId,
+        sellExchange: row.sell_exchange as ExchangeId,
+        amount: row.amount,
+        quoteAsset: row.quote_asset,
+        quantityAsset: row.quantity_asset,
+        quantity: row.quantity,
+        status: row.status as CapitalReservationRecord["status"],
+      });
+    }
+
+    const recoveriesByCycle = new Map<string, PaperRecoveryRecord[]>();
+    const recoveryById = new Map<string, PaperRecoveryRecord>();
+    const recoveryCycleById = new Map<string, string>();
+    for (const row of recoveries) {
+      if (typeof row.recovery_id !== "string" ||
+          row.idempotency_key !== `paper-recovery:${row.recovery_id}` ||
+          typeof row.cycle_id !== "string" ||
+          !["binance", "bybit", "okx"].includes(String(row.exchange)) ||
+          (row.side !== "buy" && row.side !== "sell") ||
+          (row.committed !== 0 && row.committed !== 1) ||
+          !Number.isSafeInteger(row.timestamp) || Number(row.timestamp) <= 0 ||
+          typeof row.base_asset !== "string" || !row.base_asset.trim() ||
+          typeof row.quote_asset !== "string" || !row.quote_asset.trim() ||
+          typeof row.fee_asset !== "string" || !row.fee_asset.trim()) {
+        throw new Error("Invalid persisted paper recovery identity.");
+      }
+      let before: Record<string, string>;
+      let after: Record<string, string>;
+      try {
+        before = JSON.parse(String(row.wallet_balances_before_json)) as Record<string, string>;
+        after = JSON.parse(String(row.wallet_balances_after_json)) as Record<string, string>;
+      } catch {
+        throw new Error(`Invalid persisted wallet snapshot for recovery ${String(row.recovery_id)}.`);
+      }
+      if (!isStringRecord(before) || !isStringRecord(after) ||
+          Object.keys(before).length !== Object.keys(after).length) {
+        throw new Error(`Inconsistent persisted wallet snapshot for recovery ${String(row.recovery_id)}.`);
+      }
+      for (const asset of Object.keys(before)) {
+        canonicalDecimal(before[asset]!, "recovery wallet balance");
+        canonicalDecimal(after[asset]!, "recovery wallet balance");
+        if (new Decimal(before[asset]!).isNegative() || new Decimal(after[asset]!).isNegative()) {
+          throw new Error(`Negative persisted wallet snapshot for recovery ${String(row.recovery_id)}.`);
+        }
+      }
+      const record: PaperRecoveryRecord = {
+        recoveryId: String(row.recovery_id),
+        exchange: String(row.exchange),
+        side: row.side,
+        baseAsset: String(row.base_asset),
+        quoteAsset: String(row.quote_asset),
+        quantity: canonicalDecimal(String(row.quantity), "recovery quantity"),
+        price: canonicalDecimal(String(row.price), "recovery price"),
+        quoteAmount: canonicalDecimal(String(row.quote_amount), "recovery quote amount"),
+        feeAsset: String(row.fee_asset),
+        feeAmount: canonicalDecimal(String(row.fee_amount), "recovery fee amount"),
+        feeQuoteValue: canonicalDecimal(String(row.fee_quote_value), "recovery fee quote value"),
+        residualBaseExposure: canonicalDecimal(String(row.residual_base_exposure), "recovery residual exposure"),
+        walletBalancesBefore: before,
+        walletBalancesAfter: after,
+        committed: row.committed === 1,
+        reason: typeof row.reason === "string" ? row.reason : null,
+        timestamp: Number(row.timestamp),
+      };
+      if (!record.quantity || !new Decimal(record.quantity).gt(0) ||
+          !new Decimal(record.price).gt(0) || !new Decimal(record.quoteAmount).gt(0) ||
+          new Decimal(record.feeAmount).isNegative() ||
+          new Decimal(record.feeQuoteValue).isNegative() ||
+          new Decimal(record.residualBaseExposure).isNegative() ||
+          (!record.committed && (!record.reason ||
+            JSON.stringify(before) !== JSON.stringify(after)))) {
+        throw new Error(`Inconsistent persisted recovery ${record.recoveryId}.`);
+      }
+      if (recoveryById.has(record.recoveryId)) {
+        throw new Error(`Duplicate persisted recovery ID ${record.recoveryId}.`);
+      }
+      recoveryById.set(record.recoveryId, record);
+      recoveryCycleById.set(record.recoveryId, String(row.cycle_id));
+      const list = recoveriesByCycle.get(String(row.cycle_id)) ?? [];
+      list.push(record);
+      recoveriesByCycle.set(String(row.cycle_id), list);
+    }
+
+    const tradeByCycle = new Map<string, PersistedPaperTrade>();
+    for (const row of paperTradeRows) {
+      if (typeof row.cycle_id !== "string" || row.idempotency_key !== `paper-trade:${row.cycle_id}` ||
+          row.execution_ready !== 0) {
+        throw new Error("Invalid persisted paper trade identity or safety state.");
+      }
+      const trade: PersistedPaperTrade = {
+        id: String(row.id),
+        symbol: String(row.symbol),
+        baseAsset: String(row.base_asset),
+        quoteAsset: String(row.quote_asset),
+        buyExchange: String(row.buy_exchange) as ExchangeId,
+        sellExchange: String(row.sell_exchange) as ExchangeId,
+        quantity: String(row.quantity),
+        buyPrice: String(row.buy_price),
+        sellPrice: String(row.sell_price),
+        buyCost: String(row.buy_cost),
+        sellRevenue: String(row.sell_revenue),
+        buyFee: String(row.buy_fee),
+        sellFee: String(row.sell_fee),
+        buyFeeAsset: String(row.buy_fee_asset),
+        buyFeeAmount: String(row.buy_fee_amount),
+        sellFeeAsset: String(row.sell_fee_asset),
+        sellFeeAmount: String(row.sell_fee_amount),
+        totalFees: String(row.total_fees),
+        netProfit: String(row.net_profit),
+        feeVerification: row.fee_verification as PersistedPaperTrade["feeVerification"],
+        executedAt: Number(row.executed_at),
+        executionReady: false,
+      };
+      this.validatePaperTrade(trade);
+      if (!["binance", "bybit", "okx"].includes(trade.buyExchange) ||
+          !["binance", "bybit", "okx"].includes(trade.sellExchange) ||
+          trade.buyExchange === trade.sellExchange ||
+          (trade.feeVerification !== "estimated" && trade.feeVerification !== "verified")) {
+        throw new Error("Persisted paper trade contains invalid exchange or fee metadata.");
+      }
+      if (tradeByCycle.has(String(row.cycle_id))) {
+        throw new Error(`Duplicate persisted paper trade for cycle ${String(row.cycle_id)}.`);
+      }
+      tradeByCycle.set(String(row.cycle_id), trade);
+    }
+
+    for (const row of cycles) {
+      const cycleLegs = legsByCycle.get(row.id);
+      const contextRow = contextByCycle.get(row.id);
+      if (!cycleLegs || cycleLegs.size !== 2 ||
+          !cycleLegs.has("buy") || !cycleLegs.has("sell") || !contextRow) {
+        throw new Error(`Persisted execution ${row.id} is missing one or more required records.`);
+      }
+      if (!["active", "resolved", "unresolved"].includes(row.status) ||
+          ![null, "paired-fill", "zero-fill", "recovered"].includes(row.resolution)) {
+        throw new Error(`Invalid persisted execution status for ${row.id}.`);
+      }
+      const expectedQuantity = canonicalDecimal(row.expected_quantity, "expected quantity");
+      if (!new Decimal(expectedQuantity).gt(0) ||
+          (row.status === "resolved") !== (row.resolution !== null)) {
+        throw new Error(`Inconsistent persisted execution resolution for ${row.id}.`);
+      }
+      let context: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(contextRow.context_json);
+        if (!isRecord(parsed)) throw new Error();
+        context = parsed;
+      } catch {
+        throw new Error(`Invalid persisted execution context for ${row.id}.`);
+      }
+      const buyLeg = cycleLegs.get("buy")!;
+      const sellLeg = cycleLegs.get("sell")!;
+      const contextBuy = isRecord(context.buyLeg) ? context.buyLeg : null;
+      const contextSell = isRecord(context.sellLeg) ? context.sellLeg : null;
+      const reservation = reservationsByCycle.get(row.id) ?? null;
+      const contextReservationId = context.reservationId;
+      const contextRecoveries = context.recoveryTransactions;
+      const contextStatus = context.status;
+      if (context.cycleId !== row.id || context.symbol !== row.symbol ||
+          context.expectedQuantity !== expectedQuantity ||
+          context.opportunityKey !== contextRow.opportunity_key ||
+          (context.buyExchange !== buyLeg.exchange) || (context.sellExchange !== sellLeg.exchange) ||
+          contextStatus !== row.status ||
+          !contextBuy || !contextSell ||
+          contextBuy.status !== buyLeg.status || contextBuy.filledAmount !== buyLeg.filledAmount ||
+          contextBuy.filledQuoteAmount !== buyLeg.filledQuoteAmount ||
+          contextBuy.feeAsset !== buyLeg.feeAsset ||
+          contextBuy.feeAmount !== buyLeg.feeAmount ||
+          contextBuy.feeQuoteValue !== buyLeg.feeQuoteValue ||
+          contextSell.status !== sellLeg.status || contextSell.filledAmount !== sellLeg.filledAmount ||
+          contextSell.filledQuoteAmount !== sellLeg.filledQuoteAmount ||
+          contextSell.feeAsset !== sellLeg.feeAsset ||
+          contextSell.feeAmount !== sellLeg.feeAmount ||
+          contextSell.feeQuoteValue !== sellLeg.feeQuoteValue ||
+          !Array.isArray(contextRecoveries) ||
+          contextRecoveries.length !== (recoveriesByCycle.get(row.id)?.length ?? 0) ||
+          contextReservationId !== (reservation?.id ?? undefined) ||
+          context.reservationReleased !== (contextRow.reservation_released === 1) ||
+          context.riskFailureRecorded !== (contextRow.risk_failure_recorded === 1) ||
+          context.walletChangesCommitted !== (contextRow.wallet_changes_committed === 1) ||
+          context.realizedPnlRecorded !== contextRow.realized_pnl_recorded ||
+          context.recoveryRealizedPnl !== contextRow.recovery_realized_pnl) {
+        throw new Error(`Persisted execution context does not match records for cycle ${row.id}.`);
+      }
+      for (const sideLeg of [buyLeg, sellLeg]) {
+        if (new Decimal(sideLeg.filledAmount).gt(expectedQuantity) ||
+            new Decimal(sideLeg.residualExposure).gt(expectedQuantity) ||
+            !new Decimal(sideLeg.residualExposure).eq(
+              sideLeg.status === "unknown"
+                ? expectedQuantity
+                : Decimal.max(0, new Decimal(expectedQuantity).minus(sideLeg.filledAmount)),
+            )) {
+          throw new Error(`Persisted fill/residual relationship is invalid for cycle ${row.id}.`);
+        }
+      }
+      if (reservation && (reservation.executionId !== row.id ||
+          reservation.buyExchange !== buyLeg.exchange ||
+          reservation.sellExchange !== sellLeg.exchange ||
+          ((reservation.status === "RELEASED") !== (contextRow.reservation_released === 1)))) {
+        throw new Error(`Persisted reservation ownership/status mismatch for cycle ${row.id}.`);
+      }
+      if (reservation) {
+        const opportunity = isRecord(context.initialOpportunity) ? context.initialOpportunity : null;
+        const result = opportunity && isRecord(opportunity.result) ? opportunity.result : null;
+        if (!result || typeof result.buyCost !== "string" ||
+            typeof result.buyFee !== "string" ||
+            !new Decimal(reservation.amount).eq(
+              new Decimal(canonicalDecimal(result.buyCost, "opportunity buy cost"))
+                .plus(canonicalDecimal(result.buyFee, "opportunity buy fee")),
+            ) ||
+            reservation.quoteAsset !== context.quoteAsset ||
+            reservation.quantityAsset !== context.baseAsset ||
+            !new Decimal(reservation.quantity).eq(expectedQuantity)) {
+          throw new Error(`Persisted reservation amounts do not match execution ${row.id}.`);
+        }
+      }
+      if (!reservation && contextRow.reservation_released === 1) {
+        throw new Error(`Cycle ${row.id} records a released reservation that does not exist.`);
+      }
+      const cycleRecoveries = recoveriesByCycle.get(row.id) ?? [];
+      let outstandingRecoveryExposure = new Decimal(buyLeg.filledAmount)
+        .minus(sellLeg.filledAmount).abs();
+      cycleRecoveries.forEach((recovery, index) => {
+        const saved = contextRecoveries[index];
+        if (!isRecord(saved) || saved.recoveryId !== recovery.recoveryId ||
+            saved.committed !== recovery.committed ||
+            saved.residualBaseExposure !== recovery.residualBaseExposure) {
+          throw new Error(`Persisted recovery context mismatch for cycle ${row.id}.`);
+        }
+        const imbalance = new Decimal(buyLeg.filledAmount).minus(sellLeg.filledAmount);
+        const expectedSide = imbalance.gt(0) ? "sell" : "buy";
+        const expectedExchange = imbalance.gt(0) ? buyLeg.exchange : sellLeg.exchange;
+        if (imbalance.isZero() || recovery.side !== expectedSide ||
+            recovery.exchange !== expectedExchange || recovery.baseAsset !== context.baseAsset ||
+            recovery.quoteAsset !== context.quoteAsset) {
+          throw new Error(`Persisted recovery identity does not match exposure in cycle ${row.id}.`);
+        }
+        const baseFee = recovery.feeAsset.toUpperCase() === recovery.baseAsset
+          ? new Decimal(recovery.feeAmount)
+          : new Decimal(0);
+        const offset = recovery.side === "sell"
+          ? new Decimal(recovery.quantity).plus(baseFee)
+          : new Decimal(recovery.quantity).minus(baseFee);
+        if (!offset.gt(0) || offset.gt(outstandingRecoveryExposure)) {
+          throw new Error(`Persisted recovery exceeds outstanding exposure in cycle ${row.id}.`);
+        }
+        const expectedResidual = recovery.committed
+          ? outstandingRecoveryExposure.minus(offset)
+          : outstandingRecoveryExposure;
+        if (!expectedResidual.eq(recovery.residualBaseExposure)) {
+          throw new Error(`Persisted recovery residual does not reconcile in cycle ${row.id}.`);
+        }
+        if (recovery.committed) outstandingRecoveryExposure = expectedResidual;
+      });
+      if (row.status === "resolved") {
+        if (row.resolution === "paired-fill" &&
+            (buyLeg.status !== "filled" || sellLeg.status !== "filled" ||
+              !new Decimal(buyLeg.filledAmount).eq(expectedQuantity) ||
+              !new Decimal(sellLeg.filledAmount).eq(expectedQuantity) ||
+              !new Decimal(buyLeg.residualExposure).isZero() ||
+              !new Decimal(sellLeg.residualExposure).isZero())) {
+          throw new Error(`Resolved paired execution ${row.id} has incomplete fills.`);
+        }
+        if (row.resolution === "zero-fill" &&
+            (buyLeg.status !== "zero" || sellLeg.status !== "zero" ||
+              !new Decimal(buyLeg.filledAmount).isZero() ||
+              !new Decimal(sellLeg.filledAmount).isZero())) {
+          throw new Error(`Resolved zero-fill execution ${row.id} has non-zero fills.`);
+        }
+        if (row.resolution === "recovered" &&
+            (!cycleRecoveries.length ||
+              !cycleRecoveries[cycleRecoveries.length - 1]!.committed ||
+              !new Decimal(cycleRecoveries[cycleRecoveries.length - 1]!.residualBaseExposure).isZero() ||
+              !outstandingRecoveryExposure.isZero())) {
+          throw new Error(`Resolved recovery ${row.id} lacks a committed zero-residual record.`);
+        }
+      }
+      const trade = tradeByCycle.get(row.id) ?? null;
+      if ((trade && (row.status !== "resolved" || row.resolution !== "paired-fill" ||
+            trade.symbol !== row.symbol ||
+            trade.buyExchange !== buyLeg.exchange ||
+            trade.sellExchange !== sellLeg.exchange ||
+            trade.baseAsset !== context.baseAsset ||
+            trade.quoteAsset !== context.quoteAsset ||
+            !new Decimal(trade.quantity).eq(expectedQuantity) ||
+            trade.buyCost !== buyLeg.filledQuoteAmount ||
+            trade.sellRevenue !== sellLeg.filledQuoteAmount ||
+            trade.buyFee !== buyLeg.feeQuoteValue ||
+            trade.sellFee !== sellLeg.feeQuoteValue))) {
+        throw new Error(`Persisted paper trade does not match execution ${row.id}.`);
+      }
+      executionById.set(row.id, {
+        cycleId: row.id,
+        symbol: row.symbol,
+        expectedQuantity,
+        startedAt: row.started_at,
+        status: row.status as PersistedExecutionState["status"],
+        resolution: row.resolution as PersistedExecutionState["resolution"],
+        reason: row.reason,
+        legs: [buyLeg, sellLeg],
+        context,
+        opportunityKey: contextRow.opportunity_key,
+        reservation,
+        recoveries: cycleRecoveries,
+        trade,
+      });
+    }
+    if (executionById.size !== cycles.length || contextByCycle.size !== cycles.length ||
+        legsByCycle.size !== cycles.length || reservationsByCycle.size !== reservations.length ||
+        recoveries.some((row) => !executionById.has(String(row.cycle_id))) ||
+        tradeByCycle.size !== paperTradeRows.length) {
+      throw new Error("Persisted execution relationships contain orphaned records.");
+    }
+
+    const transactionsByBatch = new Map<string, Array<typeof walletTransactions[number]>>();
+    const lastBalance = new Map<string, Decimal>();
+    for (const transaction of walletTransactions) {
+      if (!["binance", "bybit", "okx"].includes(transaction.exchange) ||
+          (transaction.type !== "deposit" && transaction.type !== "withdrawal") ||
+          !transaction.asset || transaction.asset !== transaction.asset.trim().toUpperCase() ||
+          !Number.isSafeInteger(transaction.batchIndex) || transaction.batchIndex < 0 ||
+          transaction.idempotencyKey !== `${transaction.batchId}:${transaction.batchIndex}` ||
+          (transaction.batchIndex === 0
+            ? transaction.batchIdempotencyKey !== transaction.batchId
+            : transaction.batchIdempotencyKey !== null)) {
+        throw new Error(`Invalid persisted wallet transaction ${transaction.id}.`);
+      }
+      const amount = new Decimal(canonicalDecimal(transaction.amount, "wallet transaction amount"));
+      const after = new Decimal(canonicalDecimal(transaction.balanceAfter, "wallet transaction balance"));
+      if (!amount.gt(0) || after.isNegative()) {
+        throw new Error(`Invalid persisted wallet transaction amount ${transaction.id}.`);
+      }
+      const key = `${transaction.exchange}:${transaction.asset}`;
+      const prior = lastBalance.get(key);
+      if (prior) {
+        const expected = transaction.type === "deposit" ? prior.plus(amount) : prior.minus(amount);
+        if (expected.isNegative() || !expected.eq(after)) {
+          throw new Error(`Persisted wallet ledger does not reconcile for ${key}.`);
+        }
+      } else {
+        const start = transaction.type === "deposit" ? after.minus(amount) : after.plus(amount);
+        if (start.isNegative()) throw new Error(`Persisted wallet ledger begins with a negative ${key} balance.`);
+      }
+      lastBalance.set(key, after);
+      const batch = transactionsByBatch.get(transaction.batchId) ?? [];
+      batch.push(transaction);
+      transactionsByBatch.set(transaction.batchId, batch);
+      if (transaction.executionId && !executionById.has(transaction.executionId)) {
+        throw new Error(`Wallet transaction ${transaction.id} references an unknown execution.`);
+      }
+      if (!transaction.executionId) {
+        throw new Error(`Wallet transaction ${transaction.id} has no execution owner.`);
+      }
+      if (transaction.recoveryId) {
+        const recovery = recoveryById.get(transaction.recoveryId);
+        if (!recovery || !recovery.committed || recovery.exchange !== transaction.exchange ||
+            transaction.executionId !== recoveryCycleById.get(transaction.recoveryId)) {
+          throw new Error(`Wallet transaction ${transaction.id} does not match its recovery.`);
+        }
+      }
+    }
+    for (const [batchId, batch] of transactionsByBatch) {
+      if (batch.some((item, index) => item.batchIndex !== index) ||
+          !batch[0] || batch[0].batchIdempotencyKey !== batchId) {
+        throw new Error(`Persisted wallet batch ${batchId} is incomplete or unordered.`);
+      }
+    }
+    const balanceMap = new Map<string, string>();
+    for (const row of walletBalances) {
+      if (!["binance", "bybit", "okx"].includes(row.exchange) ||
+          !row.asset || row.asset !== row.asset.trim().toUpperCase()) {
+        throw new Error("Invalid persisted wallet balance identity.");
+      }
+      const value = new Decimal(canonicalDecimal(row.balance, "wallet balance"));
+      const key = `${row.exchange}:${row.asset}`;
+      const ledgerBalance = lastBalance.get(key);
+      if (value.isNegative() || !ledgerBalance || !value.eq(ledgerBalance)) {
+        throw new Error(`Persisted wallet balance does not match its ledger for ${key}.`);
+      }
+      balanceMap.set(key, value.toString());
+    }
+    if (balanceMap.size !== lastBalance.size) {
+      throw new Error("Persisted wallet ledger and balance snapshots have different keys.");
+    }
+
+    const netMovement = new Map<string, Decimal>();
+    for (const transaction of walletTransactions.filter(({ recoveryId }) => recoveryId === null)) {
+      const key = `${transaction.executionId}:${transaction.exchange}:${transaction.asset}`;
+      const movement = new Decimal(transaction.amount)
+        .mul(transaction.type === "deposit" ? 1 : -1);
+      netMovement.set(key, (netMovement.get(key) ?? new Decimal(0)).plus(movement));
+    }
+    for (const execution of executionById.values()) {
+      const expectedMovement = new Map<string, Decimal>();
+      const addMovement = (exchange: ExchangeId, asset: string, amount: Decimal) => {
+        const key = `${execution.cycleId}:${exchange}:${asset.toUpperCase()}`;
+        expectedMovement.set(key, (expectedMovement.get(key) ?? new Decimal(0)).plus(amount));
+      };
+      for (const leg of execution.legs) {
+        const filled = new Decimal(leg.filledAmount);
+        const quote = new Decimal(leg.filledQuoteAmount);
+        const fee = new Decimal(leg.feeAmount);
+        const feeAsset = leg.feeAsset?.toUpperCase();
+        if (leg.side === "buy") {
+          addMovement(leg.exchange, String(execution.context.quoteAsset), quote.negated());
+          addMovement(leg.exchange, String(execution.context.baseAsset), filled);
+          if (fee.gt(0) && feeAsset) addMovement(leg.exchange, feeAsset, fee.negated());
+        } else {
+          addMovement(leg.exchange, String(execution.context.baseAsset), filled.negated());
+          addMovement(leg.exchange, String(execution.context.quoteAsset), quote);
+          if (fee.gt(0) && feeAsset) addMovement(leg.exchange, feeAsset, fee.negated());
+        }
+      }
+      const keys = new Set([
+        ...expectedMovement.keys(),
+        ...[...netMovement.keys()].filter((key) => key.startsWith(`${execution.cycleId}:`)),
+      ]);
+      for (const key of keys) {
+        if (!(expectedMovement.get(key) ?? new Decimal(0))
+          .eq(netMovement.get(key) ?? new Decimal(0))) {
+          throw new Error(`Execution wallet ledger does not match fills for ${execution.cycleId}.`);
+        }
+      }
+      const hasWalletTransactions = walletTransactions.some(
+        ({ executionId }) => executionId === execution.cycleId,
+      );
+      if (execution.context.walletChangesCommitted !== hasWalletTransactions) {
+        throw new Error(`Execution wallet-commit flag does not match ledger for ${execution.cycleId}.`);
+      }
+    }
+
+    for (const recovery of recoveryById.values()) {
+      const batch = transactionsByBatch.get(`recovery:${recovery.recoveryId}`) ?? [];
+      if (recovery.committed !== (batch.length > 0) ||
+          batch.some((transaction) => transaction.recoveryId !== recovery.recoveryId)) {
+        throw new Error(`Persisted recovery wallet batch mismatch for ${recovery.recoveryId}.`);
+      }
+      if (recovery.committed) {
+        const expected = recovery.side === "buy"
+          ? [
+              { asset: recovery.quoteAsset, type: "withdrawal", amount: recovery.quoteAmount },
+              { asset: recovery.baseAsset, type: "deposit", amount: recovery.quantity },
+            ]
+          : [
+              { asset: recovery.baseAsset, type: "withdrawal", amount: recovery.quantity },
+              { asset: recovery.quoteAsset, type: "deposit", amount: recovery.quoteAmount },
+            ];
+        if (new Decimal(recovery.feeAmount).gt(0)) {
+          expected.push({
+            asset: recovery.feeAsset,
+            type: "withdrawal",
+            amount: recovery.feeAmount,
+          });
+        }
+        if (batch.length !== expected.length ||
+            batch.some((transaction, index) => {
+              const operation = expected[index]!;
+              return transaction.exchange !== recovery.exchange ||
+                transaction.asset !== operation.asset.toUpperCase() ||
+                transaction.type !== operation.type ||
+                transaction.amount !== operation.amount;
+            })) {
+          throw new Error(`Recovery ledger does not match financial details for ${recovery.recoveryId}.`);
+        }
+      }
+      const byAsset = new Map<string, typeof batch>();
+      for (const transaction of batch) {
+        if (transaction.exchange !== recovery.exchange) {
+          throw new Error(`Recovery ${recovery.recoveryId} contains a cross-exchange wallet transaction.`);
+        }
+        const list = byAsset.get(transaction.asset) ?? [];
+        list.push(transaction);
+        byAsset.set(transaction.asset, list);
+      }
+      for (const asset of new Set([
+        ...Object.keys(recovery.walletBalancesBefore),
+        ...Object.keys(recovery.walletBalancesAfter),
+        ...byAsset.keys(),
+      ])) {
+        const assetTransactions = byAsset.get(asset) ?? [];
+        const before = new Decimal(recovery.walletBalancesBefore[asset] ?? "0");
+        const after = new Decimal(recovery.walletBalancesAfter[asset] ?? "0");
+        if (assetTransactions.length === 0) {
+          if (!before.eq(after)) {
+            throw new Error(`Recovery ${recovery.recoveryId} changed an unledgered wallet asset.`);
+          }
+          continue;
+        }
+        const first = assetTransactions[0]!;
+        const firstBalance = new Decimal(first.balanceAfter);
+        const inferredBefore = first.type === "deposit"
+          ? firstBalance.minus(first.amount)
+          : firstBalance.plus(first.amount);
+        const last = assetTransactions[assetTransactions.length - 1]!;
+        if (!inferredBefore.eq(before) || !new Decimal(last.balanceAfter).eq(after)) {
+          throw new Error(`Persisted recovery snapshot mismatch for ${recovery.recoveryId}:${asset}.`);
+        }
+      }
+    }
+
+    const accountingEvents: PersistedRiskAccountingEvent[] = eventRows.map((row) => {
+      if (!row.execution_id || !executionById.has(row.execution_id) ||
+          !["trade_success", "execution_failure", "realized_pnl"].includes(row.event_type) ||
+          !Number.isSafeInteger(row.timestamp)) {
+        throw new Error("Invalid persisted risk accounting event.");
+      }
+      if (row.amount !== null) canonicalDecimal(row.amount, "risk accounting amount");
+      const execution = executionById.get(row.execution_id)!;
+      const keys = execution.context.accountedRiskEventKeys;
+      if (!Array.isArray(keys) || !keys.includes(row.idempotency_key)) {
+        throw new Error(`Risk accounting event ${row.idempotency_key} is not recorded in its execution context.`);
+      }
+      if (row.event_type === "trade_success" &&
+          (!execution.trade || row.recovery_id !== null ||
+            execution.context.riskSuccessRecorded !== true)) {
+        throw new Error(`Trade accounting event does not match execution ${row.execution_id}.`);
+      }
+      if (row.event_type === "execution_failure" &&
+          (row.amount !== null ||
+            (execution.context.riskFailureRecorded !== true &&
+              execution.context.riskSuccessRecorded !== true) ||
+            row.recovery_id !== null)) {
+        throw new Error(`Failure accounting event does not match execution ${row.execution_id}.`);
+      }
+      if (row.recovery_id &&
+          (!recoveryById.get(row.recovery_id)?.committed ||
+            recoveryCycleById.get(row.recovery_id) !== row.execution_id)) {
+        throw new Error(`Risk accounting event references an uncommitted recovery ${row.recovery_id}.`);
+      }
+      return {
+        idempotencyKey: row.idempotency_key,
+        executionId: row.execution_id,
+        recoveryId: row.recovery_id,
+        eventType: row.event_type as PersistedRiskAccountingEvent["eventType"],
+        amount: row.amount,
+        timestamp: row.timestamp,
+      };
+    });
+    const stateByDate = new Map<string, PersistedRiskDailyState>();
+    for (const state of riskDailyStates) {
+      canonicalDecimal(state.daily_net_profit, "daily net P&L");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(state.date) ||
+          !Number.isInteger(state.daily_trade_count) || state.daily_trade_count < 0 ||
+          !Number.isInteger(state.consecutive_failed_trades) || state.consecutive_failed_trades < 0 ||
+          !Number.isSafeInteger(state.updated_at) ||
+          (state.cooldown_until !== null && !Number.isSafeInteger(state.cooldown_until))) {
+        throw new Error(`Invalid persisted risk state for ${state.date}.`);
+      }
+      const dailyEvents = accountingEvents.filter(({ timestamp }) =>
+        new Date(timestamp).toISOString().slice(0, 10) === state.date);
+      const dailyProfit = dailyEvents.reduce((sum, event) =>
+        event.eventType === "trade_success" || event.eventType === "realized_pnl"
+          ? sum.plus(event.amount ?? "0")
+          : sum, new Decimal(0));
+      const dailyTrades = dailyEvents.filter(({ eventType }) => eventType === "trade_success").length;
+      if (!dailyProfit.eq(state.daily_net_profit) || dailyTrades !== state.daily_trade_count) {
+        throw new Error(`Persisted risk daily totals do not reconcile for ${state.date}.`);
+      }
+      if (state.consecutive_failed_trades >
+          dailyEvents.filter(({ eventType }) => eventType === "execution_failure").length) {
+        throw new Error(`Persisted failure count does not reconcile for ${state.date}.`);
+      }
+      stateByDate.set(state.date, {
+        date: state.date,
+        dailyNetProfit: state.daily_net_profit,
+        dailyTradeCount: state.daily_trade_count,
+        consecutiveFailedTrades: state.consecutive_failed_trades,
+        cooldownUntil: state.cooldown_until,
+        updatedAt: state.updated_at,
+      });
+    }
+    const eventKeysByCycle = new Map<string, Set<string>>();
+    for (const event of accountingEvents) {
+      const keys = eventKeysByCycle.get(event.executionId) ?? new Set<string>();
+      keys.add(event.idempotencyKey);
+      eventKeysByCycle.set(event.executionId, keys);
+      const eventDate = new Date(event.timestamp).toISOString().slice(0, 10);
+      if (!stateByDate.has(eventDate)) {
+        throw new Error(`Persisted accounting events have no daily risk snapshot for ${eventDate}.`);
+      }
+    }
+    for (const execution of executionById.values()) {
+      const recordedKeys = execution.context.accountedRiskEventKeys;
+      const actualKeys = eventKeysByCycle.get(execution.cycleId) ?? new Set<string>();
+      if (!Array.isArray(recordedKeys) || recordedKeys.length !== actualKeys.size ||
+          recordedKeys.some((key) => typeof key !== "string" || !actualKeys.has(key))) {
+        throw new Error(`Persisted risk accounting keys do not reconcile for ${execution.cycleId}.`);
+      }
+      const executionEvents = accountingEvents.filter(({ executionId }) =>
+        executionId === execution.cycleId);
+      const tradeSuccesses = executionEvents.filter(({ eventType }) =>
+        eventType === "trade_success");
+      if ((execution.context.riskSuccessRecorded === true) !== (tradeSuccesses.length === 1) ||
+          tradeSuccesses.some(() => !execution.trade)) {
+        throw new Error(`Persisted risk success flag does not reconcile for ${execution.cycleId}.`);
+      }
+      const accountedPnl = executionEvents.reduce((sum, event) =>
+        event.eventType === "realized_pnl" || event.eventType === "trade_success"
+          ? sum.plus(event.amount ?? "0")
+          : sum, new Decimal(0));
+      if (!accountedPnl.eq(String(execution.context.realizedPnlRecorded))) {
+        throw new Error(`Persisted execution P&L does not reconcile for ${execution.cycleId}.`);
+      }
+    }
+
+    return {
+      walletBalances: walletBalances.map((row) => ({
+        exchange: row.exchange as ExchangeId,
+        asset: row.asset,
+        balance: row.balance,
+      })),
+      walletTransactions: walletTransactions.map(({ sequence: _sequence, ...row }) => row),
+      executions: [...executionById.values()],
+      riskDailyStates: riskDailyStates.map((row) => ({
+        date: row.date,
+        dailyNetProfit: row.daily_net_profit,
+        dailyTradeCount: row.daily_trade_count,
+        consecutiveFailedTrades: row.consecutive_failed_trades,
+        cooldownUntil: row.cooldown_until,
+        updatedAt: row.updated_at,
+      })),
+      accountingEvents,
+    };
+  }
+
   private assertIdempotentReplay(
     database: EngineDatabase["connection"],
     update: PersistExecutionLeg,
@@ -891,7 +1696,26 @@ export class ExecutionPersistenceRepository {
       trade.sellRevenue, trade.buyFee, trade.sellFee, trade.buyFeeAmount,
       trade.sellFeeAmount, trade.totalFees, trade.netProfit,
     ]) canonicalDecimal(value, "paper trade amount");
-    if (trade.executionReady !== false) throw new Error("Live-ready paper trades cannot be persisted.");
+    if (trade.executionReady !== false ||
+        !new Decimal(trade.quantity).gt(0) ||
+        !new Decimal(trade.buyPrice).gt(0) ||
+        !new Decimal(trade.sellPrice).gt(0) ||
+        !new Decimal(trade.buyCost).gt(0) ||
+        !new Decimal(trade.sellRevenue).gt(0) ||
+        !new Decimal(trade.buyFee).gte(0) ||
+        !new Decimal(trade.sellFee).gte(0) ||
+        !new Decimal(trade.buyFeeAmount).gte(0) ||
+        !new Decimal(trade.sellFeeAmount).gte(0) ||
+        !new Decimal(trade.totalFees).eq(new Decimal(trade.buyFee).plus(trade.sellFee)) ||
+        !new Decimal(trade.netProfit).eq(
+          new Decimal(trade.sellRevenue)
+            .minus(trade.buyCost)
+            .minus(trade.buyFee)
+            .minus(trade.sellFee),
+        ) ||
+        !new Decimal(trade.netProfit).gt(0)) {
+      throw new Error("Persisted paper trade financial relationships are invalid.");
+    }
   }
 
   private persistRiskAccounting(

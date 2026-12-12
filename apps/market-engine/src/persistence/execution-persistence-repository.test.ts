@@ -125,11 +125,25 @@ describe("ExecutionPersistenceRepository", () => {
       .toEqual({ count: 1 });
   });
 
-  it("fails closed when a new runtime encounters persisted state without hydration", () => {
+  it("rejects persisted rows whose execution context cannot be reconciled", () => {
     const repository = createRepository();
     repository.createExecution(createExecution());
     expect(() => repository.initializeSession())
-      .toThrow(/startup hydration and recovery are not implemented/);
+      .toThrow(/Persisted execution context does not match records/);
+  });
+
+  it("returns an idempotent empty startup snapshot for a pristine database", () => {
+    const repository = createRepository();
+    const first = repository.initializeSession();
+    const second = repository.initializeSession();
+    expect(first).toEqual({
+      walletBalances: [],
+      walletTransactions: [],
+      executions: [],
+      riskDailyStates: [],
+      accountingEvents: [],
+    });
+    expect(second).toBe(first);
   });
 
   it("rolls back cycle and reservation together when reservation data is invalid", () => {

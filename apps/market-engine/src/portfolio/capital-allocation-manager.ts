@@ -370,6 +370,43 @@ export class CapitalAllocationManager {
     );
   }
 
+  restoreReservations(records: readonly CapitalReservationRecord[]): void {
+    if (this.reservations.size > 0) {
+      throw new Error("Cannot hydrate capital reservations after allocation has begun.");
+    }
+    const executionIds = new Set<string>();
+    for (const record of records) {
+      this.assertKnownExchange(record.buyExchange);
+      this.assertKnownExchange(record.sellExchange);
+      const amount = this.parsePositive(record.amount, "reservation amount");
+      const quantity = this.parsePositive(record.quantity, "reservation quantity");
+      if (!record.id.trim() || !record.executionId ||
+          record.buyExchange === record.sellExchange ||
+          (record.status !== "ACTIVE" && record.status !== "RELEASED") ||
+          this.reservations.has(record.id) || executionIds.has(record.executionId)) {
+        throw new Error(`Invalid or duplicate persisted capital reservation ${record.id}.`);
+      }
+      executionIds.add(record.executionId);
+      this.reservations.set(record.id, this.freezeReservation({
+        ...record,
+        amount: amount.toString(),
+        quantity: quantity.toString(),
+        quoteAsset: this.parseAsset(record.quoteAsset, "reservation quote asset"),
+        quantityAsset: this.parseAsset(record.quantityAsset, "reservation quantity asset"),
+      }));
+    }
+    const exposure = this.getActiveExposureSnapshot();
+    if (exposure.global.gt(this.activeGlobalCapitalLimit)) {
+      throw new Error("Persisted reservations exceed the active global capital limit.");
+    }
+    for (const [exchange, amount] of exposure.exchanges) {
+      const limit = this.exchangeAllocations.get(exchange);
+      if (limit && amount.gt(limit)) {
+        throw new Error(`Persisted reservations exceed the ${exchange} capital allocation.`);
+      }
+    }
+  }
+
   getStatus(): CapitalAllocationStatus {
     const exchangeAllocations: Partial<Record<ExchangeId, string>> = {};
     for (const [exchange, amount] of this.exchangeAllocations) {

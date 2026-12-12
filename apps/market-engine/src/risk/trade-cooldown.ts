@@ -71,6 +71,23 @@ export class TradeCooldown {
     return this.getStatus(now);
   }
 
+  restorePersistentState(
+    consecutiveFailures: number,
+    cooldownUntil: number | null,
+    now = Date.now(),
+  ): void {
+    if (this.consecutiveFailures !== 0 || this.cooldownUntil !== null) {
+      throw new Error("Cannot hydrate trade cooldown after risk activity has begun.");
+    }
+    if (!Number.isInteger(consecutiveFailures) || consecutiveFailures < 0 ||
+        (cooldownUntil !== null && (!Number.isSafeInteger(cooldownUntil) || cooldownUntil < 0))) {
+      throw new Error("Invalid persisted trade cooldown state.");
+    }
+    this.consecutiveFailures = consecutiveFailures;
+    this.cooldownUntil = cooldownUntil;
+    this.refresh(now);
+  }
+
   getStatus(now = Date.now()): TradeCooldownStatus {
     this.refresh(now);
 
