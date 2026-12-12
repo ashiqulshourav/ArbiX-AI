@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Decimal } from "decimal.js";
 import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
@@ -11,6 +14,8 @@ import { PaperTradeExecutor } from "./paper-trade-executor.js";
 import { VirtualWallet } from "./virtual-wallet.js";
 import { CapitalAllocationManager } from "./capital-allocation-manager.js";
 import { ExecutionTracker } from "../runtime/execution-tracker.js";
+import { EngineDatabase } from "../persistence/database.js";
+import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { TRADING_FEES, type PaperFeeAsset } from "../config/trading-fees.js";
 
 const SYMBOL = "BTC/USDT";
@@ -200,6 +205,89 @@ describe("PaperTradeExecutor", () => {
     expect(result.trade.quantity).toBe("1");
     expect(result.trade.netProfit).toBe("2.799");
     expect(result.trade.executionReady).toBe(false);
+  });
+
+  it("persists paired fills and releases the reservation only after durable resolution", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-paper-execution-"));
+    const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+    try {
+      const smallOpportunity = createOpportunity(market, "0.1");
+      const tracker = new ExecutionTracker(100);
+      tracker.setStarting();
+      tracker.setRunning();
+      const capital = new CapitalAllocationManager({
+        globalMaxCapitalAllocation: "50",
+        exchangeAllocations: { binance: "25", bybit: "25" },
+      });
+      executor = new PaperTradeExecutor(
+        wallet,
+        undefined,
+        capital,
+        tracker,
+        new ExecutionPersistenceRepository(database),
+      );
+
+      const result = executor.execute(smallOpportunity, market);
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+
+      const cycle = database.connection.prepare(`
+        SELECT status, resolution FROM execution_cycles
+      `).get();
+      expect(cycle).toEqual({ status: "resolved", resolution: "paired-fill" });
+      expect(database.connection.prepare(`
+        SELECT status FROM capital_reservations
+      `).get()).toEqual({ status: "RELEASED" });
+      expect(database.connection.prepare(`
+        SELECT COUNT(*) AS count FROM wallet_transactions
+      `).get()).toEqual({ count: 6 });
+      expect(database.connection.prepare(`
+        SELECT COUNT(*) AS count FROM execution_legs
+        WHERE status = 'filled' AND filled_amount = '0.1'
+      `).get()).toEqual({ count: 2 });
+      expect(result.trade.executionReady).toBe(false);
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rolls back a newly reserved cycle when its database creation transaction fails", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-paper-rollback-"));
+    const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+    try {
+      database.connection.exec(`
+        CREATE TRIGGER reject_test_reservation
+        BEFORE INSERT ON capital_reservations
+        BEGIN SELECT RAISE(ABORT, 'reservation write rejected'); END;
+      `);
+      const tracker = new ExecutionTracker(100);
+      tracker.setStarting();
+      tracker.setRunning();
+      const capital = new CapitalAllocationManager({
+        globalMaxCapitalAllocation: "50",
+        exchangeAllocations: { binance: "25", bybit: "25" },
+      });
+      executor = new PaperTradeExecutor(
+        wallet,
+        undefined,
+        capital,
+        tracker,
+        new ExecutionPersistenceRepository(database),
+      );
+
+      const result = executor.execute(createOpportunity(market, "0.1"), market);
+      expect(result.success).toBe(false);
+      expect(wallet.getBalance("binance", "USDT")).toBe("1000");
+      expect(capital.getReservations()).toHaveLength(0);
+      expect(tracker.getStatus().activeExecutionCount).toBe(0);
+      expect(tracker.getStatus().unresolvedExecutionCount).toBe(0);
+      expect(database.connection.prepare("SELECT COUNT(*) AS count FROM execution_cycles").get())
+        .toEqual({ count: 0 });
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("updates both exchange balances correctly", () => {

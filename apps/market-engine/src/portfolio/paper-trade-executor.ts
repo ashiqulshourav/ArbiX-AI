@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
 import type { ArbitrageOpportunity, ExecutionBookSnapshot } from "../arbitrage/arbitrage-scanner.js";
 import { calculateBuyVwap, calculateSellVwap } from "../arbitrage/vwap-calculator.js";
@@ -19,9 +20,20 @@ import type {
 import {
   CapitalAllocationManager,
   type CapitalReservation,
+  type CapitalReservationRecord,
   type CapitalReservationOwnership,
 } from "./capital-allocation-manager.js";
-import { VirtualWallet, type WalletBatchOperation } from "./virtual-wallet.js";
+import {
+  VirtualWallet,
+  type WalletBatchOperation,
+  type WalletBatchPlan,
+} from "./virtual-wallet.js";
+import {
+  ExecutionPersistenceRepository,
+  type ExecutionPersistenceFlags,
+  type PersistExecutionLeg,
+  type PersistedExecutionLeg,
+} from "../persistence/execution-persistence-repository.js";
 
 export interface PaperTrade {
   readonly id: string;
@@ -209,7 +221,10 @@ export class PaperTradeExecutor {
     private readonly riskManager?: RiskManager,
     private readonly capitalManager?: CapitalAllocationManager,
     private readonly executionTracker?: ExecutionTracker,
-  ) {}
+    private readonly executionPersistence?: ExecutionPersistenceRepository,
+  ) {
+    executionPersistence?.initializeSession();
+  }
 
   getTrades(): PaperTrade[] {
     return this.trades.map((trade) => ({ ...trade }));
@@ -336,20 +351,35 @@ export class PaperTradeExecutor {
       };
     }
 
-    const cycleId = this.executionTracker?.beginCycle(
-      market.symbol,
-      opportunity.buyExchange,
-      opportunity.sellExchange,
-      opportunity.quantity,
-    ) ?? `paper-cycle-${this.nextLocalCycleId++}`;
+    const cycleStartedAt = Date.now();
+    let cycleId: string | null;
+    try {
+      cycleId = this.executionTracker
+        ? this.executionTracker.beginCycle(
+            market.symbol,
+            opportunity.buyExchange,
+            opportunity.sellExchange,
+            opportunity.quantity,
+            this.executionPersistence ? randomUUID() : undefined,
+          )
+        : this.executionPersistence
+          ? randomUUID()
+          : `paper-cycle-${this.nextLocalCycleId++}`;
+    } catch (error) {
+      if (reservationId) {
+        this.capitalManager?.rollbackReservationCreation(reservationId);
+      }
+      return { success: false, reason: this.errorMessage(error) };
+    }
     if (!cycleId) {
-      if (reservationId) this.releaseReservation(reservationId, reservationOwnership);
+      if (reservationId) this.capitalManager?.rollbackReservationCreation(reservationId);
       return { success: false, reason: "Bot is stopped or stopping; no new paper trade cycle is accepted." };
     }
 
     if (reservationId) {
       const association = this.capitalManager?.associateExecution(reservationId, cycleId);
       if (!association?.associated) {
+        this.rollbackNewExecution(cycleId, reservationId);
         this.reportCleanupFailure(
           "Capital reservation association",
           new Error("Reservation could not be associated with the paper execution cycle."),
@@ -394,11 +424,48 @@ export class PaperTradeExecutor {
       recoveryTransactions: [],
       trade: null,
     };
+    if (this.executionPersistence) {
+      try {
+        const reservation = reservationId
+          ? this.capitalManager?.getReservations().find(({ id }) => id === reservationId) ?? null
+          : null;
+        this.executionPersistence.createExecution({
+          cycleId,
+          symbol: context.symbol,
+          expectedQuantity: context.expectedQuantity,
+          startedAt: cycleStartedAt,
+          opportunityKey,
+          contextJson: this.serializeExecutionContext(context),
+          buyExchange: context.buyExchange,
+          sellExchange: context.sellExchange,
+          reservation,
+        });
+      } catch (error) {
+        this.rollbackNewExecution(cycleId, reservationId);
+        return {
+          success: false,
+          reason: `Execution persistence failed before wallet changes: ${this.errorMessage(error)}`,
+        };
+      }
+    }
     this.executions.set(cycleId, context);
 
     this.applyLegPlan(context, "buy", buyPlan);
     this.applyLegPlan(context, "sell", sellPlan);
     this.updateTracker(context);
+
+    if (this.executionPersistence && context.status === "unresolved" &&
+        context.reason?.startsWith("Execution persistence failed")) {
+      this.rememberExecutedOpportunity(opportunityKey);
+      const diagnostic = this.toDiagnostic(context);
+      return {
+        success: false,
+        unresolved: true,
+        cycleId,
+        reason: context.reason,
+        execution: this.cloneDiagnostic(diagnostic),
+      };
+    }
 
     const knownFillCommitted =
       new Decimal(context.buyLeg.filledAmount).gt(0) ||
@@ -425,14 +492,19 @@ export class PaperTradeExecutor {
     if (completedTrade) {
       this.recordTrade(context, completedTrade);
       this.recordRiskSuccess(context, completedTrade.netProfit);
+      this.persistExecutionProgress(context);
       if (this.isResolved(context)) {
         this.releaseContextReservation(context);
       }
-      return { success: true, trade: { ...completedTrade } };
+      if (this.isResolved(context) || !this.executionPersistence) {
+        return { success: true, trade: { ...completedTrade } };
+      }
+      return this.unresolvedPersistenceResult(context);
     }
 
     this.recordRiskFailure(context);
     this.recordIncompleteRealizedPnl(context);
+    this.persistExecutionProgress(context);
     const diagnostic = this.toDiagnostic(context);
     return {
       success: false,
@@ -535,20 +607,30 @@ export class PaperTradeExecutor {
     if (trade) {
       this.recordTrade(context, trade);
       this.recordRiskSuccess(context, trade.netProfit);
+      this.persistExecutionProgress(context);
       if (context.status === "resolved") {
         this.releaseContextReservation(context);
       }
-      return { success: true, trade: { ...trade } };
+      if (context.status === "resolved" || !this.executionPersistence) {
+        return { success: true, trade: { ...trade } };
+      }
+      return this.unresolvedPersistenceResult(context);
     }
 
     if (context.status === "resolved") {
-      this.releaseContextReservation(context);
       this.recordRiskFailure(context);
+      this.persistExecutionProgress(context);
+      if (context.status === "resolved") this.releaseContextReservation(context);
+      if (context.status !== "resolved") return this.unresolvedPersistenceResult(context);
       return { success: false, reason: "Paired fills resolved without positive net paper P&L." };
     }
 
     this.recordIncompleteRealizedPnl(context);
     this.recordRiskFailure(context);
+    this.persistExecutionProgress(context);
+    if (context.reason?.startsWith("Execution persistence failed")) {
+      return this.unresolvedPersistenceResult(context);
+    }
     return {
       success: false,
       unresolved: true,
@@ -561,6 +643,12 @@ export class PaperTradeExecutor {
   recoverExecution(cycleId: string, request: PaperRecoveryRequest): PaperRecoveryResult {
     const context = this.executions.get(cycleId);
     if (!context) return { success: false, reason: "Paper execution cycle not found." };
+    if (this.executionPersistence) {
+      return this.recoveryFailure(
+        context,
+        "Paper recovery persistence is not implemented in this batch; no wallet changes were made.",
+      );
+    }
     if (!request || typeof request.recoveryId !== "string" || !request.recoveryId.trim()) {
       return this.recoveryFailure(context, "Recovery ID is required.");
     }
@@ -1121,28 +1209,36 @@ export class PaperTradeExecutor {
       context.market,
       context.initialOpportunity,
     );
+    const next: InternalLegState = {
+      status: plan.status,
+      filledAmount: plan.filledAmount.toString(),
+      filledQuoteAmount: new Decimal(current.filledQuoteAmount).plus(plan.deltaQuote).toString(),
+      feeAsset: plan.deltaFee?.asset ?? current.feeAsset,
+      feeAmount: new Decimal(current.feeAmount).plus(plan.deltaFee?.amount ?? "0").toString(),
+      feeQuoteValue: new Decimal(current.feeQuoteValue).plus(plan.deltaFee?.quoteValue ?? "0").toString(),
+      reason: plan.status === "unknown"
+        ? "Execution result is unknown; reconciliation is required."
+        : plan.status === "partial"
+          ? "Execution has a partial fill; reconciliation is required."
+          : plan.status === "zero"
+            ? "Execution returned zero fills; reconciliation is required."
+            : plan.status === "failed"
+              ? "Execution leg failed; reconciliation is required."
+              : null,
+    };
     try {
       if (operations.length > 0) {
-        this.wallet.executeBatch(operations);
+        if (this.executionPersistence) {
+          this.wallet.executeBatchWithCommit(operations, (walletBatch) => {
+            this.persistLegUpdate(context, side, next, walletBatch);
+          });
+        } else {
+          this.wallet.executeBatch(operations);
+        }
         context.walletChangesCommitted = true;
+      } else if (this.executionPersistence) {
+        this.persistLegUpdate(context, side, next, null);
       }
-      const next: InternalLegState = {
-        status: plan.status,
-        filledAmount: plan.filledAmount.toString(),
-        filledQuoteAmount: new Decimal(current.filledQuoteAmount).plus(plan.deltaQuote).toString(),
-        feeAsset: plan.deltaFee?.asset ?? current.feeAsset,
-        feeAmount: new Decimal(current.feeAmount).plus(plan.deltaFee?.amount ?? "0").toString(),
-        feeQuoteValue: new Decimal(current.feeQuoteValue).plus(plan.deltaFee?.quoteValue ?? "0").toString(),
-        reason: plan.status === "unknown"
-          ? "Execution result is unknown; reconciliation is required."
-          : plan.status === "partial"
-            ? "Execution has a partial fill; reconciliation is required."
-            : plan.status === "zero"
-              ? "Execution returned zero fills; reconciliation is required."
-              : plan.status === "failed"
-                ? "Execution leg failed; reconciliation is required."
-                : null,
-      };
       if (side === "buy") context.buyLeg = next;
       else context.sellLeg = next;
     } catch (error) {
@@ -1154,6 +1250,88 @@ export class PaperTradeExecutor {
       if (side === "buy") context.buyLeg = failed;
       else context.sellLeg = failed;
       this.reportCleanupFailure(`${side} paper wallet leg`, error);
+    }
+  }
+
+  private persistLegUpdate(
+    context: ExecutionContext,
+    side: "buy" | "sell",
+    next: InternalLegState,
+    walletBatch: WalletBatchPlan | null,
+  ): void {
+    if (!this.executionPersistence) return;
+    const prospectiveContext = {
+      ...context,
+      ...(side === "buy" ? { buyLeg: next } : { sellLeg: next }),
+      walletChangesCommitted: context.walletChangesCommitted || walletBatch !== null,
+    };
+    const update: PersistExecutionLeg = {
+      cycleId: context.cycleId,
+      opportunityKey: context.opportunityKey,
+      idempotencyKey: `leg:${context.cycleId}:${side}:${next.filledAmount}`,
+      leg: this.persistedLeg(context, side, next),
+      contextJson: this.serializeExecutionContext(prospectiveContext),
+      walletBatch,
+      flags: this.persistenceFlags(prospectiveContext),
+    };
+    this.executionPersistence.persistLegUpdate(update);
+  }
+
+  private persistedLeg(
+    context: ExecutionContext,
+    side: "buy" | "sell",
+    state: InternalLegState,
+  ): PersistedExecutionLeg {
+    return {
+      side,
+      exchange: side === "buy" ? context.buyExchange : context.sellExchange,
+      status: state.status,
+      filledAmount: state.filledAmount,
+      residualExposure: this.residualExposure(
+        state,
+        new Decimal(context.expectedQuantity),
+      ).toString(),
+      filledQuoteAmount: state.filledQuoteAmount,
+      feeAsset: state.feeAsset,
+      feeAmount: state.feeAmount,
+      feeQuoteValue: state.feeQuoteValue,
+      reason: state.reason,
+    };
+  }
+
+  private persistenceFlags(context: ExecutionContext): ExecutionPersistenceFlags {
+    return {
+      riskFailureRecorded: context.riskFailureRecorded,
+      realizedPnlRecorded: context.realizedPnlRecorded,
+      recoveryRealizedPnl: context.recoveryRealizedPnl,
+      walletChangesCommitted: context.walletChangesCommitted,
+      reservationReleased: context.reservationReleased,
+    };
+  }
+
+  private serializeExecutionContext(context: ExecutionContext): string {
+    return JSON.stringify({
+      ...context,
+      accountedRecoveryIds: [...context.accountedRecoveryIds],
+    });
+  }
+
+  private rollbackNewExecution(cycleId: string, reservationId?: string): void {
+    try {
+      this.executionTracker?.rollbackCycleCreation(cycleId);
+    } catch (error) {
+      this.reportCleanupFailure("Execution cycle rollback", error);
+    }
+    if (!reservationId) return;
+    const reservation = this.capitalManager?.getReservations()
+      .find(({ id }) => id === reservationId);
+    try {
+      this.capitalManager?.rollbackReservationCreation(
+        reservationId,
+        reservation?.executionId ?? undefined,
+      );
+    } catch (error) {
+      this.reportCleanupFailure("Capital reservation rollback", error);
     }
   }
 
@@ -1230,7 +1408,15 @@ export class PaperTradeExecutor {
       } catch (error) {
         context.status = "unresolved";
         context.reason = `Execution tracker reconciliation failed: ${this.errorMessage(error)}`;
+        if (this.executionPersistence) {
+          try {
+            this.executionTracker.markUnresolved(context.cycleId, context.reason);
+          } catch (trackerError) {
+            this.reportCleanupFailure("Execution cycle fail-closed reconciliation", trackerError);
+          }
+        }
         this.reportCleanupFailure("Execution tracker reconciliation", error);
+        this.persistExecutionProgress(context);
         return;
       }
       context.status = trackerCycle.status;
@@ -1238,6 +1424,7 @@ export class PaperTradeExecutor {
       context.reason = trackerCycle.resolution === "zero-fill" || trackerCycle.resolution === "recovered"
         ? trackerCycle.reason
         : context.buyLeg.reason ?? context.sellLeg.reason ?? trackerCycle.reason;
+      this.persistExecutionProgress(context);
       return;
     }
 
@@ -1245,6 +1432,7 @@ export class PaperTradeExecutor {
       context.status = "resolved";
       context.resolution = "zero-fill";
       context.reason = "Resolved without trade: both legs confirmed zero fills and wallet balances were unchanged.";
+      this.persistExecutionProgress(context);
       return;
     }
 
@@ -1265,6 +1453,46 @@ export class PaperTradeExecutor {
     } else {
       context.status = "unresolved";
       context.reason = "Paired paper execution is incomplete, failed, unknown, or retains residual exposure.";
+    }
+    this.persistExecutionProgress(context);
+  }
+
+  private persistExecutionProgress(context: ExecutionContext): void {
+    if (!this.executionPersistence) return;
+    try {
+      this.executionPersistence.persistExecutionProgress({
+        cycleId: context.cycleId,
+        status: context.status,
+        resolution: context.resolution,
+        reason: context.reason,
+        legs: [
+          this.persistedLeg(context, "buy", context.buyLeg),
+          this.persistedLeg(context, "sell", context.sellLeg),
+        ],
+        contextJson: this.serializeExecutionContext(context),
+        expectedQuantity: context.expectedQuantity,
+        flags: this.persistenceFlags(context),
+      });
+    } catch (error) {
+      context.status = "unresolved";
+      context.resolution = null;
+      context.reason = `Execution persistence failed: ${this.errorMessage(error)}`;
+      this.reportCleanupFailure("Execution progress persistence", error);
+      if (this.executionTracker) {
+        try {
+          this.executionTracker.markUnresolved(context.cycleId, context.reason);
+        } catch (trackerError) {
+          this.reportCleanupFailure("Execution cycle persistence failure state", trackerError);
+        }
+        const state = this.executionTracker.getStatus().state;
+        if (state !== "ERROR" && state !== "STOPPED") {
+          try {
+            this.executionTracker.setError(context.reason);
+          } catch (trackerError) {
+            this.reportCleanupFailure("Execution tracker persistence failure state", trackerError);
+          }
+        }
+      }
     }
   }
 
@@ -1432,9 +1660,29 @@ export class PaperTradeExecutor {
 
   private releaseContextReservation(context: ExecutionContext): boolean {
     if (context.reservationReleased) return true;
-    const released = this.releaseReservation(context.reservationId, context.reservationOwnership);
-    if (released) context.reservationReleased = true;
-    return released;
+    if (!context.reservationId || !this.capitalManager) return true;
+    try {
+      const result = this.capitalManager.release(
+        context.reservationId,
+        context.reservationOwnership,
+        this.executionPersistence
+          ? () => this.executionPersistence!.releaseReservation(
+              context.cycleId,
+              context.reservationId!,
+            )
+          : undefined,
+      );
+      if (result.status === "rejected" || result.status === "unknown") {
+        throw new Error(
+          `Reservation ${result.status}: ${"reason" in result ? result.reason : result.reservationId}`,
+        );
+      }
+      context.reservationReleased = true;
+      return true;
+    } catch (error) {
+      this.reportCleanupFailure("Capital reservation release", error);
+      return false;
+    }
   }
 
   private resolvedWithoutTradeResult(context: ExecutionContext): PaperTradeExecutionResult {
@@ -1456,6 +1704,16 @@ export class PaperTradeExecutor {
       unresolved: true,
       cycleId: context.cycleId,
       reason,
+      execution: this.cloneDiagnostic(this.toDiagnostic(context)),
+    };
+  }
+
+  private unresolvedPersistenceResult(context: ExecutionContext): PaperTradeExecutionResult {
+    return {
+      success: false,
+      unresolved: true,
+      cycleId: context.cycleId,
+      reason: context.reason ?? "Execution persistence failed; capital remains reserved.",
       execution: this.cloneDiagnostic(this.toDiagnostic(context)),
     };
   }

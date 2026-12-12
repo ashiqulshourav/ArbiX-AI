@@ -143,6 +143,7 @@ export class ExecutionTracker {
     buyExchange: string,
     sellExchange: string,
     expectedQuantity: string,
+    requestedId?: string,
   ): string | null {
     const expected = this.parseNonNegativeDecimal(expectedQuantity, "expected quantity");
     if (expected.isZero()) {
@@ -150,7 +151,10 @@ export class ExecutionTracker {
     }
     if (!this.canAcceptExecution()) return null;
 
-    const id = `paired-${this.nextCycleId++}`;
+    const id = requestedId ?? `paired-${this.nextCycleId++}`;
+    if (typeof id !== "string" || !id.trim() || this.cycles.has(id)) {
+      throw new Error("Execution cycle ID is invalid or already in use.");
+    }
     this.cycles.set(id, {
       id,
       symbol,
@@ -174,6 +178,28 @@ export class ExecutionTracker {
       reason: null,
     });
     return id;
+  }
+
+  rollbackCycleCreation(cycleId: string): void {
+    const cycle = this.cycles.get(cycleId);
+    if (!cycle || cycle.status !== "active" ||
+        cycle.buyLeg.status !== "pending" || cycle.sellLeg.status !== "pending" ||
+        cycle.recoveryTransactions.length > 0) {
+      throw new Error("Only a new, untouched execution cycle can be rolled back.");
+    }
+    this.cycles.delete(cycleId);
+  }
+
+  markUnresolved(cycleId: string, reason: string): void {
+    const cycle = this.cycles.get(cycleId);
+    if (!cycle) throw new Error("Paired execution cycle not found.");
+    this.cycles.set(cycleId, {
+      ...cycle,
+      status: "unresolved",
+      resolution: null,
+      reason,
+    });
+    this.notifyExecutionWaiters();
   }
 
   reconcile(

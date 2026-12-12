@@ -323,9 +323,19 @@ export class CapitalAllocationManager {
     return { associated: true, reservationId };
   }
 
+  rollbackReservationCreation(reservationId: string, executionId?: string): void {
+    const current = this.reservations.get(reservationId);
+    if (!current || current.status !== "ACTIVE" ||
+        (current.executionId !== null && current.executionId !== executionId)) {
+      throw new Error("Only a new active reservation associated with this execution can be rolled back.");
+    }
+    this.reservations.delete(reservationId);
+  }
+
   release(
     reservationId: string,
     owner?: CapitalReservationOwnership,
+    beforeRelease?: () => void,
   ): CapitalReleaseResult {
     const current = this.reservations.get(reservationId);
     if (!current) return { status: "unknown", reservationId };
@@ -342,6 +352,7 @@ export class CapitalAllocationManager {
       return { status: "already_released", reservationId };
     }
 
+    beforeRelease?.();
     this.reservations.set(reservationId, this.freezeReservation({
       ...current,
       status: "RELEASED",

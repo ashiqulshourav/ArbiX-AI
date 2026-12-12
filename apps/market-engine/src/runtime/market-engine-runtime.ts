@@ -26,6 +26,7 @@ import {
   type CapitalAllocationUpdateConfig,
 } from "../portfolio/capital-allocation-manager.js";
 import { ExecutionTracker } from "./execution-tracker.js";
+import type { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 
 type Adapter = {
   start(): void;
@@ -73,6 +74,7 @@ export interface MarketEngineRuntimeConfig {
   initialBalances?: Record<ExchangeId, Record<string, string>>;
   capital?: CapitalAllocationConfig;
   gracefulShutdownTimeoutMs?: number;
+  executionPersistence?: ExecutionPersistenceRepository;
 }
 
 export class MarketEngineRuntime {
@@ -124,6 +126,7 @@ export class MarketEngineRuntime {
       this.riskManager,
       this.capitalManager,
       this.executionTracker,
+      config.executionPersistence,
     );
   }
 

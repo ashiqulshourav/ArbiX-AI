@@ -24,6 +24,18 @@ export interface WalletBatchOperation {
   readonly amount: string;
 }
 
+export interface WalletBalanceChange {
+  readonly exchange: ExchangeId;
+  readonly asset: string;
+  readonly balanceBefore: string;
+  readonly balanceAfter: string;
+}
+
+export interface WalletBatchPlan {
+  readonly transactions: readonly WalletTransaction[];
+  readonly balanceChanges: readonly WalletBalanceChange[];
+}
+
 export interface PortfolioSummary {
   exchanges: Partial<Record<ExchangeId, ExchangeBalances>>;
   totalBalances: ExchangeBalances;
@@ -115,13 +127,19 @@ export class VirtualWallet {
   }
 
   executeBatch(operations: readonly WalletBatchOperation[]): void {
+    this.executeBatchWithCommit(operations, () => {});
+  }
+
+  executeBatchWithCommit(
+    operations: readonly WalletBatchOperation[],
+    beforeMemoryCommit: (plan: WalletBatchPlan) => void,
+  ): void {
     if (!Array.isArray(operations) || operations.length === 0) {
       throw new Error("Batch must contain at least one operation");
     }
 
-    // Stage all balance changes without modifying the actual wallet.
     const stagedBalances = new Map<ExchangeId, Map<string, Decimal>>();
-
+    const balancesBefore = new Map<string, WalletBalanceChange>();
     const pendingTransactions: WalletTransaction[] = [];
     let transactionId = this.nextTransactionId;
 
@@ -145,6 +163,15 @@ export class VirtualWallet {
         exchangeBalances.get(asset) ??
         this.balances.get(exchange)?.get(asset) ??
         new Decimal(0);
+      const balanceKey = `${exchange}:${asset}`;
+      if (!balancesBefore.has(balanceKey)) {
+        balancesBefore.set(balanceKey, {
+          exchange,
+          asset,
+          balanceBefore: currentBalance.toString(),
+          balanceAfter: currentBalance.toString(),
+        });
+      }
 
       const updatedBalance =
         type === "deposit"
@@ -170,7 +197,15 @@ export class VirtualWallet {
       );
     }
 
-    // Commit only after every operation has passed validation.
+    const balanceChanges = [...balancesBefore.values()].map((change) => ({
+      ...change,
+      balanceAfter: stagedBalances.get(change.exchange)!.get(change.asset)!.toString(),
+    }));
+    beforeMemoryCommit({
+      transactions: pendingTransactions.map((transaction) => ({ ...transaction })),
+      balanceChanges,
+    });
+
     for (const [exchange, assets] of stagedBalances) {
       const exchangeBalances = this.getOrCreateExchange(exchange);
 
