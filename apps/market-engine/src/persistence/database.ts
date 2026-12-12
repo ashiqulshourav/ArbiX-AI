@@ -1,0 +1,438 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+
+export const DATABASE_PATH_ENV = "ARBIX_DATABASE_PATH";
+export const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
+
+const DEFAULT_DATABASE_PATH = fileURLToPath(
+  new URL("../../data/arbix.sqlite", import.meta.url),
+);
+const SCHEMA_VERSION = 1;
+const SQLITE_APPLICATION_ID = 1_095_918_168;
+
+export interface EngineDatabaseOptions {
+  readonly path?: string;
+  readonly busyTimeoutMs?: number;
+}
+
+export interface SchemaMigration {
+  readonly version: number;
+  readonly name: string;
+  readonly up: (database: Database.Database) => void;
+}
+
+const initialSchemaMigration: SchemaMigration = {
+  version: SCHEMA_VERSION,
+  name: "initial_paper_state_schema",
+  up(database) {
+    database.pragma(`application_id = ${SQLITE_APPLICATION_ID}`);
+    database.exec(`
+      CREATE TABLE runtime_state (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        master_state TEXT NOT NULL CHECK (master_state IN ('STOPPED', 'STARTING', 'RUNNING', 'STOPPING', 'ERROR')),
+        shutdown_reason TEXT,
+        shutdown_confirmed INTEGER NOT NULL CHECK (shutdown_confirmed IN (0, 1)),
+        mode TEXT NOT NULL CHECK (mode = 'paper-only'),
+        execution_ready INTEGER NOT NULL CHECK (execution_ready = 0),
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE execution_cycles (
+        id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        expected_quantity TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'resolved', 'unresolved')),
+        resolution TEXT CHECK (resolution IS NULL OR resolution IN ('paired-fill', 'zero-fill', 'recovered')),
+        reason TEXT
+      ) STRICT;
+
+      CREATE TABLE execution_legs (
+        cycle_id TEXT NOT NULL REFERENCES execution_cycles(id),
+        leg TEXT NOT NULL CHECK (leg IN ('buy', 'sell')),
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'partial', 'zero', 'filled', 'failed', 'unknown')),
+        filled_amount TEXT NOT NULL,
+        residual_exposure TEXT NOT NULL,
+        filled_quote_amount TEXT NOT NULL,
+        fee_asset TEXT,
+        fee_amount TEXT NOT NULL,
+        fee_quote_value TEXT NOT NULL,
+        reason TEXT,
+        PRIMARY KEY (cycle_id, leg)
+      ) STRICT;
+
+      CREATE TABLE execution_context (
+        cycle_id TEXT PRIMARY KEY REFERENCES execution_cycles(id),
+        opportunity_key TEXT NOT NULL,
+        context_json TEXT NOT NULL,
+        risk_failure_recorded INTEGER NOT NULL CHECK (risk_failure_recorded IN (0, 1)),
+        realized_pnl_recorded TEXT NOT NULL,
+        recovery_realized_pnl TEXT NOT NULL,
+        wallet_changes_committed INTEGER NOT NULL CHECK (wallet_changes_committed IN (0, 1)),
+        reservation_released INTEGER NOT NULL CHECK (reservation_released IN (0, 1)),
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE wallet_balances (
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        asset TEXT NOT NULL,
+        balance TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (exchange, asset)
+      ) STRICT;
+
+      CREATE TABLE wallet_transactions (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL,
+        batch_index INTEGER NOT NULL CHECK (batch_index >= 0),
+        -- Exactly one transaction row per batch carries its unique batch key.
+        batch_idempotency_key TEXT UNIQUE CHECK (batch_idempotency_key IS NULL OR batch_index = 0),
+        idempotency_key TEXT NOT NULL UNIQUE,
+        execution_id TEXT REFERENCES execution_cycles(id),
+        recovery_id TEXT REFERENCES paper_recoveries(recovery_id),
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        asset TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('deposit', 'withdrawal')),
+        amount TEXT NOT NULL,
+        balance_after TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        UNIQUE (batch_id, batch_index)
+      ) STRICT;
+
+      CREATE TABLE capital_reservations (
+        id TEXT PRIMARY KEY,
+        execution_id TEXT UNIQUE REFERENCES execution_cycles(id),
+        buy_exchange TEXT NOT NULL CHECK (buy_exchange IN ('binance', 'bybit', 'okx')),
+        sell_exchange TEXT NOT NULL CHECK (sell_exchange IN ('binance', 'bybit', 'okx')),
+        amount TEXT NOT NULL,
+        quote_asset TEXT NOT NULL,
+        quantity_asset TEXT NOT NULL,
+        quantity TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'RELEASED')),
+        created_at INTEGER NOT NULL,
+        released_at INTEGER
+      ) STRICT;
+
+      CREATE TABLE paper_recoveries (
+        recovery_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        cycle_id TEXT NOT NULL REFERENCES execution_cycles(id),
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+        base_asset TEXT NOT NULL,
+        quote_asset TEXT NOT NULL,
+        quantity TEXT NOT NULL,
+        price TEXT NOT NULL,
+        quote_amount TEXT NOT NULL,
+        fee_asset TEXT NOT NULL,
+        fee_amount TEXT NOT NULL,
+        fee_quote_value TEXT NOT NULL,
+        residual_base_exposure TEXT NOT NULL,
+        wallet_balances_before_json TEXT NOT NULL,
+        wallet_balances_after_json TEXT NOT NULL,
+        committed INTEGER NOT NULL CHECK (committed IN (0, 1)),
+        reason TEXT,
+        timestamp INTEGER NOT NULL,
+        UNIQUE (cycle_id, recovery_id)
+      ) STRICT;
+
+      CREATE TABLE paper_trades (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        cycle_id TEXT NOT NULL UNIQUE REFERENCES execution_cycles(id),
+        symbol TEXT NOT NULL,
+        base_asset TEXT NOT NULL,
+        quote_asset TEXT NOT NULL,
+        buy_exchange TEXT NOT NULL CHECK (buy_exchange IN ('binance', 'bybit', 'okx')),
+        sell_exchange TEXT NOT NULL CHECK (sell_exchange IN ('binance', 'bybit', 'okx')),
+        quantity TEXT NOT NULL,
+        buy_price TEXT NOT NULL,
+        sell_price TEXT NOT NULL,
+        buy_cost TEXT NOT NULL,
+        sell_revenue TEXT NOT NULL,
+        buy_fee TEXT NOT NULL,
+        sell_fee TEXT NOT NULL,
+        buy_fee_asset TEXT NOT NULL,
+        buy_fee_amount TEXT NOT NULL,
+        sell_fee_asset TEXT NOT NULL,
+        sell_fee_amount TEXT NOT NULL,
+        total_fees TEXT NOT NULL,
+        net_profit TEXT NOT NULL,
+        fee_verification TEXT NOT NULL CHECK (fee_verification IN ('estimated', 'verified')),
+        executed_at INTEGER NOT NULL,
+        execution_ready INTEGER NOT NULL CHECK (execution_ready = 0)
+      ) STRICT;
+
+      CREATE TABLE risk_daily_state (
+        date TEXT PRIMARY KEY,
+        daily_net_profit TEXT NOT NULL,
+        daily_trade_count INTEGER NOT NULL CHECK (daily_trade_count >= 0),
+        consecutive_failed_trades INTEGER NOT NULL CHECK (consecutive_failed_trades >= 0),
+        cooldown_until INTEGER,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE risk_accounting_events (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        execution_id TEXT REFERENCES execution_cycles(id),
+        recovery_id TEXT REFERENCES paper_recoveries(recovery_id),
+        event_type TEXT NOT NULL CHECK (event_type IN ('trade_success', 'execution_failure', 'realized_pnl')),
+        amount TEXT,
+        timestamp INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE capital_configuration (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        maximum_safety_capital_limit TEXT NOT NULL,
+        active_global_capital_limit TEXT NOT NULL,
+        binance_allocation TEXT,
+        bybit_allocation TEXT,
+        okx_allocation TEXT,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX execution_cycles_status_idx ON execution_cycles(status);
+      CREATE INDEX capital_reservations_status_idx ON capital_reservations(status);
+      CREATE INDEX wallet_transactions_execution_idx ON wallet_transactions(execution_id);
+      CREATE INDEX wallet_transactions_recovery_idx ON wallet_transactions(recovery_id);
+      CREATE INDEX risk_accounting_execution_idx ON risk_accounting_events(execution_id);
+    `);
+  },
+};
+
+export const ENGINE_DATABASE_MIGRATIONS: readonly SchemaMigration[] = [
+  initialSchemaMigration,
+];
+
+export function resolveDatabasePath(path?: string): string {
+  const configuredPath = path ?? process.env[DATABASE_PATH_ENV];
+  if (configuredPath !== undefined && !configuredPath.trim()) {
+    throw new Error(`${DATABASE_PATH_ENV} must not be empty.`);
+  }
+  const selectedPath = configuredPath ?? DEFAULT_DATABASE_PATH;
+  if (selectedPath === ":memory:") return selectedPath;
+  return isAbsolute(selectedPath) ? selectedPath : resolve(selectedPath);
+}
+
+function tableExists(database: Database.Database, name: string): boolean {
+  return Boolean(database.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+  ).get(name));
+}
+
+export function runMigrations(
+  database: Database.Database,
+  migrations: readonly SchemaMigration[] = ENGINE_DATABASE_MIGRATIONS,
+  initializeEmptyDatabase = true,
+): void {
+  const hasMigrationTable = tableExists(database, "schema_migrations");
+  if (!hasMigrationTable && !initializeEmptyDatabase) {
+    throw new Error("Existing database has no schema_migrations table; refusing to initialize it.");
+  }
+
+  const ordered = [...migrations].sort((a, b) => a.version - b.version);
+  if (ordered.some((migration, index) =>
+    !Number.isInteger(migration.version) || migration.version !== index + 1 ||
+    !migration.name.trim()
+  )) {
+    throw new Error("Database migration versions must be unique and sequential from 1.");
+  }
+
+  const currentVersion = hasMigrationTable
+    ? (database.prepare(
+        "SELECT MAX(version) AS version FROM schema_migrations",
+      ).get() as { version: number | null }).version ?? 0
+    : 0;
+  if (ordered.length > 0 && currentVersion > ordered[ordered.length - 1]!.version) {
+    throw new Error("Database schema is newer than this application.");
+  }
+  const pending = hasMigrationTable
+    ? ordered.filter(({ version }) => version > currentVersion)
+    : ordered;
+
+  for (const migration of pending) {
+    const apply = database.transaction(() => {
+      if (!tableExists(database, "schema_migrations")) {
+        database.exec(`
+          CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            applied_at INTEGER NOT NULL
+          ) STRICT;
+        `);
+      }
+      migration.up(database);
+      database.prepare(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+      ).run(migration.version, migration.name, Date.now());
+    });
+    apply();
+  }
+
+  if (ordered.length === 0 && !tableExists(database, "schema_migrations")) {
+    throw new Error("No database migrations are available.");
+  }
+}
+
+interface WriterLock {
+  readonly path: string;
+  readonly token: string;
+}
+
+function acquireWriterLock(databasePath: string): WriterLock | null {
+  if (databasePath === ":memory:") return null;
+  const lockPath = `${databasePath}.writer.lock`;
+  const token = randomUUID();
+  let descriptor: number;
+  try {
+    descriptor = openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(
+        `Database already has a writer lock at ${lockPath}. Verify the owning process is stopped before removing a stale lock.`,
+      );
+    }
+    throw error;
+  }
+  try {
+    writeSync(descriptor, JSON.stringify({ token, pid: process.pid, createdAt: Date.now() }));
+    fsyncSync(descriptor);
+  } catch (error) {
+    closeSync(descriptor);
+    rmSync(lockPath, { force: true });
+    throw error;
+  }
+  closeSync(descriptor);
+  return { path: lockPath, token };
+}
+
+function releaseWriterLock(lock: WriterLock | null): void {
+  if (!lock || !existsSync(lock.path)) return;
+  let contents: { token?: unknown };
+  try {
+    contents = JSON.parse(readFileSync(lock.path, "utf8")) as { token?: unknown };
+  } catch {
+    throw new Error(`Database writer lock at ${lock.path} changed unexpectedly; refusing to remove it.`);
+  }
+  if (contents.token !== lock.token) {
+    throw new Error(`Database writer lock at ${lock.path} is owned by another process.`);
+  }
+  rmSync(lock.path);
+}
+
+function removeNewDatabaseFiles(path: string): void {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    rmSync(`${path}${suffix}`, { force: true });
+  }
+}
+
+function verifyDatabaseIntegrity(database: Database.Database): void {
+  const integrity = database.pragma("integrity_check") as Array<{ integrity_check: string }>;
+  if (integrity.length !== 1 || integrity[0]?.integrity_check !== "ok") {
+    throw new Error("SQLite database integrity check failed.");
+  }
+  const foreignKeyViolations = database.pragma("foreign_key_check") as unknown[];
+  if (foreignKeyViolations.length > 0) {
+    throw new Error("SQLite database contains foreign-key violations.");
+  }
+}
+
+export class EngineDatabase {
+  readonly connection: Database.Database;
+  readonly path: string;
+  private readonly writerLock: WriterLock | null;
+  private closed = false;
+
+  constructor(options: EngineDatabaseOptions = {}) {
+    this.path = resolveDatabasePath(options.path);
+    const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
+    if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
+      throw new Error("Database busy timeout must be a non-negative integer.");
+    }
+
+    if (this.path !== ":memory:") mkdirSync(dirname(this.path), { recursive: true });
+    this.writerLock = acquireWriterLock(this.path);
+    const existedBeforeOpen = this.path !== ":memory:" && existsSync(this.path);
+    let database: Database.Database | null = null;
+    try {
+      database = new Database(this.path, {
+        fileMustExist: existedBeforeOpen && this.path !== ":memory:",
+      });
+      this.connection = database;
+      database.pragma(`busy_timeout = ${busyTimeoutMs}`);
+      database.pragma("foreign_keys = ON");
+      verifyDatabaseIntegrity(database);
+      if (existedBeforeOpen && this.path !== ":memory:") {
+        if (!tableExists(database, "schema_migrations")) {
+          throw new Error(
+            "Existing database has no schema_migrations table; refusing to initialize it.",
+          );
+        }
+        const applicationId = database.pragma("application_id", { simple: true });
+        if (applicationId !== SQLITE_APPLICATION_ID) {
+          throw new Error("Existing SQLite database belongs to another application; refusing to open it.");
+        }
+      }
+
+      if (this.path !== ":memory:") {
+        const journalMode = database.pragma("journal_mode = WAL", { simple: true });
+        if (journalMode !== "wal") {
+          throw new Error(`SQLite WAL mode is unavailable (reported ${String(journalMode)}).`);
+        }
+      }
+      database.pragma("synchronous = FULL");
+      if (database.pragma("foreign_keys", { simple: true }) !== 1) {
+        throw new Error("SQLite foreign-key enforcement could not be enabled.");
+      }
+
+      runMigrations(database, ENGINE_DATABASE_MIGRATIONS, !existedBeforeOpen);
+      verifyDatabaseIntegrity(database);
+    } catch (error) {
+      let closedCleanly = database === null;
+      if (database?.open) {
+        try {
+          database.close();
+          closedCleanly = true;
+        } catch {
+          closedCleanly = false;
+        }
+      }
+      if (closedCleanly && !existedBeforeOpen && this.path !== ":memory:") {
+        removeNewDatabaseFiles(this.path);
+      }
+      releaseWriterLock(this.writerLock);
+      throw error;
+    }
+  }
+
+  transaction<T>(work: (database: Database.Database) => T): T {
+    if (this.closed || !this.connection.open) {
+      throw new Error("Database is closed.");
+    }
+    return this.connection.transaction(() => work(this.connection))();
+  }
+
+  close(): void {
+    if (this.connection.open) this.connection.close();
+    this.closed = true;
+    releaseWriterLock(this.writerLock);
+  }
+}
+
+export function openEngineDatabase(options: EngineDatabaseOptions = {}): EngineDatabase {
+  return new EngineDatabase(options);
+}

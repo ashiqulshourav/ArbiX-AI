@@ -35,6 +35,7 @@ pnpm-debug.log*
 yarn-debug.log*
 
 # Runtime data
+apps/market-engine/data/
 *.pid
 *.seed
 *.pid.lock
