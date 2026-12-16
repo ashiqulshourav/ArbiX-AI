@@ -1,0 +1,190 @@
+﻿diff --git a/apps/market-engine/src/persistence/execution-persistence-repository.ts b/apps/market-engine/src/persistence/execution-persistence-repository.ts
+index 4100c2b..8010e06 100644
+--- a/apps/market-engine/src/persistence/execution-persistence-repository.ts
++++ b/apps/market-engine/src/persistence/execution-persistence-repository.ts
+@@ -123,6 +123,12 @@ export interface PersistedWalletBalance {
+   readonly balance: string;
+ }
+ 
++export interface PersistedInitialWalletBaseline {
++  readonly exchange: ExchangeId;
++  readonly asset: string;
++  readonly balance: string;
++}
++
+ export interface PersistedWalletTransaction {
+   readonly id: string;
+   readonly batchId: string;
+@@ -286,6 +292,135 @@ function insertLeg(
+   );
+ }
+ 
++const BASELINE_EXCHANGES = new Set<ExchangeId>(["binance", "bybit", "okx"]);
++const FINANCIAL_RECORD_TABLES = [
++  "execution_cycles",
++  "execution_legs",
++  "execution_context",
++  "wallet_balances",
++  "wallet_transactions",
++  "capital_reservations",
++  "paper_recoveries",
++  "paper_trades",
++  "risk_daily_state",
++  "risk_accounting_events",
++] as const;
++
++function normalizeConfiguredInitialBaseline(
++  configured: Partial<Record<ExchangeId, Record<string, string>>> | undefined,
++): PersistedInitialWalletBaseline[] {
++  const entries: PersistedInitialWalletBaseline[] = [];
++  const seen = new Set<string>();
++  for (const [exchange, assets] of Object.entries(configured ?? {})) {
++    if (!BASELINE_EXCHANGES.has(exchange as ExchangeId)) {
++      throw new Error(`Invalid configured initial balance exchange: ${exchange}.`);
++    }
++    if (assets === null || typeof assets !== "object" || Array.isArray(assets)) {
++      throw new Error(`Invalid configured initial balance for ${exchange}.`);
++    }
++    for (const [assetName, amount] of Object.entries(assets)) {
++      if (typeof amount !== "string") {
++        throw new Error(`Invalid configured initial balance for ${exchange}:${assetName}.`);
++      }
++      const asset = assetName.trim().toUpperCase();
++      const key = `${exchange}:${asset}`;
++      if (!asset || seen.has(key)) {
++        throw new Error(`Invalid configured initial balance for ${key}.`);
++      }
++      seen.add(key);
++      let decimal: Decimal;
++      try {
++        decimal = new Decimal(amount.trim());
++      } catch {
++        throw new Error(`Invalid configured initial balance for ${key}.`);
++      }
++      if (!decimal.isFinite() || decimal.isNegative()) {
++        throw new Error(`Invalid configured initial balance for ${key}.`);
++      }
++      entries.push({
++        exchange: exchange as ExchangeId,
++        asset,
++        balance: decimal.toString(),
++      });
++    }
++  }
++  entries.sort((left, right) =>
++    left.exchange.localeCompare(right.exchange) || left.asset.localeCompare(right.asset));
++  return entries;
++}
++
++function databaseHasFinancialRecords(database: EngineDatabase["connection"]): boolean {
++  return FINANCIAL_RECORD_TABLES.some((table) =>
++    database.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() !== undefined);
++}
++
++function readInitialWalletBaseline(
++  database: EngineDatabase["connection"],
++): { established: boolean; entries: PersistedInitialWalletBaseline[] } {
++  const header = database.prepare(
++    "SELECT recorded_at FROM wallet_initial_baseline WHERE singleton_id = 1",
++  ).get() as { recorded_at: number } | undefined;
++  const rows = database.prepare(`
++    SELECT exchange, asset, balance
++    FROM wallet_initial_baseline_balances
++    ORDER BY exchange, asset
++  `).all() as Array<{ exchange: string; asset: string; balance: string }>;
++  if (!header) {
++    if (rows.length > 0) throw new Error("Persisted initial wallet baseline is incomplete.");
++    return { established: false, entries: [] };
++  }
++  if (!Number.isSafeInteger(header.recorded_at) || header.recorded_at <= 0) {
++    throw new Error("Persisted initial wallet baseline is incomplete.");
++  }
++  const entries: PersistedInitialWalletBaseline[] = [];
++  for (const row of rows) {
++    const key = `${row.exchange}:${row.asset}`;
++    if (!BASELINE_EXCHANGES.has(row.exchange as ExchangeId) ||
++        !row.asset || row.asset !== row.asset.trim().toUpperCase()) {
++      throw new Error(`Persisted initial wallet baseline for ${key} is invalid.`);
++    }
++    let balance: string;
++    try {
++      balance = canonicalDecimal(row.balance, "initial wallet baseline");
++    } catch (error) {
++      const detail = error instanceof Error ? error.message : String(error);
++      throw new Error(`Persisted initial wallet baseline for ${key} is invalid: ${detail}`);
++    }
++    if (new Decimal(balance).isNegative()) {
++      throw new Error(`Persisted initial wallet baseline for ${key} is invalid.`);
++    }
++    entries.push({
++      exchange: row.exchange as ExchangeId,
++      asset: row.asset,
++      balance,
++    });
++  }
++  return { established: true, entries };
++}
++
++function findBaselineMismatch(
++  configured: readonly PersistedInitialWalletBaseline[],
++  stored: readonly PersistedInitialWalletBaseline[],
++): string | null {
++  const configuredAmounts = new Map(configured.map((entry) => [
++    `${entry.exchange}:${entry.asset}`,
++    entry.balance,
++  ]));
++  const storedAmounts = new Map(stored.map((entry) => [
++    `${entry.exchange}:${entry.asset}`,
++    entry.balance,
++  ]));
++  const keys = [...new Set([...configuredAmounts.keys(), ...storedAmounts.keys()])].sort();
++  for (const key of keys) {
++    const left = configuredAmounts.get(key);
++    const right = storedAmounts.get(key);
++    if (left === undefined || right === undefined || !new Decimal(left).eq(right)) {
++      return `Configured initial balance for ${key} does not match the persisted wallet baseline.`;
++    }
++  }
++  return null;
++}
++
+ function sameTransaction(
+   left: WalletTransactionRow,
+   right: WalletTransaction,
+@@ -315,6 +450,36 @@ export class ExecutionPersistenceRepository {
+     return snapshot;
+   }
+ 
++  reconcileInitialWalletBaseline(
++    configured?: Partial<Record<ExchangeId, Record<string, string>>>,
++  ): readonly PersistedInitialWalletBaseline[] {
++    const normalized = normalizeConfiguredInitialBaseline(configured);
++    return this.transaction((database) => {
++      const existing = readInitialWalletBaseline(database);
++      if (existing.established) {
++        const mismatch = findBaselineMismatch(normalized, existing.entries);
++        if (mismatch) throw new Error(mismatch);
++        return existing.entries;
++      }
++      if (databaseHasFinancialRecords(database)) {
++        throw new Error(
++          "Persisted initial wallet baseline is missing, but this database already contains financial records. Refusing to infer a baseline from ledger history or adopt the current configuration.",
++        );
++      }
++      database.prepare(
++        "INSERT INTO wallet_initial_baseline (singleton_id, recorded_at) VALUES (1, ?)",
++      ).run(Date.now());
++      const insert = database.prepare(`
++        INSERT INTO wallet_initial_baseline_balances (exchange, asset, balance)
++        VALUES (?, ?, ?)
++      `);
++      for (const entry of normalized) {
++        insert.run(entry.exchange, entry.asset, entry.balance);
++      }
++      return normalized;
++    });
++  }
++
+   createExecution(execution: CreatePersistedExecution): void {
+     canonicalDecimal(execution.expectedQuantity, "expected quantity");
+     const contextJson = canonicalContextJson(execution.contextJson);

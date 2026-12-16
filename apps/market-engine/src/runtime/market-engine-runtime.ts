@@ -12,22 +12,25 @@ import {
   type MarketMappingResult,
 } from "../market/market-mapper.js";
 
-import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
 import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.js";
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
-import { VirtualWallet } from "../portfolio/virtual-wallet.js";
-import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
-import { RiskManager } from "../risk/risk-manager.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
+import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import type {
+  ExecutionPersistenceRepository,
+  PersistedInitialWalletBaseline,
+  PersistedRuntimeState,
+} from "../persistence/execution-persistence-repository.js";
 import {
   CapitalAllocationManager,
   type CapitalAllocationConfig,
   type CapitalAllocationUpdateConfig,
 } from "../portfolio/capital-allocation-manager.js";
+import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
+import { VirtualWallet } from "../portfolio/virtual-wallet.js";
+import { RiskManager } from "../risk/risk-manager.js";
 import { ExecutionTracker } from "./execution-tracker.js";
-import type { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
-import type { PersistedRuntimeState } from "../persistence/execution-persistence-repository.js";
 
 type Adapter = {
   start(): void;
@@ -40,9 +43,21 @@ export interface AdapterShutdownFailure {
 }
 
 const DEFAULT_SYMBOLS = [
-  "BTC", "ETH", "BNB", "SOL", "XRP",
-  "ADA", "DOGE", "TRX", "LINK", "LTC",
-  "AVAX", "DOT", "BCH", "UNI", "TON",
+  "BTC",
+  "ETH",
+  "BNB",
+  "SOL",
+  "XRP",
+  "ADA",
+  "DOGE",
+  "TRX",
+  "LINK",
+  "LTC",
+  "AVAX",
+  "DOT",
+  "BCH",
+  "UNI",
+  "TON",
 ];
 
 const DEFAULT_SCAN_QUANTITIES: Record<string, string> = {
@@ -88,7 +103,8 @@ export class MarketEngineRuntime {
   private starting = false;
   private startCancelled = false;
   private startupTask: Promise<void> | null = null;
-  private stopTask: Promise<ReturnType<ExecutionTracker["getStatus"]>> | null = null;
+  private stopTask: Promise<ReturnType<ExecutionTracker["getStatus"]>> | null =
+    null;
   private adapterShutdownFailures: AdapterShutdownFailure[] = [];
   private startedAt: string | null = null;
   private startupError: string | null = null;
@@ -100,17 +116,16 @@ export class MarketEngineRuntime {
   readonly capitalManager: CapitalAllocationManager;
   readonly executionTracker: ExecutionTracker;
 
-  constructor(
-    private readonly config: MarketEngineRuntimeConfig = {},
-  ) {
-    this.wallet = new VirtualWallet(config.initialBalances ?? {});
+  constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
+    this.wallet = new VirtualWallet(
+      config.executionPersistence ? {} : (config.initialBalances ?? {}),
+    );
 
     this.riskManager = new RiskManager({
       maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
       maxDailyLoss: config.risk?.maxDailyLoss ?? "25",
       minNetProfit: config.risk?.minNetProfit ?? "0.01",
-      maxConsecutiveFailedTrades:
-        config.risk?.maxConsecutiveFailedTrades ?? 3,
+      maxConsecutiveFailedTrades: config.risk?.maxConsecutiveFailedTrades ?? 3,
       cooldownMs: config.risk?.cooldownMs ?? 60_000,
       maxDailyTrades: config.risk?.maxDailyTrades ?? 20,
     });
@@ -120,18 +135,37 @@ export class MarketEngineRuntime {
     );
     this.capitalManager = new CapitalAllocationManager(config.capital, () => {
       const executionStatus = this.executionTracker.getStatus();
-      return executionStatus.activeExecutionCount > 0 ||
-        executionStatus.unresolvedExecutionCount > 0;
+      return (
+        executionStatus.activeExecutionCount > 0 ||
+        executionStatus.unresolvedExecutionCount > 0
+      );
     });
 
-    let persistedState: PersistedRuntimeState | undefined;
-    let recoveryError = config.persistenceStartupError ?? null;
-    if (!recoveryError && config.executionPersistence) {
-      try {
-        persistedState = config.executionPersistence.initializeSession();
-        this.validateConfiguredInitialBalances(persistedState);
+    try {
+      if (config.persistenceStartupError !== undefined) {
+        throw new Error(config.persistenceStartupError);
+      }
+      let persistedState: PersistedRuntimeState | undefined;
+      if (config.executionPersistence) {
+        const loadedState = config.executionPersistence.initializeSession();
+        const baseline =
+          config.executionPersistence.reconcileInitialWalletBaseline(
+            this.config.initialBalances,
+          );
+        this.assertLedgerAgreesWithBaseline(loadedState, baseline);
+        persistedState = loadedState;
+        const persistedKeys = new Set(
+          persistedState.walletBalances.map(
+            (item) => `${item.exchange}:${item.asset}`,
+          ),
+        );
         this.wallet.restorePersistentState(
-          persistedState.walletBalances,
+          [
+            ...baseline.filter(
+              (item) => !persistedKeys.has(`${item.exchange}:${item.asset}`),
+            ),
+            ...persistedState.walletBalances,
+          ],
           persistedState.walletTransactions.map((transaction) => ({
             id: transaction.id,
             exchange: transaction.exchange,
@@ -147,88 +181,91 @@ export class MarketEngineRuntime {
             reservation ? [reservation] : [],
           ),
         );
-        const latestRiskState = persistedState.riskDailyStates[
-          persistedState.riskDailyStates.length - 1
-        ];
+        const latestRiskState =
+          persistedState.riskDailyStates[
+            persistedState.riskDailyStates.length - 1
+          ];
         this.riskManager.restorePersistentState(latestRiskState);
-        this.executionTracker.restoreCycles(persistedState.executions.map((execution) => ({
-          id: execution.cycleId,
-          symbol: execution.symbol,
-          expectedQuantity: execution.expectedQuantity,
-          startedAt: execution.startedAt,
-          buyLeg: {
-            exchange: execution.legs[0].exchange,
-            status: execution.legs[0].status,
-            filledAmount: execution.legs[0].filledAmount,
-            residualExposure: execution.legs[0].residualExposure,
-          },
-          sellLeg: {
-            exchange: execution.legs[1].exchange,
-            status: execution.legs[1].status,
-            filledAmount: execution.legs[1].filledAmount,
-            residualExposure: execution.legs[1].residualExposure,
-          },
-          status: execution.status,
-          resolution: execution.resolution,
-          recoveryTransactions: execution.recoveries.map((record) => ({ ...record })),
-          reason: execution.reason,
-        })));
-        if (this.executionTracker.getStatus().unresolvedExecutionCount > 0) {
-          recoveryError = "Persisted execution state is unresolved; restart is blocked pending reconciliation.";
-        }
-      } catch (error) {
-        recoveryError = error instanceof Error ? error.message : String(error);
+        this.executionTracker.restoreCycles(
+          persistedState.executions.map((execution) => ({
+            id: execution.cycleId,
+            symbol: execution.symbol,
+            expectedQuantity: execution.expectedQuantity,
+            startedAt: execution.startedAt,
+            buyLeg: {
+              exchange: execution.legs[0].exchange,
+              status: execution.legs[0].status,
+              filledAmount: execution.legs[0].filledAmount,
+              residualExposure: execution.legs[0].residualExposure,
+            },
+            sellLeg: {
+              exchange: execution.legs[1].exchange,
+              status: execution.legs[1].status,
+              filledAmount: execution.legs[1].filledAmount,
+              residualExposure: execution.legs[1].residualExposure,
+            },
+            status: execution.status,
+            resolution: execution.resolution,
+            recoveryTransactions: execution.recoveries.map((record) => ({
+              ...record,
+            })),
+            reason: execution.reason,
+          })),
+        );
       }
-    }
-    if (recoveryError) {
-      this.startupError = `Startup recovery failed: ${recoveryError}`;
-      this.executionTracker.failStartupRecovery(this.startupError);
-    }
-    this.startupRecoveryError = recoveryError;
 
-    let executor: PaperTradeExecutor;
-    try {
-      executor = new PaperTradeExecutor(
+      this.paperExecutor = new PaperTradeExecutor(
         this.wallet,
         this.riskManager,
         this.capitalManager,
         this.executionTracker,
         config.executionPersistence,
         persistedState,
-        Boolean(recoveryError && !persistedState),
       );
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      if (!this.startupRecoveryError) {
-        this.startupRecoveryError = detail;
-        this.executionTracker.failStartupRecovery(`Startup recovery failed: ${detail}`);
-      } else {
-        this.startupRecoveryError = `${this.startupRecoveryError}; execution hydration failed: ${detail}`;
-      }
-      this.startupError = `Startup recovery failed: ${this.startupRecoveryError}`;
-      executor = new PaperTradeExecutor(
+      this.startupRecoveryError = error instanceof Error ? error.message : String(error);
+      this.paperExecutor = new PaperTradeExecutor(
         this.wallet,
         this.riskManager,
         this.capitalManager,
         this.executionTracker,
-        config.executionPersistence,
         undefined,
-        true,
+        undefined,
+        `Startup recovery failed: ${this.startupRecoveryError}`,
       );
     }
-    this.paperExecutor = executor;
+
+    // Fully hydrated unresolved cycles can still be reconciled while startup is blocked.
+    if (
+      this.startupRecoveryError === null &&
+      this.executionTracker.getStatus().unresolvedExecutionCount > 0
+    ) {
+      this.startupRecoveryError =
+        "Persisted execution state is unresolved; restart is blocked pending reconciliation.";
+    }
+    if (this.startupRecoveryError !== null) {
+      this.startupError = `Startup recovery failed: ${this.startupRecoveryError}`;
+      this.executionTracker.failStartupRecovery(this.startupError);
+    }
   }
 
   start(): Promise<void> {
-    if (this.startupRecoveryError) {
-      return Promise.reject(new Error(this.startupError ?? this.startupRecoveryError));
+    if (this.startupRecoveryError !== null) {
+      return Promise.reject(
+        new Error(this.startupError ?? this.startupRecoveryError),
+      );
     }
-    if (this.started || this.starting) return this.startupTask ?? Promise.resolve();
+    if (this.started || this.starting)
+      return this.startupTask ?? Promise.resolve();
     if (this.adapterShutdownFailures.length > 0) {
-      return Promise.reject(new Error("Bot cannot restart after an adapter shutdown failure."));
+      return Promise.reject(
+        new Error("Bot cannot restart after an adapter shutdown failure."),
+      );
     }
     if (!this.executionTracker.canRestartSafely()) {
-      return Promise.reject(new Error("Bot cannot restart until graceful shutdown is safe."));
+      return Promise.reject(
+        new Error("Bot cannot restart until graceful shutdown is safe."),
+      );
     }
 
     try {
@@ -252,7 +289,10 @@ export class MarketEngineRuntime {
         throw new Error("Runtime startup was cancelled by a stop request.");
       }
       const incompleteRefreshes = this.discovery
-        ? this.findIncompleteMetadataRefreshes(this.discovery.markets, discovery.markets)
+        ? this.findIncompleteMetadataRefreshes(
+            this.discovery.markets,
+            discovery.markets,
+          )
         : [];
       const failedExchanges = new Set([
         ...discovery.failedExchanges,
@@ -268,14 +308,13 @@ export class MarketEngineRuntime {
       this.discovery = discovery;
       this.mapping = mapping;
 
-      const allowedSymbols = new Set(
-        this.config.symbols ?? DEFAULT_SYMBOLS,
-      );
+      const allowedSymbols = new Set(this.config.symbols ?? DEFAULT_SYMBOLS);
 
       // Only selected crypto markets available on at least two exchanges.
       this.selectedMarkets = mapping.markets.filter((market) => {
-        const exchangeCount = Object.values(market.exchanges)
-          .filter(Boolean).length;
+        const exchangeCount = Object.values(market.exchanges).filter(
+          Boolean,
+        ).length;
 
         return (
           allowedSymbols.has(market.baseAsset) &&
@@ -352,11 +391,15 @@ export class MarketEngineRuntime {
     return this.stopTask;
   }
 
-  private async stopInternal(): Promise<ReturnType<ExecutionTracker["getStatus"]>> {
+  private async stopInternal(): Promise<
+    ReturnType<ExecutionTracker["getStatus"]>
+  > {
     if (this.starting) this.startCancelled = true;
     this.started = false;
     this.startedAt = null;
-    const stopStatus = this.executionTracker.requestStop({ deferCompletion: true });
+    const stopStatus = this.executionTracker.requestStop({
+      deferCompletion: true,
+    });
 
     if (stopStatus.state === "STOPPING") {
       await this.executionTracker.waitForExecutions();
@@ -396,16 +439,21 @@ export class MarketEngineRuntime {
 
       const adapter = shutdownOrder[index];
       if (!adapter) return;
-      const reason = result.reason instanceof Error
-        ? result.reason.message
-        : String(result.reason);
+      const reason =
+        result.reason instanceof Error
+          ? result.reason.message
+          : String(result.reason);
       failures.push({
         adapter: adapter.constructor.name || "Unknown adapter",
         reason,
       });
       failedAdapters.add(adapter);
       try {
-        console.error("Adapter shutdown failed:", adapter.constructor.name, result.reason);
+        console.error(
+          "Adapter shutdown failed:",
+          adapter.constructor.name,
+          result.reason,
+        );
       } catch {
         // The failure remains available in adapterShutdownFailures.
       }
@@ -420,45 +468,49 @@ export class MarketEngineRuntime {
     refreshedMarkets: readonly SpotMarket[],
   ): ExchangeId[] {
     const refreshedByNativeSymbol = new Map(
-      refreshedMarkets.map((market) => [`${market.exchange}:${market.exchangeSymbol}`, market]),
+      refreshedMarkets.map((market) => [
+        `${market.exchange}:${market.exchangeSymbol}`,
+        market,
+      ]),
     );
     const failed = new Set<ExchangeId>();
     for (const previous of previousMarkets) {
       if (!hasCompleteMarketRules(previous)) continue;
-      const refreshed = refreshedByNativeSymbol.get(`${previous.exchange}:${previous.exchangeSymbol}`);
-      if (refreshed && !hasCompleteMarketRules(refreshed)) failed.add(previous.exchange);
+      const refreshed = refreshedByNativeSymbol.get(
+        `${previous.exchange}:${previous.exchangeSymbol}`,
+      );
+      if (refreshed && !hasCompleteMarketRules(refreshed))
+        failed.add(previous.exchange);
     }
     return [...failed];
   }
 
-  private validateConfiguredInitialBalances(state: PersistedRuntimeState): void {
-    if (state.executions.length === 0 || !this.config.initialBalances) return;
-    for (const [exchange, assets] of Object.entries(this.config.initialBalances)) {
-      if (!assets) continue;
-      for (const [assetName, configuredAmount] of Object.entries(assets)) {
-        const asset = assetName.trim().toUpperCase();
-        const matching = state.walletTransactions.filter((transaction) =>
-          transaction.exchange === exchange && transaction.asset === asset);
-        if (matching.length === 0) continue;
-        let configured: Decimal;
-        try {
-          configured = new Decimal(configuredAmount);
-        } catch {
-          throw new Error(`Invalid configured initial balance for ${exchange}:${asset}.`);
-        }
-        if (!configured.isFinite() || configured.isNegative()) {
-          throw new Error(`Invalid configured initial balance for ${exchange}:${asset}.`);
-        }
-        const first = matching[0]!;
-        const after = new Decimal(first.balanceAfter);
-        const initial = first.type === "deposit"
-          ? after.minus(first.amount)
-          : after.plus(first.amount);
-        if (!initial.eq(configured)) {
-          throw new Error(
-            `Configured initial balance for ${exchange}:${asset} does not match persisted ledger history.`,
-          );
-        }
+  private assertLedgerAgreesWithBaseline(
+    state: PersistedRuntimeState,
+    baseline: readonly PersistedInitialWalletBaseline[],
+  ): void {
+    const expected = new Map(
+      baseline.map((entry) => [
+        `${entry.exchange}:${entry.asset}`,
+        new Decimal(entry.balance),
+      ]),
+    );
+    const seen = new Set<string>();
+    for (const transaction of state.walletTransactions) {
+      const key = `${transaction.exchange}:${transaction.asset}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const after = new Decimal(transaction.balanceAfter);
+      const amount = new Decimal(transaction.amount);
+      const initial =
+        transaction.type === "deposit"
+          ? after.minus(amount)
+          : after.plus(amount);
+      const baselineAmount = expected.get(key) ?? new Decimal(0);
+      if (initial.isNegative() || !initial.eq(baselineAmount)) {
+        throw new Error(
+          `Persisted wallet baseline for ${key} does not match ledger history.`,
+        );
       }
     }
   }
@@ -497,7 +549,9 @@ export class MarketEngineRuntime {
       adapters: {
         configured: this.adapters.length,
       },
-      adapterShutdownFailures: this.adapterShutdownFailures.map((failure) => ({ ...failure })),
+      adapterShutdownFailures: this.adapterShutdownFailures.map((failure) => ({
+        ...failure,
+      })),
       orderBooks: {
         registered: orderBookManager.getCount(),
         status: orderBookManager.getStatus(),
@@ -569,17 +623,22 @@ function hasCompleteMarketRules(market: SpotMarket): boolean {
   const marketQuantityStep = parsePositive(market.marketQuantityStepSize);
   const marketMinQuantity = parsePositive(market.marketMinQuantity);
   const marketMaxQuantity = parsePositive(market.marketMaxQuantity);
-  if ((market.minPrice !== undefined && !minPrice) ||
-      (market.maxPrice !== undefined && !maxPrice) ||
-      (market.maxQuantity !== undefined && !maxQuantity) ||
-      (market.maxNotional !== undefined && !maxNotional) ||
-      (market.marketQuantityStepSize !== undefined && !marketQuantityStep) ||
-      (market.marketMinQuantity !== undefined && !marketMinQuantity) ||
-      (market.marketMaxQuantity !== undefined && !marketMaxQuantity)) return false;
+  if (
+    (market.minPrice !== undefined && !minPrice) ||
+    (market.maxPrice !== undefined && !maxPrice) ||
+    (market.maxQuantity !== undefined && !maxQuantity) ||
+    (market.maxNotional !== undefined && !maxNotional) ||
+    (market.marketQuantityStepSize !== undefined && !marketQuantityStep) ||
+    (market.marketMinQuantity !== undefined && !marketMinQuantity) ||
+    (market.marketMaxQuantity !== undefined && !marketMaxQuantity)
+  )
+    return false;
 
-  return (!minPrice || !maxPrice || minPrice.lte(maxPrice)) &&
+  return (
+    (!minPrice || !maxPrice || minPrice.lte(maxPrice)) &&
     (!maxQuantity || minQuantity.lte(maxQuantity)) &&
     (!maxNotional || minNotional.lte(maxNotional)) &&
-    (!marketMaxQuantity || (marketMinQuantity ?? minQuantity).lte(marketMaxQuantity));
+    (!marketMaxQuantity ||
+      (marketMinQuantity ?? minQuantity).lte(marketMaxQuantity))
+  );
 }
-

@@ -20,6 +20,15 @@ import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { TRADING_FEES, type PaperFeeAsset } from "../config/trading-fees.js";
 
 const SYMBOL = "BTC/USDT";
+const RESTART_INITIAL_BALANCES = {
+  binance: { USDT: "1000" },
+  bybit: { BTC: "2" },
+  okx: { ETH: "1.234567890123456789" },
+};
+const RESTART_CAPITAL = {
+  globalMaxCapitalAllocation: "50",
+  exchangeAllocations: { binance: "40", bybit: "10" },
+};
 
 function createMarket(): MappedMarket {
   return {
@@ -164,16 +173,15 @@ function persistExecutionInDatabase(directory: string, unresolved = false): Engi
   const tracker = new ExecutionTracker();
   tracker.setStarting();
   tracker.setRunning();
-  const capital = new CapitalAllocationManager({
-    globalMaxCapitalAllocation: "50",
-    exchangeAllocations: { binance: "40", bybit: "10" },
-  });
+  const capital = new CapitalAllocationManager(RESTART_CAPITAL);
+  const repository = new ExecutionPersistenceRepository(database);
+  repository.reconcileInitialWalletBaseline(RESTART_INITIAL_BALANCES);
   const executor = new PaperTradeExecutor(
-    createWallet(),
+    new VirtualWallet(RESTART_INITIAL_BALANCES),
     createRiskManager({ minNetProfit: "0.01" }),
     capital,
     tracker,
-    new ExecutionPersistenceRepository(database),
+    repository,
   );
   const result = executor.execute(
     opportunity,
@@ -1994,7 +2002,7 @@ describe("PaperTradeExecutor", () => {
     }
   });
 
-  it("hydrates a clean persisted restart once without duplicating wallet, trade, or risk state", () => {
+  it("restores exact modified and untouched balances without duplicating wallet, trade, or risk state", () => {
     const directory = mkdtempSync(join(tmpdir(), "arbix-clean-restart-"));
     let database: EngineDatabase | undefined;
     try {
@@ -2002,6 +2010,9 @@ describe("PaperTradeExecutor", () => {
       const expectedTransactions = database.connection.prepare(
         "SELECT COUNT(*) AS count FROM wallet_transactions",
       ).get() as { count: number };
+      expect(database.connection.prepare(
+        "SELECT balance FROM wallet_balances WHERE exchange = 'okx' AND asset = 'ETH'",
+      ).get()).toBeUndefined();
       database.close();
       database = undefined;
 
@@ -2009,13 +2020,13 @@ describe("PaperTradeExecutor", () => {
         database = new EngineDatabase({ path: join(directory, "state.sqlite") });
         const runtime = new MarketEngineRuntime({
           symbols: [],
-          initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" } },
-          capital: {
-            globalMaxCapitalAllocation: "50",
-            exchangeAllocations: { binance: "40", bybit: "10" },
-          },
+          initialBalances: RESTART_INITIAL_BALANCES,
+          capital: RESTART_CAPITAL,
           executionPersistence: new ExecutionPersistenceRepository(database),
         });
+        expect(runtime.wallet.getExchangeBalances("binance")).toEqual({ BTC: "0.1", USDT: "990.0901" });
+        expect(runtime.wallet.getExchangeBalances("bybit")).toEqual({ BTC: "1.9", USDT: "10.1898" });
+        expect(runtime.wallet.getExchangeBalances("okx")).toEqual(RESTART_INITIAL_BALANCES.okx);
         expect(runtime.paperExecutor.getTrades()).toHaveLength(1);
         expect(runtime.paperExecutor.getTrades()[0]?.netProfit).toBe("0.2799");
         expect(runtime.wallet.getTransactions()).toHaveLength(expectedTransactions.count);
@@ -2038,7 +2049,7 @@ describe("PaperTradeExecutor", () => {
     }
   });
 
-  it("restores unresolved executions and keeps their reservations active", async () => {
+  it("keeps fully hydrated unresolved cycles reconcilable and reserves capital until they resolve", async () => {
     const directory = mkdtempSync(join(tmpdir(), "arbix-unresolved-restart-"));
     let database: EngineDatabase | undefined;
     try {
@@ -2047,11 +2058,8 @@ describe("PaperTradeExecutor", () => {
       database = new EngineDatabase({ path: join(directory, "state.sqlite") });
       const runtime = new MarketEngineRuntime({
         symbols: [],
-        initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" } },
-        capital: {
-          globalMaxCapitalAllocation: "50",
-          exchangeAllocations: { binance: "40", bybit: "10" },
-        },
+        initialBalances: RESTART_INITIAL_BALANCES,
+        capital: RESTART_CAPITAL,
         executionPersistence: new ExecutionPersistenceRepository(database),
       });
       expect(runtime.getStatus()).toMatchObject({
@@ -2065,6 +2073,90 @@ describe("PaperTradeExecutor", () => {
       expect(database.connection.prepare(
         "SELECT status FROM capital_reservations",
       ).get()).toEqual({ status: "ACTIVE" });
+
+      const [cycle] = runtime.executionTracker.getStatus().unresolvedExecutions;
+      const reconciled = runtime.paperExecutor.reconcileExecution(
+        cycle!.id,
+        createOpportunity(market, "0.1"),
+        market,
+        { buy: { status: "filled" } },
+      );
+      expect(reconciled).toMatchObject({ success: true, trade: { netProfit: "0.2799" } });
+      expect(runtime.executionTracker.getStatus().unresolvedExecutionCount).toBe(0);
+      expect(runtime.capitalManager.getStatus().activeGlobalExposure).toBe("0");
+      expect(database.connection.prepare(
+        "SELECT status, resolution FROM execution_cycles WHERE id = ?",
+      ).get(cycle!.id)).toEqual({ status: "resolved", resolution: "paired-fill" });
+      expect(database.connection.prepare(
+        "SELECT status FROM capital_reservations WHERE execution_id = ?",
+      ).get(cycle!.id)).toEqual({ status: "RELEASED" });
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    {
+      failure: "a persisted reservation exceeds its configured allocation",
+      capital: { ...RESTART_CAPITAL, exchangeAllocations: { binance: "9", bybit: "10" } },
+      initialBalances: RESTART_INITIAL_BALANCES,
+      error: "Persisted reservations exceed the binance capital allocation.",
+    },
+    {
+      failure: "the configured baseline differs from the persisted baseline",
+      capital: RESTART_CAPITAL,
+      initialBalances: { ...RESTART_INITIAL_BALANCES, binance: { USDT: "999" } },
+      error: "Configured initial balance for binance:USDT does not match the persisted wallet baseline.",
+    },
+  ])("blocks startup and all paper writes when $failure", async ({ capital, initialBalances, error }) => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-blocked-hydration-"));
+    let database: EngineDatabase | undefined;
+    try {
+      database = persistExecutionInDatabase(directory, true);
+      const { id: cycleId } = database.connection.prepare(
+        "SELECT id FROM execution_cycles WHERE status = 'unresolved'",
+      ).get() as { id: string };
+      database.close();
+      database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      const persistedBefore = database.connection.serialize();
+      const runtime = new MarketEngineRuntime({
+        initialBalances,
+        capital,
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      const now = Date.now();
+      const getMemoryState = () => ({
+        portfolio: runtime.getPortfolio(),
+        walletHistory: runtime.wallet.getTransactions(),
+        risk: runtime.riskManager.getStatus(now),
+        capital: runtime.getCapitalStatus(),
+        executions: runtime.paperExecutor.getExecutionStatus(),
+        tracker: runtime.executionTracker.getStatus(),
+        trades: runtime.getTrades(),
+      });
+      const memoryBefore = getMemoryState();
+
+      expect(runtime.getStatus()).toMatchObject({
+        masterState: "ERROR",
+        startupError: expect.stringContaining(error),
+        executionReady: false,
+      });
+      await expect(runtime.start()).rejects.toThrow(error);
+
+      const existingOpportunity = createOpportunity(market, "0.1");
+      const rejected = { success: false, reason: `Startup recovery failed: ${error}` };
+      expect(runtime.paperExecutor.execute(createOpportunity(market, "0.11"), market)).toEqual(rejected);
+      expect(runtime.paperExecutor.reconcileExecution(cycleId, existingOpportunity, market, {
+        buy: { status: "filled" },
+      })).toEqual(rejected);
+      expect(runtime.paperExecutor.recoverExecution(
+        cycleId,
+        createRecoveryRequest(existingOpportunity, "blocked-recovery", "0.06", "bybit"),
+      )).toEqual(rejected);
+
+      expect(getMemoryState()).toEqual(memoryBefore);
+      expect(database.connection.serialize().equals(persistedBefore)).toBe(true);
     } finally {
       database?.close();
       rmSync(directory, { recursive: true, force: true });
@@ -2088,12 +2180,17 @@ describe("PaperTradeExecutor", () => {
       const localTracker = new ExecutionTracker();
       localTracker.setStarting();
       localTracker.setRunning();
+      const localRepository = new ExecutionPersistenceRepository(database);
+      localRepository.reconcileInitialWalletBaseline({
+        binance: { USDT: "1000" },
+        bybit: { BTC: "2" },
+      });
       const localExecutor = new PaperTradeExecutor(
         localWallet,
         localRisk,
         localCapital,
         localTracker,
-        new ExecutionPersistenceRepository(database),
+        localRepository,
       );
       localExecutor.execute(localOpportunity, localMarket, {
         buy: { status: "filled" },

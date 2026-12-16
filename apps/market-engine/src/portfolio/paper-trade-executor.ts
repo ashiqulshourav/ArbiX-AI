@@ -394,9 +394,11 @@ export class PaperTradeExecutor {
     private readonly executionTracker?: ExecutionTracker,
     private readonly executionPersistence?: ExecutionPersistenceRepository,
     hydratedState?: PersistedRuntimeState,
-    skipPersistenceInitialization = false,
+    private readonly startupHydrationError?: string,
   ) {
-    if (executionPersistence && !skipPersistenceInitialization) {
+    if (this.startupHydrationError !== undefined) return;
+
+    if (executionPersistence) {
       const state = executionPersistence.initializeSession();
       const persistedRecords = state.walletBalances.length > 0 ||
         state.walletTransactions.length > 0 ||
@@ -576,6 +578,10 @@ export class PaperTradeExecutor {
     market: MappedMarket,
     outcomes: PaperExecutionOutcomes = {},
   ): PaperTradeExecutionResult {
+    if (this.startupHydrationError !== undefined) {
+      return { success: false, reason: this.startupHydrationError };
+    }
+
     const opportunityKey = this.createOpportunityKey(opportunity);
     let validated: ValidatedOpportunity;
     try {
@@ -851,6 +857,10 @@ export class PaperTradeExecutor {
     market: MappedMarket,
     outcomes: PaperExecutionOutcomes,
   ): PaperTradeExecutionResult {
+    if (this.startupHydrationError !== undefined) {
+      return { success: false, reason: this.startupHydrationError };
+    }
+
     const context = this.executions.get(cycleId);
     if (!context) return { success: false, reason: "Paper execution cycle not found." };
     if (
@@ -967,6 +977,10 @@ export class PaperTradeExecutor {
   }
 
   recoverExecution(cycleId: string, request: PaperRecoveryRequest): PaperRecoveryResult {
+    if (this.startupHydrationError !== undefined) {
+      return { success: false, reason: this.startupHydrationError };
+    }
+
     const context = this.executions.get(cycleId);
     if (!context) return { success: false, reason: "Paper execution cycle not found." };
     if (!request || typeof request.recoveryId !== "string" || !request.recoveryId.trim()) {

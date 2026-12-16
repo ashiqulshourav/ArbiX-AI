@@ -1,0 +1,91 @@
+﻿diff --git a/apps/market-engine/src/persistence/database.test.ts b/apps/market-engine/src/persistence/database.test.ts
+index 2f8ccc7..41e1ac2 100644
+--- a/apps/market-engine/src/persistence/database.test.ts
++++ b/apps/market-engine/src/persistence/database.test.ts
+@@ -79,7 +79,7 @@ describe("SQLite persistence foundation", () => {
+     `).run();
+     runMigrations(store.connection);
+     expect(store.connection.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get())
+-      .toEqual({ count: 1 });
++      .toEqual({ count: 2 });
+     store.close();
+     openStores.pop();
+ 
+@@ -93,7 +93,13 @@ describe("SQLite persistence foundation", () => {
+     });
+     expect(reopened.connection.prepare(
+       "SELECT COUNT(*) AS count FROM schema_migrations",
+-    ).get()).toEqual({ count: 1 });
++    ).get()).toEqual({ count: 2 });
++    expect(reopened.connection.prepare(
++      "SELECT name FROM schema_migrations ORDER BY version",
++    ).all()).toEqual([
++      { name: "initial_paper_state_schema" },
++      { name: "wallet_initial_baseline" },
++    ]);
+   });
+ 
+   it("rolls back a failed migration, including migration bookkeeping", () => {
+@@ -261,6 +267,62 @@ describe("SQLite persistence foundation", () => {
+     expect(createStore(path).connection.open).toBe(true);
+   });
+ 
++  it("adds the wallet baseline schema without changing existing financial rows", () => {
++    const path = join(makeTempDirectory(), "legacy.sqlite");
++    const legacy = new Database(path);
++    runMigrations(legacy, [ENGINE_DATABASE_MIGRATIONS[0]!]);
++    legacy.prepare(`
++      INSERT INTO execution_cycles (
++        id, symbol, expected_quantity, started_at, status, resolution, reason
++      ) VALUES ('cycle-legacy', 'BTC/USDT', '0.1', 111, 'resolved', 'paired-fill', NULL)
++    `).run();
++    legacy.prepare(`
++      INSERT INTO wallet_balances (exchange, asset, balance, updated_at)
++      VALUES ('binance', 'USDT', '1000', 111)
++    `).run();
++    legacy.prepare(`
++      INSERT INTO wallet_transactions (
++        id, batch_id, batch_index, batch_idempotency_key, idempotency_key,
++        execution_id, recovery_id, exchange, asset, type, amount, balance_after, timestamp
++      ) VALUES (
++        'tx-legacy', 'batch-legacy', 0, 'batch-legacy', 'batch-legacy:0',
++        'cycle-legacy', NULL, 'binance', 'USDT', 'withdrawal', '1', '999', 111
++      )
++    `).run();
++    const walletBalanceColumns = legacy.prepare("PRAGMA table_info(wallet_balances)").all();
++    const transactionColumns = legacy.prepare("PRAGMA table_info(wallet_transactions)").all();
++    const financialRows = {
++      cycle: legacy.prepare("SELECT * FROM execution_cycles").get(),
++      balance: legacy.prepare("SELECT * FROM wallet_balances").get(),
++      transaction: legacy.prepare("SELECT * FROM wallet_transactions").get(),
++    };
++    legacy.close();
++
++    const upgraded = createStore(path);
++    expect(upgraded.connection.prepare(
++      "SELECT version, name FROM schema_migrations ORDER BY version",
++    ).all()).toEqual([
++      { version: 1, name: "initial_paper_state_schema" },
++      { version: 2, name: "wallet_initial_baseline" },
++    ]);
++    expect(upgraded.connection.prepare("PRAGMA table_info(wallet_balances)").all())
++      .toEqual(walletBalanceColumns);
++    expect(upgraded.connection.prepare("PRAGMA table_info(wallet_transactions)").all())
++      .toEqual(transactionColumns);
++    expect(upgraded.connection.prepare("SELECT * FROM execution_cycles").get())
++      .toEqual(financialRows.cycle);
++    expect(upgraded.connection.prepare("SELECT * FROM wallet_balances").get())
++      .toEqual(financialRows.balance);
++    expect(upgraded.connection.prepare("SELECT * FROM wallet_transactions").get())
++      .toEqual(financialRows.transaction);
++    expect(upgraded.connection.prepare(
++      "SELECT COUNT(*) AS count FROM wallet_initial_baseline",
++    ).get()).toEqual({ count: 0 });
++    expect(upgraded.connection.prepare(
++      "SELECT COUNT(*) AS count FROM wallet_initial_baseline_balances",
++    ).get()).toEqual({ count: 0 });
++  });
++
+   it("refuses an existing SQLite file with no recognized migration history", () => {
+     const path = join(makeTempDirectory(), "unrecognized.sqlite");
+     const database = new Database(path);

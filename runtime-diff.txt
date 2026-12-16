@@ -1,0 +1,110 @@
+﻿diff --git a/apps/market-engine/src/runtime/market-engine-runtime.ts b/apps/market-engine/src/runtime/market-engine-runtime.ts
+index 51caff8..b165c2a 100644
+--- a/apps/market-engine/src/runtime/market-engine-runtime.ts
++++ b/apps/market-engine/src/runtime/market-engine-runtime.ts
+@@ -26,8 +26,11 @@ import {
+   type CapitalAllocationUpdateConfig,
+ } from "../portfolio/capital-allocation-manager.js";
+ import { ExecutionTracker } from "./execution-tracker.js";
+-import type { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
+-import type { PersistedRuntimeState } from "../persistence/execution-persistence-repository.js";
++import type {
++  ExecutionPersistenceRepository,
++  PersistedInitialWalletBaseline,
++  PersistedRuntimeState,
++} from "../persistence/execution-persistence-repository.js";
+ 
+ type Adapter = {
+   start(): void;
+@@ -103,7 +106,9 @@ export class MarketEngineRuntime {
+   constructor(
+     private readonly config: MarketEngineRuntimeConfig = {},
+   ) {
+-    this.wallet = new VirtualWallet(config.initialBalances ?? {});
++    this.wallet = new VirtualWallet(
++      config.executionPersistence ? {} : (config.initialBalances ?? {}),
++    );
+ 
+     this.riskManager = new RiskManager({
+       maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
+@@ -128,10 +133,20 @@ export class MarketEngineRuntime {
+     let recoveryError = config.persistenceStartupError ?? null;
+     if (!recoveryError && config.executionPersistence) {
+       try {
+-        persistedState = config.executionPersistence.initializeSession();
+-        this.validateConfiguredInitialBalances(persistedState);
++        const loadedState = config.executionPersistence.initializeSession();
++        const baseline = config.executionPersistence.reconcileInitialWalletBaseline(
++          this.config.initialBalances,
++        );
++        this.assertLedgerAgreesWithBaseline(loadedState, baseline);
++        persistedState = loadedState;
++        const persistedKeys = new Set(
++          persistedState.walletBalances.map((item) => `${item.exchange}:${item.asset}`),
++        );
+         this.wallet.restorePersistentState(
+-          persistedState.walletBalances,
++          [
++            ...baseline.filter((item) => !persistedKeys.has(`${item.exchange}:${item.asset}`)),
++            ...persistedState.walletBalances,
++          ],
+           persistedState.walletTransactions.map((transaction) => ({
+             id: transaction.id,
+             exchange: transaction.exchange,
+@@ -431,34 +446,28 @@ export class MarketEngineRuntime {
+     return [...failed];
+   }
+ 
+-  private validateConfiguredInitialBalances(state: PersistedRuntimeState): void {
+-    if (state.executions.length === 0 || !this.config.initialBalances) return;
+-    for (const [exchange, assets] of Object.entries(this.config.initialBalances)) {
+-      if (!assets) continue;
+-      for (const [assetName, configuredAmount] of Object.entries(assets)) {
+-        const asset = assetName.trim().toUpperCase();
+-        const matching = state.walletTransactions.filter((transaction) =>
+-          transaction.exchange === exchange && transaction.asset === asset);
+-        if (matching.length === 0) continue;
+-        let configured: Decimal;
+-        try {
+-          configured = new Decimal(configuredAmount);
+-        } catch {
+-          throw new Error(`Invalid configured initial balance for ${exchange}:${asset}.`);
+-        }
+-        if (!configured.isFinite() || configured.isNegative()) {
+-          throw new Error(`Invalid configured initial balance for ${exchange}:${asset}.`);
+-        }
+-        const first = matching[0]!;
+-        const after = new Decimal(first.balanceAfter);
+-        const initial = first.type === "deposit"
+-          ? after.minus(first.amount)
+-          : after.plus(first.amount);
+-        if (!initial.eq(configured)) {
+-          throw new Error(
+-            `Configured initial balance for ${exchange}:${asset} does not match persisted ledger history.`,
+-          );
+-        }
++  private assertLedgerAgreesWithBaseline(
++    state: PersistedRuntimeState,
++    baseline: readonly PersistedInitialWalletBaseline[],
++  ): void {
++    const expected = new Map(
++      baseline.map((entry) => [`${entry.exchange}:${entry.asset}`, new Decimal(entry.balance)]),
++    );
++    const seen = new Set<string>();
++    for (const transaction of state.walletTransactions) {
++      const key = `${transaction.exchange}:${transaction.asset}`;
++      if (seen.has(key)) continue;
++      seen.add(key);
++      const after = new Decimal(transaction.balanceAfter);
++      const amount = new Decimal(transaction.amount);
++      const initial = transaction.type === "deposit"
++        ? after.minus(amount)
++        : after.plus(amount);
++      const baselineAmount = expected.get(key) ?? new Decimal(0);
++      if (initial.isNegative() || !initial.eq(baselineAmount)) {
++        throw new Error(
++          `Persisted wallet baseline for ${key} does not match ledger history.`,
++        );
+       }
+     }
+   }

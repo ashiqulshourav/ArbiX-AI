@@ -1,0 +1,42 @@
+﻿diff --git a/apps/market-engine/src/portfolio/paper-trade-executor.test.ts b/apps/market-engine/src/portfolio/paper-trade-executor.test.ts
+index be21979..d7d63a8 100644
+--- a/apps/market-engine/src/portfolio/paper-trade-executor.test.ts
++++ b/apps/market-engine/src/portfolio/paper-trade-executor.test.ts
+@@ -168,12 +168,17 @@ function persistExecutionInDatabase(directory: string, unresolved = false): Engi
+     globalMaxCapitalAllocation: "50",
+     exchangeAllocations: { binance: "40", bybit: "10" },
+   });
++  const repository = new ExecutionPersistenceRepository(database);
++  repository.reconcileInitialWalletBaseline({
++    binance: { USDT: "1000" },
++    bybit: { BTC: "2" },
++  });
+   const executor = new PaperTradeExecutor(
+     createWallet(),
+     createRiskManager({ minNetProfit: "0.01" }),
+     capital,
+     tracker,
+-    new ExecutionPersistenceRepository(database),
++    repository,
+   );
+   const result = executor.execute(
+     opportunity,
+@@ -2088,12 +2093,17 @@ describe("PaperTradeExecutor", () => {
+       const localTracker = new ExecutionTracker();
+       localTracker.setStarting();
+       localTracker.setRunning();
++      const localRepository = new ExecutionPersistenceRepository(database);
++      localRepository.reconcileInitialWalletBaseline({
++        binance: { USDT: "1000" },
++        bybit: { BTC: "2" },
++      });
+       const localExecutor = new PaperTradeExecutor(
+         localWallet,
+         localRisk,
+         localCapital,
+         localTracker,
+-        new ExecutionPersistenceRepository(database),
++        localRepository,
+       );
+       localExecutor.execute(localOpportunity, localMarket, {
+         buy: { status: "filled" },

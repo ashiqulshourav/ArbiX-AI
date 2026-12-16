@@ -214,8 +214,29 @@ const initialSchemaMigration: SchemaMigration = {
   },
 };
 
+const walletInitialBaselineMigration: SchemaMigration = {
+  version: 2,
+  name: "wallet_initial_baseline",
+  up(database) {
+    database.exec(`
+      CREATE TABLE wallet_initial_baseline (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        recorded_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE wallet_initial_baseline_balances (
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        asset TEXT NOT NULL CHECK (length(asset) > 0 AND asset = upper(asset)),
+        balance TEXT NOT NULL CHECK (length(balance) > 0),
+        PRIMARY KEY (exchange, asset)
+      ) STRICT;
+    `);
+  },
+};
+
 export const ENGINE_DATABASE_MIGRATIONS: readonly SchemaMigration[] = [
   initialSchemaMigration,
+  walletInitialBaselineMigration,
 ];
 
 export function resolveDatabasePath(path?: string): string {
