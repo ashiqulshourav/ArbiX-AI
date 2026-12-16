@@ -7,6 +7,7 @@
     "dev": "tsx watch src/main.ts",
     "dev:api": "tsx watch src/api/server.ts",
     "start": "tsx src/main.ts",
+    "onboard:baseline": "tsx src/persistence/onboard-wallet-baseline-cli.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit"
   },

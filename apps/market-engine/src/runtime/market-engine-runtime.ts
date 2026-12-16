@@ -17,9 +17,9 @@ import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.j
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
   ExecutionPersistenceRepository,
-  PersistedInitialWalletBaseline,
   PersistedRuntimeState,
 } from "../persistence/execution-persistence-repository.js";
 import {
@@ -115,6 +115,7 @@ export class MarketEngineRuntime {
   readonly paperExecutor: PaperTradeExecutor;
   readonly capitalManager: CapitalAllocationManager;
   readonly executionTracker: ExecutionTracker;
+  readonly startupHydrationError: string | null;
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
     this.wallet = new VirtualWallet(
@@ -154,7 +155,7 @@ export class MarketEngineRuntime {
           config.executionPersistence.reconcileInitialWalletBaseline(
             this.config.initialBalances,
           );
-        this.assertLedgerAgreesWithBaseline(loadedState, baseline);
+        verifyInitialWalletBaselineLedger(baseline, loadedState.walletTransactions);
         persistedState = config.executionPersistence.reconcileResolvedReservations();
         const persistedKeys = new Set(
           persistedState.walletBalances.map(
@@ -237,6 +238,7 @@ export class MarketEngineRuntime {
       );
     }
 
+    this.startupHydrationError = this.startupRecoveryError;
     // Fully hydrated unresolved cycles can still be reconciled while startup is blocked.
     if (
       this.startupRecoveryError === null &&
@@ -485,36 +487,6 @@ export class MarketEngineRuntime {
         failed.add(previous.exchange);
     }
     return [...failed];
-  }
-
-  private assertLedgerAgreesWithBaseline(
-    state: PersistedRuntimeState,
-    baseline: readonly PersistedInitialWalletBaseline[],
-  ): void {
-    const expected = new Map(
-      baseline.map((entry) => [
-        `${entry.exchange}:${entry.asset}`,
-        new Decimal(entry.balance),
-      ]),
-    );
-    const seen = new Set<string>();
-    for (const transaction of state.walletTransactions) {
-      const key = `${transaction.exchange}:${transaction.asset}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const amount = new Decimal(transaction.amount);
-      const initial = expected.get(key) ?? new Decimal(0);
-      // Apply the first movement in the wallet's original direction so rounding is reproducible.
-      const after =
-        transaction.type === "deposit"
-          ? initial.plus(amount)
-          : initial.minus(amount);
-      if (after.isNegative() || !after.eq(transaction.balanceAfter)) {
-        throw new Error(
-          `Persisted wallet baseline for ${key} does not match ledger history.`,
-        );
-      }
-    }
   }
 
   getStatus() {

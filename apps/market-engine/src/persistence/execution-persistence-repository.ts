@@ -341,12 +341,12 @@ const FINANCIAL_RECORD_TABLES = [
   "risk_accounting_events",
 ] as const;
 
-function databaseHasFinancialRecords(database: EngineDatabase["connection"]): boolean {
+export function databaseHasFinancialRecords(database: EngineDatabase["connection"]): boolean {
   return FINANCIAL_RECORD_TABLES.some((table) =>
     database.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() !== undefined);
 }
 
-function readInitialWalletBaseline(
+export function readInitialWalletBaseline(
   database: EngineDatabase["connection"],
 ): { established: boolean; entries: PersistedInitialWalletBaseline[] } {
   const header = database.prepare(
@@ -389,7 +389,7 @@ function readInitialWalletBaseline(
   return { established: true, entries };
 }
 
-function findBaselineMismatch(
+export function findBaselineMismatch(
   configured: readonly PersistedInitialWalletBaseline[],
   stored: readonly PersistedInitialWalletBaseline[],
 ): string | null {
@@ -413,6 +413,45 @@ function findBaselineMismatch(
   return null;
 }
 
+export function insertInitialWalletBaseline(
+  database: EngineDatabase["connection"],
+  entries: readonly PersistedInitialWalletBaseline[],
+): void {
+  if (!database.inTransaction) throw new Error("Initial wallet baseline insertion requires a transaction.");
+  database.prepare("INSERT INTO wallet_initial_baseline (singleton_id, recorded_at) VALUES (1, ?)")
+    .run(Date.now());
+  const insert = database.prepare(`
+    INSERT INTO wallet_initial_baseline_balances (exchange, asset, balance) VALUES (?, ?, ?)
+  `);
+  for (const entry of entries) insert.run(entry.exchange, entry.asset, entry.balance);
+}
+
+export function verifyInitialWalletBaselineLedger(
+  baseline: readonly PersistedInitialWalletBaseline[],
+  transactions: readonly PersistedWalletTransaction[],
+  requireExplicitLedgerAssets = false,
+): ReadonlySet<string> {
+  const expected = new Map(baseline.map(({ exchange, asset, balance }) => [`${exchange}:${asset}`, balance]));
+  const verified = new Set<string>();
+  for (const transaction of transactions) {
+    const key = `${transaction.exchange}:${transaction.asset}`;
+    if (verified.has(key)) continue;
+    const configured = expected.get(key);
+    if (configured === undefined && requireExplicitLedgerAssets) {
+      throw new Error(`Supply an explicit original balance for ledger asset ${key}, including zero if applicable.`);
+    }
+    const initial = new Decimal(configured ?? "0");
+    const amount = new Decimal(transaction.amount);
+    // Replay the first movement in the wallet's original direction to reproduce its rounding.
+    const after = transaction.type === "deposit" ? initial.plus(amount) : initial.minus(amount);
+    if (after.isNegative() || !after.eq(transaction.balanceAfter)) {
+      throw new Error(`Persisted wallet baseline for ${key} does not match ledger history.`);
+    }
+    verified.add(key);
+  }
+  return verified;
+}
+
 function sameTransaction(
   left: WalletTransactionRow,
   right: WalletTransaction,
@@ -431,7 +470,7 @@ export class ExecutionPersistenceRepository {
   private transactionFailed = false;
   private transactionFailure: unknown;
 
-  constructor(private readonly database: EngineDatabase) {}
+  constructor(private readonly database: Pick<EngineDatabase, "connection" | "transaction">) {}
 
   initializeSession(): PersistedRuntimeState {
     this.assertUsable();
@@ -477,17 +516,8 @@ export class ExecutionPersistenceRepository {
           "Persisted initial wallet baseline is missing, but this database already contains financial records. Refusing to infer a baseline from ledger history or adopt the current configuration.",
         );
       }
-      database.prepare(
-        "INSERT INTO wallet_initial_baseline (singleton_id, recorded_at) VALUES (1, ?)",
-      ).run(Date.now());
-      const insert = database.prepare(`
-        INSERT INTO wallet_initial_baseline_balances (exchange, asset, balance)
-        VALUES (?, ?, ?)
-      `);
       const entries = normalized ?? [];
-      for (const entry of entries) {
-        insert.run(entry.exchange, entry.asset, entry.balance);
-      }
+      insertInitialWalletBaseline(database, entries);
       return entries;
     });
   }

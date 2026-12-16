@@ -3,13 +3,16 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeSync,
 } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 
@@ -355,6 +358,50 @@ function releaseWriterLock(lock: WriterLock | null): void {
   rmSync(lock.path);
 }
 
+function canonicalDatabasePath(path: string): string {
+  return existsSync(path)
+    ? realpathSync(path)
+    : join(realpathSync(dirname(path)), basename(path));
+}
+
+export function withOfflineEngineDatabase<T>(path: string, work: (databasePath: string) => T): T {
+  if (!path.trim() || path === ":memory:") throw new Error("Specify an existing database file for onboarding.");
+  const requestedPath = resolveDatabasePath(path);
+  if (!existsSync(requestedPath)) throw new Error("The onboarding database file does not exist.");
+  const databasePath = canonicalDatabasePath(requestedPath);
+  const metadata = statSync(databasePath);
+  if (!metadata.isFile() || metadata.nlink !== 1) {
+    throw new Error("Onboarding requires a regular database file with a single filesystem link.");
+  }
+  const lock = acquireWriterLock(databasePath);
+  try {
+    if (requestedPath !== databasePath && existsSync(`${requestedPath}.writer.lock`) &&
+        realpathSync(`${requestedPath}.writer.lock`) !== realpathSync(`${databasePath}.writer.lock`)) {
+      throw new Error("The database is in use through the supplied path's writer lock.");
+    }
+    if (["-wal", "-shm", "-journal"].some((suffix) => lstatSync(`${databasePath}${suffix}`, { throwIfNoEntry: false }))) {
+      throw new Error("Onboarding requires a cleanly closed database without SQLite journal sidecars.");
+    }
+    return work(databasePath);
+  } finally {
+    releaseWriterLock(lock);
+  }
+}
+
+export function readOnboardingSchemaVersion(database: Database.Database): number {
+  if (database.pragma("application_id", { simple: true }) !== SQLITE_APPLICATION_ID ||
+      !tableExists(database, "schema_migrations")) {
+    throw new Error("The onboarding database does not have a recognized ArbiX schema.");
+  }
+  const migrations = database.prepare("SELECT version, name FROM schema_migrations ORDER BY version")
+    .all() as Array<{ version: number; name: string }>;
+  if (migrations.length === 0 || migrations.some(({ version, name }, index) =>
+    version !== index + 1 || ENGINE_DATABASE_MIGRATIONS[index]?.name !== name)) {
+    throw new Error("The onboarding database has unsupported or incomplete migration history.");
+  }
+  return migrations.length;
+}
+
 function removeNewDatabaseFiles(path: string): void {
   for (const suffix of ["", "-wal", "-shm"]) {
     rmSync(`${path}${suffix}`, { force: true });
@@ -379,13 +426,14 @@ export class EngineDatabase {
   private closed = false;
 
   constructor(options: EngineDatabaseOptions = {}) {
-    this.path = resolveDatabasePath(options.path);
+    const path = resolveDatabasePath(options.path);
     const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
     if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
       throw new Error("Database busy timeout must be a non-negative integer.");
     }
 
-    if (this.path !== ":memory:") mkdirSync(dirname(this.path), { recursive: true });
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.path = path === ":memory:" ? path : canonicalDatabasePath(path);
     this.writerLock = acquireWriterLock(this.path);
     const existedBeforeOpen = this.path !== ":memory:" && existsSync(this.path);
     let database: Database.Database | null = null;

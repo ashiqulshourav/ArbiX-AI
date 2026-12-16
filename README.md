@@ -236,6 +236,42 @@ pnpm --filter @arbix/market-engine dev:api
   ceiling and the per-exchange allocations. Cryptocurrency inventory is shown in
   native asset units with no estimated USD valuation.
 
+### Onboard a populated legacy paper database
+
+Stop the API and close all SQLite clients using the database. Onboarding accepts
+an existing ArbiX schema v1 or v2 file without SQLite journal sidecars. It respects
+the engine's writer lock. Prepare a JSON file in the baseline array format above
+from the original simulated inventory. Include every ledger-touched exchange
+and asset, including explicit `"0"` amounts for assets first funded by a paper
+fill. Include every original untouched asset as well.
+
+```powershell
+pnpm --filter @arbix/market-engine run onboard:baseline --dry-run --db 'D:\paper\legacy.sqlite' --baseline 'D:\paper\original-baseline.json'
+```
+
+The dry run validates a temporary copy. It reports each ledger-verified balance,
+each supplied balance without ledger evidence, and any executions still requiring
+reconciliation. Review the original inventory against the report, especially the
+untouched assets. By supplying `--approve`, you confirm the complete original
+inventory and authorize applying it to the reviewed database snapshot.
+
+```powershell
+pnpm --filter @arbix/market-engine run onboard:baseline --apply --db 'D:\paper\legacy.sqlite' --baseline 'D:\paper\original-baseline.json' --approve '<approvalToken from dry run>' --backup 'D:\paper\legacy-before-onboarding.sqlite'
+```
+
+The backup path must be new. The tool writes and verifies the pre-migration file
+before it opens the source for writing. A v1 schema upgrade and baseline insertion
+commit together. Any failed validation or SQL write rolls back the transaction.
+Keep the backup and, if recovery is needed, inspect or copy it to a separate path
+with the engine stopped. The backup retains the original schema and financial rows.
+
+Matching an established baseline produces an idempotent result. A differing
+baseline or a changed review invalidates the apply request. Startup can use the
+onboarded baseline by omitting `ARBIX_PAPER_WALLET_BASELINE`, or by supplying the
+same entries. Unresolved executions retain their existing recovery requirements.
+Legacy databases with pending WAL or journal files require separate SQLite
+recovery and a clean close before review.
+
 Check service health:
 
 ```bash

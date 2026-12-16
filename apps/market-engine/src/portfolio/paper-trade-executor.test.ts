@@ -1,8 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Decimal } from "decimal.js";
+import Database from "better-sqlite3";
 import { createApiRuntime } from "../api/server-runtime.js";
 import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
@@ -15,8 +18,9 @@ import { PaperTradeExecutor } from "./paper-trade-executor.js";
 import { VirtualWallet } from "./virtual-wallet.js";
 import { CapitalAllocationManager } from "./capital-allocation-manager.js";
 import { ExecutionTracker } from "../runtime/execution-tracker.js";
-import { DATABASE_PATH_ENV, EngineDatabase } from "../persistence/database.js";
+import { DATABASE_PATH_ENV, EngineDatabase, ENGINE_DATABASE_MIGRATIONS, runMigrations } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
+import { onboardLegacyWalletBaseline } from "../persistence/legacy-wallet-baseline-onboarding.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
 import { TRADING_FEES, type PaperFeeAsset } from "../config/trading-fees.js";
@@ -2867,4 +2871,264 @@ describe("PaperTradeExecutor", () => {
     expect(capital.getStatus().activeGlobalExposure).toBe("0");
     expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
   });
+});
+
+describe("verified legacy wallet baseline onboarding", () => {
+  const original = {
+    binance: { BTC: "0", USDT: "1000" },
+    bybit: { BTC: "2", USDT: "0" },
+    okx: RESTART_INITIAL_BALANCES.okx,
+  };
+  let directory: string;
+  let databasePath: string;
+  let backupPath: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), "arbix-legacy-onboarding-"));
+    databasePath = join(directory, "legacy.sqlite");
+    backupPath = join(directory, "before-onboarding.sqlite");
+  });
+
+  afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+  function createLegacyHistory(version = 2) {
+    const connection = new Database(databasePath);
+    try {
+      connection.pragma("foreign_keys = ON");
+      if (version === 2) connection.pragma("journal_mode = WAL");
+      runMigrations(connection, ENGINE_DATABASE_MIGRATIONS.slice(0, version));
+      const repository = new ExecutionPersistenceRepository({
+        connection,
+        transaction: (work) => connection.transaction(() => work(connection))(),
+      });
+      const market = createMarket();
+      const wallet = new VirtualWallet(RESTART_INITIAL_BALANCES);
+      const tracker = new ExecutionTracker();
+      tracker.setStarting();
+      tracker.setRunning();
+      const capital = new CapitalAllocationManager(RESTART_CAPITAL);
+      const risk = createRiskManager({ minNetProfit: "0.01", maxDailyTrades: 20 });
+      const executor = new PaperTradeExecutor(wallet, risk, capital, tracker, repository);
+      expect(executor.execute(createOpportunity(market, "0.1"), market).success).toBe(true);
+      const recoveryOpportunity = createOpportunity(market, "0.09");
+      const unmatched = executor.execute(recoveryOpportunity, market, {
+        buy: { status: "filled" }, sell: { status: "zero" },
+      });
+      if (!("unresolved" in unmatched)) throw new Error("Expected an unmatched fill in the legacy fixture.");
+      expect(executor.recoverExecution(
+        unmatched.cycleId,
+        createRecoveryRequest(recoveryOpportunity, "legacy-recovery", "0.09", "binance"),
+      )).toMatchObject({ success: true, resolved: true });
+      const partial = executor.execute(createOpportunity(market, "0.095"), market, {
+        buy: { status: "partial", filledQuantity: "0.04" }, sell: { status: "filled" },
+      });
+      if (!("unresolved" in partial)) throw new Error("Expected a partial fill in the legacy fixture.");
+      return { wallet, tracker, capital, risk, executor, cycleId: partial.cycleId };
+    } finally {
+      connection.close();
+    }
+  }
+
+  function review() {
+    const result = onboardLegacyWalletBaseline({ databasePath, initialBalances: original, capital: RESTART_CAPITAL });
+    if (result.outcome !== "dry-run") throw new Error("Expected a legacy database without a baseline.");
+    return result;
+  }
+
+  function apply(token: string, initialBalances = original) {
+    return onboardLegacyWalletBaseline({
+      databasePath, initialBalances, capital: RESTART_CAPITAL, approval: { token, backupPath },
+    });
+  }
+
+  it.each([1, 2])("reviews and onboards populated v%i data with a verified pre-migration backup", async (version) => {
+    const expected = createLegacyHistory(version);
+    const originalBytes = readFileSync(databasePath);
+    const originalFiles = readdirSync(directory);
+    const inspected = review();
+    expect(inspected).toMatchObject({ sourceSchemaVersion: version, unresolvedExecutionCount: 1 });
+    expect(inspected.ledgerVerified).toEqual([
+      { exchange: "binance", asset: "BTC", balance: "0" },
+      { exchange: "binance", asset: "USDT", balance: "1000" },
+      { exchange: "bybit", asset: "BTC", balance: "2" },
+      { exchange: "bybit", asset: "USDT", balance: "0" },
+    ]);
+    expect(inspected.operatorSuppliedWithoutLedgerEvidence).toEqual([
+      { exchange: "okx", asset: "ETH", balance: original.okx.ETH },
+    ]);
+    expect(readdirSync(directory)).toEqual(originalFiles);
+    expect(readFileSync(databasePath).equals(originalBytes)).toBe(true);
+    expect(review().approvalToken).toBe(inspected.approvalToken);
+
+    expect(apply(inspected.approvalToken)).toMatchObject({ outcome: "applied", backupPath });
+    expect(readFileSync(backupPath).equals(originalBytes)).toBe(true);
+    const updated = readFileSync(databasePath);
+    expect(apply(inspected.approvalToken).outcome).toBe("already-onboarded");
+    expect(() => apply(inspected.approvalToken, { ...original, okx: { ETH: "0" } })).toThrow(/does not match/);
+    expect(readFileSync(databasePath).equals(updated)).toBe(true);
+
+    const database = new EngineDatabase({ path: databasePath });
+    try {
+      const runtime = new MarketEngineRuntime({
+        capital: RESTART_CAPITAL,
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      const now = Date.now();
+      expect(runtime.startupHydrationError).toBeNull();
+      expect(runtime.getPortfolio()).toEqual(expected.wallet.getPortfolioSummary());
+      expect(runtime.getTrades()).toEqual(expected.executor.getTrades());
+      expect(runtime.getCapitalStatus()).toEqual(expected.capital.getStatus());
+      expect(runtime.riskManager.getStatus(now)).toEqual(expected.risk.getStatus(now));
+      const [priorCycle] = expected.tracker.getStatus().unresolvedExecutions;
+      const [priorExecution] = expected.executor.getExecutionStatus().unresolvedExecutions;
+      expect(runtime.executionTracker.getStatus().unresolvedExecutions)
+        .toEqual([{ ...priorCycle, reason: priorExecution!.reason }]);
+      expect(runtime.paperExecutor.getExecutionStatus()).toEqual(expected.executor.getExecutionStatus());
+      await expect(runtime.start()).rejects.toThrow(/unresolved; restart is blocked/);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("requires explicit matching ledger assets and approval of the exact reviewed baseline", () => {
+    createLegacyHistory();
+    const before = readFileSync(databasePath);
+    expect(() => onboardLegacyWalletBaseline({
+      databasePath, initialBalances: { ...original, binance: { USDT: "1000" } },
+    })).toThrow(/Supply an explicit original balance for ledger asset binance:BTC/);
+    expect(() => onboardLegacyWalletBaseline({
+      databasePath, initialBalances: { ...original, binance: { BTC: "0", USDT: "999" } },
+    })).toThrow(/does not match ledger history/);
+    expect(() => onboardLegacyWalletBaseline({
+      databasePath, initialBalances: { ...original, okx: { ETH: "-1" } },
+    })).toThrow(/finite nonnegative decimal string/);
+    const checked = review();
+    expect(() => apply(checked.approvalToken, { ...original, okx: { ETH: "3" } })).toThrow(/Approval does not match/);
+    expect(existsSync(backupPath)).toBe(false);
+    expect(readFileSync(databasePath).equals(before)).toBe(true);
+  });
+
+  it.each([
+    ["wallet balance", "UPDATE wallet_balances SET balance = '999' WHERE exchange = 'binance' AND asset = 'USDT'", /balance does not match its ledger/],
+    ["execution context", "UPDATE execution_context SET context_json = json_set(context_json, '$.buyBook', null)", /order book|order-book|snapshot/i],
+    ["recovery record", "UPDATE paper_recoveries SET residual_base_exposure = '1'", /recovery context mismatch/],
+    ["reservation ownership", "UPDATE capital_reservations SET buy_exchange = 'okx'", /reservation ownership\/status mismatch/],
+    ["risk totals", "UPDATE risk_daily_state SET daily_net_profit = '999'", /daily totals do not reconcile/],
+    ["partial stored baseline", "INSERT INTO wallet_initial_baseline_balances VALUES ('okx', 'ETH', '1')", /baseline is incomplete/],
+  ])("rejects contradictory %s without modifying the source", (_case, sql, error) => {
+    createLegacyHistory();
+    const database = new Database(databasePath, { fileMustExist: true });
+    try {
+      database.exec(sql);
+    } finally {
+      database.close();
+    }
+    const before = readFileSync(databasePath);
+    expect(review).toThrow(error);
+    expect(readFileSync(databasePath).equals(before)).toBe(true);
+    expect(existsSync(backupPath)).toBe(false);
+  });
+
+  it("keeps a pre-existing backup and prevents onboarding while the engine owns the writer lock", () => {
+    createLegacyHistory();
+    const inspected = review();
+    const database = new EngineDatabase({ path: databasePath });
+    try {
+      expect(review).toThrow(/writer lock/);
+      expect(() => apply(inspected.approvalToken)).toThrow(/writer lock/);
+      expect(existsSync(backupPath)).toBe(false);
+    } finally {
+      database.close();
+    }
+    const ownBackup = new Database(backupPath);
+    ownBackup.close();
+    const originalBackup = readFileSync(backupPath);
+    const before = readFileSync(databasePath);
+    expect(() => apply(review().approvalToken)).toThrow(/EEXIST/);
+    expect(readFileSync(backupPath).equals(originalBackup)).toBe(true);
+    expect(readFileSync(databasePath).equals(before)).toBe(true);
+  });
+
+  it("rolls back partial baseline insertion and leaves paper execution blocked after failure", async () => {
+    const { cycleId } = createLegacyHistory();
+    const raw = new Database(databasePath, { fileMustExist: true });
+    try {
+      raw.exec(`
+        CREATE TRIGGER block_legacy_baseline BEFORE INSERT ON wallet_initial_baseline_balances
+        WHEN NEW.exchange = 'bybit' BEGIN SELECT RAISE(ABORT, 'injected baseline insertion failure'); END;
+      `);
+    } finally {
+      raw.close();
+    }
+    const before = readFileSync(databasePath);
+    expect(() => apply(review().approvalToken)).toThrow(/injected baseline insertion failure/);
+    expect(readFileSync(backupPath).equals(before)).toBe(true);
+    expect(readFileSync(databasePath).equals(before)).toBe(true);
+    const database = new EngineDatabase({ path: databasePath });
+    try {
+      expect(database.connection.prepare("SELECT count(*) AS count FROM wallet_initial_baseline").get()).toEqual({ count: 0 });
+      expect(database.connection.prepare("SELECT count(*) AS count FROM wallet_initial_baseline_balances").get()).toEqual({ count: 0 });
+      const runtime = new MarketEngineRuntime({
+        initialBalances: original,
+        capital: RESTART_CAPITAL,
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      await expect(runtime.start()).rejects.toThrow(/baseline is missing/);
+      const rejected = { success: false, reason: expect.stringContaining("baseline is missing") };
+      const market = createMarket();
+      const opportunity = createOpportunity(market, "0.095");
+      expect(runtime.paperExecutor.execute(opportunity, market)).toEqual(rejected);
+      expect(runtime.paperExecutor.reconcileExecution(cycleId, opportunity, market, {})).toEqual(rejected);
+      expect(runtime.paperExecutor.recoverExecution(
+        cycleId, createRecoveryRequest(opportunity, "after-failed-onboarding", "0.07", "bybit"),
+      )).toEqual(rejected);
+      expect(database.connection.prepare("SELECT count(*) AS count FROM execution_cycles").get()).toEqual({ count: 3 });
+    } finally {
+      database.close();
+    }
+  });
+
+  it("rejects a stale review and rolls back a trigger that would change financial history", () => {
+    createLegacyHistory();
+    const inspected = review();
+    const database = new Database(databasePath, { fileMustExist: true });
+    try {
+      database.exec(`
+        CREATE TRIGGER alter_legacy_wallet AFTER INSERT ON wallet_initial_baseline_balances BEGIN
+          UPDATE wallet_balances SET balance = '0' WHERE exchange = 'binance' AND asset = 'USDT';
+        END;
+      `);
+    } finally {
+      database.close();
+    }
+    const before = readFileSync(databasePath);
+    expect(() => apply(inspected.approvalToken)).toThrow(/Approval does not match/);
+    expect(existsSync(backupPath)).toBe(false);
+    expect(() => apply(review().approvalToken)).toThrow(/did not preserve the reviewed inventory and financial records/);
+    expect(readFileSync(databasePath).equals(before)).toBe(true);
+    expect(readFileSync(backupPath).equals(before)).toBe(true);
+  });
+
+  it("accepts an explicit dry-run and approval through the CLI", () => {
+    createLegacyHistory(1);
+    const baselinePath = join(directory, "original-baseline.json");
+    writeFileSync(baselinePath, JSON.stringify(Object.entries(original).flatMap(([exchange, assets]) =>
+      Object.entries(assets).map(([asset, balance]) => ({ exchange, asset, balance })))));
+    const cwd = fileURLToPath(new URL("../../", import.meta.url));
+    const cli = fileURLToPath(new URL("../persistence/onboard-wallet-baseline-cli.ts", import.meta.url));
+    const call = (...action: string[]) => spawnSync(process.execPath, [
+      "--import", "tsx", cli, "--db", databasePath, "--baseline", baselinePath, ...action,
+    ], { cwd, encoding: "utf8", timeout: 20_000, env: { ...process.env, MAX_SAFETY_CAPITAL_LIMIT: "50" } });
+
+    const dryRun = call("--dry-run");
+    expect(dryRun.status, dryRun.stderr).toBe(0);
+    const review = JSON.parse(dryRun.stdout) as { outcome: string; approvalToken: string };
+    expect(review.outcome).toBe("dry-run");
+    const withoutApproval = call("--apply", "--backup", backupPath);
+    expect(withoutApproval.status).toBe(1);
+    expect(existsSync(backupPath)).toBe(false);
+    const approved = call("--apply", "--approve", review.approvalToken, "--backup", backupPath);
+    expect(approved.status, approved.stderr).toBe(0);
+    expect(JSON.parse(approved.stdout)).toMatchObject({ outcome: "applied", backupPath });
+  }, 30_000);
 });
