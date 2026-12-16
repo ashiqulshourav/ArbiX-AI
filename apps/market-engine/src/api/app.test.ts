@@ -121,10 +121,10 @@ describe("Market Engine API", () => {
     expect(stop.json().executionReady).toBe(false);
   });
 
-  it("keeps the safety ceiling startup-only while allowing active limit updates", async () => {
+  it("keeps a lower startup ceiling protected while allowing safe active limit updates", async () => {
     const runtime = new MarketEngineRuntime({
       symbols: [],
-      capital: { maximumSafetyCapitalLimit: "100" },
+      capital: { maximumSafetyCapitalLimit: "40" },
     });
     app = buildApiApp(runtime);
 
@@ -132,25 +132,28 @@ describe("Market Engine API", () => {
       method: "POST",
       url: "/capital",
       payload: {
-        globalMaxCapitalAllocation: "80",
-        exchangeAllocations: { binance: "40", bybit: "40" },
+        globalMaxCapitalAllocation: "40",
+        exchangeAllocations: { binance: "20", bybit: "20" },
       },
     });
     expect(update.statusCode).toBe(200);
     expect(update.json().capital).toMatchObject({
-      activeGlobalCapitalLimit: "80",
-      globalMaxCapitalAllocation: "80",
+      activeGlobalCapitalLimit: "40",
+      globalMaxCapitalAllocation: "40",
       executionReady: false,
     });
     expect(update.json().capital).not.toHaveProperty("maximumSafetyCapitalLimit");
 
-    const overSafetyLimit = await app.inject({
-      method: "POST",
-      url: "/capital",
-      payload: { globalMaxCapitalAllocation: "101" },
-    });
-    expect(overSafetyLimit.statusCode).toBe(400);
-    expect(runtime.getCapitalStatus().activeGlobalCapitalLimit).toBe("80");
+    const beforeRejectedUpdates = runtime.getCapitalStatus();
+    for (const limit of ["40.0001", "50.0001", "100", "1e100000"]) {
+      const overSafetyLimit = await app.inject({
+        method: "POST",
+        url: "/capital",
+        payload: { globalMaxCapitalAllocation: limit, exchangeAllocations: { okx: "5" } },
+      });
+      expect(overSafetyLimit.statusCode).toBe(400);
+      expect(runtime.getCapitalStatus()).toEqual(beforeRejectedUpdates);
+    }
 
     const protectedUpdate = await app.inject({
       method: "POST",
@@ -159,7 +162,16 @@ describe("Market Engine API", () => {
     });
     expect(protectedUpdate.statusCode).toBe(400);
     expect(protectedUpdate.json().error).toContain("protected startup configuration");
-    expect(runtime.getCapitalStatus().activeGlobalCapitalLimit).toBe("80");
+    expect(runtime.getCapitalStatus()).toEqual(beforeRejectedUpdates);
+
+    const combinedOverLimit = await app.inject({
+      method: "POST",
+      url: "/capital",
+      payload: { exchangeAllocations: { okx: "0.0001" } },
+    });
+    expect(combinedOverLimit.statusCode).toBe(400);
+    expect(combinedOverLimit.json().error).toContain("Combined exchange allocations exceed");
+    expect(runtime.getCapitalStatus()).toEqual(beforeRejectedUpdates);
 
     const statusResponse = await app.inject("/capital");
     expect(statusResponse.statusCode).toBe(200);

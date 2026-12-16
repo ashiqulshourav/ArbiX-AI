@@ -2419,6 +2419,12 @@ describe("PaperTradeExecutor", () => {
 
   it.each([
     {
+      failure: "persisted aggregate exposure exceeds the effective startup ceiling",
+      capital: { maximumSafetyCapitalLimit: "18" },
+      initialBalances: RESTART_INITIAL_BALANCES,
+      error: "Persisted reservations exceed the active global capital limit.",
+    },
+    {
       failure: "a persisted reservation exceeds its configured allocation",
       capital: { ...RESTART_CAPITAL, exchangeAllocations: { binance: "9", bybit: "10" } },
       initialBalances: RESTART_INITIAL_BALANCES,
@@ -3014,6 +3020,7 @@ describe("verified legacy wallet baseline onboarding", () => {
     ["recovery record", "UPDATE paper_recoveries SET residual_base_exposure = '1'", /recovery context mismatch/],
     ["reservation ownership", "UPDATE capital_reservations SET buy_exchange = 'okx'", /reservation ownership\/status mismatch/],
     ["risk totals", "UPDATE risk_daily_state SET daily_net_profit = '999'", /daily totals do not reconcile/],
+    ["capital ceiling", "INSERT INTO capital_configuration VALUES (1, '100', '50', NULL, NULL, NULL, 1)", /USD 50 hard maximum/],
     ["partial stored baseline", "INSERT INTO wallet_initial_baseline_balances VALUES ('okx', 'ETH', '1')", /baseline is incomplete/],
   ])("rejects contradictory %s without modifying the source", (_case, sql, error) => {
     createLegacyHistory();

@@ -39,6 +39,12 @@ describe("API paper wallet baseline startup", () => {
     return runtime;
   }
 
+  it("rejects an environment ceiling above USD 50 before opening SQLite", () => {
+    expect(() => createApiRuntime({ [DATABASE_PATH_ENV]: path, MAX_SAFETY_CAPITAL_LIMIT: "50.0001" }))
+      .toThrow(/USD 50 hard maximum/);
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("seeds independent paper wallets and reuses the baseline across equivalent and omitted configuration", () => {
     const expected = {
       binance: { USDT: "25.125" },

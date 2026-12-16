@@ -6,6 +6,7 @@ import type { InitialWalletBalances } from "../portfolio/virtual-wallet.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 
 export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
+  const capital = loadCapitalAllocationConfigFromEnvironment(environment);
   let initialBalances: InitialWalletBalances | undefined;
   let engineDatabase: EngineDatabase | undefined;
   let executionPersistence: ExecutionPersistenceRepository | undefined;
@@ -22,7 +23,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
   try {
     const runtime = new MarketEngineRuntime({
       initialBalances,
-      capital: loadCapitalAllocationConfigFromEnvironment(environment),
+      capital,
       executionPersistence,
       persistenceStartupError,
     });

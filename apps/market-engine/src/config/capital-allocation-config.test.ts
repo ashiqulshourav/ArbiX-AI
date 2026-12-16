@@ -11,27 +11,18 @@ describe("capital allocation environment configuration", () => {
     expect(manager.getStatus().activeGlobalCapitalLimit).toBe("50");
   });
 
-  it("passes the externally configured safety ceiling to runtime construction", () => {
-    const config = loadCapitalAllocationConfigFromEnvironment({
-      MAX_SAFETY_CAPITAL_LIMIT: "125.50",
-    });
-    const manager = new CapitalAllocationManager({
-      ...config,
-      globalMaxCapitalAllocation: "100",
-      exchangeAllocations: { binance: "50", bybit: "50" },
-    });
-
-    expect(config.maximumSafetyCapitalLimit).toBe("125.50");
-    expect(manager.getStatus().activeGlobalCapitalLimit).toBe("100");
+  it.each([["50", "50"], ["12.50", "12.5"]])("uses a startup ceiling of %s as the active default", (setting, expected) => {
+    const config = loadCapitalAllocationConfigFromEnvironment({ MAX_SAFETY_CAPITAL_LIMIT: setting });
+    expect(new CapitalAllocationManager(config).getStatus().activeGlobalCapitalLimit).toBe(expected);
   });
 
-  it("preserves invalid environment values for clear manager validation", () => {
-    const config = loadCapitalAllocationConfigFromEnvironment({
-      MAX_SAFETY_CAPITAL_LIMIT: "NaN",
-    });
+  it.each(["50.0001", "100", "1e100000"])("rejects an environment ceiling of %s", (setting) => {
+    expect(() => loadCapitalAllocationConfigFromEnvironment({ MAX_SAFETY_CAPITAL_LIMIT: setting }))
+      .toThrow(/USD 50 hard maximum/);
+  });
 
-    expect(() => new CapitalAllocationManager(config)).toThrow(
-      "Invalid maximumSafetyCapitalLimit.",
-    );
+  it.each(["", "0", "-1", "NaN", "Infinity", "bad"])("rejects invalid environment value %j", (setting) => {
+    expect(() => loadCapitalAllocationConfigFromEnvironment({ MAX_SAFETY_CAPITAL_LIMIT: setting }))
+      .toThrow(/maximumSafetyCapitalLimit/);
   });
 });

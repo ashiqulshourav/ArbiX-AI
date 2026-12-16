@@ -3,11 +3,37 @@ import { Decimal } from "decimal.js";
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { VirtualWallet } from "./virtual-wallet.js";
 
-const DEFAULT_MAXIMUM_SAFETY_CAPITAL_LIMIT = "50";
-const DEFAULT_ACTIVE_GLOBAL_CAPITAL_LIMIT = "50";
+const HARD_MAXIMUM_CAPITAL_LIMIT = "50";
+// Capital totals are nonnegative. Round upward if a sum exceeds the arithmetic precision.
+const ExposureDecimal = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_UP });
+
+function parseDecimal(value: string, name: string): Decimal {
+  const literal = typeof value === "string" ? value.trim() : "";
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e[+-]?\d+)?$/i.exec(literal);
+  if (!match) throw new Error(`Invalid ${name}.`);
+  const decimal = new Decimal(literal);
+  if (!decimal.isFinite() || (decimal.isZero() && /[1-9]/.test(match[1]!))) {
+    throw new Error(`Invalid ${name}.`);
+  }
+  return decimal;
+}
+
+function parsePositive(value: string, name: string): Decimal {
+  const decimal = parseDecimal(value, name);
+  if (decimal.lte(0)) throw new Error(`${name} must be greater than zero.`);
+  return decimal;
+}
+
+export function validateMaximumSafetyCapitalLimit(value: string): Decimal {
+  const maximum = parsePositive(value, "maximumSafetyCapitalLimit");
+  if (maximum.gt(HARD_MAXIMUM_CAPITAL_LIMIT)) {
+    throw new Error(`Maximum safety capital limit cannot exceed the USD ${HARD_MAXIMUM_CAPITAL_LIMIT} hard maximum.`);
+  }
+  return maximum;
+}
 
 export interface CapitalAllocationConfig {
-  /** Protected startup setting. Configure through MAX_SAFETY_CAPITAL_LIMIT. */
+  /** Protected startup setting. MAX_SAFETY_CAPITAL_LIMIT can lower the USD 50 maximum. */
   readonly maximumSafetyCapitalLimit?: string;
   /** Active global limit, retaining the existing API/config field name. */
   readonly globalMaxCapitalAllocation?: string;
@@ -101,14 +127,12 @@ export class CapitalAllocationManager {
     config: CapitalAllocationConfig = {},
     private readonly hasOngoingExecutions: () => boolean = () => false,
   ) {
-    this.maximumSafetyCapitalLimit = this.parsePositive(
-      config.maximumSafetyCapitalLimit ?? DEFAULT_MAXIMUM_SAFETY_CAPITAL_LIMIT,
-      "maximumSafetyCapitalLimit",
+    this.maximumSafetyCapitalLimit = validateMaximumSafetyCapitalLimit(
+      config.maximumSafetyCapitalLimit === undefined ? HARD_MAXIMUM_CAPITAL_LIMIT : config.maximumSafetyCapitalLimit,
     );
-    const activeGlobal = this.parsePositive(
-      config.globalMaxCapitalAllocation ?? DEFAULT_ACTIVE_GLOBAL_CAPITAL_LIMIT,
-      "globalMaxCapitalAllocation",
-    );
+    const activeGlobal = config.globalMaxCapitalAllocation === undefined
+      ? this.maximumSafetyCapitalLimit
+      : parsePositive(config.globalMaxCapitalAllocation, "globalMaxCapitalAllocation");
     this.assertUnderSafetyLimit(activeGlobal, this.maximumSafetyCapitalLimit);
     this.activeGlobalCapitalLimit = activeGlobal;
 
@@ -138,7 +162,7 @@ export class CapitalAllocationManager {
 
     const nextGlobal = config.globalMaxCapitalAllocation === undefined
       ? this.activeGlobalCapitalLimit
-      : this.parsePositive(config.globalMaxCapitalAllocation, "globalMaxCapitalAllocation");
+      : parsePositive(config.globalMaxCapitalAllocation, "globalMaxCapitalAllocation");
     this.assertUnderSafetyLimit(nextGlobal, this.maximumSafetyCapitalLimit);
 
     const nextAllocations = new Map(this.exchangeAllocations);
@@ -186,8 +210,8 @@ export class CapitalAllocationManager {
     let quantityAsset: string;
 
     try {
-      amount = this.parsePositive(reservation.amount, "reservation amount");
-      quantity = this.parsePositive(reservation.quantity, "reservation quantity");
+      amount = parsePositive(reservation.amount, "reservation amount");
+      quantity = parsePositive(reservation.quantity, "reservation quantity");
       quoteAsset = this.parseAsset(reservation.quoteAsset, "quote asset");
       quantityAsset = this.parseAsset(reservation.quantityAsset, "quantity asset");
     } catch (error) {
@@ -216,23 +240,23 @@ export class CapitalAllocationManager {
       };
     }
 
-    let buyAvailable: Decimal;
-    let sellAvailable: Decimal;
+    let buyBalance: Decimal;
+    let sellBalance: Decimal;
     try {
-      buyAvailable = new Decimal(wallet.getBalance(reservation.buyExchange, quoteAsset))
-        .minus(this.getReservedWalletBalance(reservation.buyExchange, quoteAsset));
-      sellAvailable = new Decimal(wallet.getBalance(reservation.sellExchange, quantityAsset))
-        .minus(this.getReservedWalletBalance(reservation.sellExchange, quantityAsset));
+      buyBalance = new Decimal(wallet.getBalance(reservation.buyExchange, quoteAsset));
+      sellBalance = new Decimal(wallet.getBalance(reservation.sellExchange, quantityAsset));
     } catch {
       return { allowed: false, reason: "Unable to validate available wallet balances." };
     }
-    if (!buyAvailable.isFinite() || buyAvailable.lt(amount)) {
+    if (!buyBalance.isFinite() ||
+        this.getReservedWalletBalance(reservation.buyExchange, quoteAsset).plus(amount).gt(buyBalance)) {
       return {
         allowed: false,
         reason: `Insufficient available ${quoteAsset} balance on ${reservation.buyExchange}.`,
       };
     }
-    if (!sellAvailable.isFinite() || sellAvailable.lt(quantity)) {
+    if (!sellBalance.isFinite() ||
+        this.getReservedWalletBalance(reservation.sellExchange, quantityAsset).plus(quantity).gt(sellBalance)) {
       return {
         allowed: false,
         reason: `Insufficient available ${quantityAsset} balance on ${reservation.sellExchange}.`,
@@ -240,23 +264,10 @@ export class CapitalAllocationManager {
     }
 
     const exposures = this.getActiveExposureSnapshot();
-    const buyExposure = exposures.exchanges.get(reservation.buyExchange) ?? new Decimal(0);
-    const sellExposure = exposures.exchanges.get(reservation.sellExchange) ?? new Decimal(0);
-    const pairedGlobalCapacity = this.activeGlobalCapitalLimit
-      .minus(exposures.global)
-      .div(2);
-    const buyEffective = Decimal.min(
-      pairedGlobalCapacity,
-      buyAllocation.minus(buyExposure),
-      buyAvailable,
-    );
-    const sellEffective = Decimal.min(
-      pairedGlobalCapacity,
-      sellAllocation.minus(sellExposure),
-      amount,
-    );
-
-    if (buyEffective.lt(amount) || sellEffective.lt(amount)) {
+    const buyExposure = exposures.exchanges.get(reservation.buyExchange) ?? new ExposureDecimal(0);
+    const sellExposure = exposures.exchanges.get(reservation.sellExchange) ?? new ExposureDecimal(0);
+    if (exposures.global.plus(new ExposureDecimal(amount).mul(2)).gt(this.activeGlobalCapitalLimit) ||
+        buyExposure.plus(amount).gt(buyAllocation) || sellExposure.plus(amount).gt(sellAllocation)) {
       return {
         allowed: false,
         reason: "Effective usable capital is below the requested paired-cycle amount.",
@@ -291,7 +302,7 @@ export class CapitalAllocationManager {
 
     return {
       allowed: true,
-      effectiveAmount: Decimal.min(buyEffective, sellEffective).toString(),
+      effectiveAmount: amount.toString(),
       reservationId,
     };
   }
@@ -375,19 +386,20 @@ export class CapitalAllocationManager {
       throw new Error("Cannot hydrate capital reservations after allocation has begun.");
     }
     const executionIds = new Set<string>();
+    const restored = new Map<string, CapitalReservationRecord>();
     for (const record of records) {
       this.assertKnownExchange(record.buyExchange);
       this.assertKnownExchange(record.sellExchange);
-      const amount = this.parsePositive(record.amount, "reservation amount");
-      const quantity = this.parsePositive(record.quantity, "reservation quantity");
+      const amount = parsePositive(record.amount, "reservation amount");
+      const quantity = parsePositive(record.quantity, "reservation quantity");
       if (!record.id.trim() || !record.executionId ||
           record.buyExchange === record.sellExchange ||
           (record.status !== "ACTIVE" && record.status !== "RELEASED") ||
-          this.reservations.has(record.id) || executionIds.has(record.executionId)) {
+          restored.has(record.id) || executionIds.has(record.executionId)) {
         throw new Error(`Invalid or duplicate persisted capital reservation ${record.id}.`);
       }
       executionIds.add(record.executionId);
-      this.reservations.set(record.id, this.freezeReservation({
+      restored.set(record.id, this.freezeReservation({
         ...record,
         amount: amount.toString(),
         quantity: quantity.toString(),
@@ -395,7 +407,7 @@ export class CapitalAllocationManager {
         quantityAsset: this.parseAsset(record.quantityAsset, "reservation quantity asset"),
       }));
     }
-    const exposure = this.getActiveExposureSnapshot();
+    const exposure = this.getActiveExposureSnapshot(restored.values());
     if (exposure.global.gt(this.activeGlobalCapitalLimit)) {
       throw new Error("Persisted reservations exceed the active global capital limit.");
     }
@@ -405,6 +417,7 @@ export class CapitalAllocationManager {
         throw new Error(`Persisted reservations exceed the ${exchange} capital allocation.`);
       }
     }
+    for (const [id, reservation] of restored) this.reservations.set(id, reservation);
   }
 
   getStatus(): CapitalAllocationStatus {
@@ -439,27 +452,27 @@ export class CapitalAllocationManager {
       (owner.executionId === undefined || owner.executionId === reservation.executionId);
   }
 
-  private getActiveExposureSnapshot(): ExposureSnapshot {
-    let global = new Decimal(0);
+  private getActiveExposureSnapshot(reservations = this.reservations.values()): ExposureSnapshot {
+    let global = new ExposureDecimal(0);
     const exchanges = new Map<ExchangeId, Decimal>();
-    for (const reservation of this.reservations.values()) {
+    for (const reservation of reservations) {
       if (reservation.status !== "ACTIVE") continue;
-      const amount = new Decimal(reservation.amount);
+      const amount = new ExposureDecimal(reservation.amount);
       global = global.plus(amount.mul(2));
       exchanges.set(
         reservation.buyExchange,
-        (exchanges.get(reservation.buyExchange) ?? new Decimal(0)).plus(amount),
+        (exchanges.get(reservation.buyExchange) ?? new ExposureDecimal(0)).plus(amount),
       );
       exchanges.set(
         reservation.sellExchange,
-        (exchanges.get(reservation.sellExchange) ?? new Decimal(0)).plus(amount),
+        (exchanges.get(reservation.sellExchange) ?? new ExposureDecimal(0)).plus(amount),
       );
     }
     return { global, exchanges };
   }
 
   private getReservedWalletBalance(exchange: ExchangeId, asset: string): Decimal {
-    let reserved = new Decimal(0);
+    let reserved = new ExposureDecimal(0);
     for (const reservation of this.reservations.values()) {
       if (reservation.status !== "ACTIVE") continue;
       if (reservation.buyExchange === exchange && reservation.quoteAsset === asset) {
@@ -494,36 +507,16 @@ export class CapitalAllocationManager {
     global: Decimal,
     allocations: ReadonlyMap<ExchangeId, Decimal>,
   ): void {
-    let sum = new Decimal(0);
+    let sum = new ExposureDecimal(0);
     for (const amount of allocations.values()) sum = sum.plus(amount);
     if (sum.gt(global)) {
       throw new Error("Combined exchange allocations exceed the global capital cap.");
     }
   }
 
-  private parsePositive(value: string, name: string): Decimal {
-    const decimal = this.parseDecimal(value, name);
-    if (decimal.lte(0)) throw new Error(`${name} must be greater than zero.`);
-    return decimal;
-  }
-
   private parseNonNegative(value: string, name: string): Decimal {
-    const decimal = this.parseDecimal(value, name);
+    const decimal = parseDecimal(value, name);
     if (decimal.lt(0)) throw new Error(`${name} cannot be negative.`);
-    return decimal;
-  }
-
-  private parseDecimal(value: string, name: string): Decimal {
-    if (typeof value !== "string" || !value.trim()) {
-      throw new Error(`Invalid ${name}.`);
-    }
-    let decimal: Decimal;
-    try {
-      decimal = new Decimal(value);
-    } catch {
-      throw new Error(`Invalid ${name}.`);
-    }
-    if (!decimal.isFinite()) throw new Error(`Invalid ${name}.`);
     return decimal;
   }
 

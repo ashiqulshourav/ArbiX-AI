@@ -128,7 +128,12 @@ Planned controls include:
 - Cooldown and duplicate-trade protection.
 - Safe handling of incomplete or failed paired executions.
 
-The initial user-approved global capital ceiling is **$50**. Capital limits must remain user-configurable and must never be exceeded.
+The global paper capital hard maximum is **USD 50**. The active global limit can
+be configured within the startup safety ceiling, and all per-exchange allocations
+must fit within the active global limit. `MAX_SAFETY_CAPITAL_LIMIT` accepts a
+positive decimal up to 50. When an active global limit is omitted, it starts at
+the effective startup ceiling. An explicit limit above its ceiling is rejected.
+Raising the hard maximum in a future phase requires a separately approved safety design.
 
 ## Safe Bot Lifecycle
 
