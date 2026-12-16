@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Decimal } from "decimal.js";
+import { createApiRuntime } from "../api/server-runtime.js";
 import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import type { MappedMarket } from "../market/market-mapper.js";
@@ -14,9 +15,10 @@ import { PaperTradeExecutor } from "./paper-trade-executor.js";
 import { VirtualWallet } from "./virtual-wallet.js";
 import { CapitalAllocationManager } from "./capital-allocation-manager.js";
 import { ExecutionTracker } from "../runtime/execution-tracker.js";
-import { EngineDatabase } from "../persistence/database.js";
+import { DATABASE_PATH_ENV, EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
 import { TRADING_FEES, type PaperFeeAsset } from "../config/trading-fees.js";
 
 const SYMBOL = "BTC/USDT";
@@ -2258,11 +2260,11 @@ describe("PaperTradeExecutor", () => {
       database.close();
       database = undefined;
 
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (const initialBalances of [RESTART_INITIAL_BALANCES, undefined]) {
         database = new EngineDatabase({ path: join(directory, "state.sqlite") });
         const runtime = new MarketEngineRuntime({
           symbols: [],
-          initialBalances: RESTART_INITIAL_BALANCES,
+          initialBalances,
           capital: RESTART_CAPITAL,
           executionPersistence: new ExecutionPersistenceRepository(database),
         });
@@ -2338,6 +2340,79 @@ describe("PaperTradeExecutor", () => {
     }
   });
 
+  it("restores an API-seeded wallet whose first fill rounded a high-precision baseline balance", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-precise-api-wallet-"));
+    const path = join(directory, "state.sqlite");
+    let database: EngineDatabase | undefined;
+    try {
+      const startup = createApiRuntime({
+        [DATABASE_PATH_ENV]: path,
+        [PAPER_WALLET_BASELINE_ENV]: JSON.stringify([
+          { exchange: "binance", asset: "USDT", balance: "1000.12345678901234567890123" },
+          { exchange: "bybit", asset: "BTC", balance: "2" },
+          { exchange: "okx", asset: "ETH", balance: "1.2345678901234567890123456789" },
+        ]),
+      });
+      database = startup.engineDatabase;
+      const { runtime } = startup;
+      expect(runtime.wallet.getBalance("binance", "USDT")).toBe("1000.12345678901234567890123");
+      runtime.updateCapitalConfig(RESTART_CAPITAL);
+      runtime.executionTracker.setStarting();
+      runtime.executionTracker.setRunning();
+      expect(runtime.paperExecutor.execute(createOpportunity(market, "0.1"), market).success).toBe(true);
+      expect(runtime.wallet.getBalance("binance", "USDT")).toBe("990.21355678901234568");
+      database?.close();
+
+      const restart = createApiRuntime({ [DATABASE_PATH_ENV]: path });
+      database = restart.engineDatabase;
+      expect(restart.runtime.getStatus()).toMatchObject({ masterState: "STOPPED", startupError: null });
+      expect(restart.runtime.wallet.getBalance("binance", "USDT")).toBe("990.21355678901234568");
+      expect(restart.runtime.wallet.getBalance("okx", "ETH")).toBe("1.2345678901234567890123456789");
+      expect(restart.runtime.getTrades()).toHaveLength(1);
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks every paper mutation on invalid API configuration and leaves the financial database unopened", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-invalid-wallet-config-"));
+    const path = join(directory, "state.sqlite");
+    let database: EngineDatabase | undefined;
+    try {
+      database = persistExecutionInDatabase(directory, true);
+      const { cycleId } = readResolution(database);
+      const persisted = database.connection.serialize();
+      database.close();
+      database = undefined;
+
+      const startup = createApiRuntime({
+        [DATABASE_PATH_ENV]: path,
+        [PAPER_WALLET_BASELINE_ENV]: '[{"exchange":"binance","asset":"USDT","balance":"-1"}]',
+      });
+      database = startup.engineDatabase;
+      expect(database).toBeUndefined();
+      const { runtime } = startup;
+      await expect(runtime.start()).rejects.toThrow(/Initial balance for binance:USDT/);
+      const existing = createOpportunity(market, "0.1");
+      const blocked = { success: false, reason: expect.stringContaining(`Invalid ${PAPER_WALLET_BASELINE_ENV}`) };
+      expect(runtime.paperExecutor.execute(createOpportunity(market, "0.11"), market)).toEqual(blocked);
+      expect(runtime.paperExecutor.reconcileExecution(cycleId, existing, market, { buy: { status: "filled" } })).toEqual(blocked);
+      expect(runtime.paperExecutor.recoverExecution(
+        cycleId,
+        createRecoveryRequest(existing, "blocked-invalid-config", "0.06", "bybit"),
+      )).toEqual(blocked);
+      expect(runtime.getPortfolio()).toEqual({ exchanges: {}, totalBalances: {} });
+      expect(runtime.getCapitalStatus().reservations).toEqual([]);
+
+      database = new EngineDatabase({ path });
+      expect(database.connection.serialize().equals(persisted)).toBe(true);
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     {
       failure: "a persisted reservation exceeds its configured allocation",
@@ -2351,7 +2426,14 @@ describe("PaperTradeExecutor", () => {
       initialBalances: { ...RESTART_INITIAL_BALANCES, binance: { USDT: "999" } },
       error: "Configured initial balance for binance:USDT does not match the persisted wallet baseline.",
     },
-  ])("blocks startup and all paper writes when $failure", async ({ capital, initialBalances, error }) => {
+    {
+      failure: "the persisted baseline contradicts the ledger with configuration omitted",
+      capital: RESTART_CAPITAL,
+      initialBalances: undefined,
+      contradictoryBalance: "999",
+      error: "Persisted wallet baseline for binance:USDT does not match ledger history.",
+    },
+  ])("blocks startup and all paper writes when $failure", async ({ capital, initialBalances, contradictoryBalance, error }) => {
     const directory = mkdtempSync(join(tmpdir(), "arbix-blocked-hydration-"));
     let database: EngineDatabase | undefined;
     try {
@@ -2361,6 +2443,11 @@ describe("PaperTradeExecutor", () => {
       ).get() as { id: string };
       database.close();
       database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      if (contradictoryBalance !== undefined) {
+        database.connection.prepare(`
+          UPDATE wallet_initial_baseline_balances SET balance = ? WHERE exchange = 'binance' AND asset = 'USDT'
+        `).run(contradictoryBalance);
+      }
       const persistedBefore = database.connection.serialize();
       const runtime = new MarketEngineRuntime({
         initialBalances,

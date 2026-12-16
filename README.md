@@ -209,6 +209,33 @@ Start the market-engine API in development mode:
 pnpm --filter @arbix/market-engine dev:api
 ```
 
+### API paper wallet baseline
+
+Set `ARBIX_PAPER_WALLET_BASELINE` in the API process environment before the first
+startup to seed simulated inventory. Each JSON array entry supplies an exchange
+(`binance`, `bybit`, or `okx`), an asset symbol, and a nonnegative decimal string.
+Asset symbols use 1 to 32 ASCII letters or digits. The API trims and uppercases
+symbols and rejects duplicate exchange and asset combinations.
+
+```powershell
+$env:ARBIX_PAPER_WALLET_BASELINE = '[{"exchange":"binance","asset":"USDT","balance":"25"},{"exchange":"bybit","asset":"BTC","balance":"0.0002"},{"exchange":"okx","asset":"ETH","balance":"0.01"}]'
+pnpm --filter @arbix/market-engine dev:api
+```
+
+- A pristine database stores the supplied baseline. An unset variable or `[]`
+  establishes an empty baseline on first startup.
+- On later startups, an unset variable uses the stored baseline. An explicit
+  array must match it, including any zero-balance asset entries. Entry order,
+  asset letter case, and equivalent decimal formatting can differ.
+- Blank values, malformed JSON, added or removed assets, changed amounts,
+  and invalid persisted records block engine startup. Inspect `/status` for the
+  startup error. A populated database with no baseline requires operator review.
+- The baseline supplies untouched balances. The SQLite wallet ledger supplies
+  balances already changed by paper execution. Wallet balances are simulated
+  inventory in asset units. Capital exposure remains subject to both the global
+  ceiling and the per-exchange allocations. Cryptocurrency inventory is shown in
+  native asset units with no estimated USD valuation.
+
 Check service health:
 
 ```bash

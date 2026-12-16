@@ -28,7 +28,7 @@ import {
   type CapitalAllocationUpdateConfig,
 } from "../portfolio/capital-allocation-manager.js";
 import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
-import { VirtualWallet } from "../portfolio/virtual-wallet.js";
+import { VirtualWallet, type InitialWalletBalances } from "../portfolio/virtual-wallet.js";
 import { RiskManager } from "../risk/risk-manager.js";
 import { ExecutionTracker } from "./execution-tracker.js";
 
@@ -87,7 +87,7 @@ export interface MarketEngineRuntimeConfig {
   };
   quantities?: Record<string, string>;
   symbols?: string[];
-  initialBalances?: Partial<Record<ExchangeId, Record<string, string>>>;
+  initialBalances?: InitialWalletBalances;
   capital?: CapitalAllocationConfig;
   gracefulShutdownTimeoutMs?: number;
   executionPersistence?: ExecutionPersistenceRepository;
@@ -118,7 +118,9 @@ export class MarketEngineRuntime {
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
     this.wallet = new VirtualWallet(
-      config.executionPersistence ? {} : (config.initialBalances ?? {}),
+      config.executionPersistence || config.persistenceStartupError !== undefined
+        ? {}
+        : config.initialBalances,
     );
 
     this.riskManager = new RiskManager({
@@ -500,14 +502,14 @@ export class MarketEngineRuntime {
       const key = `${transaction.exchange}:${transaction.asset}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const after = new Decimal(transaction.balanceAfter);
       const amount = new Decimal(transaction.amount);
-      const initial =
+      const initial = expected.get(key) ?? new Decimal(0);
+      // Apply the first movement in the wallet's original direction so rounding is reproducible.
+      const after =
         transaction.type === "deposit"
-          ? after.minus(amount)
-          : after.plus(amount);
-      const baselineAmount = expected.get(key) ?? new Decimal(0);
-      if (initial.isNegative() || !initial.eq(baselineAmount)) {
+          ? initial.plus(amount)
+          : initial.minus(amount);
+      if (after.isNegative() || !after.eq(transaction.balanceAfter)) {
         throw new Error(
           `Persisted wallet baseline for ${key} does not match ledger history.`,
         );

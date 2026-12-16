@@ -1,25 +1,9 @@
 import { buildApiApp } from "./app.js";
-import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { finalizeServerShutdown } from "./server-shutdown.js";
-import { loadCapitalAllocationConfigFromEnvironment } from "../config/capital-allocation-config.js";
 import { resolveApiHost } from "./server-config.js";
-import { EngineDatabase } from "../persistence/database.js";
-import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
+import { createApiRuntime } from "./server-runtime.js";
 
-let engineDatabase: EngineDatabase | undefined;
-let executionPersistence: ExecutionPersistenceRepository | undefined;
-let persistenceStartupError: string | undefined;
-try {
-  engineDatabase = new EngineDatabase();
-  executionPersistence = new ExecutionPersistenceRepository(engineDatabase);
-} catch (error) {
-  persistenceStartupError = error instanceof Error ? error.message : String(error);
-}
-const runtime = new MarketEngineRuntime({
-  capital: loadCapitalAllocationConfigFromEnvironment(),
-  executionPersistence,
-  persistenceStartupError,
-});
+const { runtime, engineDatabase } = createApiRuntime();
 const app = buildApiApp(runtime);
 
 const port = Number(process.env.API_PORT ?? 3001);

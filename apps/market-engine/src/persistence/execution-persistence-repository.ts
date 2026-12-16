@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
+import {
+  isPaperWalletBaselineAsset,
+  isPaperWalletBaselineExchange,
+  normalizeInitialWalletBalances,
+  type PaperWalletBaselineEntry,
+} from "../config/paper-wallet-baseline-config.js";
 import type { CapitalReservationRecord } from "../portfolio/capital-allocation-manager.js";
 import type {
+  InitialWalletBalances,
   WalletBatchPlan,
   WalletTransaction,
 } from "../portfolio/virtual-wallet.js";
@@ -123,11 +130,7 @@ export interface PersistedWalletBalance {
   readonly balance: string;
 }
 
-export interface PersistedInitialWalletBaseline {
-  readonly exchange: ExchangeId;
-  readonly asset: string;
-  readonly balance: string;
-}
+export type PersistedInitialWalletBaseline = PaperWalletBaselineEntry;
 
 export interface PersistedWalletTransaction {
   readonly id: string;
@@ -324,7 +327,6 @@ function assertExecutionWalletMovement(
   }
 }
 
-const BASELINE_EXCHANGES = new Set<ExchangeId>(["binance", "bybit", "okx"]);
 const FINANCIAL_RECORD_TABLES = [
   "execution_cycles",
   "execution_legs",
@@ -332,54 +334,12 @@ const FINANCIAL_RECORD_TABLES = [
   "wallet_balances",
   "wallet_transactions",
   "capital_reservations",
+  "capital_configuration",
   "paper_recoveries",
   "paper_trades",
   "risk_daily_state",
   "risk_accounting_events",
 ] as const;
-
-function normalizeConfiguredInitialBaseline(
-  configured: Partial<Record<ExchangeId, Record<string, string>>> | undefined,
-): PersistedInitialWalletBaseline[] {
-  const entries: PersistedInitialWalletBaseline[] = [];
-  const seen = new Set<string>();
-  for (const [exchange, assets] of Object.entries(configured ?? {})) {
-    if (!BASELINE_EXCHANGES.has(exchange as ExchangeId)) {
-      throw new Error(`Invalid configured initial balance exchange: ${exchange}.`);
-    }
-    if (assets === null || typeof assets !== "object" || Array.isArray(assets)) {
-      throw new Error(`Invalid configured initial balance for ${exchange}.`);
-    }
-    for (const [assetName, amount] of Object.entries(assets)) {
-      if (typeof amount !== "string") {
-        throw new Error(`Invalid configured initial balance for ${exchange}:${assetName}.`);
-      }
-      const asset = assetName.trim().toUpperCase();
-      const key = `${exchange}:${asset}`;
-      if (!asset || seen.has(key)) {
-        throw new Error(`Invalid configured initial balance for ${key}.`);
-      }
-      seen.add(key);
-      let decimal: Decimal;
-      try {
-        decimal = new Decimal(amount.trim());
-      } catch {
-        throw new Error(`Invalid configured initial balance for ${key}.`);
-      }
-      if (!decimal.isFinite() || decimal.isNegative()) {
-        throw new Error(`Invalid configured initial balance for ${key}.`);
-      }
-      entries.push({
-        exchange: exchange as ExchangeId,
-        asset,
-        balance: decimal.toString(),
-      });
-    }
-  }
-  entries.sort((left, right) =>
-    left.exchange.localeCompare(right.exchange) || left.asset.localeCompare(right.asset));
-  return entries;
-}
 
 function databaseHasFinancialRecords(database: EngineDatabase["connection"]): boolean {
   return FINANCIAL_RECORD_TABLES.some((table) =>
@@ -407,8 +367,7 @@ function readInitialWalletBaseline(
   const entries: PersistedInitialWalletBaseline[] = [];
   for (const row of rows) {
     const key = `${row.exchange}:${row.asset}`;
-    if (!BASELINE_EXCHANGES.has(row.exchange as ExchangeId) ||
-        !row.asset || row.asset !== row.asset.trim().toUpperCase()) {
+    if (!isPaperWalletBaselineExchange(row.exchange) || !isPaperWalletBaselineAsset(row.asset)) {
       throw new Error(`Persisted initial wallet baseline for ${key} is invalid.`);
     }
     let balance: string;
@@ -422,7 +381,7 @@ function readInitialWalletBaseline(
       throw new Error(`Persisted initial wallet baseline for ${key} is invalid.`);
     }
     entries.push({
-      exchange: row.exchange as ExchangeId,
+      exchange: row.exchange,
       asset: row.asset,
       balance,
     });
@@ -446,9 +405,10 @@ function findBaselineMismatch(
   for (const key of keys) {
     const left = configuredAmounts.get(key);
     const right = storedAmounts.get(key);
-    if (left === undefined || right === undefined || !new Decimal(left).eq(right)) {
-      return `Configured initial balance for ${key} does not match the persisted wallet baseline.`;
-    }
+    const message = `Configured initial balance for ${key} does not match the persisted wallet baseline.`;
+    if (left === undefined) return `${message} The asset is missing from the configuration.`;
+    if (right === undefined) return `${message} The asset is missing from the stored baseline.`;
+    if (left !== right) return message;
   }
   return null;
 }
@@ -502,13 +462,13 @@ export class ExecutionPersistenceRepository {
   }
 
   reconcileInitialWalletBaseline(
-    configured?: Partial<Record<ExchangeId, Record<string, string>>>,
+    configured?: InitialWalletBalances,
   ): readonly PersistedInitialWalletBaseline[] {
-    const normalized = normalizeConfiguredInitialBaseline(configured);
+    const normalized = configured === undefined ? undefined : normalizeInitialWalletBalances(configured);
     return this.transaction((database) => {
       const existing = readInitialWalletBaseline(database);
       if (existing.established) {
-        const mismatch = findBaselineMismatch(normalized, existing.entries);
+        const mismatch = normalized && findBaselineMismatch(normalized, existing.entries);
         if (mismatch) throw new Error(mismatch);
         return existing.entries;
       }
@@ -524,10 +484,11 @@ export class ExecutionPersistenceRepository {
         INSERT INTO wallet_initial_baseline_balances (exchange, asset, balance)
         VALUES (?, ?, ?)
       `);
-      for (const entry of normalized) {
+      const entries = normalized ?? [];
+      for (const entry of entries) {
         insert.run(entry.exchange, entry.asset, entry.balance);
       }
-      return normalized;
+      return entries;
     });
   }
 
