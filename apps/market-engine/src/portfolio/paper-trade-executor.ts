@@ -837,6 +837,7 @@ export class PaperTradeExecutor {
     this.recordRiskFailure(context);
     this.recordIncompleteRealizedPnl(context);
     this.persistExecutionProgress(context);
+    if (this.isResolved(context)) this.releaseContextReservation(context);
     const diagnostic = this.toDiagnostic(context);
     return {
       success: false,
@@ -1004,6 +1005,16 @@ export class PaperTradeExecutor {
       if (!new Decimal(previous.quantity).eq(quantity) || previous.exchange !== request.exchange ||
           request.symbol !== context.symbol) {
         return this.recoveryFailure(context, "Recovery ID was already used for a different recovery request.");
+      }
+      if (this.isResolved(context)) {
+        if (!previous.committed) return this.recoveryFailure(context, previous.reason ?? "Recovery did not commit.");
+        this.releaseContextReservation(context);
+        return {
+          success: true,
+          resolved: true,
+          recovery: this.cloneRecovery(previous),
+          execution: this.cloneDiagnostic(this.toDiagnostic(context)),
+        };
       }
       if (!previous.committed && !this.executionPersistence) {
         return {
@@ -2247,12 +2258,6 @@ export class PaperTradeExecutor {
       const result = this.capitalManager.release(
         context.reservationId,
         context.reservationOwnership,
-        this.executionPersistence
-          ? () => this.executionPersistence!.releaseReservation(
-              context.cycleId,
-              context.reservationId!,
-            )
-          : undefined,
       );
       if (result.status === "rejected" || result.status === "unknown") {
         throw new Error(

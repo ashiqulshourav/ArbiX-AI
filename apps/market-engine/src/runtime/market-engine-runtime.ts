@@ -153,7 +153,7 @@ export class MarketEngineRuntime {
             this.config.initialBalances,
           );
         this.assertLedgerAgreesWithBaseline(loadedState, baseline);
-        persistedState = loadedState;
+        persistedState = config.executionPersistence.reconcileResolvedReservations();
         const persistedKeys = new Set(
           persistedState.walletBalances.map(
             (item) => `${item.exchange}:${item.asset}`,
@@ -196,13 +196,13 @@ export class MarketEngineRuntime {
               exchange: execution.legs[0].exchange,
               status: execution.legs[0].status,
               filledAmount: execution.legs[0].filledAmount,
-              residualExposure: execution.legs[0].residualExposure,
+              residualExposure: execution.resolution === "zero-fill" ? "0" : execution.legs[0].residualExposure,
             },
             sellLeg: {
               exchange: execution.legs[1].exchange,
               status: execution.legs[1].status,
               filledAmount: execution.legs[1].filledAmount,
-              residualExposure: execution.legs[1].residualExposure,
+              residualExposure: execution.resolution === "zero-fill" ? "0" : execution.legs[1].residualExposure,
             },
             status: execution.status,
             resolution: execution.resolution,

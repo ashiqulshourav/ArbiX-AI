@@ -200,6 +200,248 @@ function persistExecutionInDatabase(directory: string, unresolved = false): Engi
   return database;
 }
 
+function createResolutionFixture(
+  database: EngineDatabase,
+  resolution: "paired-fill" | "zero-fill" | "recovered",
+) {
+  const repository = new ExecutionPersistenceRepository(database);
+  repository.reconcileInitialWalletBaseline(RESTART_INITIAL_BALANCES);
+  const capital = new CapitalAllocationManager(RESTART_CAPITAL);
+  const tracker = new ExecutionTracker();
+  tracker.setStarting();
+  tracker.setRunning();
+  const executor = new PaperTradeExecutor(
+    new VirtualWallet(RESTART_INITIAL_BALANCES),
+    createRiskManager({ minNetProfit: "0.01" }),
+    capital,
+    tracker,
+    repository,
+  );
+  const market = createMarket();
+  const opportunity = createOpportunity(market, "0.1");
+  const recovery = createRecoveryRequest(opportunity, "atomic-recovery", "0.1", "binance");
+  const resolve = () => {
+    if (resolution === "zero-fill") {
+      return executor.execute(opportunity, market, { buy: { status: "zero" }, sell: { status: "zero" } });
+    }
+    if (resolution === "recovered") {
+      const opened = executor.execute(opportunity, market, { buy: { status: "filled" }, sell: { status: "zero" } });
+      if (!("unresolved" in opened)) throw new Error("Expected unmatched paper fill.");
+      return executor.recoverExecution(opened.cycleId, recovery);
+    }
+    return executor.execute(opportunity, market);
+  };
+  return { capital, repository, market, opportunity, recovery, resolve };
+}
+
+function readResolution(database: EngineDatabase) {
+  return database.connection.prepare(`
+    SELECT c.id AS cycleId, c.status, c.resolution, r.id AS reservationId,
+      r.status AS reservationStatus, r.released_at AS releasedAt,
+      x.reservation_released AS releasedFlag,
+      json_extract(x.context_json, '$.reservationReleased') AS contextReleasedFlag
+    FROM execution_cycles c JOIN capital_reservations r ON r.execution_id = c.id
+    JOIN execution_context x ON x.cycle_id = c.id
+  `).get() as {
+    cycleId: string;
+    status: string;
+    resolution: string | null;
+    reservationId: string;
+    reservationStatus: string;
+    releasedAt: number | null;
+    releasedFlag: number;
+    contextReleasedFlag: number;
+  };
+}
+
+describe.each(["paired-fill", "zero-fill", "recovered"] as const)("%s capital settlement", (resolution) => {
+  it("commits the resolution and release flags before memory release and survives restart and retry", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-atomic-resolution-"));
+    const path = join(directory, "state.sqlite");
+    let database = new EngineDatabase({ path });
+    try {
+      const fixture = createResolutionFixture(database, resolution);
+      const progress = vi.spyOn(fixture.repository, "persistExecutionProgress");
+      const recoveryProgress = vi.spyOn(fixture.repository, "persistRecoveryResolution");
+      const releaseInMemory = fixture.capital.release.bind(fixture.capital);
+      const release = vi.spyOn(fixture.capital, "release").mockImplementation((...args) => {
+        expect(fixture.capital.getStatus().activeGlobalExposure).not.toBe("0");
+        expect(readResolution(database)).toMatchObject({
+          status: "resolved", resolution, reservationStatus: "RELEASED",
+          releasedFlag: 1, contextReleasedFlag: 1,
+        });
+        return releaseInMemory(...args);
+      });
+      expect(fixture.resolve()).toMatchObject(resolution === "zero-fill"
+        ? { success: false, resolvedWithoutTrade: true }
+        : { success: true });
+      expect(release).toHaveBeenCalledOnce();
+      expect(fixture.capital.getStatus().activeGlobalExposure).toBe("0");
+      const settled = readResolution(database);
+      database.close();
+      database = new EngineDatabase({ path });
+
+      const repository = new ExecutionPersistenceRepository(database);
+      const runtime = new MarketEngineRuntime({
+        initialBalances: RESTART_INITIAL_BALANCES,
+        capital: RESTART_CAPITAL,
+        executionPersistence: repository,
+      });
+      expect(runtime.getStatus()).toMatchObject({ masterState: "STOPPED", unresolvedExecutionCount: 0 });
+      expect(runtime.getCapitalStatus()).toMatchObject({
+        activeGlobalExposure: "0",
+        reservations: [{ id: settled.reservationId, status: "RELEASED" }],
+      });
+      const beforeRetry = database.connection.serialize();
+      repository.releaseReservation(settled.cycleId, settled.reservationId);
+      if (resolution === "recovered") {
+        repository.persistRecoveryResolution(recoveryProgress.mock.lastCall![0]);
+        expect(runtime.paperExecutor.recoverExecution(settled.cycleId, fixture.recovery))
+          .toMatchObject({ success: true, resolved: true });
+      } else {
+        repository.persistExecutionProgress(progress.mock.lastCall![0]);
+        expect(runtime.paperExecutor.reconcileExecution(
+          settled.cycleId,
+          fixture.opportunity,
+          fixture.market,
+          {},
+        )).toMatchObject(resolution === "zero-fill"
+          ? { success: false, resolvedWithoutTrade: true }
+          : { success: true });
+      }
+      expect(readResolution(database)).toEqual(settled);
+      expect(runtime.getCapitalStatus().activeGlobalExposure).toBe("0");
+      expect(database.connection.serialize().equals(beforeRetry)).toBe(true);
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rolls back resolution and release when the final context flag write fails", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-resolution-rollback-"));
+    const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fixture = createResolutionFixture(database, resolution);
+      const release = vi.spyOn(fixture.capital, "release");
+      database.connection.exec(`
+        CREATE TEMP TRIGGER interrupt_release BEFORE UPDATE OF reservation_released ON execution_context
+        WHEN NEW.reservation_released = 1 BEGIN
+          SELECT RAISE(ABORT, 'injected release flag write failure');
+        END;
+      `);
+      expect(fixture.resolve()).toMatchObject({ success: false, unresolved: true });
+      expect(release).not.toHaveBeenCalled();
+      expect(readResolution(database)).toMatchObject({
+        status: resolution === "recovered" ? "unresolved" : "active",
+        resolution: null, reservationStatus: "ACTIVE", releasedAt: null,
+        releasedFlag: 0, contextReleasedFlag: 0,
+      });
+      expect(fixture.capital.getStatus().activeGlobalExposure).not.toBe("0");
+      expect(database.connection.prepare("SELECT COUNT(*) AS count FROM paper_trades").get()).toEqual({ count: 0 });
+    } finally {
+      report.mockRestore();
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("completes a legacy release only after validating its durable resolution", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-legacy-release-"));
+    const path = join(directory, "state.sqlite");
+    let database = new EngineDatabase({ path });
+    try {
+      const fixture = createResolutionFixture(database, resolution);
+      fixture.resolve();
+      database.connection.exec(`
+        UPDATE capital_reservations SET status = 'ACTIVE', released_at = NULL;
+        UPDATE execution_context SET reservation_released = 0,
+          context_json = json_set(context_json, '$.reservationReleased', json('false'));
+      `);
+      expect(readResolution(database)).toMatchObject({ status: "resolved", resolution, reservationStatus: "ACTIVE" });
+      database.close();
+      database = new EngineDatabase({ path });
+      const runtime = new MarketEngineRuntime({
+        initialBalances: RESTART_INITIAL_BALANCES,
+        capital: RESTART_CAPITAL,
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      expect(runtime.getStatus()).toMatchObject({ masterState: "STOPPED", startupError: null });
+      expect(readResolution(database)).toMatchObject({
+        status: "resolved", resolution, reservationStatus: "RELEASED", releasedFlag: 1, contextReleasedFlag: 1,
+      });
+      expect(runtime.getCapitalStatus().activeGlobalExposure).toBe("0");
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+it("restores the durable release if memory still holds the reservation when the process stops", () => {
+  const directory = mkdtempSync(join(tmpdir(), "arbix-commit-before-memory-"));
+  const path = join(directory, "state.sqlite");
+  let database = new EngineDatabase({ path });
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const fixture = createResolutionFixture(database, "paired-fill");
+    vi.spyOn(fixture.capital, "release").mockImplementationOnce(() => {
+      throw new Error("Simulated interruption after durable commitment.");
+    });
+    expect(fixture.resolve()).toMatchObject({ success: true });
+    expect(fixture.capital.getStatus().activeGlobalExposure).not.toBe("0");
+    expect(readResolution(database)).toMatchObject({ status: "resolved", reservationStatus: "RELEASED" });
+    database.close();
+    database = new EngineDatabase({ path });
+    const runtime = new MarketEngineRuntime({
+      initialBalances: RESTART_INITIAL_BALANCES,
+      capital: RESTART_CAPITAL,
+      executionPersistence: new ExecutionPersistenceRepository(database),
+    });
+    expect(runtime.getCapitalStatus().activeGlobalExposure).toBe("0");
+    expect(runtime.getStatus().startupError).toBeNull();
+  } finally {
+    report.mockRestore();
+    database.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("keeps a partial reservation and fails closed when its persisted resolution claims exact fills", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "arbix-contradictory-resolution-"));
+  const path = join(directory, "state.sqlite");
+  let database: EngineDatabase | undefined;
+  try {
+    database = persistExecutionInDatabase(directory, true);
+    const partial = readResolution(database);
+    expect(() => new ExecutionPersistenceRepository(database!)
+      .releaseReservation(partial.cycleId, partial.reservationId)).toThrow(/before execution .* is resolved/);
+    expect(readResolution(database)).toEqual(partial);
+
+    database.connection.exec(`
+      UPDATE execution_cycles SET status = 'resolved', resolution = 'paired-fill';
+      UPDATE execution_context SET context_json = json_set(
+        context_json, '$.status', 'resolved', '$.resolution', 'paired-fill'
+      );
+    `);
+    database.close();
+    database = new EngineDatabase({ path });
+    const persistedBefore = database.connection.serialize();
+    const runtime = new MarketEngineRuntime({
+      initialBalances: RESTART_INITIAL_BALANCES,
+      capital: RESTART_CAPITAL,
+      executionPersistence: new ExecutionPersistenceRepository(database),
+    });
+    await expect(runtime.start()).rejects.toThrow(/has incomplete fills/);
+    expect(readResolution(database)).toMatchObject({ reservationStatus: "ACTIVE", releasedFlag: 0 });
+    expect(database.connection.serialize().equals(persistedBefore)).toBe(true);
+  } finally {
+    database?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 describe("PaperTradeExecutor", () => {
   let market: MappedMarket;
   let opportunity: ArbitrageOpportunity;

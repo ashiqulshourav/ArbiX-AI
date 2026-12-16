@@ -292,6 +292,38 @@ function insertLeg(
   );
 }
 
+type WalletMovement = Pick<PersistedWalletTransaction, "exchange" | "asset" | "type" | "amount">;
+
+function assertExecutionWalletMovement(
+  cycleId: string,
+  legs: readonly PersistedExecutionLeg[],
+  baseAsset: string,
+  quoteAsset: string,
+  movements: readonly WalletMovement[],
+): void {
+  const actual = new Map<string, Decimal>();
+  const expected = new Map<string, Decimal>();
+  const add = (totals: Map<string, Decimal>, exchange: ExchangeId, asset: string, amount: Decimal) => {
+    const key = `${exchange}:${asset.toUpperCase()}`;
+    totals.set(key, (totals.get(key) ?? new Decimal(0)).plus(amount));
+  };
+  for (const { exchange, asset, type, amount } of movements) {
+    add(actual, exchange, asset, new Decimal(amount).mul(type === "deposit" ? 1 : -1));
+  }
+  for (const leg of legs) {
+    const direction = leg.side === "buy" ? 1 : -1;
+    add(expected, leg.exchange, baseAsset, new Decimal(leg.filledAmount).mul(direction));
+    add(expected, leg.exchange, quoteAsset, new Decimal(leg.filledQuoteAmount).mul(-direction));
+    const fee = new Decimal(leg.feeAmount);
+    if (fee.gt(0) && leg.feeAsset) add(expected, leg.exchange, leg.feeAsset, fee.negated());
+  }
+  const zero = new Decimal(0);
+  if ([...new Set([...actual.keys(), ...expected.keys()])].some((key) =>
+    !(actual.get(key) ?? zero).eq(expected.get(key) ?? zero))) {
+    throw new Error(`Execution wallet ledger does not match fills for ${cycleId}.`);
+  }
+}
+
 const BASELINE_EXCHANGES = new Set<ExchangeId>(["binance", "bybit", "okx"]);
 const FINANCIAL_RECORD_TABLES = [
   "execution_cycles",
@@ -450,6 +482,25 @@ export class ExecutionPersistenceRepository {
     return snapshot;
   }
 
+  reconcileResolvedReservations(): PersistedRuntimeState {
+    const state = this.initializeSession();
+    const pending = state.executions.filter(({ status, reservation }) =>
+      status === "resolved" && reservation?.status === "ACTIVE");
+    if (pending.length === 0) return state;
+
+    this.sessionState = this.transaction((database) => {
+      // Validate the entire ledger before completing releases left by older versions.
+      const validated = this.loadAndValidateRuntimeState();
+      for (const { cycleId, status, reservation } of validated.executions) {
+        if (status === "resolved" && reservation?.status === "ACTIVE") {
+          this.releaseResolvedReservation(database, cycleId, reservation.id);
+        }
+      }
+      return this.loadAndValidateRuntimeState();
+    });
+    return this.sessionState;
+  }
+
   reconcileInitialWalletBaseline(
     configured?: Partial<Record<ExchangeId, Record<string, string>>>,
   ): readonly PersistedInitialWalletBaseline[] {
@@ -566,9 +617,11 @@ export class ExecutionPersistenceRepository {
     if (batch) this.validateWalletBatch(update.leg.exchange, batch);
 
     this.transaction((database) => {
-      const current = database.prepare(
-        "SELECT filled_amount FROM execution_legs WHERE cycle_id = ? AND leg = ?",
-      ).get(update.cycleId, update.leg.side) as { filled_amount: string } | undefined;
+      const current = database.prepare(`
+        SELECT leg.filled_amount, cycle.status
+        FROM execution_legs leg JOIN execution_cycles cycle ON cycle.id = leg.cycle_id
+        WHERE leg.cycle_id = ? AND leg.leg = ?
+      `).get(update.cycleId, update.leg.side) as { filled_amount: string; status: string } | undefined;
       if (!current) throw new Error("Execution leg was not created before persistence.");
       if (new Decimal(update.leg.filledAmount).lt(current.filled_amount)) {
         throw new Error("Persisted execution fill cannot decrease.");
@@ -583,7 +636,16 @@ export class ExecutionPersistenceRepository {
           this.assertIdempotentReplay(database, update, batch);
           return;
         }
+      }
 
+      if (current.status === "resolved" || update.flags.reservationReleased) {
+        throw new Error("A resolved execution leg cannot be changed.");
+      }
+      if (!batch && new Decimal(update.leg.filledAmount).gt(current.filled_amount)) {
+        throw new Error("An increased fill requires a durable wallet batch.");
+      }
+
+      if (batch) {
         for (const change of batch.balanceChanges) {
           const currentBalance = database.prepare(`
             SELECT balance FROM wallet_balances WHERE exchange = ? AND asset = ?
@@ -663,13 +725,27 @@ export class ExecutionPersistenceRepository {
     this.validateResolution(progress);
 
     this.transaction((database) => {
+      const cycle = this.readCycle(database, progress.cycleId);
+      if (cycle.expected_quantity !== progress.expectedQuantity) {
+        throw new Error("Execution progress does not match the durable expected quantity.");
+      }
+      this.assertDurableExecutionFills(database, progress);
+      if (cycle.status === "resolved") {
+        this.assertResolutionReplay(database, progress.cycleId, cycle.resolution, progress);
+        return;
+      }
+      if (progress.flags.reservationReleased) {
+        throw new Error("Execution progress cannot release capital before durable resolution.");
+      }
       const result = database.prepare(`
         UPDATE execution_cycles
         SET status = ?, resolution = ?, reason = ?
         WHERE id = ?
       `).run(progress.status, progress.resolution, progress.reason, progress.cycleId);
       if (result.changes !== 1) throw new Error("Execution cycle was not created before progress persistence.");
-      for (const leg of progress.legs) insertLeg(database, progress.cycleId, leg);
+      if (progress.status !== "resolved") {
+        for (const leg of progress.legs) insertLeg(database, progress.cycleId, leg);
+      }
       if (progress.paperTrade) {
         this.persistPaperTrade(database, progress.cycleId, progress.paperTrade);
       }
@@ -685,6 +761,9 @@ export class ExecutionPersistenceRepository {
         contextJson,
         progress.flags,
       );
+      if (progress.status === "resolved") {
+        this.releaseResolvedReservation(database, progress.cycleId);
+      }
     });
   }
 
@@ -697,10 +776,6 @@ export class ExecutionPersistenceRepository {
       const cycle = database.prepare(`
         SELECT status FROM execution_cycles WHERE id = ?
       `).get(update.cycleId) as { status: string } | undefined;
-      if (!cycle || cycle.status === "resolved") {
-        throw new Error("Recovery requires an existing unresolved execution cycle.");
-      }
-
       const existing = database.prepare(`
         SELECT * FROM paper_recoveries WHERE recovery_id = ?
       `).get(record.recoveryId);
@@ -710,6 +785,9 @@ export class ExecutionPersistenceRepository {
           this.assertRecoveryBatchReplay(database, update);
         }
         return;
+      }
+      if (!cycle || cycle.status === "resolved" || update.flags.reservationReleased) {
+        throw new Error("Recovery requires an existing unresolved execution cycle.");
       }
 
       database.prepare(`
@@ -774,15 +852,25 @@ export class ExecutionPersistenceRepository {
     }
 
     this.transaction((database) => {
+      const cycle = this.readCycle(database, update.cycleId);
       const recovery = database.prepare(`
-        SELECT committed, residual_base_exposure FROM paper_recoveries
-        WHERE recovery_id = ? AND cycle_id = ?
-      `).get(update.recoveryId, update.cycleId) as
-        { committed: number; residual_base_exposure: string } | undefined;
+        SELECT committed, residual_base_exposure,
+          rowid = (SELECT MAX(rowid) FROM paper_recoveries WHERE cycle_id = ?) AS latest
+        FROM paper_recoveries WHERE recovery_id = ? AND cycle_id = ?
+      `).get(update.cycleId, update.recoveryId, update.cycleId) as
+        { committed: number; residual_base_exposure: string; latest: number } | undefined;
       if (!recovery) throw new Error("Recovery must be durably recorded before reconciliation.");
       if (update.status === "resolved" &&
-          (recovery.committed !== 1 || !new Decimal(recovery.residual_base_exposure).isZero())) {
-        throw new Error("Recovery cannot resolve before its committed record closes residual exposure.");
+          (recovery.latest !== 1 || recovery.committed !== 1 ||
+           !new Decimal(recovery.residual_base_exposure).isZero())) {
+        throw new Error("Recovery cannot resolve before the latest committed recovery closes exposure.");
+      }
+      if (cycle.status === "resolved") {
+        this.assertResolutionReplay(database, update.cycleId, cycle.resolution, update);
+        return;
+      }
+      if (update.flags.reservationReleased) {
+        throw new Error("Recovery progress cannot release capital before durable resolution.");
       }
       const result = database.prepare(`
         UPDATE execution_cycles SET status = ?, resolution = ?, reason = ?
@@ -801,53 +889,127 @@ export class ExecutionPersistenceRepository {
         contextJson,
         update.flags,
       );
+      if (update.status === "resolved") {
+        this.loadAndValidateRuntimeState();
+        this.releaseResolvedReservation(database, update.cycleId);
+      }
     });
   }
 
   releaseReservation(cycleId: string, reservationId: string): void {
     this.transaction((database) => {
-      const cycle = database.prepare(`
-        SELECT status, resolution FROM execution_cycles WHERE id = ?
-      `).get(cycleId) as { status: string; resolution: string | null } | undefined;
-      if (!cycle || cycle.status !== "resolved" ||
-          (cycle.resolution !== "paired-fill" && cycle.resolution !== "zero-fill" &&
-           cycle.resolution !== "recovered")) {
-        throw new Error("Capital reservation cannot be released before a supported cycle resolution.");
-      }
-      if (cycle.resolution === "recovered") {
-        const recovery = database.prepare(`
-          SELECT 1 FROM paper_recoveries
-          WHERE cycle_id = ? AND committed = 1 AND residual_base_exposure = '0'
-        `).get(cycleId);
-        if (!recovery) {
-          throw new Error("Recovered reservation cannot be released without a committed zero-residual recovery.");
-        }
-      }
-
-      const reservation = database.prepare(`
-        SELECT status FROM capital_reservations WHERE id = ? AND execution_id = ?
-      `).get(reservationId, cycleId) as { status: string } | undefined;
-      if (!reservation) throw new Error("Persisted capital reservation ownership does not match.");
-      if (reservation.status === "RELEASED") return;
-      const released = database.prepare(`
-        UPDATE capital_reservations SET status = 'RELEASED', released_at = ?
-        WHERE id = ? AND execution_id = ? AND status = 'ACTIVE'
-      `).run(Date.now(), reservationId, cycleId);
-      if (released.changes !== 1) {
-        throw new Error("Persisted capital reservation could not be released atomically.");
-      }
-
-      const context = database.prepare(`
-        SELECT context_json FROM execution_context WHERE cycle_id = ?
-      `).get(cycleId) as { context_json: string } | undefined;
-      if (!context) throw new Error("Persisted execution context is missing.");
-      const parsed = JSON.parse(context.context_json) as Record<string, unknown>;
-      parsed.reservationReleased = true;
-      database.prepare(`
-        UPDATE execution_context SET reservation_released = 1, context_json = ?, updated_at = ?
-        WHERE cycle_id = ?
-      `).run(canonicalContextJson(JSON.stringify(parsed)), Date.now(), cycleId);
+      this.loadAndValidateRuntimeState();
+      this.releaseResolvedReservation(database, cycleId, reservationId);
     });
+  }
+
+  private readCycle(database: EngineDatabase["connection"], cycleId: string): {
+    status: string;
+    resolution: string | null;
+    expected_quantity: string;
+  } {
+    const cycle = database.prepare(`
+      SELECT status, resolution, expected_quantity FROM execution_cycles WHERE id = ?
+    `).get(cycleId) as ReturnType<ExecutionPersistenceRepository["readCycle"]> | undefined;
+    if (!cycle) throw new Error(`Execution cycle ${cycleId} does not exist.`);
+    return cycle;
+  }
+
+  private assertDurableExecutionFills(
+    database: EngineDatabase["connection"],
+    progress: PersistExecutionProgress,
+  ): void {
+    const readLeg = database.prepare("SELECT * FROM execution_legs WHERE cycle_id = ? AND leg = ?");
+    for (const leg of progress.legs) {
+      const row = readLeg.get(progress.cycleId, leg.side) as Record<string, unknown> | undefined;
+      if (!row || row.exchange !== leg.exchange || row.filled_amount !== leg.filledAmount ||
+          row.filled_quote_amount !== leg.filledQuoteAmount || row.fee_asset !== leg.feeAsset ||
+          row.fee_amount !== leg.feeAmount || row.fee_quote_value !== leg.feeQuoteValue ||
+          (progress.status === "resolved" &&
+            (row.status !== leg.status || row.residual_exposure !== leg.residualExposure))) {
+        throw new Error(`Execution progress for ${progress.cycleId} does not match its durable fills.`);
+      }
+    }
+    if (progress.status !== "resolved") return;
+    const movements = database.prepare(`
+      SELECT exchange, asset, type, amount FROM wallet_transactions WHERE execution_id = ? ORDER BY rowid
+    `).all(progress.cycleId) as WalletMovement[];
+    if (database.prepare("SELECT 1 FROM paper_recoveries WHERE cycle_id = ? LIMIT 1").get(progress.cycleId) ||
+        (progress.resolution === "zero-fill" && movements.length > 0) ||
+        progress.flags.walletChangesCommitted !== (movements.length > 0)) {
+      throw new Error(`Execution ${progress.cycleId} has wallet or recovery records that contradict its resolution.`);
+    }
+    const context: Record<string, unknown> = JSON.parse(progress.contextJson);
+    if (typeof context.baseAsset !== "string" || typeof context.quoteAsset !== "string" ||
+        !context.baseAsset || !context.quoteAsset || context.baseAsset === context.quoteAsset) {
+      throw new Error(`Invalid execution wallet assets for ${progress.cycleId}.`);
+    }
+    assertExecutionWalletMovement(progress.cycleId, progress.legs, context.baseAsset, context.quoteAsset, movements);
+  }
+
+  private assertResolutionReplay(
+    database: EngineDatabase["connection"],
+    cycleId: string,
+    resolution: string | null,
+    update: PersistExecutionProgress | PersistRecoveryResolution,
+  ): void {
+    const saved = database.prepare("SELECT context_json FROM execution_context WHERE cycle_id = ?")
+      .get(cycleId) as { context_json: string } | undefined;
+    if (update.status !== "resolved" || resolution !== update.resolution || !saved) {
+      throw new Error(`Execution ${cycleId} already has a different durable resolution.`);
+    }
+    const incoming: Record<string, unknown> = JSON.parse(canonicalContextJson(update.contextJson));
+    if ("paperTrade" in update && update.paperTrade &&
+        canonicalContextJson(JSON.stringify(update.paperTrade)) !== JSON.stringify(incoming.trade)) {
+      throw new Error(`Execution ${cycleId} already has a different durable paper trade.`);
+    }
+    incoming.reservationReleased = JSON.parse(saved.context_json).reservationReleased;
+    if (canonicalContextJson(JSON.stringify(incoming)) !== saved.context_json) {
+      throw new Error(`Execution ${cycleId} already has a different durable resolution context.`);
+    }
+  }
+
+  private releaseResolvedReservation(
+    database: EngineDatabase["connection"],
+    cycleId: string,
+    reservationId?: string,
+  ): void {
+    const cycle = this.readCycle(database, cycleId);
+    if (cycle.status !== "resolved" || cycle.resolution === null) {
+      throw new Error(`Capital reservation cannot be released before execution ${cycleId} is resolved.`);
+    }
+    const reservation = database.prepare(`
+      SELECT id, status, released_at FROM capital_reservations WHERE execution_id = ?
+    `).get(cycleId) as { id: string; status: string; released_at: number | null } | undefined;
+    const context = database.prepare(`
+      SELECT context_json, reservation_released FROM execution_context WHERE cycle_id = ?
+    `).get(cycleId) as { context_json: string; reservation_released: number } | undefined;
+    if (!context) throw new Error(`Persisted execution context is missing for ${cycleId}.`);
+    const parsed: Record<string, unknown> = JSON.parse(context.context_json);
+    const alreadyReleased = reservation?.status === "RELEASED";
+    if (parsed.cycleId !== cycleId || parsed.status !== cycle.status || parsed.resolution !== cycle.resolution ||
+        parsed.reservationId !== reservation?.id ||
+        (reservationId !== undefined && reservation?.id !== reservationId) ||
+        parsed.reservationReleased !== alreadyReleased ||
+        context.reservation_released !== Number(alreadyReleased) ||
+        (reservation && (reservation.released_at !== null) !== alreadyReleased)) {
+      throw new Error(`Persisted reservation ownership or release state is inconsistent for ${cycleId}.`);
+    }
+    if (!reservation || alreadyReleased) return;
+
+    const now = Date.now();
+    const released = database.prepare(`
+      UPDATE capital_reservations SET status = 'RELEASED', released_at = ?
+      WHERE id = ? AND execution_id = ? AND status = 'ACTIVE'
+    `).run(now, reservation.id, cycleId);
+    if (released.changes !== 1) throw new Error(`Capital reservation ${reservation.id} could not be released.`);
+
+    parsed.reservationReleased = true;
+    const result = database.prepare(`
+      UPDATE execution_context SET reservation_released = 1, context_json = ?, updated_at = ?
+      WHERE cycle_id = ?
+    `).run(canonicalContextJson(JSON.stringify(parsed)), now, cycleId);
+    if (result.changes !== 1) throw new Error(`Capital release flag could not be recorded for ${cycleId}.`);
   }
 
   private loadAndValidateRuntimeState(): PersistedRuntimeState {
@@ -901,12 +1063,12 @@ export class ExecutionPersistenceRepository {
     }>;
     const reservations = database.prepare(`
       SELECT id, execution_id, buy_exchange, sell_exchange, amount, quote_asset,
-        quantity_asset, quantity, status
+        quantity_asset, quantity, status, released_at
       FROM capital_reservations
     `).all() as Array<{
       id: string; execution_id: string | null; buy_exchange: string;
       sell_exchange: string; amount: string; quote_asset: string;
-      quantity_asset: string; quantity: string; status: string;
+      quantity_asset: string; quantity: string; status: string; released_at: number | null;
     }>;
     const recoveries = database.prepare(`
       SELECT recovery_id, idempotency_key, cycle_id, exchange, side, base_asset,
@@ -969,7 +1131,10 @@ export class ExecutionPersistenceRepository {
     for (const row of reservations) {
       if (!row.execution_id || !["binance", "bybit", "okx"].includes(row.buy_exchange) ||
           !["binance", "bybit", "okx"].includes(row.sell_exchange) ||
-          !["ACTIVE", "RELEASED"].includes(row.status)) {
+          !["ACTIVE", "RELEASED"].includes(row.status) ||
+          (row.status === "ACTIVE"
+            ? row.released_at !== null
+            : !Number.isSafeInteger(row.released_at) || row.released_at! <= 0)) {
         throw new Error(`Invalid persisted capital reservation ${row.id}.`);
       }
       canonicalDecimal(row.amount, "reservation amount");
@@ -1147,6 +1312,7 @@ export class ExecutionPersistenceRepository {
           context.opportunityKey !== contextRow.opportunity_key ||
           (context.buyExchange !== buyLeg.exchange) || (context.sellExchange !== sellLeg.exchange) ||
           contextStatus !== row.status ||
+          (row.status === "resolved" && context.resolution !== row.resolution) ||
           !contextBuy || !contextSell ||
           contextBuy.status !== buyLeg.status || contextBuy.filledAmount !== buyLeg.filledAmount ||
           contextBuy.filledQuoteAmount !== buyLeg.filledQuoteAmount ||
@@ -1182,6 +1348,7 @@ export class ExecutionPersistenceRepository {
       if (reservation && (reservation.executionId !== row.id ||
           reservation.buyExchange !== buyLeg.exchange ||
           reservation.sellExchange !== sellLeg.exchange ||
+          (reservation.status === "RELEASED" && row.status !== "resolved") ||
           ((reservation.status === "RELEASED") !== (contextRow.reservation_released === 1)))) {
         throw new Error(`Persisted reservation ownership/status mismatch for cycle ${row.id}.`);
       }
@@ -1239,6 +1406,9 @@ export class ExecutionPersistenceRepository {
         if (recovery.committed) outstandingRecoveryExposure = expectedResidual;
       });
       if (row.status === "resolved") {
+        if (row.resolution !== "recovered" && cycleRecoveries.length > 0) {
+          throw new Error(`Persisted recovery records contradict the resolution for ${row.id}.`);
+        }
         if (row.resolution === "paired-fill" &&
             (buyLeg.status !== "filled" || sellLeg.status !== "filled" ||
               !new Decimal(buyLeg.filledAmount).eq(expectedQuantity) ||
@@ -1250,11 +1420,12 @@ export class ExecutionPersistenceRepository {
         if (row.resolution === "zero-fill" &&
             (buyLeg.status !== "zero" || sellLeg.status !== "zero" ||
               !new Decimal(buyLeg.filledAmount).isZero() ||
-              !new Decimal(sellLeg.filledAmount).isZero())) {
+              !new Decimal(sellLeg.filledAmount).isZero() || context.walletChangesCommitted)) {
           throw new Error(`Resolved zero-fill execution ${row.id} has non-zero fills.`);
         }
         if (row.resolution === "recovered" &&
             (!cycleRecoveries.length ||
+              [buyLeg, sellLeg].some(({ status }) => !["filled", "zero", "failed"].includes(status)) ||
               !cycleRecoveries[cycleRecoveries.length - 1]!.committed ||
               !new Decimal(cycleRecoveries[cycleRecoveries.length - 1]!.residualBaseExposure).isZero() ||
               !outstandingRecoveryExposure.isZero())) {
@@ -1369,48 +1540,25 @@ export class ExecutionPersistenceRepository {
       throw new Error("Persisted wallet ledger and balance snapshots have different keys.");
     }
 
-    const netMovement = new Map<string, Decimal>();
-    for (const transaction of walletTransactions.filter(({ recoveryId }) => recoveryId === null)) {
-      const key = `${transaction.executionId}:${transaction.exchange}:${transaction.asset}`;
-      const movement = new Decimal(transaction.amount)
-        .mul(transaction.type === "deposit" ? 1 : -1);
-      netMovement.set(key, (netMovement.get(key) ?? new Decimal(0)).plus(movement));
+    const movementsByCycle = new Map<string, WalletMovement[]>();
+    const cyclesWithWalletTransactions = new Set<string>();
+    for (const transaction of walletTransactions) {
+      const executionId = transaction.executionId!;
+      cyclesWithWalletTransactions.add(executionId);
+      if (transaction.recoveryId !== null) continue;
+      const movements = movementsByCycle.get(executionId) ?? [];
+      movements.push(transaction);
+      movementsByCycle.set(executionId, movements);
     }
     for (const execution of executionById.values()) {
-      const expectedMovement = new Map<string, Decimal>();
-      const addMovement = (exchange: ExchangeId, asset: string, amount: Decimal) => {
-        const key = `${execution.cycleId}:${exchange}:${asset.toUpperCase()}`;
-        expectedMovement.set(key, (expectedMovement.get(key) ?? new Decimal(0)).plus(amount));
-      };
-      for (const leg of execution.legs) {
-        const filled = new Decimal(leg.filledAmount);
-        const quote = new Decimal(leg.filledQuoteAmount);
-        const fee = new Decimal(leg.feeAmount);
-        const feeAsset = leg.feeAsset?.toUpperCase();
-        if (leg.side === "buy") {
-          addMovement(leg.exchange, String(execution.context.quoteAsset), quote.negated());
-          addMovement(leg.exchange, String(execution.context.baseAsset), filled);
-          if (fee.gt(0) && feeAsset) addMovement(leg.exchange, feeAsset, fee.negated());
-        } else {
-          addMovement(leg.exchange, String(execution.context.baseAsset), filled.negated());
-          addMovement(leg.exchange, String(execution.context.quoteAsset), quote);
-          if (fee.gt(0) && feeAsset) addMovement(leg.exchange, feeAsset, fee.negated());
-        }
-      }
-      const keys = new Set([
-        ...expectedMovement.keys(),
-        ...[...netMovement.keys()].filter((key) => key.startsWith(`${execution.cycleId}:`)),
-      ]);
-      for (const key of keys) {
-        if (!(expectedMovement.get(key) ?? new Decimal(0))
-          .eq(netMovement.get(key) ?? new Decimal(0))) {
-          throw new Error(`Execution wallet ledger does not match fills for ${execution.cycleId}.`);
-        }
-      }
-      const hasWalletTransactions = walletTransactions.some(
-        ({ executionId }) => executionId === execution.cycleId,
+      assertExecutionWalletMovement(
+        execution.cycleId,
+        execution.legs,
+        String(execution.context.baseAsset),
+        String(execution.context.quoteAsset),
+        movementsByCycle.get(execution.cycleId) ?? [],
       );
-      if (execution.context.walletChangesCommitted !== hasWalletTransactions) {
+      if (execution.context.walletChangesCommitted !== cyclesWithWalletTransactions.has(execution.cycleId)) {
         throw new Error(`Execution wallet-commit flag does not match ledger for ${execution.cycleId}.`);
       }
     }
@@ -2054,6 +2202,10 @@ export class ExecutionPersistenceRepository {
 
   private validateResolution(progress: PersistExecutionProgress): void {
     if (progress.status !== "resolved") return;
+    if (!new Decimal(progress.expectedQuantity).gt(0) ||
+        new Set(progress.legs.map(({ side }) => side)).size !== 2) {
+      throw new Error("Execution resolution requires both durable legs.");
+    }
     if (progress.resolution === "paired-fill") {
       if (progress.legs.some((leg) =>
         leg.status !== "filled" ||
@@ -2068,7 +2220,7 @@ export class ExecutionPersistenceRepository {
       if (progress.legs.some((leg) =>
         leg.status !== "zero" ||
         !new Decimal(leg.filledAmount).isZero() ||
-        !new Decimal(leg.residualExposure).isZero()
+        !new Decimal(leg.residualExposure).eq(progress.expectedQuantity)
       )) {
         throw new Error("Zero-fill execution cannot resolve before both zero fills are persisted.");
       }
