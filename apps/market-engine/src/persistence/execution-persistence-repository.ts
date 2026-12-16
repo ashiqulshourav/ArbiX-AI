@@ -6,7 +6,11 @@ import {
   normalizeInitialWalletBalances,
   type PaperWalletBaselineEntry,
 } from "../config/paper-wallet-baseline-config.js";
-import type { CapitalReservationRecord } from "../portfolio/capital-allocation-manager.js";
+import {
+  CapitalAllocationManager,
+  type CapitalConfigurationSnapshot,
+  type CapitalReservationRecord,
+} from "../portfolio/capital-allocation-manager.js";
 import type {
   InitialWalletBalances,
   WalletBatchPlan,
@@ -224,6 +228,72 @@ function canonicalDecimal(value: string, label: string): string {
     throw new Error(`Persisted ${label} must be a canonical decimal string.`);
   }
   return value;
+}
+
+function sameCapitalAllocations(left: CapitalConfigurationSnapshot, right: CapitalConfigurationSnapshot): boolean {
+  return left.globalMaxCapitalAllocation === right.globalMaxCapitalAllocation &&
+    (["binance", "bybit", "okx"] as const).every((exchange) =>
+      left.exchangeAllocations[exchange] === right.exchangeAllocations[exchange]);
+}
+
+function readCapitalConfiguration(database: EngineDatabase["connection"]): CapitalConfigurationSnapshot | undefined {
+  const row = database.prepare(`
+    SELECT maximum_safety_capital_limit, active_global_capital_limit, binance_allocation,
+      bybit_allocation, okx_allocation, updated_at FROM capital_configuration WHERE singleton_id = 1
+  `).get() as {
+    maximum_safety_capital_limit: string;
+    active_global_capital_limit: string;
+    binance_allocation: string | null;
+    bybit_allocation: string | null;
+    okx_allocation: string | null;
+    updated_at: number;
+  } | undefined;
+  if (!row) return undefined;
+  if (!Number.isSafeInteger(row.updated_at) || row.updated_at <= 0) {
+    throw new Error("The persisted capital configuration has an invalid update time.");
+  }
+  const exchangeAllocations: CapitalConfigurationSnapshot["exchangeAllocations"] = {};
+  for (const exchange of ["binance", "bybit", "okx"] as const) {
+    const amount = row[`${exchange}_allocation`];
+    if (amount !== null) exchangeAllocations[exchange] = canonicalDecimal(amount, `${exchange} capital allocation`);
+  }
+  return new CapitalAllocationManager({
+    maximumSafetyCapitalLimit: canonicalDecimal(row.maximum_safety_capital_limit, "startup capital ceiling"),
+    globalMaxCapitalAllocation: canonicalDecimal(row.active_global_capital_limit, "active global capital limit"),
+    exchangeAllocations,
+  }).getConfiguration();
+}
+
+function restoreActiveCapitalReservations(
+  database: EngineDatabase["connection"],
+  manager: CapitalAllocationManager,
+): void {
+  const active = database.prepare(`
+    SELECT id, execution_id AS executionId, buy_exchange AS buyExchange, sell_exchange AS sellExchange,
+      amount, quote_asset AS quoteAsset, quantity_asset AS quantityAsset, quantity, status
+    FROM capital_reservations WHERE status = 'ACTIVE'
+  `).all() as CapitalReservationRecord[];
+  manager.restoreReservations(active);
+}
+
+function capitalConfigurationValues(configuration: CapitalConfigurationSnapshot) {
+  const { maximumSafetyCapitalLimit, globalMaxCapitalAllocation, exchangeAllocations } = configuration;
+  return [
+    maximumSafetyCapitalLimit, globalMaxCapitalAllocation,
+    exchangeAllocations.binance ?? null, exchangeAllocations.bybit ?? null, exchangeAllocations.okx ?? null,
+    Date.now(),
+  ];
+}
+
+function assertCapitalConfigurationCommitted(
+  database: EngineDatabase["connection"],
+  configuration: CapitalConfigurationSnapshot,
+): void {
+  const stored = readCapitalConfiguration(database);
+  if (!stored || stored.maximumSafetyCapitalLimit !== configuration.maximumSafetyCapitalLimit ||
+      !sameCapitalAllocations(stored, configuration)) {
+    throw new Error("The capital configuration write did not preserve the validated limits.");
+  }
 }
 
 function canonicalizeContext(value: unknown): unknown {
@@ -479,6 +549,64 @@ export class ExecutionPersistenceRepository {
     this.sessionState = snapshot;
     this.sessionInitialized = true;
     return snapshot;
+  }
+
+  loadCapitalConfiguration(): CapitalConfigurationSnapshot | undefined {
+    this.assertUsable();
+    return readCapitalConfiguration(this.database.connection);
+  }
+
+  initializeCapitalConfiguration(configuration: CapitalConfigurationSnapshot): void {
+    this.assertCapitalTransactionBoundary();
+    this.transaction((database) => {
+      const manager = new CapitalAllocationManager(configuration);
+      restoreActiveCapitalReservations(database, manager);
+      const validated = manager.getConfiguration();
+      const result = database.prepare(`
+        INSERT INTO capital_configuration (singleton_id, maximum_safety_capital_limit,
+          active_global_capital_limit, binance_allocation, bybit_allocation, okx_allocation, updated_at)
+        VALUES (1, ?, ?, ?, ?, ?, ?)
+      `).run(...capitalConfigurationValues(validated));
+      if (result.changes !== 1) throw new Error("Initial capital configuration was not written.");
+      assertCapitalConfigurationCommitted(database, validated);
+    });
+  }
+
+  updateCapitalConfiguration(next: CapitalConfigurationSnapshot, current: CapitalConfigurationSnapshot): void {
+    this.assertCapitalTransactionBoundary();
+    this.transaction((database) => {
+      const stored = readCapitalConfiguration(database);
+      if (!stored || !sameCapitalAllocations(stored, current)) {
+        throw new Error("The stored capital configuration changed. Restart before updating allocations.");
+      }
+      if (next.maximumSafetyCapitalLimit !== current.maximumSafetyCapitalLimit) {
+        throw new Error("Maximum safety capital limit is startup-only configuration.");
+      }
+      const verifier = new CapitalAllocationManager({ ...stored, maximumSafetyCapitalLimit: current.maximumSafetyCapitalLimit }, () =>
+        Boolean(database.prepare("SELECT 1 FROM execution_cycles WHERE status IN ('active', 'unresolved') LIMIT 1").get()));
+      restoreActiveCapitalReservations(database, verifier);
+      verifier.updateConfig({
+        globalMaxCapitalAllocation: next.globalMaxCapitalAllocation,
+        exchangeAllocations: next.exchangeAllocations,
+      });
+      const validated = verifier.getConfiguration();
+      if (!sameCapitalAllocations(validated, next)) {
+        throw new Error("The proposed capital configuration does not match the validated limits.");
+      }
+      if (sameCapitalAllocations(stored, validated)) return;
+      const result = database.prepare(`
+        UPDATE capital_configuration SET maximum_safety_capital_limit = ?, active_global_capital_limit = ?,
+          binance_allocation = ?, bybit_allocation = ?, okx_allocation = ?, updated_at = ? WHERE singleton_id = 1
+      `).run(...capitalConfigurationValues(validated));
+      if (result.changes !== 1) throw new Error("Capital configuration update was not written.");
+      assertCapitalConfigurationCommitted(database, validated);
+    });
+  }
+
+  private assertCapitalTransactionBoundary(): void {
+    if (this.database.connection.inTransaction) {
+      throw new Error("Capital configuration writes require a top-level SQLite transaction.");
+    }
   }
 
   reconcileResolvedReservations(): PersistedRuntimeState {

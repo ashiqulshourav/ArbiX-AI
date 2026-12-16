@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Decimal } from "decimal.js";
 import Database from "better-sqlite3";
 import { createApiRuntime } from "../api/server-runtime.js";
+import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import type { MappedMarket } from "../market/market-mapper.js";
@@ -2417,10 +2418,54 @@ describe("PaperTradeExecutor", () => {
     }
   });
 
+  it("persists safe increases during execution and restores the saved limits before interrupted reservations", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-durable-active-capital-"));
+    const path = join(directory, "state.sqlite");
+    let database = new EngineDatabase({ path });
+    try {
+      const runtime = new MarketEngineRuntime({
+        initialBalances: RESTART_INITIAL_BALANCES,
+        capital: { globalMaxCapitalAllocation: "40", exchangeAllocations: { binance: "25", bybit: "15" } },
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      runtime.executionTracker.setStarting();
+      runtime.executionTracker.setRunning();
+      const pending = runtime.paperExecutor.execute(createOpportunity(market, "0.1"), market, {
+        buy: { status: "pending" }, sell: { status: "pending" },
+      });
+      expect(pending).toMatchObject({ success: false, unresolved: true });
+      expect(runtime.executionTracker.getStatus().activeExecutionCount).toBe(1);
+      const before = database.connection.serialize();
+      expect(() => runtime.capitalManager.updateConfig({
+        globalMaxCapitalAllocation: "39", exchangeAllocations: { binance: "24" },
+      })).toThrow(/cannot be reduced while executions are active or unresolved/);
+      expect(database.connection.serialize().equals(before)).toBe(true);
+      const updated = runtime.capitalManager.updateConfig({
+        globalMaxCapitalAllocation: "45", exchangeAllocations: { binance: "26", bybit: "18" },
+      });
+      expect(updated.activeGlobalExposure).toBe("19.8198");
+      database.close();
+      database = new EngineDatabase({ path });
+
+      const restarted = new MarketEngineRuntime({ executionPersistence: new ExecutionPersistenceRepository(database) });
+      expect(restarted.startupHydrationError).toBeNull();
+      expect(restarted.getCapitalStatus()).toEqual(updated);
+      expect(restarted.executionTracker.getStatus().unresolvedExecutionCount).toBe(1);
+      await expect(restarted.start()).rejects.toThrow(/restart is blocked pending reconciliation/);
+      expect(() => restarted.updateCapitalConfig({ exchangeAllocations: { bybit: "17" } }))
+        .toThrow(/cannot be reduced while executions are active or unresolved/);
+      expect(database.connection.prepare("SELECT active_global_capital_limit, bybit_allocation FROM capital_configuration").get())
+        .toEqual({ active_global_capital_limit: "45", bybit_allocation: "18" });
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     {
       failure: "persisted aggregate exposure exceeds the effective startup ceiling",
-      capital: { maximumSafetyCapitalLimit: "18" },
+      capital: { maximumSafetyCapitalLimit: "18", globalMaxCapitalAllocation: "18", exchangeAllocations: { binance: "9", bybit: "9" } },
       initialBalances: RESTART_INITIAL_BALANCES,
       error: "Persisted reservations exceed the active global capital limit.",
     },
@@ -2429,6 +2474,19 @@ describe("PaperTradeExecutor", () => {
       capital: { ...RESTART_CAPITAL, exchangeAllocations: { binance: "9", bybit: "10" } },
       initialBalances: RESTART_INITIAL_BALANCES,
       error: "Persisted reservations exceed the binance capital allocation.",
+    },
+    {
+      failure: "legacy reservations have no durable or explicit startup allocation",
+      capital: undefined,
+      initialBalances: RESTART_INITIAL_BALANCES,
+      error: "Existing reservations require explicit startup capital limits and exchange allocations when no persisted capital configuration exists.",
+    },
+    {
+      failure: "a persisted allocation omits an exchange holding exposure",
+      capital: undefined,
+      initialBalances: RESTART_INITIAL_BALANCES,
+      missingExchangeAllocation: true,
+      error: "Persisted reservations require an explicit bybit capital allocation.",
     },
     {
       failure: "the configured baseline differs from the persisted baseline",
@@ -2443,7 +2501,7 @@ describe("PaperTradeExecutor", () => {
       contradictoryBalance: "999",
       error: "Persisted wallet baseline for binance:USDT does not match ledger history.",
     },
-  ])("blocks startup and all paper writes when $failure", async ({ capital, initialBalances, contradictoryBalance, error }) => {
+  ])("blocks startup and all paper writes when $failure", async ({ capital, initialBalances, contradictoryBalance, missingExchangeAllocation, error }) => {
     const directory = mkdtempSync(join(tmpdir(), "arbix-blocked-hydration-"));
     let database: EngineDatabase | undefined;
     try {
@@ -2453,6 +2511,10 @@ describe("PaperTradeExecutor", () => {
       ).get() as { id: string };
       database.close();
       database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      if (missingExchangeAllocation) {
+        database.connection.prepare("INSERT INTO capital_configuration VALUES (1, '50', '50', '40', NULL, NULL, ?)")
+          .run(Date.now());
+      }
       if (contradictoryBalance !== undefined) {
         database.connection.prepare(`
           UPDATE wallet_initial_baseline_balances SET balance = ? WHERE exchange = 'binance' AND asset = 'USDT'
@@ -2482,6 +2544,7 @@ describe("PaperTradeExecutor", () => {
         executionReady: false,
       });
       await expect(runtime.start()).rejects.toThrow(error);
+      expect(() => runtime.capitalManager.updateConfig({ globalMaxCapitalAllocation: "20" })).toThrow(error);
 
       const existingOpportunity = createOpportunity(market, "0.1");
       const rejected = { success: false, reason: `Startup recovery failed: ${error}` };
@@ -2496,6 +2559,38 @@ describe("PaperTradeExecutor", () => {
 
       expect(getMemoryState()).toEqual(memoryBefore);
       expect(database.connection.serialize().equals(persistedBefore)).toBe(true);
+    } finally {
+      database?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves legacy resolved reservations until explicit startup allocations validate exposure", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-legacy-capital-guard-"));
+    let database: EngineDatabase | undefined;
+    try {
+      database = persistExecutionInDatabase(directory);
+      database.connection.exec(`
+        UPDATE capital_reservations SET status = 'ACTIVE', released_at = NULL;
+        UPDATE execution_context SET reservation_released = 0,
+          context_json = json_set(context_json, '$.reservationReleased', json('false'));
+      `);
+      database.close();
+      database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+      const before = database.connection.serialize();
+      const guarded = new MarketEngineRuntime({ executionPersistence: new ExecutionPersistenceRepository(database) });
+      await expect(guarded.start()).rejects.toThrow(/Existing reservations require explicit startup capital limits/);
+      expect(readResolution(database)).toMatchObject({ reservationStatus: "ACTIVE", releasedFlag: 0 });
+      expect(database.connection.serialize().equals(before)).toBe(true);
+
+      const recovered = new MarketEngineRuntime({
+        executionPersistence: new ExecutionPersistenceRepository(database),
+        capital: RESTART_CAPITAL,
+      });
+      expect(recovered.startupHydrationError).toBeNull();
+      expect(readResolution(database)).toMatchObject({ reservationStatus: "RELEASED", releasedFlag: 1 });
+      expect(recovered.getStatus().startupReconciledReservations).toEqual([readResolution(database).reservationId]);
+      expect(recovered.getCapitalStatus().exchangeAllocations).toEqual(RESTART_CAPITAL.exchangeAllocations);
     } finally {
       database?.close();
       rmSync(directory, { recursive: true, force: true });
@@ -3125,7 +3220,9 @@ describe("verified legacy wallet baseline onboarding", () => {
     const cli = fileURLToPath(new URL("../persistence/onboard-wallet-baseline-cli.ts", import.meta.url));
     const call = (...action: string[]) => spawnSync(process.execPath, [
       "--import", "tsx", cli, "--db", databasePath, "--baseline", baselinePath, ...action,
-    ], { cwd, encoding: "utf8", timeout: 20_000, env: { ...process.env, MAX_SAFETY_CAPITAL_LIMIT: "50" } });
+    ], { cwd, encoding: "utf8", timeout: 20_000, env: {
+      ...process.env, MAX_SAFETY_CAPITAL_LIMIT: "50", [CAPITAL_ALLOCATIONS_ENV]: JSON.stringify(RESTART_CAPITAL),
+    } });
 
     const dryRun = call("--dry-run");
     expect(dryRun.status, dryRun.stderr).toBe(0);

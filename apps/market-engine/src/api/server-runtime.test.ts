@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
 import { DATABASE_PATH_ENV, type EngineDatabase } from "../persistence/database.js";
 import { buildApiApp } from "./app.js";
@@ -29,11 +30,12 @@ describe("API paper wallet baseline startup", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  function open(baseline?: string) {
+  function open(baseline?: string, capitalEnvironment: NodeJS.ProcessEnv = {}) {
     database?.close();
     const { runtime, engineDatabase } = createApiRuntime({
       [DATABASE_PATH_ENV]: path,
       [PAPER_WALLET_BASELINE_ENV]: baseline,
+      ...capitalEnvironment,
     });
     database = engineDatabase;
     return runtime;
@@ -43,6 +45,129 @@ describe("API paper wallet baseline startup", () => {
     expect(() => createApiRuntime({ [DATABASE_PATH_ENV]: path, MAX_SAFETY_CAPITAL_LIMIT: "50.0001" }))
       .toThrow(/USD 50 hard maximum/);
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("initializes fresh capital limits without inferring exchange allocations from wallet inventory", () => {
+    const runtime = open(JSON.stringify(initial), { MAX_SAFETY_CAPITAL_LIMIT: "42.5" });
+    expect(runtime.getCapitalStatus()).toMatchObject({ activeGlobalCapitalLimit: "42.5", exchangeAllocations: {} });
+    expect(database!.connection.prepare("SELECT * FROM capital_configuration").get()).toMatchObject({
+      singleton_id: 1,
+      maximum_safety_capital_limit: "42.5",
+      active_global_capital_limit: "42.5",
+      binance_allocation: null,
+      bybit_allocation: null,
+      okx_allocation: null,
+    });
+  });
+
+  it("persists API and direct manager updates and restores exact limits across consecutive restarts", async () => {
+    const runtime = open();
+    const app = buildApiApp(runtime);
+    try {
+      const payload = {
+        globalMaxCapitalAllocation: "40.012345678901234567891",
+        exchangeAllocations: { binance: "11.012345678901234567890", bybit: "12.000000000000000000001" },
+      };
+      const response = await app.inject({ method: "POST", url: "/capital", payload });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().capital).toMatchObject({
+        activeGlobalCapitalLimit: payload.globalMaxCapitalAllocation,
+        exchangeAllocations: { binance: "11.01234567890123456789", bybit: "12.000000000000000000001" },
+      });
+      const afterFirstUpdate = database!.connection.serialize();
+      expect((await app.inject({ method: "POST", url: "/capital", payload })).statusCode).toBe(200);
+      expect(database!.connection.serialize().equals(afterFirstUpdate)).toBe(true);
+
+      runtime.capitalManager.updateConfig({ exchangeAllocations: { okx: "0.000000000000000000001234" } });
+      const expected = runtime.getCapitalStatus();
+      expect(database!.connection.prepare("SELECT * FROM capital_configuration").get()).toMatchObject({
+        active_global_capital_limit: payload.globalMaxCapitalAllocation,
+        binance_allocation: "11.01234567890123456789",
+        bybit_allocation: "12.000000000000000000001",
+        okx_allocation: "1.234e-21",
+      });
+      const persisted = database!.connection.serialize();
+      for (let restart = 0; restart < 2; restart++) {
+        const restored = open();
+        expect(restored.getStatus().startupError).toBeNull();
+        expect(restored.getCapitalStatus()).toEqual(expected);
+        expect(database!.connection.serialize().equals(persisted)).toBe(true);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rejects invalid and uncommittable updates without changing memory or SQLite", async () => {
+    const runtime = open();
+    const app = buildApiApp(runtime);
+    try {
+      const status = runtime.getCapitalStatus();
+      const initialState = database!.connection.serialize();
+      const valid = { globalMaxCapitalAllocation: "30", exchangeAllocations: { binance: "15", bybit: "15" } };
+      const invalid = { ...valid, exchangeAllocations: { ...valid.exchangeAllocations, okx: "0.001" } };
+      expect((await app.inject({ method: "POST", url: "/capital", payload: invalid })).statusCode).toBe(400);
+      const unknownExchange = Object.assign({ binance: "0" }, { kraken: "1" });
+      expect(() => runtime.capitalManager.updateConfig({ exchangeAllocations: unknownExchange }))
+        .toThrow(/Unknown exchange/);
+      expect(() => database!.transaction(() => runtime.capitalManager.updateConfig(valid)))
+        .toThrow(/top-level SQLite transaction/);
+      expect(runtime.getCapitalStatus()).toEqual(status);
+      expect(database!.connection.serialize().equals(initialState)).toBe(true);
+
+      database!.connection.exec(`
+        CREATE TEMP TRIGGER reject_capital_update BEFORE UPDATE ON capital_configuration
+        BEGIN SELECT RAISE(ABORT, 'injected capital configuration failure'); END;
+      `);
+      const failed = await app.inject({ method: "POST", url: "/capital", payload: valid });
+      expect(failed.statusCode).toBe(400);
+      expect(failed.json().error).toContain("injected capital configuration failure");
+      expect(runtime.getCapitalStatus()).toEqual(status);
+      expect(database!.connection.serialize().equals(initialState)).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("accepts equivalent explicit startup allocations and rejects conflicting ones without overwriting SQLite", async () => {
+    const initialCapital = JSON.stringify({ globalMaxCapitalAllocation: "35.0", exchangeAllocations: { binance: "20", bybit: "15" } });
+    const runtime = open(undefined, { [CAPITAL_ALLOCATIONS_ENV]: initialCapital });
+    expect(runtime.getStatus().startupError).toBeNull();
+    expect(runtime.getCapitalStatus()).toMatchObject({ activeGlobalCapitalLimit: "35", exchangeAllocations: { binance: "20", bybit: "15" } });
+    const persisted = database!.connection.serialize();
+    const matching = open(undefined, {
+      [CAPITAL_ALLOCATIONS_ENV]: JSON.stringify({ globalMaxCapitalAllocation: "35", exchangeAllocations: { bybit: "15.0", binance: "20" } }),
+      MAX_SAFETY_CAPITAL_LIMIT: "36",
+    });
+    expect(matching.getStatus().startupError).toBeNull();
+    expect(database!.connection.serialize().equals(persisted)).toBe(true);
+    const conflict = open(undefined, {
+      [CAPITAL_ALLOCATIONS_ENV]: JSON.stringify({ globalMaxCapitalAllocation: "35", exchangeAllocations: { binance: "19", bybit: "15" } }),
+    });
+    await expect(conflict.start()).rejects.toThrow(/conflict with the persisted capital configuration/);
+    expect(() => conflict.capitalManager.updateConfig({ globalMaxCapitalAllocation: "30" })).toThrow(/conflict/);
+    expect(database!.connection.serialize().equals(persisted)).toBe(true);
+  });
+
+  it.each([
+    { sql: "UPDATE capital_configuration SET maximum_safety_capital_limit = '51'", expected: /USD 50 hard maximum/ },
+    { sql: "UPDATE capital_configuration SET active_global_capital_limit = '50.0001'", expected: /maximum safety capital limit/ },
+    { sql: "UPDATE capital_configuration SET binance_allocation = 'NaN'", expected: /canonical decimal string/ },
+    { sql: "UPDATE capital_configuration SET active_global_capital_limit = '40'", ceiling: "39", expected: /maximum safety capital limit/ },
+  ])("fails closed on unsafe persisted capital settings ($sql)", async ({ sql, ceiling, expected }) => {
+    open();
+    database!.connection.exec(sql);
+    const before = database!.connection.serialize();
+    const runtime = open(undefined, { MAX_SAFETY_CAPITAL_LIMIT: ceiling });
+    const app = buildApiApp(runtime);
+    try {
+      await expect(runtime.start()).rejects.toThrow(expected);
+      expect((await app.inject("/status")).json()).toMatchObject({ masterState: "ERROR", executionReady: false });
+      expect((await app.inject({ method: "POST", url: "/capital", payload: { globalMaxCapitalAllocation: "10" } })).statusCode).toBe(400);
+      expect(database!.connection.serialize().equals(before)).toBe(true);
+    } finally {
+      await app.close();
+    }
   });
 
   it("seeds independent paper wallets and reuses the baseline across equivalent and omitted configuration", () => {

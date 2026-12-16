@@ -135,6 +135,33 @@ positive decimal up to 50. When an active global limit is omitted, it starts at
 the effective startup ceiling. An explicit limit above its ceiling is rejected.
 Raising the hard maximum in a future phase requires a separately approved safety design.
 
+The API stores active global and per-exchange limits in SQLite. `POST /capital`
+validates the proposed limits against active reservations and commits them before
+they take effect. Restart restores them before restoring reservations. The
+current `MAX_SAFETY_CAPITAL_LIMIT` still bounds the saved active limit. The
+ceiling stored with a row records the ceiling at the time of its last update.
+
+To explicitly supply startup allocations, set `ARBIX_CAPITAL_ALLOCATIONS` to a
+JSON object with the active global limit and the complete exchange allocation
+map. Use decimal strings for all amounts.
+
+```powershell
+$env:ARBIX_CAPITAL_ALLOCATIONS = '{"globalMaxCapitalAllocation":"40","exchangeAllocations":{"binance":"20","bybit":"20"}}'
+```
+
+- With no saved settings and no active reservations, startup stores the configured
+  limits. When omitted, the active limit starts at the safety ceiling and the
+  exchange allocation map is empty.
+- With saved settings, omit `ARBIX_CAPITAL_ALLOCATIONS` to restore them. If
+  supplied, the global limit and all exchange allocations must match the saved
+  settings. To change saved limits, use `POST /capital` after successful hydration.
+- With active reservations and no saved settings, supply a verified global limit
+  and an allocation for every exchange holding exposure. Startup fails closed
+  if all outstanding reservations cannot fit within the supplied limits. Wallet
+  inventory and old fills cannot establish historical allocations. After hydration,
+  `/status` lists IDs of any legacy reservations released against a verified durable
+  resolution in `startupReconciledReservations`.
+
 ## Safe Bot Lifecycle
 
 The system is being designed with explicit runtime states:
@@ -180,7 +207,7 @@ Cross-exchange arbitrage requires sufficient pre-funded inventory on both exchan
 - [x] API bootstrap and runtime integration
 - [ ] Complete market-data reliability improvements
 - [ ] Improve trading-rule metadata coverage
-- [ ] Configurable global and per-exchange capital controls
+- [x] Durable global and per-exchange capital controls
 - [ ] Graceful shutdown and active-execution reconciliation
 - [ ] Complete unit and integration test coverage
 - [x] Dashboard foundation, responsive shell, and Overview
@@ -276,6 +303,11 @@ onboarded baseline by omitting `ARBIX_PAPER_WALLET_BASELINE`, or by supplying th
 same entries. Unresolved executions retain their existing recovery requirements.
 Legacy databases with pending WAL or journal files require separate SQLite
 recovery and a clean close before review.
+
+Wallet onboarding reviews existing capital settings and reservations. If there
+are active reservations without saved settings, supply verified
+`ARBIX_CAPITAL_ALLOCATIONS` for both onboarding commands and the first API
+startup. The API commits the capital settings after successful hydration.
 
 Check service health:
 

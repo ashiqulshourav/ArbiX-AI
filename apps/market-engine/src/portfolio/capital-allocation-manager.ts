@@ -45,6 +45,8 @@ export type CapitalAllocationUpdateConfig = Pick<
   "globalMaxCapitalAllocation" | "exchangeAllocations"
 >;
 
+export type CapitalConfigurationSnapshot = Required<CapitalAllocationConfig>;
+
 export type CapitalReservationStatus = "ACTIVE" | "RELEASED";
 
 /** A paired-cycle request: `amount` is reserved on each participating exchange. */
@@ -122,10 +124,16 @@ export class CapitalAllocationManager {
   private activeGlobalCapitalLimit: Decimal;
   private exchangeAllocations = new Map<ExchangeId, Decimal>();
   private readonly reservations = new Map<string, CapitalReservationRecord>();
+  private committingConfiguration = false;
 
   constructor(
     config: CapitalAllocationConfig = {},
     private readonly hasOngoingExecutions: () => boolean = () => false,
+    private readonly commitConfiguration?: (
+      next: CapitalConfigurationSnapshot,
+      current: CapitalConfigurationSnapshot,
+    ) => void,
+    private readonly mutationBlockedReason: () => string | null = () => null,
   ) {
     this.maximumSafetyCapitalLimit = validateMaximumSafetyCapitalLimit(
       config.maximumSafetyCapitalLimit === undefined ? HARD_MAXIMUM_CAPITAL_LIMIT : config.maximumSafetyCapitalLimit,
@@ -150,6 +158,8 @@ export class CapitalAllocationManager {
   updateConfig(
     config: CapitalAllocationUpdateConfig,
   ): CapitalAllocationStatus {
+    this.assertMutationAllowed();
+    if (this.committingConfiguration) throw new Error("A capital configuration update is already committing.");
     if (Object.hasOwn(config, "maximumSafetyCapitalLimit")) {
       throw new Error("Maximum safety capital limit is startup-only configuration.");
     }
@@ -195,8 +205,14 @@ export class CapitalAllocationManager {
       }
     }
 
-    this.activeGlobalCapitalLimit = nextGlobal;
-    this.exchangeAllocations = nextAllocations;
+    this.committingConfiguration = true;
+    try {
+      this.commitConfiguration?.(this.configurationSnapshot(nextGlobal, nextAllocations), this.getConfiguration());
+      this.activeGlobalCapitalLimit = nextGlobal;
+      this.exchangeAllocations = nextAllocations;
+    } finally {
+      this.committingConfiguration = false;
+    }
     return this.getStatus();
   }
 
@@ -204,6 +220,11 @@ export class CapitalAllocationManager {
     reservation: CapitalReservation,
     wallet: VirtualWallet,
   ): CapitalCheckResult {
+    const blocked = this.mutationBlockedReason();
+    if (blocked !== null) return { allowed: false, reason: blocked };
+    if (this.committingConfiguration) {
+      return { allowed: false, reason: "A capital configuration update is committing." };
+    }
     let amount: Decimal;
     let quantity: Decimal;
     let quoteAsset: string;
@@ -311,6 +332,7 @@ export class CapitalAllocationManager {
     reservationId: string,
     executionId: string,
   ): CapitalReservationAssociationResult {
+    this.assertMutationAllowed();
     const current = this.reservations.get(reservationId);
     if (!current) {
       return { associated: false, reservationId, reason: "unknown_reservation" };
@@ -335,6 +357,7 @@ export class CapitalAllocationManager {
   }
 
   rollbackReservationCreation(reservationId: string, executionId?: string): void {
+    this.assertMutationAllowed();
     const current = this.reservations.get(reservationId);
     if (!current || current.status !== "ACTIVE" ||
         (current.executionId !== null && current.executionId !== executionId)) {
@@ -348,6 +371,8 @@ export class CapitalAllocationManager {
     owner?: CapitalReservationOwnership,
     beforeRelease?: () => void,
   ): CapitalReleaseResult {
+    const blocked = this.mutationBlockedReason();
+    if (blocked !== null) return { status: "rejected", reservationId, reason: blocked };
     const current = this.reservations.get(reservationId);
     if (!current) return { status: "unknown", reservationId };
 
@@ -382,6 +407,8 @@ export class CapitalAllocationManager {
   }
 
   restoreReservations(records: readonly CapitalReservationRecord[]): void {
+    this.assertMutationAllowed();
+    if (this.committingConfiguration) throw new Error("Cannot restore reservations during a capital configuration update.");
     if (this.reservations.size > 0) {
       throw new Error("Cannot hydrate capital reservations after allocation has begun.");
     }
@@ -413,7 +440,10 @@ export class CapitalAllocationManager {
     }
     for (const [exchange, amount] of exposure.exchanges) {
       const limit = this.exchangeAllocations.get(exchange);
-      if (limit && amount.gt(limit)) {
+      if (limit === undefined) {
+        throw new Error(`Persisted reservations require an explicit ${exchange} capital allocation.`);
+      }
+      if (amount.gt(limit)) {
         throw new Error(`Persisted reservations exceed the ${exchange} capital allocation.`);
       }
     }
@@ -421,10 +451,7 @@ export class CapitalAllocationManager {
   }
 
   getStatus(): CapitalAllocationStatus {
-    const exchangeAllocations: Partial<Record<ExchangeId, string>> = {};
-    for (const [exchange, amount] of this.exchangeAllocations) {
-      exchangeAllocations[exchange] = amount.toString();
-    }
+    const { globalMaxCapitalAllocation, exchangeAllocations } = this.getConfiguration();
     const exposures = this.getActiveExposureSnapshot();
     const activeExchangeExposure: Partial<Record<ExchangeId, string>> = {};
     for (const [exchange, amount] of exposures.exchanges) {
@@ -432,14 +459,33 @@ export class CapitalAllocationManager {
     }
 
     return {
-      activeGlobalCapitalLimit: this.activeGlobalCapitalLimit.toString(),
-      globalMaxCapitalAllocation: this.activeGlobalCapitalLimit.toString(),
+      activeGlobalCapitalLimit: globalMaxCapitalAllocation,
+      globalMaxCapitalAllocation,
       exchangeAllocations,
       activeGlobalExposure: exposures.global.toString(),
       activeExchangeExposure,
       reservations: this.getReservations(),
       mode: "paper-only",
       executionReady: false,
+    };
+  }
+
+  getConfiguration(): CapitalConfigurationSnapshot {
+    return this.configurationSnapshot(this.activeGlobalCapitalLimit, this.exchangeAllocations);
+  }
+
+  private assertMutationAllowed(): void {
+    const blocked = this.mutationBlockedReason();
+    if (blocked !== null) throw new Error(blocked);
+  }
+
+  private configurationSnapshot(global: Decimal, allocations: ReadonlyMap<ExchangeId, Decimal>): CapitalConfigurationSnapshot {
+    const exchangeAllocations: Partial<Record<ExchangeId, string>> = {};
+    for (const [exchange, amount] of allocations) exchangeAllocations[exchange] = amount.toString();
+    return {
+      maximumSafetyCapitalLimit: this.maximumSafetyCapitalLimit.toString(),
+      globalMaxCapitalAllocation: global.toString(),
+      exchangeAllocations,
     };
   }
 

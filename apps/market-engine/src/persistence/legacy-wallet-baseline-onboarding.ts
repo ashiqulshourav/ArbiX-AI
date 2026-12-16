@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { normalizeInitialWalletBalances, type PaperWalletBaselineEntry } from "../config/paper-wallet-baseline-config.js";
-import { CapitalAllocationManager, type CapitalAllocationConfig } from "../portfolio/capital-allocation-manager.js";
+import type { CapitalAllocationConfig } from "../portfolio/capital-allocation-manager.js";
 import type { InitialWalletBalances } from "../portfolio/virtual-wallet.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { ENGINE_DATABASE_MIGRATIONS, readOnboardingSchemaVersion, runMigrations, withOfflineEngineDatabase } from "./database.js";
@@ -36,6 +36,9 @@ class OnboardingValidationRepository extends ExecutionPersistenceRepository {
   override reconcileResolvedReservations() {
     return this.initializeSession();
   }
+
+  // The runtime validates its initial allocation during review. Only API startup seeds it.
+  override initializeCapitalConfiguration(): void {}
 }
 
 function financialFingerprint(database: Database.Database): string {
@@ -82,31 +85,6 @@ function inspectLegacyBaseline(
       state.riskDailyStates.some(({ updatedAt }) => !isTimestamp(updatedAt)) ||
       state.accountingEvents.some(({ timestamp }) => !isTimestamp(timestamp))) {
     throw new Error("Legacy financial history contains an invalid record identity or timestamp.");
-  }
-  const savedCapital = database.prepare(`
-    SELECT maximum_safety_capital_limit, active_global_capital_limit, binance_allocation,
-      bybit_allocation, okx_allocation, updated_at FROM capital_configuration WHERE singleton_id = 1
-  `).get() as {
-    maximum_safety_capital_limit: string;
-    active_global_capital_limit: string;
-    binance_allocation: string | null;
-    bybit_allocation: string | null;
-    okx_allocation: string | null;
-    updated_at: number;
-  } | undefined;
-  if (savedCapital) {
-    if (!Number.isSafeInteger(savedCapital.updated_at) || savedCapital.updated_at <= 0) {
-      throw new Error("The persisted capital configuration has an invalid update time.");
-    }
-    new CapitalAllocationManager({
-      maximumSafetyCapitalLimit: savedCapital.maximum_safety_capital_limit,
-      globalMaxCapitalAllocation: savedCapital.active_global_capital_limit,
-      exchangeAllocations: {
-        binance: savedCapital.binance_allocation ?? undefined,
-        bybit: savedCapital.bybit_allocation ?? undefined,
-        okx: savedCapital.okx_allocation ?? undefined,
-      },
-    }).restoreReservations(state.executions.flatMap(({ reservation }) => reservation ? [reservation] : []));
   }
   // A new legacy baseline must list every asset observed by the ledger. An existing baseline
   // may already represent assets first deposited by a paper fill through an implicit zero.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadCapitalAllocationConfigFromEnvironment } from "./capital-allocation-config.js";
+import { CAPITAL_ALLOCATIONS_ENV, loadCapitalAllocationConfigFromEnvironment } from "./capital-allocation-config.js";
 import { CapitalAllocationManager } from "../portfolio/capital-allocation-manager.js";
 
 describe("capital allocation environment configuration", () => {
@@ -24,5 +24,29 @@ describe("capital allocation environment configuration", () => {
   it.each(["", "0", "-1", "NaN", "Infinity", "bad"])("rejects invalid environment value %j", (setting) => {
     expect(() => loadCapitalAllocationConfigFromEnvironment({ MAX_SAFETY_CAPITAL_LIMIT: setting }))
       .toThrow(/maximumSafetyCapitalLimit/);
+  });
+
+  it("loads explicit startup allocations under a separate protected ceiling", () => {
+    const configuration = loadCapitalAllocationConfigFromEnvironment({
+      MAX_SAFETY_CAPITAL_LIMIT: "45",
+      [CAPITAL_ALLOCATIONS_ENV]: '{"globalMaxCapitalAllocation":"40","exchangeAllocations":{"binance":"20","bybit":"20.0"}}',
+    });
+    expect(new CapitalAllocationManager(configuration).getConfiguration()).toEqual({
+      maximumSafetyCapitalLimit: "45",
+      globalMaxCapitalAllocation: "40",
+      exchangeAllocations: { binance: "20", bybit: "20" },
+    });
+  });
+
+  it.each([
+    "{",
+    '{"globalMaxCapitalAllocation":40,"exchangeAllocations":{}}',
+    '{"globalMaxCapitalAllocation":"40","exchangeAllocations":{"binance":20}}',
+    '{"globalMaxCapitalAllocation":"40","exchangeAllocations":{"unknown":"10"}}',
+    '{"globalMaxCapitalAllocation":"40","exchangeAllocations":{"binance":"30","bybit":"20"}}',
+    '{"globalMaxCapitalAllocation":"40","exchangeAllocations":{},"maximumSafetyCapitalLimit":"100"}',
+  ])("rejects unsafe startup allocation input %j", (raw) => {
+    expect(() => loadCapitalAllocationConfigFromEnvironment({ [CAPITAL_ALLOCATIONS_ENV]: raw }))
+      .toThrow(new RegExp(CAPITAL_ALLOCATIONS_ENV));
   });
 });

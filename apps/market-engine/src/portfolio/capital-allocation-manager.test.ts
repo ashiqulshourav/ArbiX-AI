@@ -393,7 +393,7 @@ describe("CapitalAllocationManager", () => {
   });
 
   it("rejects excessive persisted exposure without installing partial reservations", () => {
-    const manager = new CapitalAllocationManager();
+    const manager = new CapitalAllocationManager({ exchangeAllocations: { binance: "25", bybit: "25" } });
     const reservations: CapitalReservationRecord[] = ["25", "1e-45"].map((amount, index) => ({
       ...reservation(amount), id: `reservation-${index}`, executionId: `execution-${index}`, status: "ACTIVE",
     }));
@@ -402,6 +402,19 @@ describe("CapitalAllocationManager", () => {
     expect(manager.getStatus()).toEqual(before);
     manager.restoreReservations(reservations.slice(0, 1));
     expect(manager.getStatus().activeGlobalExposure).toBe("50");
+  });
+
+  it("blocks a new reservation while its validated configuration is being committed", () => {
+    const wallet = createWallet();
+    const manager = new CapitalAllocationManager({
+      exchangeAllocations: { binance: "25", bybit: "25" },
+    }, undefined, () => {
+      expect(manager.getStatus().activeGlobalCapitalLimit).toBe("50");
+      expect(manager.reserve(reservation("25"), wallet)).toMatchObject({ allowed: false });
+    });
+    manager.updateConfig({ globalMaxCapitalAllocation: "20", exchangeAllocations: { binance: "10", bybit: "10" } });
+    expect(manager.getStatus()).toMatchObject({ activeGlobalCapitalLimit: "20", activeGlobalExposure: "0" });
+    expect(manager.reserve(reservation("10"), wallet).allowed).toBe(true);
   });
 
   it("rejects unknown exchange allocation names without changing existing limits", () => {

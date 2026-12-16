@@ -26,6 +26,7 @@ import {
   CapitalAllocationManager,
   type CapitalAllocationConfig,
   type CapitalAllocationUpdateConfig,
+  type CapitalConfigurationSnapshot,
 } from "../portfolio/capital-allocation-manager.js";
 import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
 import { VirtualWallet, type InitialWalletBalances } from "../portfolio/virtual-wallet.js";
@@ -94,6 +95,28 @@ export interface MarketEngineRuntimeConfig {
   persistenceStartupError?: string;
 }
 
+function resolveStartupCapital(
+  startup: CapitalAllocationConfig | undefined,
+  persisted: CapitalConfigurationSnapshot | undefined,
+): CapitalAllocationConfig | undefined {
+  if (!persisted) return startup;
+  const configured = new CapitalAllocationManager(startup).getConfiguration();
+  if (startup?.globalMaxCapitalAllocation !== undefined &&
+      configured.globalMaxCapitalAllocation !== persisted.globalMaxCapitalAllocation) {
+    throw new Error("The configured active global capital limit conflicts with the persisted capital configuration.");
+  }
+  if (startup?.exchangeAllocations !== undefined &&
+      (["binance", "bybit", "okx"] as const).some((exchange) =>
+        configured.exchangeAllocations[exchange] !== persisted.exchangeAllocations[exchange])) {
+    throw new Error("The configured exchange allocations conflict with the persisted capital configuration.");
+  }
+  return {
+    maximumSafetyCapitalLimit: configured.maximumSafetyCapitalLimit,
+    globalMaxCapitalAllocation: persisted.globalMaxCapitalAllocation,
+    exchangeAllocations: persisted.exchangeAllocations,
+  };
+}
+
 export class MarketEngineRuntime {
   private discovery: MarketDiscoveryResult | null = null;
   private mapping: MarketMappingResult | null = null;
@@ -109,6 +132,7 @@ export class MarketEngineRuntime {
   private startedAt: string | null = null;
   private startupError: string | null = null;
   private startupRecoveryError: string | null = null;
+  private readonly startupReconciledReservations: string[] = [];
 
   readonly wallet: VirtualWallet;
   readonly riskManager: RiskManager;
@@ -136,29 +160,52 @@ export class MarketEngineRuntime {
     this.executionTracker = new ExecutionTracker(
       config.gracefulShutdownTimeoutMs ?? 30_000,
     );
-    this.capitalManager = new CapitalAllocationManager(config.capital, () => {
+    const hasOngoingExecutions = () => {
       const executionStatus = this.executionTracker.getStatus();
       return (
         executionStatus.activeExecutionCount > 0 ||
         executionStatus.unresolvedExecutionCount > 0
       );
-    });
+    };
+    let capitalWritesEnabled = false;
+    const commitCapitalConfiguration = (next: CapitalConfigurationSnapshot, current: CapitalConfigurationSnapshot) => {
+      if (!capitalWritesEnabled) throw new Error(this.startupError ?? "Capital configuration requires completed startup hydration.");
+      config.executionPersistence?.updateCapitalConfiguration(next, current);
+    };
+    const mutationBlockedReason = () => this.startupHydrationError === undefined || this.startupHydrationError === null
+      ? null
+      : this.startupError ?? this.startupHydrationError;
+    let capitalManager: CapitalAllocationManager | undefined;
 
     try {
       if (config.persistenceStartupError !== undefined) {
         throw new Error(config.persistenceStartupError);
       }
-      let persistedState: PersistedRuntimeState | undefined;
-      if (config.executionPersistence) {
-        const loadedState = config.executionPersistence.initializeSession();
+      const loadedState = config.executionPersistence?.initializeSession();
+      const persistedCapital = config.executionPersistence?.loadCapitalConfiguration();
+      capitalManager = new CapitalAllocationManager(
+        resolveStartupCapital(config.capital, persistedCapital),
+        hasOngoingExecutions,
+        commitCapitalConfiguration,
+        mutationBlockedReason,
+      );
+      const active = new Set<string>();
+      if (config.executionPersistence && loadedState) {
+        const reservations = loadedState.executions.flatMap(({ reservation }) => reservation ? [reservation] : []);
+        for (const reservation of reservations) {
+          if (reservation.status === "ACTIVE") active.add(reservation.id);
+        }
+        if (!persistedCapital && active.size > 0 && config.capital?.globalMaxCapitalAllocation === undefined) {
+          throw new Error("Existing reservations require explicit startup capital limits and exchange allocations when no persisted capital configuration exists.");
+        }
+        capitalManager.restoreReservations(reservations);
         const baseline =
           config.executionPersistence.reconcileInitialWalletBaseline(
             this.config.initialBalances,
           );
         verifyInitialWalletBaselineLedger(baseline, loadedState.walletTransactions);
-        persistedState = config.executionPersistence.reconcileResolvedReservations();
         const persistedKeys = new Set(
-          persistedState.walletBalances.map(
+          loadedState.walletBalances.map(
             (item) => `${item.exchange}:${item.asset}`,
           ),
         );
@@ -167,9 +214,9 @@ export class MarketEngineRuntime {
             ...baseline.filter(
               (item) => !persistedKeys.has(`${item.exchange}:${item.asset}`),
             ),
-            ...persistedState.walletBalances,
+            ...loadedState.walletBalances,
           ],
-          persistedState.walletTransactions.map((transaction) => ({
+          loadedState.walletTransactions.map((transaction) => ({
             id: transaction.id,
             exchange: transaction.exchange,
             asset: transaction.asset,
@@ -179,18 +226,13 @@ export class MarketEngineRuntime {
             timestamp: transaction.timestamp,
           })),
         );
-        this.capitalManager.restoreReservations(
-          persistedState.executions.flatMap(({ reservation }) =>
-            reservation ? [reservation] : [],
-          ),
-        );
         const latestRiskState =
-          persistedState.riskDailyStates[
-            persistedState.riskDailyStates.length - 1
+          loadedState.riskDailyStates[
+            loadedState.riskDailyStates.length - 1
           ];
         this.riskManager.restorePersistentState(latestRiskState);
         this.executionTracker.restoreCycles(
-          persistedState.executions.map((execution) => ({
+          loadedState.executions.map((execution) => ({
             id: execution.cycleId,
             symbol: execution.symbol,
             expectedQuantity: execution.expectedQuantity,
@@ -217,26 +259,42 @@ export class MarketEngineRuntime {
         );
       }
 
-      this.paperExecutor = new PaperTradeExecutor(
+      const createPaperExecutor = (state: PersistedRuntimeState | undefined) => new PaperTradeExecutor(
         this.wallet,
         this.riskManager,
-        this.capitalManager,
+        capitalManager,
         this.executionTracker,
         config.executionPersistence,
-        persistedState,
+        state,
       );
+      let paperExecutor = createPaperExecutor(loadedState);
+      if (!persistedCapital) config.executionPersistence?.initializeCapitalConfiguration(capitalManager.getConfiguration());
+      const reconciled = config.executionPersistence?.reconcileResolvedReservations();
+      if (reconciled && reconciled !== loadedState) {
+        for (const { reservation } of reconciled.executions) {
+          if (reservation?.status === "RELEASED" && active.has(reservation.id)) {
+            capitalManager.release(reservation.id);
+            this.startupReconciledReservations.push(reservation.id);
+          }
+        }
+        paperExecutor = createPaperExecutor(reconciled);
+      }
+      this.paperExecutor = paperExecutor;
+      capitalWritesEnabled = true;
     } catch (error) {
       this.startupRecoveryError = error instanceof Error ? error.message : String(error);
+      capitalManager ??= new CapitalAllocationManager(undefined, hasOngoingExecutions, commitCapitalConfiguration, mutationBlockedReason);
       this.paperExecutor = new PaperTradeExecutor(
         this.wallet,
         this.riskManager,
-        this.capitalManager,
+        capitalManager,
         this.executionTracker,
         undefined,
         undefined,
         `Startup recovery failed: ${this.startupRecoveryError}`,
       );
     }
+    this.capitalManager = capitalManager;
 
     this.startupHydrationError = this.startupRecoveryError;
     // Fully hydrated unresolved cycles can still be reconciled while startup is blocked.
@@ -512,6 +570,7 @@ export class MarketEngineRuntime {
       executionReady: false,
       startedAt: this.startedAt,
       startupError: this.startupError,
+      startupReconciledReservations: [...this.startupReconciledReservations],
       markets: {
         discovered: this.discovery?.markets.length ?? 0,
         mapped: this.mapping?.totalMarkets ?? 0,
