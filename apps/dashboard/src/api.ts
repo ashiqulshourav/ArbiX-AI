@@ -23,6 +23,12 @@ export interface EngineStatusPayload {
   unresolvedExecutionCount: number | null;
   startupError: string | null;
   shutdownReason: string | null;
+  shutdownInProgress?: boolean;
+  emergencyStop?: { trigger: "operator" | "drain-timeout" | "interrupted"; activatedAt: number; persisted: boolean } | null;
+  controlWriteError?: string | null;
+  canStart?: boolean;
+  canResetEmergencyStop?: boolean;
+  emergencyResetBlockReason?: string | null;
   configuredAdapters: number | null;
   markets: RuntimeMarketStatus | null;
 }
@@ -426,6 +432,18 @@ function decodeStatus(value: unknown): EngineStatusPayload {
     throw new Error("API status response did not confirm paper-only mode with execution disabled.");
   }
   const adapters = isRecord(body.adapters) ? body.adapters : null;
+  const emergency = body.emergencyStop;
+  let emergencyStop: EngineStatusPayload["emergencyStop"];
+  if (emergency === null) emergencyStop = null;
+  else if (emergency !== undefined) {
+    const latch = requireRecord(emergency, "paper emergency stop");
+    if ((latch.trigger !== "operator" && latch.trigger !== "drain-timeout" && latch.trigger !== "interrupted") ||
+        typeof latch.activatedAt !== "number" || !Number.isSafeInteger(latch.activatedAt) || latch.activatedAt <= 0 ||
+        typeof latch.persisted !== "boolean") {
+      throw new Error("Invalid paper emergency stop status.");
+    }
+    emergencyStop = { trigger: latch.trigger, activatedAt: latch.activatedAt, persisted: latch.persisted };
+  }
   return {
     status: requireString(body.status, "engine status"),
     masterState: typeof body.masterState === "string" ? body.masterState : null,
@@ -439,6 +457,12 @@ function decodeStatus(value: unknown): EngineStatusPayload {
       : null,
     startupError: typeof body.startupError === "string" ? body.startupError : null,
     shutdownReason: typeof body.shutdownReason === "string" ? body.shutdownReason : null,
+    shutdownInProgress: typeof body.shutdownInProgress === "boolean" ? body.shutdownInProgress : undefined,
+    emergencyStop,
+    controlWriteError: typeof body.controlWriteError === "string" ? body.controlWriteError : null,
+    canStart: typeof body.canStart === "boolean" ? body.canStart : undefined,
+    canResetEmergencyStop: typeof body.canResetEmergencyStop === "boolean" ? body.canResetEmergencyStop : undefined,
+    emergencyResetBlockReason: typeof body.emergencyResetBlockReason === "string" ? body.emergencyResetBlockReason : null,
     configuredAdapters: typeof adapters?.configured === "number"
       ? adapters.configured
       : null,
@@ -810,7 +834,13 @@ export async function getApiJson<T>(
   return decode(value);
 }
 
-export type EngineControlAction = "start" | "stop";
+export type EngineControlAction = "start" | "stop" | "emergency-stop" | "reset-emergency-stop";
+
+export class EngineControlRequestError extends Error {
+  constructor(message: string, readonly status: EngineStatusPayload | null) {
+    super(message);
+  }
+}
 
 export async function postEngineControl(
   action: EngineControlAction,
@@ -835,8 +865,13 @@ export async function postEngineControl(
       body && typeof body.failureReason === "string" ? body.failureReason : null,
       status && typeof status.shutdownReason === "string" ? status.shutdownReason : null,
     ].filter((detail): detail is string => detail !== null);
-    throw new Error(
+    let reported: EngineStatusPayload | null = null;
+    if (status) {
+      try { reported = decodeStatus(status); } catch { /* The HTTP error details can still be shown. */ }
+    }
+    throw new EngineControlRequestError(
       `POST ${path}: ${details.length > 0 ? [...new Set(details)].join("; ") : `HTTP ${response.status}`} (HTTP ${response.status}).`,
+      reported,
     );
   }
   return decodeStatus(value);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { finalizeServerShutdown } from "./server-shutdown.js";
+import { createServerShutdown, finalizeServerShutdown } from "./server-shutdown.js";
 
 describe("finalizeServerShutdown", () => {
   it("returns a non-zero exit code for failed runtime shutdown and still closes the server", async () => {
@@ -33,5 +33,22 @@ describe("finalizeServerShutdown", () => {
     );
 
     expect(result).toEqual({ exitCode: 0, failures: [] });
+  });
+
+  it("shares one shutdown across repeated signals and retains the exposure diagnostic", async () => {
+    const stopRuntime = vi.fn().mockResolvedValue({
+      state: "ERROR", reason: "Paper exposure is still unresolved.", activeExecutionCount: 0, unresolvedExecutionCount: 1,
+    });
+    const closeServer = vi.fn().mockResolvedValue(undefined);
+    const shutdown = createServerShutdown(stopRuntime, closeServer);
+    const first = shutdown();
+    expect(shutdown()).toBe(first);
+    const result = await first;
+    expect(result.exitCode).toBe(1);
+    expect(result.failures[0]).toMatchObject({ message: expect.stringContaining("Paper exposure is still unresolved.") });
+    expect(result.failures[0]).toMatchObject({ message: expect.stringContaining("Unresolved cycles: 1.") });
+    expect(shutdown()).toBe(first);
+    expect(stopRuntime).toHaveBeenCalledOnce();
+    expect(closeServer).toHaveBeenCalledOnce();
   });
 });

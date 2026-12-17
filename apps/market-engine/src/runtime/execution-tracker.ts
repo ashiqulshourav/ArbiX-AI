@@ -62,6 +62,7 @@ export interface LegReconciliation {
 
 export interface StopRequestOptions {
   readonly deferCompletion?: boolean;
+  readonly onTimeout?: () => void;
 }
 
 interface ValidatedLegReconciliation {
@@ -75,7 +76,7 @@ interface ValidatedLegReconciliation {
 export class ExecutionTracker {
   private state: MasterBotState = "STOPPED";
   private reason: string | null = null;
-  private errorKind: "runtime" | "shutdown-timeout" | "unresolved-execution" | "adapter-shutdown" | null = null;
+  private errorKind: "runtime" | "shutdown-timeout" | "unresolved-execution" | "adapter-shutdown" | "emergency-stop" | null = null;
   private nextCycleId = 1;
   private timeout: NodeJS.Timeout | null = null;
   private readonly cycles = new Map<string, PairedExecutionCycle>();
@@ -84,7 +85,7 @@ export class ExecutionTracker {
   private shutdownCompletionPending = false;
   private readonly timeoutMs: number;
 
-  constructor(timeoutMs = 30_000) {
+  constructor(timeoutMs = 30_000, private readonly admissionBlocked = () => false) {
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
       throw new Error("Invalid graceful shutdown timeout.");
     }
@@ -173,17 +174,21 @@ export class ExecutionTracker {
     this.notifyExecutionWaiters();
   }
 
-  failStartupRecovery(reason: string): void {
+  failStartupRecovery(reason: string, unresolved = false): void {
     if (this.state !== "STOPPED" || !reason.trim()) {
       throw new Error("Startup recovery can only fail from STOPPED.");
     }
     this.state = "ERROR";
     this.reason = reason;
-    this.errorKind = "runtime";
+    this.errorKind = unresolved ? "unresolved-execution" : "runtime";
+  }
+
+  isExecutionAdmissionOpen(): boolean {
+    return !this.admissionBlocked() && this.state === "RUNNING";
   }
 
   canAcceptExecution(): boolean {
-    return this.state === "RUNNING" && this.getUnresolvedCycles().length === 0;
+    return this.isExecutionAdmissionOpen() && this.getUnresolvedCycles().length === 0;
   }
 
   beginCycle(
@@ -469,6 +474,7 @@ export class ExecutionTracker {
       return this.getStatus();
     }
     if (this.state === "STOPPED" || this.state === "ERROR") {
+      if (this.errorKind === "unresolved-execution" && options.deferCompletion) this.shutdownCompletionPending = true;
       return this.getStatus();
     }
     this.shutdownCompletionPending = options.deferCompletion ?? false;
@@ -477,7 +483,6 @@ export class ExecutionTracker {
       this.state = "ERROR";
       this.reason = "Shutdown blocked by unresolved paired execution.";
       this.errorKind = "unresolved-execution";
-      this.shutdownCompletionPending = false;
       this.notifyShutdownWaiters();
       this.notifyExecutionWaiters();
       return this.getStatus();
@@ -497,6 +502,10 @@ export class ExecutionTracker {
     this.reason = "Waiting for active paired execution cycles to reconcile.";
     this.timeout = setTimeout(() => {
       if (this.state !== "STOPPING") return;
+      if (options.onTimeout) {
+        options.onTimeout();
+        return;
+      }
       this.state = "ERROR";
       this.reason = "Graceful shutdown timed out with unresolved active execution.";
       this.errorKind = "shutdown-timeout";
@@ -505,6 +514,26 @@ export class ExecutionTracker {
       this.notifyExecutionWaiters();
     }, this.timeoutMs);
     return this.getStatus();
+  }
+
+  engageEmergencyStop(reason: string): void {
+    this.clearTimeout();
+    this.shutdownCompletionPending = false;
+    this.state = "ERROR";
+    this.reason = reason;
+    this.errorKind = "emergency-stop";
+    for (const cycle of this.getActiveCycles()) {
+      this.cycles.set(cycle.id, { ...cycle, status: "unresolved", reason });
+    }
+    this.notifyExecutionWaiters();
+    this.notifyShutdownWaiters();
+  }
+
+  clearEmergencyStop(): void {
+    if (this.errorKind !== "emergency-stop" || this.admissionBlocked()) {
+      throw new Error("The paper emergency stop is still active.");
+    }
+    this.finishShutdown();
   }
 
   getStatus(): ExecutionTrackerStatus {
@@ -523,7 +552,7 @@ export class ExecutionTracker {
   }
 
   canRestartSafely(): boolean {
-    return this.state === "STOPPED" &&
+    return !this.admissionBlocked() && this.state === "STOPPED" &&
       this.getUnresolvedCycles().length === 0 &&
       this.getActiveCycles().length === 0;
   }
@@ -547,26 +576,26 @@ export class ExecutionTracker {
   completeShutdown(): ExecutionTrackerStatus {
     if (!this.shutdownCompletionPending) return this.getStatus();
     this.shutdownCompletionPending = false;
-    if (this.state === "STOPPING" && this.getActiveCycles().length === 0 &&
-        this.getUnresolvedCycles().length === 0) {
-      this.finishShutdown();
-    } else if (this.state === "ERROR" && this.errorKind === "shutdown-timeout" &&
-        this.getActiveCycles().length === 0 && this.getUnresolvedCycles().length === 0) {
-      this.finishShutdown();
-    } else {
-      this.notifyShutdownWaiters();
+    this.tryFinishShutdownAfterReconciliation();
+    if (this.state === "STOPPING" && this.getActiveCycles().length === 0 && this.getUnresolvedCycles().length > 0) {
+      this.clearTimeout();
+      this.state = "ERROR";
+      this.reason = "Shutdown blocked by unresolved paired execution.";
+      this.errorKind = "unresolved-execution";
     }
+    this.notifyShutdownWaiters();
     return this.getStatus();
   }
 
   failShutdown(reason: string): ExecutionTrackerStatus {
     this.shutdownCompletionPending = false;
-    if (this.state === "STOPPING") {
+    if (this.state === "STOPPING" || this.state === "STOPPED") {
       this.clearTimeout();
       this.state = "ERROR";
       this.reason = reason;
       this.errorKind = "adapter-shutdown";
-    } else if (this.state === "ERROR" && this.errorKind === "shutdown-timeout") {
+    } else if (this.state === "ERROR" &&
+        (this.errorKind === "shutdown-timeout" || this.errorKind === "unresolved-execution")) {
       // Retain the timeout reason, but prevent timeout recovery from making an
       // adapter-shutdown failure look safe after a late execution reconciliation.
       this.errorKind = "adapter-shutdown";
@@ -804,7 +833,7 @@ export class ExecutionTracker {
 
   private tryFinishShutdownAfterReconciliation(): void {
     const shutdownCanComplete = this.state === "STOPPING" ||
-      (this.state === "ERROR" && this.errorKind === "shutdown-timeout");
+      (this.state === "ERROR" && (this.errorKind === "shutdown-timeout" || this.errorKind === "unresolved-execution"));
     if (shutdownCanComplete && !this.shutdownCompletionPending &&
         this.getActiveCycles().length === 0 &&
         this.getUnresolvedCycles().length === 0) {
@@ -832,6 +861,7 @@ export class ExecutionTracker {
 
   private notifyExecutionWaiters(): void {
     if (this.getActiveCycles().length > 0 && this.state !== "ERROR") return;
+    if (this.state === "STOPPING") this.clearTimeout();
     const status = this.getStatus();
     for (const resolve of this.executionWaiters) resolve(status);
     this.executionWaiters.clear();

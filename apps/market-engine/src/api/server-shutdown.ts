@@ -1,5 +1,16 @@
 export interface ShutdownRuntimeResult {
   readonly state: string;
+  readonly reason?: string | null;
+  readonly activeExecutionCount?: number;
+  readonly unresolvedExecutionCount?: number;
+}
+
+export function createServerShutdown(
+  stopRuntime: () => Promise<ShutdownRuntimeResult>,
+  closeServer: () => Promise<unknown>,
+): () => Promise<ServerShutdownResult> {
+  let task: Promise<ServerShutdownResult> | undefined;
+  return () => task ??= finalizeServerShutdown(stopRuntime, closeServer);
 }
 
 export interface ServerShutdownResult {
@@ -16,7 +27,11 @@ export async function finalizeServerShutdown(
   try {
     const status = await stopRuntime();
     if (status.state !== "STOPPED") {
-      failures.push(new Error(`Runtime shutdown ended in ${status.state}.`));
+      const detail = status.reason ? `: ${status.reason}` : ".";
+      const exposure = status.activeExecutionCount || status.unresolvedExecutionCount
+        ? ` Active cycles: ${status.activeExecutionCount ?? 0}. Unresolved cycles: ${status.unresolvedExecutionCount ?? 0}.`
+        : "";
+      failures.push(new Error(`Runtime shutdown ended in ${status.state}${detail}${exposure}`));
     }
   } catch (error) {
     failures.push(error);

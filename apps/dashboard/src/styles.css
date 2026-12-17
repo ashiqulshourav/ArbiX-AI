@@ -466,6 +466,17 @@ a:focus-visible {
   background: rgba(246, 70, 93, 0.08);
 }
 
+.engine-control__button--emergency {
+  border-color: #d33451;
+  background: #a61b38;
+  color: #fff;
+}
+
+.engine-control__button--emergency:hover:not(:disabled) {
+  background: #bd2341;
+  border-color: #f6465d;
+}
+
 .engine-control__button:disabled {
   cursor: not-allowed;
   opacity: 0.48;
@@ -2677,10 +2688,10 @@ a:focus-visible {
   .breadcrumbs__slash { display: none; }
   .topbar__system { max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topbar__right .status-badge { font-size: var(--font-caption); padding: 5px 7px; }
-  .engine-control { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+  .engine-control { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .engine-control__summary { gap: 3px 8px; }
   .engine-control__metrics { flex-wrap: wrap; font-size: 10px; white-space: normal; }
-  .engine-control__actions { gap: 4px; }
+  .engine-control__actions { grid-column: 1; grid-row: auto; flex-wrap: wrap; gap: 4px; }
   .engine-control__button { min-height: 29px; padding: 0 8px; }
   .engine-control__shutdown { grid-column: 1 / -1; }
   .main-content { padding: 23px 13px 20px; }

@@ -1,6 +1,6 @@
 # Architecture
 
-This describes the ACC-01 paper execution and persistence worktree based on `41e5876`. [Safety invariants](SAFETY_INVARIANTS.md) · [Current handoff](CURRENT_HANDOFF.md)
+This describes the OPS-01 paper runtime worktree based on `7074698`. [Safety invariants](SAFETY_INVARIANTS.md) · [Current handoff](CURRENT_HANDOFF.md)
 
 ## Workspace and process boundaries
 
@@ -97,7 +97,7 @@ The diagram describes the normal runtime-owned path. The repository independentl
 | Execution | `execution_cycles`, `execution_legs`, `execution_context`, `paper_recoveries`, and `paper_trades` retain identities, fills, flags, and outcomes. |
 | Wallet | `wallet_transactions` records ordered idempotent batches. `wallet_balances` stores the latest balances for ledger-touched keys. `wallet_initial_baseline` and `wallet_initial_baseline_balances` retain original inventory, including untouched keys. |
 | Capital | `capital_reservations` retains active and released records. `capital_configuration` stores the singleton allocation settings with exact decimal text values and ceiling provenance. |
-| Risk and runtime schema | `risk_daily_state` and `risk_accounting_events` persist accounting. v1 also defines a `runtime_state` table. The master lifecycle is driven by the runtime and tracker. |
+| Risk and runtime schema | `risk_daily_state` and `risk_accounting_events` persist accounting. The existing `runtime_state` singleton records an armed run, a confirmed stop, or an emergency latch. The runtime and tracker own the remaining transient lifecycle state. |
 
 `EngineDatabase` owns transactional migrations, integrity and foreign-key checks, path identity, and an exclusive writer lock. File-backed engine connections request WAL mode and FULL synchronous commits. The repository validates financial relationships and rejects further writes on the same session after a transaction error. Database amounts use decimal text. [Schema and database](../apps/market-engine/src/persistence/database.ts) · [Repository](../apps/market-engine/src/persistence/execution-persistence-repository.ts)
 
@@ -114,11 +114,13 @@ Capital startup precedence depends on the stored state. A pristine database uses
 | Service and engine state | `GET /health`, `GET /status` |
 | Markets and analysis | `GET /markets`, `GET /orderbooks`, `GET /arbitrage` |
 | Paper finance | `GET /portfolio` includes paper trades, `GET /risk`, `GET /capital` |
-| Paper controls | `POST /control/start`, `POST /control/stop`, `POST /capital` |
+| Paper controls | `POST /control/start`, `POST /control/stop`, `POST /control/emergency-stop`, `POST /control/reset-emergency-stop`, `POST /capital` |
 
-Fastify defaults to `127.0.0.1:3001` and restricts configured hosts to IPv4 or IPv6 loopback. It exposes local control routes without an application authentication layer. Vite's dev proxy maps `/api` to the default API address. The dashboard API client decodes the eight read resources independently, and the shared shell refreshes roughly every 15 seconds and after controls. Routes show Overview, Markets, Arbitrage Scanner, Order Books, Paper Trading, Risk Management, and System Monitor. The UI's commands are paper Start and graceful Stop. The Paper Trading page reads wallet and trade data, and configuration writes are an API operation. [Server config](../apps/market-engine/src/api/server-config.ts) · [Routes](../apps/market-engine/src/api/app.ts) · [Dashboard client](../apps/dashboard/src/api.ts) · [Dashboard shell](../apps/dashboard/src/components/shell.tsx) · [Dashboard routes](../apps/dashboard/src/App.tsx)
+Fastify defaults to `127.0.0.1:3001` and restricts configured hosts to IPv4 or IPv6 loopback. It exposes local control routes without an application authentication layer. Vite maps `/api` to the default API address. The dashboard API client decodes the eight read resources independently. The shared shell shows the control response immediately and then refreshes, in addition to polling roughly every 15 seconds. It exposes Start, Stop, Emergency stop and a separately gated reset, with pending execution counts and latch diagnostics. The Paper Trading page reads wallet and trade data, and capital configuration writes are an API operation. [Server config](../apps/market-engine/src/api/server-config.ts) · [Routes](../apps/market-engine/src/api/app.ts) · [Dashboard shell](../apps/dashboard/src/components/shell.tsx)
 
-`ExecutionTracker` governs `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`, and `ERROR`. Graceful stop denies new cycles, waits for exposure and adapter closure, and reports timeout or unresolved conditions. The API returns a failed stop when the runtime remains in `ERROR`. Process signals coordinate runtime stop, server close, database close, and an exit status. A dedicated emergency control is planned. [Tracker](../apps/market-engine/src/runtime/execution-tracker.ts) · [Runtime shutdown](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [WebSocket shutdown](../apps/market-engine/src/adapters/websocket-shutdown.ts) · [Server shutdown](../apps/market-engine/src/api/server-shutdown.ts)
+`ExecutionTracker` governs `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`, and `ERROR`. Startup commits the armed marker before admission opens. Graceful stop denies new cycles, aborts in-flight discovery, drains pending execution for up to 30 seconds by default and waits for feed closure. Emergency stop immediately blocks admission, classifies unfinished cycles as unresolved, and begins feed teardown without waiting for the execution drain. An expired drain invokes the same latch. Feed closure escalates from close to termination, with a runtime-level adapter deadline of eight seconds by default. [Tracker](../apps/market-engine/src/runtime/execution-tracker.ts) · [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [WebSocket shutdown](../apps/market-engine/src/adapters/websocket-shutdown.ts)
+
+A file-backed emergency latch or a previous armed run without a confirmed stop blocks startup. A reset checks hydration, repository health, settled cycles, released reservations and confirmed adapter closure. It commits a stopped marker before clearing the latch and leaves the engine stopped for an explicit Start. Duplicate process signals share a single stop and close. The process exits nonzero for unresolved shutdown, an active latch, or failed teardown. [Runtime control state](../apps/market-engine/src/persistence/execution-persistence-repository.ts) · [Server shutdown](../apps/market-engine/src/api/server-shutdown.ts)
 
 ## Configuration and operational limits
 

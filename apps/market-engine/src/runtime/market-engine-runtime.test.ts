@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildApiApp } from "../api/app.js";
 import { discoverMarkets } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../orderbook/order-book.js";
+import { EngineDatabase } from "../persistence/database.js";
+import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime } from "./market-engine-runtime.js";
 
 const adapterStops = vi.hoisted(() => ({
@@ -86,6 +92,23 @@ function sharedMarketDiscovery() {
     exchangeCounts: { binance: 1, bybit: 1, okx: 1 },
     failedExchanges: [],
   };
+}
+
+const paperCapital = { exchangeAllocations: { binance: "25", bybit: "25" } };
+const paperBalances = { binance: { USDT: "100" }, bybit: { BTC: "1" } };
+
+function opportunityFor(market: MappedMarket) {
+  const manager = new MultiCoinOrderBookManager();
+  for (const [exchange, bid, ask] of [["binance", "98", "99"], ["bybit", "102", "103"]] as const) {
+    const book = new OrderBook();
+    book.loadSnapshot({ updateId: 1, bids: [{ quantity: "1", price: bid }], asks: [{ quantity: "1", price: ask }] });
+    manager.register(exchange, market.symbol, book);
+    manager.setConnectionState(exchange, market.symbol, "connected");
+  }
+  const opportunity = scanArbitrage({ markets: [market], quantities: { [market.symbol]: "0.1" }, manager })
+    .opportunities.find(({ buyExchange, sellExchange }) => buyExchange === "binance" && sellExchange === "bybit");
+  if (!opportunity) throw new Error("Expected a paper opportunity.");
+  return opportunity;
 }
 
 describe("MarketEngineRuntime lifecycle", () => {
@@ -491,6 +514,260 @@ describe("MarketEngineRuntime lifecycle", () => {
       await expect(runtime.start()).rejects.toThrow("Bot cannot restart after an adapter shutdown failure.");
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("escalates an API graceful stop immediately, retains the hold, and requires reset after restart and settlement", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    const closeFeed = deferred<void>();
+    adapterStops.bybit.mockReturnValueOnce(closeFeed.promise);
+    const directory = mkdtempSync(join(tmpdir(), "arbix-emergency-restart-"));
+    const path = join(directory, "state.sqlite");
+    let database = new EngineDatabase({ path });
+    let repository = new ExecutionPersistenceRepository(database);
+    const runtime = new MarketEngineRuntime({
+      symbols: ["BTC"], capital: paperCapital, initialBalances: paperBalances, executionPersistence: repository,
+    });
+    let app = buildApiApp(runtime);
+    try {
+      await runtime.start();
+      const market = runtime.getMarkets()[0]!;
+      const opportunity = opportunityFor(market);
+      const opened = runtime.paperExecutor.execute(opportunity, market, { sell: { status: "pending" } });
+      if (!("cycleId" in opened)) throw new Error("Expected a held paper execution.");
+      const wallet = runtime.getPortfolio();
+      const holds = runtime.getCapitalStatus();
+      const stopping = runtime.stop();
+      expect(runtime.getStatus().masterState).toBe("STOPPING");
+      expect(adapterStops.binance).not.toHaveBeenCalled();
+      const first = app.inject({ method: "POST", url: "/control/emergency-stop" });
+      await vi.waitFor(() => expect(adapterStops.bybit).toHaveBeenCalledOnce());
+      const second = app.inject({ method: "POST", url: "/control/emergency-stop" });
+      expect(runtime.getStatus()).toMatchObject({
+        shutdownInProgress: true, masterState: "ERROR", unresolvedExecutionCount: 1,
+        paperExecutions: { activeExecutionCount: 0, unresolvedExecutionCount: 1 },
+        emergencyStop: { trigger: "operator", persisted: true }, canResetEmergencyStop: false,
+      });
+      const denied = await app.inject({ method: "POST", url: "/control/reset-emergency-stop" });
+      expect(denied.statusCode).toBe(409);
+      expect((await app.inject({ method: "POST", url: "/control/start" })).statusCode).toBe(409);
+      const latchedDatabase = database.connection.serialize();
+      expect((await app.inject({
+        method: "POST", url: "/capital", payload: { exchangeAllocations: { binance: "20" } },
+      })).statusCode).toBe(400);
+      expect(runtime.paperExecutor.execute({ ...opportunity, detectedAt: opportunity.detectedAt + 1 }, market)).toMatchObject({
+        success: false, reason: expect.stringContaining("no new cycle"),
+      });
+      expect(runtime.getPortfolio()).toEqual(wallet);
+      expect(runtime.getCapitalStatus()).toEqual(holds);
+      expect(database.connection.serialize()).toEqual(latchedDatabase);
+      closeFeed.resolve();
+      expect((await stopping).state).toBe("ERROR");
+      const accepted = await Promise.all([first, second]);
+      expect(accepted.map(({ statusCode }) => statusCode)).toEqual([200, 200]);
+      expect(accepted[0].json().emergencyStop).toEqual(accepted[1].json().emergencyStop);
+      for (const stop of Object.values(adapterStops)) expect(stop).toHaveBeenCalledOnce();
+      expect(repository.loadPaperControlState()?.kind).toBe("operator");
+      await app.close();
+      database.close();
+
+      database = new EngineDatabase({ path });
+      repository = new ExecutionPersistenceRepository(database);
+      const restarted = new MarketEngineRuntime({ symbols: ["BTC"], executionPersistence: repository });
+      app = buildApiApp(restarted);
+      expect(restarted.getStatus()).toMatchObject({ unresolvedExecutionCount: 1, canResetEmergencyStop: false });
+      expect(restarted.getPortfolio()).toEqual(wallet);
+      expect(restarted.getCapitalStatus()).toEqual(holds);
+      await expect(restarted.start()).rejects.toThrow(/emergency stop/);
+      const fresh = opportunityFor(market);
+      expect(restarted.paperExecutor.reconcileExecution(opened.cycleId, fresh, market, { sell: { status: "filled" } }))
+        .toMatchObject({ success: true });
+      const afterSettlement = database.connection.serialize();
+      expect(restarted.paperExecutor.reconcileExecution(opened.cycleId, fresh, market, { sell: { status: "filled" } }))
+        .toMatchObject({ success: true });
+      expect(database.connection.serialize()).toEqual(afterSettlement);
+      expect(restarted.getCapitalStatus().activeGlobalExposure).toBe("0");
+      expect(restarted.getStatus()).toMatchObject({ masterState: "ERROR", canStart: false, canResetEmergencyStop: true });
+      const reset = await app.inject({ method: "POST", url: "/control/reset-emergency-stop" });
+      expect(reset.statusCode).toBe(200);
+      expect(reset.json()).toMatchObject({ masterState: "STOPPED", emergencyStop: null, canStart: true });
+      expect(repository.loadPaperControlState()?.kind).toBe("stopped");
+      expect(adapterStarts.bybit).toHaveBeenCalledOnce();
+      await restarted.start();
+      expect(adapterStarts.bybit).toHaveBeenCalledTimes(2);
+      await restarted.stop();
+    } finally {
+      closeFeed.resolve();
+      await app.close();
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("latches a graceful drain timeout and does not clear it on late reconciliation", async () => {
+    vi.useFakeTimers();
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+      const repository = new ExecutionPersistenceRepository(database);
+      const runtime = new MarketEngineRuntime({
+        symbols: ["BTC"], capital: paperCapital, initialBalances: paperBalances, executionPersistence: repository,
+        gracefulShutdownTimeoutMs: 25,
+      });
+      await runtime.start();
+      const market = runtime.getMarkets()[0]!;
+      const opportunity = opportunityFor(market);
+      const pending = { status: "pending" } as const;
+      const opened = runtime.paperExecutor.execute(opportunity, market, { buy: pending, sell: pending });
+      if (!("cycleId" in opened)) throw new Error("Expected a held paper execution.");
+      const stop = runtime.stop();
+      await vi.advanceTimersByTimeAsync(25);
+      expect(await stop).toMatchObject({ state: "ERROR", unresolvedExecutionCount: 1 });
+      expect(repository.loadPaperControlState()?.kind).toBe("drain-timeout");
+      await runtime.emergencyStop();
+      expect(runtime.getStatus().emergencyStop?.trigger).toBe("drain-timeout");
+      expect(runtime.getCapitalStatus().activeGlobalExposure).toBe("20.4204");
+      const zero = { status: "zero" } as const;
+      expect(runtime.paperExecutor.reconcileExecution(opened.cycleId, opportunity, market, { buy: zero, sell: zero }))
+        .toMatchObject({ resolvedWithoutTrade: true });
+      expect(runtime.getStatus()).toMatchObject({ masterState: "ERROR", canResetEmergencyStop: true });
+      await expect(runtime.start()).rejects.toThrow(/emergency stop/);
+    } finally {
+      vi.useRealTimers();
+      database.close();
+    }
+  });
+
+  it("reports an unconfirmed adapter deadline and blocks reset after a late close", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+      const close = deferred<void>();
+      adapterStops.okx.mockReturnValue(close.promise);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const runtime = new MarketEngineRuntime({ symbols: ["BTC"], adapterShutdownTimeoutMs: 20 });
+      await runtime.start();
+      const stopping = runtime.emergencyStop();
+      await vi.advanceTimersByTimeAsync(20);
+      await stopping;
+      expect(runtime.getStatus()).toMatchObject({
+        masterState: "ERROR", canResetEmergencyStop: false,
+        adapterShutdownFailures: [{ adapter: "OkxOrderBookClient", reason: "No shutdown confirmation within 20ms." }],
+      });
+      close.resolve();
+      await Promise.resolve();
+      expect(() => runtime.resetEmergencyStop()).toThrow(/Adapter shutdown is not confirmed/);
+      await expect(runtime.start()).rejects.toThrow(/adapter shutdown failure/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("restores the interrupted-run guard if the emergency latch write fails", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(emptyDiscovery());
+    const directory = mkdtempSync(join(tmpdir(), "arbix-emergency-write-failure-"));
+    const path = join(directory, "state.sqlite");
+    let database = new EngineDatabase({ path });
+    let repository = new ExecutionPersistenceRepository(database);
+    const runtime = new MarketEngineRuntime({ executionPersistence: repository });
+    const app = buildApiApp(runtime);
+    try {
+      await runtime.start();
+      database.connection.exec(`
+        CREATE TEMP TRIGGER reject_emergency BEFORE UPDATE ON runtime_state WHEN NEW.master_state = 'ERROR'
+        BEGIN SELECT RAISE(ABORT, 'injected latch write failure'); END;
+      `);
+      const response = await app.inject({ method: "POST", url: "/control/emergency-stop" });
+      expect(response.statusCode).toBe(503);
+      expect(response.json().status).toMatchObject({
+        masterState: "ERROR", canStart: false, canResetEmergencyStop: false,
+        emergencyStop: { persisted: false, trigger: "operator" }, controlWriteError: "injected latch write failure",
+      });
+      expect(database.connection.prepare("SELECT master_state FROM runtime_state").get()).toEqual({ master_state: "RUNNING" });
+      await app.close();
+      database.close();
+      database = new EngineDatabase({ path });
+      repository = new ExecutionPersistenceRepository(database);
+      const reopened = new MarketEngineRuntime({ executionPersistence: repository });
+      expect(reopened.getStatus()).toMatchObject({
+        masterState: "ERROR", canStart: false, emergencyStop: { trigger: "interrupted", persisted: true },
+      });
+      await expect(reopened.start()).rejects.toThrow(/emergency stop/);
+      reopened.resetEmergencyStop();
+      expect(repository.loadPaperControlState()?.kind).toBe("stopped");
+    } finally {
+      await app.close();
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels discovery and closes admission permanently for process shutdown", async () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      vi.mocked(discoverMarkets).mockImplementation((signal) => new Promise((_, reject) => {
+        signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+      }));
+      const repository = new ExecutionPersistenceRepository(database);
+      const runtime = new MarketEngineRuntime({ executionPersistence: repository });
+      const starting = runtime.start();
+      const stopping = runtime.stopForProcessExit();
+      expect(runtime.stopForProcessExit()).toBe(stopping);
+      await expect(starting).rejects.toThrow(/cancelled by a stop request/);
+      expect(await stopping).toMatchObject({ state: "STOPPED" });
+      expect(repository.loadPaperControlState()?.kind).toBe("stopped");
+      expect(adapterStarts.binance).not.toHaveBeenCalled();
+      await expect(runtime.start()).rejects.toThrow(/shutdown is in progress/);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("allows an explicit restart after graceful stop and late safe reconciliation", async () => {
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      const repository = new ExecutionPersistenceRepository(database);
+      const runtime = new MarketEngineRuntime({
+        symbols: ["BTC"], initialBalances: paperBalances, capital: paperCapital, executionPersistence: repository,
+      });
+      await runtime.start();
+      const market = runtime.getMarkets()[0]!;
+      const opportunity = opportunityFor(market);
+      const opened = runtime.paperExecutor.execute(opportunity, market, {
+        buy: { status: "partial", filledQuantity: "0.04" },
+      });
+      if (!("cycleId" in opened)) throw new Error("Expected a held paper execution.");
+      expect(await runtime.stop()).toMatchObject({ state: "ERROR", unresolvedExecutionCount: 1 });
+      expect(repository.loadPaperControlState()?.kind).toBe("armed");
+      expect(runtime.paperExecutor.reconcileExecution(opened.cycleId, opportunityFor(market), market, {
+        buy: { status: "filled" },
+      })).toMatchObject({ success: true });
+      expect(runtime.getStatus()).toMatchObject({ masterState: "STOPPED", emergencyStop: null, canStart: true });
+      await runtime.start();
+      expect(runtime.getStatus().masterState).toBe("RUNNING");
+      expect(runtime.getCapitalStatus().activeGlobalExposure).toBe("0");
+      await runtime.stop();
+      expect(repository.loadPaperControlState()?.kind).toBe("stopped");
+    } finally {
+      database.close();
+    }
+  });
+
+  it("fails closed on malformed persisted runtime control state and preserves it", async () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      database.connection.exec(`
+        INSERT INTO runtime_state VALUES (1, 'ERROR', 'unrecognized', 0, 'paper-only', 0, 1)
+      `);
+      const before = database.connection.serialize();
+      const runtime = new MarketEngineRuntime({ executionPersistence: new ExecutionPersistenceRepository(database) });
+      await expect(runtime.start()).rejects.toThrow(/Invalid persisted paper runtime control state/);
+      await runtime.emergencyStop();
+      expect(runtime.getStatus()).toMatchObject({ masterState: "ERROR", canResetEmergencyStop: false });
+      expect(database.connection.serialize()).toEqual(before);
+    } finally {
+      database.close();
     }
   });
 });

@@ -20,6 +20,7 @@ import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
   ExecutionPersistenceRepository,
+  PaperEmergencyTrigger,
   PersistedRuntimeState,
 } from "../persistence/execution-persistence-repository.js";
 import {
@@ -42,6 +43,12 @@ export interface AdapterShutdownFailure {
   readonly adapter: string;
   readonly reason: string;
 }
+
+const emergencyReasons: Record<PaperEmergencyTrigger, string> = {
+  operator: "Paper emergency stop activated by the operator.",
+  "drain-timeout": "Graceful shutdown timed out. Paper emergency stop is active.",
+  interrupted: "A previous paper run ended without confirmed shutdown. Paper emergency stop is active.",
+};
 
 const DEFAULT_SYMBOLS = [
   "BTC",
@@ -91,6 +98,7 @@ export interface MarketEngineRuntimeConfig {
   initialBalances?: InitialWalletBalances;
   capital?: CapitalAllocationConfig;
   gracefulShutdownTimeoutMs?: number;
+  adapterShutdownTimeoutMs?: number;
   executionPersistence?: ExecutionPersistenceRepository;
   persistenceStartupError?: string;
 }
@@ -124,10 +132,17 @@ export class MarketEngineRuntime {
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
-  private startCancelled = false;
+  private startupController: AbortController | null = null;
   private startupTask: Promise<void> | null = null;
   private stopTask: Promise<ReturnType<ExecutionTracker["getStatus"]>> | null =
     null;
+  private shutdownPending = false;
+  private stoppedWhileExposed = false;
+  private processExiting = false;
+  private adapterStopTask: Promise<AdapterShutdownFailure[]> | null = null;
+  private readonly adapterShutdownTimeoutMs: number;
+  private emergencyStopState: { trigger: PaperEmergencyTrigger; activatedAt: number; persisted: boolean } | null = null;
+  private controlWriteError: string | null = null;
   private adapterShutdownFailures: AdapterShutdownFailure[] = [];
   private startedAt: string | null = null;
   private startupError: string | null = null;
@@ -142,6 +157,10 @@ export class MarketEngineRuntime {
   readonly startupHydrationError: string | null;
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
+    this.adapterShutdownTimeoutMs = config.adapterShutdownTimeoutMs ?? 8_000;
+    if (!Number.isInteger(this.adapterShutdownTimeoutMs) || this.adapterShutdownTimeoutMs <= 0) {
+      throw new Error("Invalid adapter shutdown timeout.");
+    }
     const wallet = new VirtualWallet(
       config.executionPersistence || config.persistenceStartupError !== undefined
         ? {}
@@ -166,6 +185,7 @@ export class MarketEngineRuntime {
 
     this.executionTracker = new ExecutionTracker(
       config.gracefulShutdownTimeoutMs ?? 30_000,
+      () => this.emergencyStopState !== null || this.processExiting,
     );
     const hasOngoingExecutions = () => {
       const executionStatus = this.executionTracker.getStatus();
@@ -177,6 +197,7 @@ export class MarketEngineRuntime {
     let capitalWritesEnabled = false;
     const commitCapitalConfiguration = (next: CapitalConfigurationSnapshot, current: CapitalConfigurationSnapshot) => {
       if (!capitalWritesEnabled) throw new Error(this.startupError ?? "Capital configuration requires completed startup hydration.");
+      if (this.emergencyStopState) throw new Error("Capital configuration is blocked by the paper emergency stop.");
       config.executionPersistence?.updateCapitalConfiguration(next, current);
     };
     const mutationBlockedReason = () => this.startupHydrationError === undefined || this.startupHydrationError === null
@@ -187,6 +208,15 @@ export class MarketEngineRuntime {
     try {
       if (config.persistenceStartupError !== undefined) {
         throw new Error(config.persistenceStartupError);
+      }
+      const repository = config.executionPersistence;
+      const savedControl = repository?.loadPaperControlState();
+      if (savedControl && savedControl.kind !== "stopped") {
+        this.emergencyStopState = {
+          trigger: savedControl.kind === "armed" ? "interrupted" : savedControl.kind,
+          activatedAt: savedControl.updatedAt,
+          persisted: repository?.hasDurableControlStorage() ?? false,
+        };
       }
       const loadedState = config.executionPersistence?.initializeSession();
       const persistedCapital = config.executionPersistence?.loadCapitalConfiguration();
@@ -322,51 +352,72 @@ export class MarketEngineRuntime {
     }
     if (this.startupRecoveryError !== null) {
       this.startupError = `Startup recovery failed: ${this.startupRecoveryError}`;
-      this.executionTracker.failStartupRecovery(this.startupError);
+      this.executionTracker.failStartupRecovery(this.startupError, this.startupHydrationError === null);
+    }
+    if (this.emergencyStopState) {
+      this.executionTracker.engageEmergencyStop(emergencyReasons[this.emergencyStopState.trigger]);
     }
   }
 
   start(): Promise<void> {
-    if (this.startupRecoveryError !== null) {
-      return Promise.reject(
-        new Error(this.startupError ?? this.startupRecoveryError),
-      );
-    }
-    const blocked = this.paperExecutor.getMutationBlockReason();
-    if (blocked) return Promise.reject(new Error(blocked));
-    if (this.started || this.starting)
+    const mutationBlocked = this.paperExecutor.getMutationBlockReason();
+    if (mutationBlocked) return Promise.reject(new Error(mutationBlocked));
+    if (this.starting && !this.shutdownPending && !this.emergencyStopState && !this.processExiting) {
       return this.startupTask ?? Promise.resolve();
-    if (this.adapterShutdownFailures.length > 0) {
-      return Promise.reject(
-        new Error("Bot cannot restart after an adapter shutdown failure."),
-      );
     }
-    if (!this.executionTracker.canRestartSafely()) {
-      return Promise.reject(
-        new Error("Bot cannot restart until graceful shutdown is safe."),
-      );
-    }
+    if (this.started && this.executionTracker.getStatus().state === "RUNNING" &&
+        !this.emergencyStopState && !this.processExiting) return Promise.resolve();
+    const blocked = this.getStartBlockReason();
+    if (blocked) return Promise.reject(new Error(blocked));
 
     try {
       this.executionTracker.setStarting();
+      const repository = this.config.executionPersistence;
+      if (this.stopTask && repository?.loadPaperControlState()?.kind === "armed") {
+        // A graceful stop can finish resolving exposure after its original response.
+        repository.savePaperControlState({ kind: "stopped", updatedAt: Date.now() });
+      }
+      repository?.savePaperControlState({ kind: "armed", updatedAt: Date.now() });
     } catch (error) {
+      if (this.executionTracker.getStatus().state === "STARTING") {
+        this.startupError = error instanceof Error ? error.message : String(error);
+        this.executionTracker.setError(this.startupError);
+      }
       return Promise.reject(error);
     }
     this.starting = true;
-    this.startCancelled = false;
+    const controller = new AbortController();
+    this.startupController = controller;
     this.stopTask = null;
+    this.adapterStopTask = null;
     this.adapterShutdownFailures = [];
     this.startupError = null;
-    this.startupTask = this.startInternal();
+    this.startupTask = this.startInternal(controller.signal);
     return this.startupTask;
   }
 
-  private async startInternal(): Promise<void> {
+  private getStartBlockReason(): string | null {
+    if (this.adapterShutdownFailures.length > 0) return "Bot cannot restart after an adapter shutdown failure.";
+    if (this.emergencyStopState) return "Reset the paper emergency stop before starting.";
+    if (this.shutdownPending || this.processExiting) return "Paper shutdown is in progress.";
+    const blocked = this.paperExecutor.getMutationBlockReason();
+    if (blocked) return blocked;
+    if (this.hasExposure()) return this.startupRecoveryError ?? "Bot cannot restart until all executions are safely resolved.";
+    return this.executionTracker.canRestartSafely() ? null : "Bot cannot restart until graceful shutdown is safe.";
+  }
+
+  private hasExposure(): boolean {
+    const { activeExecutionCount, unresolvedExecutionCount } = this.executionTracker.getStatus();
+    const paper = this.paperExecutor.getExecutionStatus();
+    return activeExecutionCount > 0 || unresolvedExecutionCount > 0 ||
+      paper.activeExecutionCount > 0 || paper.unresolvedExecutionCount > 0 ||
+      this.capitalManager.getReservations().some(({ status }) => status === "ACTIVE");
+  }
+
+  private async startInternal(signal: AbortSignal): Promise<void> {
     try {
-      const discovery = await discoverMarkets();
-      if (this.startCancelled) {
-        throw new Error("Runtime startup was cancelled by a stop request.");
-      }
+      const discovery = await discoverMarkets(signal);
+      signal.throwIfAborted();
       const incompleteRefreshes = this.discovery
         ? this.findIncompleteMetadataRefreshes(
             this.discovery.markets,
@@ -443,10 +494,11 @@ export class MarketEngineRuntime {
         adapter.start();
       }
 
+      this.executionTracker.setRunning();
       this.started = true;
       this.startedAt = new Date().toISOString();
-      this.executionTracker.setRunning();
     } catch (error) {
+      if (signal.aborted) throw signal.reason;
       this.startupError =
         error instanceof Error ? error.message : String(error);
 
@@ -454,30 +506,88 @@ export class MarketEngineRuntime {
       if (shutdownFailures.length > 0) {
         this.adapterShutdownFailures = shutdownFailures;
       }
-      if (!this.startCancelled) {
+      if (!signal.aborted) {
         this.executionTracker.setError(this.startupError);
       }
       throw error;
     } finally {
       this.starting = false;
       this.startupTask = null;
+      this.startupController = null;
     }
   }
 
   stop(): Promise<ReturnType<ExecutionTracker["getStatus"]>> {
-    if (this.stopTask) return this.stopTask;
-    this.stopTask = this.stopInternal();
+    if (this.stopTask && (this.shutdownPending || !this.stoppedWhileExposed ||
+        this.executionTracker.getStatus().state !== "STOPPED")) return this.stopTask;
+    this.shutdownPending = true;
+    this.stopTask = this.stopInternal().then((status) => {
+      this.stoppedWhileExposed = status.state !== "STOPPED" && this.hasExposure();
+      return status;
+    }).finally(() => { this.shutdownPending = false; });
     return this.stopTask;
+  }
+
+  stopForProcessExit(): ReturnType<MarketEngineRuntime["stop"]> {
+    this.processExiting = true;
+    return this.stop();
+  }
+
+  async emergencyStop(): Promise<void> {
+    this.latchEmergencyStop("operator");
+    await this.stop();
+  }
+
+  private latchEmergencyStop(trigger: PaperEmergencyTrigger): void {
+    if (this.emergencyStopState) return;
+    const activatedAt = Date.now();
+    this.emergencyStopState = { trigger, activatedAt, persisted: false };
+    if (!this.shutdownPending) this.stopTask = null;
+    this.executionTracker.engageEmergencyStop(emergencyReasons[trigger]);
+    this.paperExecutor.interruptActiveExecutions(emergencyReasons[trigger]);
+    if (this.config.executionPersistence && this.startupHydrationError === null) {
+      try {
+        this.config.executionPersistence.savePaperControlState({ kind: trigger, updatedAt: activatedAt });
+        this.emergencyStopState.persisted = this.config.executionPersistence.hasDurableControlStorage();
+      } catch (error) {
+        this.controlWriteError = error instanceof Error ? error.message : String(error);
+      }
+    } else if (this.startupHydrationError !== null) {
+      this.controlWriteError = this.startupHydrationError;
+    }
+  }
+
+  private getResetBlockReason(): string | null {
+    if (this.shutdownPending || this.processExiting || this.starting) return "Paper shutdown must finish before reset.";
+    if (this.adapterShutdownFailures.length > 0 || this.adapters.length > 0) return "Adapter shutdown is not confirmed.";
+    const blocked = this.paperExecutor.getMutationBlockReason();
+    if (blocked) return blocked;
+    if (this.hasExposure()) return "Resolve outstanding paper executions and reservations before reset.";
+    return null;
+  }
+
+  resetEmergencyStop(): void {
+    if (!this.emergencyStopState) return;
+    const blocked = this.getResetBlockReason();
+    if (blocked) throw new Error(blocked);
+    this.config.executionPersistence?.savePaperControlState({ kind: "stopped", updatedAt: Date.now() });
+    this.emergencyStopState = null;
+    this.controlWriteError = null;
+    this.executionTracker.clearEmergencyStop();
+    this.startupError = null;
+    this.startupRecoveryError = null;
+    this.stopTask = null;
   }
 
   private async stopInternal(): Promise<
     ReturnType<ExecutionTracker["getStatus"]>
   > {
-    if (this.starting) this.startCancelled = true;
+    this.startupController?.abort(new Error("Runtime startup was cancelled by a stop request."));
     this.started = false;
     this.startedAt = null;
     const stopStatus = this.executionTracker.requestStop({
       deferCompletion: true,
+      onTimeout: () => this.latchEmergencyStop("drain-timeout"),
     });
 
     if (stopStatus.state === "STOPPING") {
@@ -496,19 +606,30 @@ export class MarketEngineRuntime {
         .join("; ");
       this.executionTracker.failShutdown(`Adapter shutdown failed: ${reason}`);
     } else {
-      const finalStatus = this.executionTracker.completeShutdown();
-      if (finalStatus.state === "STOPPING") {
-        await this.executionTracker.waitForShutdown();
+      this.executionTracker.completeShutdown();
+      if (this.executionTracker.getStatus().state === "STOPPED" && !this.emergencyStopState) {
+        try {
+          if (this.hasExposure()) throw new Error("Paper shutdown cannot be confirmed while exposure remains.");
+          this.config.executionPersistence?.savePaperControlState({ kind: "stopped", updatedAt: Date.now() });
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          this.executionTracker.failShutdown(detail);
+        }
       }
     }
     return this.executionTracker.getStatus();
   }
 
-  private async stopAdapters(): Promise<AdapterShutdownFailure[]> {
+  private stopAdapters(): Promise<AdapterShutdownFailure[]> {
+    this.adapterStopTask ??= this.closeAdapters();
+    return this.adapterStopTask;
+  }
+
+  private async closeAdapters(): Promise<AdapterShutdownFailure[]> {
     const adapters = [...this.adapters];
     const shutdownOrder = [...adapters].reverse();
     const results = await Promise.allSettled(
-      shutdownOrder.map(async (adapter) => adapter.stop()),
+      shutdownOrder.map((adapter) => this.closeAdapter(adapter)),
     );
 
     const failures: AdapterShutdownFailure[] = [];
@@ -542,6 +663,19 @@ export class MarketEngineRuntime {
     return failures;
   }
 
+  private async closeAdapter(adapter: Adapter): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`No shutdown confirmation within ${this.adapterShutdownTimeoutMs}ms.`)),
+        this.adapterShutdownTimeoutMs);
+    });
+    try {
+      await Promise.race([adapter.stop(), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private findIncompleteMetadataRefreshes(
     previousMarkets: readonly SpotMarket[],
     refreshedMarkets: readonly SpotMarket[],
@@ -572,11 +706,18 @@ export class MarketEngineRuntime {
     };
 
     const trackerStatus = this.executionTracker.getStatus();
+    const resetBlockReason = this.emergencyStopState ? this.getResetBlockReason() : null;
 
     return {
       status: trackerStatus.state.toLowerCase(),
       masterState: trackerStatus.state,
       shutdownReason: trackerStatus.reason,
+      shutdownInProgress: this.shutdownPending,
+      emergencyStop: this.emergencyStopState ? { ...this.emergencyStopState } : null,
+      controlWriteError: this.controlWriteError,
+      canStart: this.getStartBlockReason() === null,
+      canResetEmergencyStop: this.emergencyStopState !== null && resetBlockReason === null,
+      emergencyResetBlockReason: resetBlockReason,
       activeExecutionCount: trackerStatus.activeExecutionCount,
       activeExecutions: trackerStatus.activeExecutions,
       unresolvedExecutionCount: trackerStatus.unresolvedExecutionCount,

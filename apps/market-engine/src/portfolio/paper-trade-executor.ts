@@ -427,6 +427,15 @@ export class PaperTradeExecutor {
       this.capitalManager?.getMutationBlockReason() ?? this.executionPersistence?.getWriteBlockReason() ?? null;
   }
 
+  interruptActiveExecutions(reason: string): void {
+    for (const context of this.executions.values()) {
+      if (context.status === "active") {
+        context.status = "unresolved";
+        context.reason = reason;
+      }
+    }
+  }
+
   getLocalReservationStatus(reservationId: string, cycleId: string | null): CapitalReservationStatus | null {
     const context = cycleId === null ? undefined : this.executions.get(cycleId);
     if (!context) return null;
@@ -599,6 +608,12 @@ export class PaperTradeExecutor {
   ): PaperTradeExecutionResult {
     const blocked = this.getMutationBlockReason();
     if (blocked) return { success: false, reason: blocked };
+    if (this.executionTracker && !this.executionTracker.isExecutionAdmissionOpen()) {
+      return {
+        success: false,
+        reason: "Bot is stopped, stopping, or has unresolved paper execution; no new cycle is accepted.",
+      };
+    }
 
     const opportunityKey = this.createOpportunityKey(opportunity);
     let validated: ValidatedOpportunity;

@@ -16,14 +16,14 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 | Phase 6.7, durable capital configuration | `455c6d1` | Uses existing schema for active allocations, validation before writes, and restoration before reservation hydration. The integration acceptance gate closed with ACC-01. |
 | Documentation and governance | `41e5876`, following audit exports at `dd9d510` | Establishes the living documentation, evidence standard, scope and resumption point. |
 | ACC-01, capital safety and persistence integration | Accepted on the working tree based on `41e5876` | Audited all eleven questions and hardened direct calls, writes, startup, and reservation valuation. Full automated acceptance passed. [Audit dispositions](SAFETY_INVARIANTS.md#independent-capital-acceptance) |
+| OPS-01, shutdown and emergency control | Accepted on the working tree based on `7074698` | Added the durable paper emergency latch, timeout escalation, restart and reset gates, and operator controls. Verified with isolated restart, financial and dashboard cases. [Regression evidence](TESTING_AND_ACCEPTANCE.md#ops-01-regression-evidence) |
 
 Published phase labels come from Git or the implementation handoff. The roadmap leaves other historical and future phase numbers unspecified.
 
 ## Current gate and near-term sequence
 
-1. **OPS-01 · Graceful shutdown and emergency control verification.** Verify the combined behavior of admission stop, adapter drain, unresolved exposure and durable recovery. Agree with the user on operator semantics before adding a dedicated emergency control. Acceptance includes new requests blocked before their first mutation, honest status on timed-out or incomplete cycles, and persisted reservations across stop/restart.
-2. **OPS-02 · Extended paper operation.** Agree on duration, realistic market-data load and failure scenarios. Exercise venue reconnects, repeated clean and interrupted restarts, disk/write failures, allocation updates, recovery and graceful stop. Compare database snapshots and diagnostics. Any unexplained accounting delta blocks a wider operating scope.
-3. **MKT-01 · Safe metadata refresh.** Define venue refresh intervals and behavior for partial or stale data. Test last-known-good metadata, invalid rule changes, and freshness cutoffs before enabling automatic refresh.
+1. **OPS-02 · Extended paper operation.** Agree on duration, realistic market-data load and failure scenarios. Exercise venue reconnects, repeated clean and interrupted restarts, disk/write failures, allocation updates, recovery, graceful stop and emergency reset. Compare database snapshots and diagnostics. Any unexplained accounting delta blocks a wider operating scope.
+2. **MKT-01 · Safe metadata refresh.** Define venue refresh intervals and behavior for partial or stale data. Test last-known-good metadata, invalid rule changes, and freshness cutoffs before enabling automatic refresh.
 
 ## Future development
 

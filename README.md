@@ -116,6 +116,8 @@ The local market-engine API currently exposes:
 | `POST /capital` | Validated paper capital settings update |
 | `POST /control/start` | Request paper runtime startup |
 | `POST /control/stop` | Request graceful paper runtime stop |
+| `POST /control/emergency-stop` | Block paper execution immediately and begin feed shutdown |
+| `POST /control/reset-emergency-stop` | Clear the emergency latch after safe reconciliation and teardown |
 
 Default local API address:
 
@@ -180,9 +182,15 @@ The engine uses explicit runtime states:
 - STOPPING
 - ERROR
 
-A graceful stop must prevent new execution cycles while allowing active paired executions to finish and reconcile safely.
+**Stop** blocks new paper executions, drains active cycles, and closes public
+feeds. A drain timeout engages **Emergency stop**, which skips the remaining
+drain and preserves all unresolved cycles and reservations. Adapter cleanup has
+its own deadline and reports unconfirmed closure.
 
-Incomplete executions and unresolved exposure must never be silently treated as successful.
+On a file-backed database, a confirmed emergency latch or an interrupted run
+blocks automatic startup after restart. Use **Reset emergency stop** after
+confirmed teardown and safe reconciliation, then **Start** explicitly. Status
+shows outstanding exposure and any failure to persist the latch.
 
 ## Architecture Principles
 
@@ -202,8 +210,8 @@ Cross-exchange arbitrage requires sufficient pre-funded inventory on both exchan
 ## Development Roadmap
 
 The Phase 6.7 implementation persists capital configuration across restarts.
-ACC-01 capital and persistence integration acceptance is complete. OPS-01
-graceful shutdown and emergency control verification is the next task.
+ACC-01 capital and persistence integration and OPS-01 emergency control acceptance
+are complete. OPS-02 extended paper operation and restart acceptance is next.
 For delivered features, coverage and future approval gates, see the
 [feature registry](docs/FEATURE_REGISTRY.md) and [development roadmap](docs/DEVELOPMENT_ROADMAP.md).
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   decodeArbitrage,
   decodeHealthResponse,
@@ -316,5 +316,28 @@ describe("dashboard API client", () => {
     await expect(postEngineControl("stop", fetcher)).rejects.toThrow(
       "POST /control/stop: Runtime shutdown failed.; BinanceOrderBookClient: stop timed out. (HTTP 503).",
     );
+  });
+
+  it("decodes the emergency latch and sends both emergency commands explicitly", async () => {
+    const emergencyStop = { trigger: "drain-timeout", activatedAt: 10, persisted: true } as const;
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const reset = String(input).endsWith("/reset-emergency-stop");
+      return new Response(JSON.stringify({
+        status: reset ? "stopped" : "error",
+        masterState: reset ? "STOPPED" : "ERROR",
+        mode: "paper-only", executionReady: false,
+        emergencyStop: reset ? null : emergencyStop,
+        canStart: reset, canResetEmergencyStop: !reset,
+      }));
+    });
+    await expect(postEngineControl("emergency-stop", fetcher)).resolves.toMatchObject({
+      emergencyStop, canStart: false, canResetEmergencyStop: true,
+    });
+    await expect(postEngineControl("reset-emergency-stop", fetcher)).resolves.toMatchObject({
+      emergencyStop: null, canStart: true, masterState: "STOPPED",
+    });
+    expect(fetcher.mock.calls.map(([path, request]) => [path, request?.method])).toEqual([
+      ["/api/control/emergency-stop", "POST"], ["/api/control/reset-emergency-stop", "POST"],
+    ]);
   });
 });

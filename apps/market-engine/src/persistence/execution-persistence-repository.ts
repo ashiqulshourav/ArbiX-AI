@@ -31,6 +31,26 @@ export type PersistedLegStatus =
   | "failed"
   | "unknown";
 
+export type PaperEmergencyTrigger = "operator" | "drain-timeout" | "interrupted";
+export type PaperControlState = { readonly kind: "stopped" | "armed" | PaperEmergencyTrigger; readonly updatedAt: number };
+
+function readPaperControlState(database: EngineDatabase["connection"]): PaperControlState | undefined {
+  const row = database.prepare("SELECT * FROM runtime_state WHERE singleton_id = 1").get() as
+    { master_state: string; shutdown_reason: PaperEmergencyTrigger | null; shutdown_confirmed: number;
+      mode: string; execution_ready: number; updated_at: number } | undefined;
+  if (!row) return undefined;
+  if (row.mode !== "paper-only" || row.execution_ready !== 0 || !Number.isSafeInteger(row.updated_at) || row.updated_at <= 0) {
+    throw new Error("Invalid persisted paper runtime control state.");
+  }
+  const { master_state: state, shutdown_reason: reason, shutdown_confirmed: confirmed, updated_at: updatedAt } = row;
+  if (state === "STOPPED" && reason === null && confirmed === 1) return { kind: "stopped", updatedAt };
+  if (state === "RUNNING" && reason === null && confirmed === 0) return { kind: "armed", updatedAt };
+  if (state === "ERROR" && confirmed === 0 && (reason === "operator" || reason === "drain-timeout" || reason === "interrupted")) {
+    return { kind: reason, updatedAt };
+  }
+  throw new Error("Invalid persisted paper runtime control state.");
+}
+
 export interface PersistedExecutionLeg {
   readonly side: "buy" | "sell";
   readonly exchange: ExchangeId;
@@ -590,6 +610,43 @@ export class ExecutionPersistenceRepository {
 
   constructor(private readonly database: Pick<EngineDatabase, "connection" | "transaction">) {}
 
+  loadPaperControlState(): PaperControlState | undefined {
+    this.assertUsable();
+    return readPaperControlState(this.database.connection);
+  }
+
+  hasDurableControlStorage(): boolean {
+    return !this.database.connection.memory;
+  }
+
+  savePaperControlState(control: PaperControlState): void {
+    this.transaction((database) => {
+      const current = readPaperControlState(database);
+      const expected = control.kind === "stopped" || control.kind === "armed" ? null : control.kind;
+      if (control.kind === "armed" && current && current.kind !== "stopped") {
+        throw new Error("An existing paper stop or interrupted run must be acknowledged before starting.");
+      }
+      // Clearing the latch is never a substitute for durably settling an execution.
+      if (control.kind === "stopped" && database.prepare(`
+        SELECT 1 FROM execution_cycles WHERE status != 'resolved'
+        UNION ALL SELECT 1 FROM capital_reservations WHERE status = 'ACTIVE' LIMIT 1
+      `).get()) {
+        throw new Error("Paper shutdown cannot be confirmed while durable exposure remains.");
+      }
+      const state = expected ? "ERROR" : control.kind === "armed" ? "RUNNING" : "STOPPED";
+      database.prepare(`
+        INSERT INTO runtime_state (singleton_id, master_state, shutdown_reason, shutdown_confirmed, mode, execution_ready, updated_at)
+        VALUES (1, ?, ?, ?, 'paper-only', 0, ?)
+        ON CONFLICT(singleton_id) DO UPDATE SET master_state = excluded.master_state,
+          shutdown_reason = excluded.shutdown_reason, shutdown_confirmed = excluded.shutdown_confirmed, updated_at = excluded.updated_at
+      `).run(state, expected, Number(control.kind === "stopped"), control.updatedAt);
+      const written = readPaperControlState(database);
+      if (written?.kind !== control.kind || written.updatedAt !== control.updatedAt) {
+        throw new Error("Paper runtime control state was not persisted.");
+      }
+    });
+  }
+
   getWriteBlockReason(): string | null {
     if (!this.transactionFailed) return null;
     const detail = this.transactionFailure instanceof Error
@@ -757,6 +814,10 @@ export class ExecutionPersistenceRepository {
     const validated = validateReservationAmounts(reservation, context, false);
 
     this.transaction((database) => {
+      const control = readPaperControlState(database);
+      if (control && control.kind !== "armed") {
+        throw new Error("Durable paper execution requires an armed runtime with no emergency stop.");
+      }
       const manager = this.validateSavedExposure(database);
       const active = manager.getReservations();
       new CapitalAllocationManager(manager.getConfiguration()).restoreReservations([...active, validated]);

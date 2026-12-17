@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineStatusPayload, OverviewSnapshot } from "../api";
-import { loadOverview, postEngineControl } from "../api";
+import { EngineControlRequestError, loadOverview, postEngineControl } from "../api";
 import "../styles.css";
 import { DashboardShell } from "./shell";
 
@@ -236,5 +236,73 @@ describe("DashboardShell engine controls", () => {
     expect((screen.getByRole("button", { name: "Stop" }) as HTMLButtonElement).disabled).toBe(
       state === "STOPPING",
     );
+  });
+
+  it("can emergency stop during a pending graceful stop and keeps unresolved exposure visible", async () => {
+    const latched = engineStatus("ERROR", {
+      emergencyStop: { trigger: "operator", activatedAt: 1, persisted: true },
+      activeExecutionCount: 0, unresolvedExecutionCount: 1,
+      canStart: false, canResetEmergencyStop: false,
+    });
+    let finishStop!: (status: EngineStatusPayload) => void;
+    mockLoadOverview.mockResolvedValueOnce(snapshot(engineStatus("RUNNING"))).mockResolvedValue(snapshot(latched));
+    mockPostEngineControl.mockImplementation((action) => action === "stop"
+      ? new Promise((resolve) => { finishStop = resolve; })
+      : Promise.resolve(latched));
+    renderShell();
+
+    await screen.findByText("RUNNING");
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm stop" }));
+    const emergency = screen.getByRole("button", { name: "Emergency stop" });
+    expect((emergency as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(emergency);
+    fireEvent.click(emergency);
+
+    await screen.findByText("Emergency stop active");
+    expect(screen.getByText("Unresolved: 1")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Reset emergency stop" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+    finishStop(latched);
+    await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledTimes(3));
+    expect(mockPostEngineControl.mock.calls).toEqual([["stop"], ["emergency-stop"]]);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("requires a separate Start after a safe emergency reset", async () => {
+    const stopped = engineStatus("STOPPED", {
+      emergencyStop: null, canStart: true, activeExecutionCount: 0, unresolvedExecutionCount: 0,
+    });
+    mockLoadOverview.mockResolvedValueOnce(snapshot(engineStatus("ERROR", {
+      emergencyStop: { trigger: "interrupted", activatedAt: 1, persisted: true },
+      canResetEmergencyStop: true, activeExecutionCount: 0, unresolvedExecutionCount: 0,
+    }))).mockResolvedValue(snapshot(stopped));
+    mockPostEngineControl.mockResolvedValue(stopped);
+    renderShell();
+
+    await screen.findByText("Emergency stop active");
+    fireEvent.click(screen.getByRole("button", { name: "Reset emergency stop" }));
+    await screen.findByText("STOPPED");
+    await waitFor(() => expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(mockPostEngineControl.mock.calls).toEqual([["reset-emergency-stop"]]);
+  });
+
+  it("shows the confirmed in-process latch and write failure even while telemetry refresh is pending", async () => {
+    const error = engineStatus("ERROR", {
+      emergencyStop: { trigger: "operator", activatedAt: 1, persisted: false },
+      canStart: false, canResetEmergencyStop: false,
+      unresolvedExecutionCount: 1,
+    });
+    mockLoadOverview.mockResolvedValueOnce(snapshot(engineStatus("RUNNING")))
+      .mockReturnValueOnce(new Promise(() => {}));
+    mockPostEngineControl.mockRejectedValue(new EngineControlRequestError("The latch write failed.", error));
+    renderShell();
+
+    await screen.findByText("RUNNING");
+    fireEvent.click(screen.getByRole("button", { name: "Emergency stop" }));
+    await screen.findByText("Emergency stop active");
+    expect(screen.getByText(/Restart lock unconfirmed/)).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("The latch write failed.");
+    expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

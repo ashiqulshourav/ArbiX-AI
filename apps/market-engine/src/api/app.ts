@@ -156,6 +156,35 @@ export function buildApiApp(
     return status;
   });
 
+  app.post("/control/emergency-stop", async (_request, reply) => {
+    if (!runtime) return reply.code(503).send({ error: "Runtime is not initialized." });
+    await runtime.emergencyStop();
+    const status = runtime.getStatus();
+    if (status.controlWriteError || status.adapterShutdownFailures.length > 0) {
+      const failures = status.adapterShutdownFailures.map(({ adapter, reason }) => `${adapter}: ${reason}`);
+      if (status.controlWriteError) failures.unshift(status.controlWriteError);
+      return reply.code(503).send({
+        error: "Paper execution is blocked. Emergency stop requires attention.",
+        failureReason: failures.join("; "),
+        status,
+      });
+    }
+    return status;
+  });
+
+  app.post("/control/reset-emergency-stop", async (_request, reply) => {
+    if (!runtime) return reply.code(503).send({ error: "Runtime is not initialized." });
+    try {
+      runtime.resetEmergencyStop();
+      return runtime.getStatus();
+    } catch (error) {
+      return reply.code(409).send({
+        error: error instanceof Error ? error.message : String(error),
+        status: runtime.getStatus(),
+      });
+    }
+  });
+
   app.get("/arbitrage", async (_request, reply) => {
     if (!runtime) {
       return reply.code(503).send({

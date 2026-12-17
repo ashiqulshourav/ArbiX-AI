@@ -2,19 +2,19 @@
 
 ## Last recorded verification
 
-ACC-01 was verified on 2026-12-17 in the working tree based on `41e5876`. Engine checks used `ARBIX_DATABASE_PATH=:memory:` as a fallback. File-backed cases created isolated temporary databases. The existing Windows writer-lock and onboarding CLI subprocess tests ran with normal process permissions after the restricted subprocess environment failed.
+OPS-01 was verified on 2026-12-17 in the working tree based on `7074698`. Engine checks used `ARBIX_DATABASE_PATH=:memory:` as a fallback and isolated temporary files for restart tests. The existing Windows writer-lock and onboarding CLI subprocess tests ran with normal process permissions.
 
-| Command | ACC-01 result |
+| Command | OPS-01 result |
 | --- | --- |
-| `pnpm --filter @arbix/market-engine exec vitest run src/config src/api src/persistence src/runtime src/portfolio` | **368 passed** in 13 files, included in the engine suite |
-| `pnpm --filter @arbix/market-engine exec vitest run` | **512 passed** in 30 files |
-| `pnpm --filter @arbix/dashboard test` | **61 passed** in 10 files |
-| `pnpm --filter @arbix/market-engine typecheck` | **Passed** |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime src/api src/market/market-discovery.test.ts src/adapters/websocket-shutdown.test.ts src/adapters/orderbook-adapter-shutdown.test.ts src/persistence src/portfolio` | **348 passed** in 14 files, included in the engine suite |
+| `pnpm --filter @arbix/dashboard exec vitest run src/components/shell.test.tsx src/api.test.ts` | **24 passed** in 2 files, included in the dashboard suite |
+| `pnpm --filter @arbix/market-engine exec vitest run` | **520 passed** in 30 files |
+| `pnpm --filter @arbix/dashboard test` | **65 passed** in 10 files |
 | `pnpm typecheck` | **Passed** |
 | `pnpm build` | **Passed** |
 | `git diff --check` | **Passed** |
 
-Independent capital and persistence acceptance is recorded as complete for the paper runtime. [AUD-01 through AUD-11](SAFETY_INVARIANTS.md#independent-capital-acceptance). The previous Phase 6.7 handoff at `455c6d1` reported 496 engine tests and 61 dashboard tests passing, including 352 focused engine tests, plus passing typecheck, build and Git diff checks.
+ACC-01 acceptance at `7074698` passed 512 engine tests and 61 dashboard tests, including 368 focused engine tests. The earlier Phase 6.7 handoff at `455c6d1` reported 496 engine tests and 61 dashboard tests passing, including 352 focused engine tests. Both recorded passing typecheck, build and Git diff checks. [AUD-01 through AUD-11](SAFETY_INVARIANTS.md#independent-capital-acceptance)
 
 ## Commands
 
@@ -63,7 +63,7 @@ For focused investigation, append a Vitest `-t` pattern or name specific test fi
 | Gate | Required evidence |
 | --- | --- |
 | ACC-01 capital and persistence | Findings for AUD-01–11, exact callers and guards, reproducible fixture outcomes, correct order and exposure on both venues, idempotent retries, fail-closed diagnostics and no unexpected mutation. Run the focused and full command sets. |
-| OPS-01 shutdown and emergency | Named expected states for start/stop, unresolved cycles, late fills/recovery, adapter closure and error/timeout. A dedicated emergency action needs agreed operator semantics and new tests. |
+| OPS-01 shutdown and emergency | Verified admission gating, timeout escalation, unresolved exposure reporting, file-backed restart, reset prerequisites and dashboard controls. |
 | OPS-02 operational paper soak | Approved run duration/workloads, reconnect and clean/dirty restart trials, financial snapshots and failure diagnostics. Prove no accounting drift or duplicated records. |
 | Any account integration or live change | Explicit prior user approval and separate acceptance plan. The current suites exercise public market data and simulated accounting. |
 
@@ -76,6 +76,14 @@ For focused investigation, append a Vitest `-t` pattern or name specific test fi
 | [Existing atomic settlement and restart](../apps/market-engine/src/portfolio/paper-trade-executor.test.ts) | Paired, confirmed zero-fill and recovery settlement, commit-to-memory failure, idempotent retries, legacy release and exact restart restoration. |
 | [Existing runtime, API and shutdown](../apps/market-engine/src/api/server-runtime.test.ts) · [Shutdown exit](../apps/market-engine/src/api/server-shutdown.test.ts) | Protected ceiling, durable configuration, blocked startup, capital writes after failure, adapter cleanup and nonzero process exit on failed shutdown. |
 
-OPS-01 still needs an agreed emergency-control contract and broader combined stop and adapter fault coverage. Extended public-data soak and deployment resilience are separate gates. [Roadmap](DEVELOPMENT_ROADMAP.md)
+## OPS-01 regression evidence
+
+| Test area | Verified outcome |
+| --- | --- |
+| [Runtime, API and SQLite](../apps/market-engine/src/runtime/market-engine-runtime.test.ts) | Immediate emergency escalation while graceful stop is pending, duplicate requests, denial of Start and reset, unchanged holds and wallet, file-backed restart, late settlement, explicit reset and Start. Graceful drain timeout, adapter timeout, corrupt control rows, and a failed latch write with interrupted-run fallback. |
+| [Signals](../apps/market-engine/src/api/server-shutdown.test.ts) · [WebSocket shutdown](../apps/market-engine/src/adapters/websocket-shutdown.test.ts) | One shared shutdown operation with close and exit reporting, startup cancellation, graceful socket closure and bounded termination. |
+| [Dashboard](../apps/dashboard/src/components/shell.test.tsx) · [Wire API](../apps/dashboard/src/api.test.ts) | Emergency control stays available during graceful Stop. Unresolved exposure stays visible. Latch and persistence failures remain visible during telemetry refresh. Reset leaves Start separate. |
+
+Extended paper operation with public feeds and restart drills remains the OPS-02 gate. [Roadmap](DEVELOPMENT_ROADMAP.md)
 
 For each future run, append its date, implementation/checkpoint or dirty scope, exact command, actual pass/fail/skip counts, and failure evidence to the [development log](DEVELOPMENT_LOG.md). Update the [registry](FEATURE_REGISTRY.md) and [handoff](CURRENT_HANDOFF.md) once the evidence changes a status.

@@ -1,5 +1,5 @@
 import { buildApiApp } from "./app.js";
-import { finalizeServerShutdown } from "./server-shutdown.js";
+import { createServerShutdown } from "./server-shutdown.js";
 import { resolveApiHost } from "./server-config.js";
 import { createApiRuntime } from "./server-runtime.js";
 
@@ -13,63 +13,51 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error(`Invalid API_PORT: ${process.env.API_PORT}`);
 }
 
-let shuttingDown = false;
+const finishShutdown = createServerShutdown(() => runtime.stopForProcessExit(), async () => {
+  try {
+    await app.close();
+  } finally {
+    engineDatabase?.close();
+  }
+});
+let shutdownTask: Promise<void> | undefined;
 
-async function shutdown(signal: string): Promise<void> {
-  if (shuttingDown) return;
-
-  shuttingDown = true;
-
-  app.log.info(`Received ${signal}. Shutting down...`);
-
-  const result = await finalizeServerShutdown(
-    () => runtime.stop(),
-    async () => {
-      try {
-        await app.close();
-      } finally {
-        engineDatabase?.close();
-      }
-    },
-  );
+async function shutdown(): Promise<void> {
+  const result = await finishShutdown();
   for (const error of result.failures) {
-    app.log.error(error, "Shutdown failed");
+    console.error("Shutdown failed:", error);
   }
   process.exitCode = result.exitCode;
 }
 
-process.once("SIGINT", () => {
-  void shutdown("SIGINT");
-});
-
-process.once("SIGTERM", () => {
-  void shutdown("SIGTERM");
-});
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, () => {
+    if (shutdownTask) return;
+    console.info(`Received ${signal}. Shutting down...`);
+    shutdownTask = shutdown();
+  });
+}
 
 try {
   try {
     await runtime.start();
   } catch (error) {
-    app.log.error(error, "Engine startup blocked; diagnostic API will remain available");
+    console.error("Engine startup blocked. The diagnostic API will remain available.", error);
   }
 
-  await app.listen({ port, host });
-
-  console.log(`ArbiX API listening on http://${host}:${port}`);
+  if (shutdownTask) {
+    await shutdownTask;
+  } else {
+    await app.listen({ port, host });
+    if (!shutdownTask) console.log(`ArbiX API listening on http://${host}:${port}`);
+  }
 } catch (error) {
-  const result = await finalizeServerShutdown(
-    () => runtime.stop(),
-    async () => {
-      try {
-        await app.close();
-      } finally {
-        engineDatabase?.close();
-      }
-    },
-  );
-  for (const shutdownError of result.failures) {
-    app.log.error(shutdownError, "Shutdown failed");
+  if (shutdownTask) {
+    await shutdownTask;
+  } else {
+    console.error(error);
+    shutdownTask = shutdown();
+    await shutdownTask;
+    process.exitCode = 1;
   }
-  app.log.error(error);
-  process.exitCode = 1;
 }

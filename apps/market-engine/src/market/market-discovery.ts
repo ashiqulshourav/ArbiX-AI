@@ -73,9 +73,10 @@ interface OkxInstrumentResponse {
   }>;
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(15_000);
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(15000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: {
       Accept: "application/json",
     },
@@ -109,9 +110,10 @@ function activeFilterValue(value: string | undefined): string | undefined {
 // BINANCE SPOT MARKET DISCOVERY
 // ========================================
 
-export async function fetchBinanceMarkets(): Promise<SpotMarket[]> {
+export async function fetchBinanceMarkets(signal?: AbortSignal): Promise<SpotMarket[]> {
   const data = await fetchJson<BinanceExchangeInfo>(
     "https://api.binance.com/api/v3/exchangeInfo",
+    signal,
   );
 
   if (!Array.isArray(data.symbols)) {
@@ -161,9 +163,10 @@ export async function fetchBinanceMarkets(): Promise<SpotMarket[]> {
 // BYBIT SPOT MARKET DISCOVERY
 // ========================================
 
-export async function fetchBybitMarkets(): Promise<SpotMarket[]> {
+export async function fetchBybitMarkets(signal?: AbortSignal): Promise<SpotMarket[]> {
   const data = await fetchJson<BybitInstrumentResponse>(
     "https://api.bybit.com/v5/market/instruments-info?category=spot",
+    signal,
   );
 
   if (data.retCode !== 0) {
@@ -197,9 +200,10 @@ export async function fetchBybitMarkets(): Promise<SpotMarket[]> {
 // OKX SPOT MARKET DISCOVERY
 // ========================================
 
-export async function fetchOkxMarkets(): Promise<SpotMarket[]> {
+export async function fetchOkxMarkets(signal?: AbortSignal): Promise<SpotMarket[]> {
   const data = await fetchJson<OkxInstrumentResponse>(
     "https://openapi.okx.com/api/v5/public/instruments?instType=SPOT",
+    signal,
   );
 
   if (data.code !== "0") {
@@ -236,7 +240,8 @@ export interface MarketDiscoveryResult {
   failedExchanges: ExchangeId[];
 }
 
-export async function discoverMarkets(): Promise<MarketDiscoveryResult> {
+export async function discoverMarkets(signal?: AbortSignal): Promise<MarketDiscoveryResult> {
+  signal?.throwIfAborted();
   console.log("\n========================================");
   console.log("    ARBIX AI MULTI-EXCHANGE DISCOVERY");
   console.log("========================================");
@@ -259,9 +264,10 @@ export async function discoverMarkets(): Promise<MarketDiscoveryResult> {
   const results = await Promise.allSettled(
     exchanges.map(async (exchange) => ({
       exchange: exchange.name,
-      markets: await exchange.fetch(),
+      markets: await exchange.fetch(signal),
     })),
   );
+  signal?.throwIfAborted();
 
   const markets: SpotMarket[] = [];
   const failedExchanges: ExchangeId[] = [];

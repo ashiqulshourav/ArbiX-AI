@@ -3,7 +3,9 @@ import { NavLink, Outlet, useLocation, useOutletContext } from "react-router-dom
 import {
   loadOverview,
   postEngineControl,
+  EngineControlRequestError,
   type EngineControlAction,
+  type EngineStatusPayload,
   type ExchangeId,
   type OverviewSnapshot,
 } from "../api";
@@ -73,17 +75,22 @@ function EngineControl({
   refresh: () => Promise<void>;
 }) {
   const [pendingAction, setPendingAction] = useState<EngineControlAction | null>(null);
+  const [emergencyPending, setEmergencyPending] = useState(false);
   const [commandError, setCommandError] = useState<string | null>(null);
+  const [commandStatus, setCommandStatus] = useState<EngineStatusPayload | null>(null);
   const [stopConfirmationOpen, setStopConfirmationOpen] = useState(false);
   const commandInFlight = useRef(false);
+  const emergencyInFlight = useRef(false);
+  const latestCommand = useRef(0);
   const statusResource = snapshot?.status;
-  const engineStatus = statusResource?.error ? null : statusResource?.data ?? null;
+  const engineStatus = commandStatus ?? (statusResource?.error ? null : statusResource?.data ?? null);
   const masterState = engineStatus?.masterState ?? null;
-  const stateLabel = !snapshot
+  const emergencyStop = engineStatus?.emergencyStop;
+  const stateLabel = engineStatus ? masterState ?? "Not reported" : !snapshot
     ? "Loading"
     : statusResource?.error
       ? "Unavailable"
-      : masterState ?? "Not reported";
+      : "Not reported";
   const stateTone = masterState === "RUNNING"
     ? "positive"
     : masterState === "ERROR"
@@ -91,53 +98,75 @@ function EngineControl({
       : masterState === "STARTING" || masterState === "STOPPING"
         ? "warning"
         : "neutral";
-  const canStart = masterState === "STOPPED" && !pendingAction && !statusResource?.error;
+  const canStart = masterState === "STOPPED" && engineStatus?.canStart !== false &&
+    !emergencyStop && !pendingAction && !emergencyPending;
   const canStop =
     (masterState === "RUNNING" || masterState === "STARTING") &&
     !pendingAction &&
-    !statusResource?.error;
+    !emergencyPending;
+  const canReset = Boolean(emergencyStop && engineStatus?.canResetEmergencyStop) && !pendingAction && !emergencyPending;
   const valueText = (value: number | null | undefined) => {
-    if (!snapshot) return "Loading";
-    if (statusResource?.error) return "Unavailable";
+    if (!engineStatus && !snapshot) return "Loading";
+    if (!engineStatus && statusResource?.error) return "Unavailable";
     return value === null || value === undefined ? "Not reported" : value.toLocaleString();
   };
-  const shutdownReason = !snapshot
+  const shutdownReason = engineStatus ? engineStatus.shutdownReason ?? "Not reported" : !snapshot
     ? "Loading"
     : statusResource?.error
       ? "Unavailable"
-      : engineStatus?.shutdownReason ?? "Not reported";
-  const executionReady = !snapshot
+      : "Not reported";
+  const executionReady = engineStatus ? String(engineStatus.executionReady) : !snapshot
     ? "Loading"
     : statusResource?.error
       ? "Unavailable"
-      : engineStatus
-        ? String(engineStatus.executionReady)
-        : "Not reported";
+      : "Not reported";
 
   const runCommand = async (action: EngineControlAction) => {
-    if (commandInFlight.current) return;
-    commandInFlight.current = true;
-    setPendingAction(action);
+    const emergency = action === "emergency-stop";
+    if (emergency ? emergencyInFlight.current : commandInFlight.current || emergencyInFlight.current) return;
+    if (emergency) {
+      emergencyInFlight.current = true;
+      setEmergencyPending(true);
+    } else {
+      commandInFlight.current = true;
+      setPendingAction(action);
+    }
+    const attempt = ++latestCommand.current;
     setCommandError(null);
     try {
       const result = await postEngineControl(action);
-      if (result.masterState === "ERROR") {
+      if (attempt === latestCommand.current) setCommandStatus(result);
+      if (emergency && !result.emergencyStop) {
+        throw new Error("The API did not confirm the paper emergency stop.");
+      }
+      if (!emergency && result.masterState === "ERROR") {
         throw new Error(result.shutdownReason ?? "The engine reported ERROR.");
       }
     } catch (error) {
-      setCommandError(error instanceof Error ? error.message : String(error));
+      if (attempt === latestCommand.current) {
+        if (error instanceof EngineControlRequestError && error.status) setCommandStatus(error.status);
+        setCommandError(error instanceof Error ? error.message : String(error));
+      }
     }
 
     try {
       await refresh();
+      if (attempt === latestCommand.current) setCommandStatus(null);
     } catch (error) {
       const refreshError = error instanceof Error ? error.message : String(error);
-      setCommandError((current) =>
-        current ? `${current}\nDashboard refresh failed: ${refreshError}` : `Dashboard refresh failed: ${refreshError}`,
-      );
+      if (attempt === latestCommand.current) {
+        setCommandError((current) =>
+          current ? `${current}\nDashboard refresh failed: ${refreshError}` : `Dashboard refresh failed: ${refreshError}`,
+        );
+      }
     } finally {
-      commandInFlight.current = false;
-      setPendingAction(null);
+      if (emergency) {
+        emergencyInFlight.current = false;
+        setEmergencyPending(false);
+      } else {
+        commandInFlight.current = false;
+        setPendingAction(null);
+      }
     }
   };
 
@@ -158,6 +187,16 @@ function EngineControl({
           <div className="engine-control__shutdown">
             Shutdown reason: <span>{shutdownReason}</span>
           </div>
+          {emergencyStop ? (
+            <div className="engine-control__shutdown" role="status">
+              <strong>Emergency stop active</strong>
+              {engineStatus?.shutdownInProgress ? " · Closing feeds" : ""}
+              {!emergencyStop.persisted ? " · Restart lock unconfirmed" : ""}
+            </div>
+          ) : null}
+          {emergencyStop && engineStatus?.emergencyResetBlockReason ? (
+            <div className="engine-control__shutdown">{engineStatus.emergencyResetBlockReason}</div>
+          ) : null}
         </div>
         <div className="engine-control__actions">
           <button
@@ -176,11 +215,33 @@ function EngineControl({
           >
             {pendingAction === "stop" ? "Stopping..." : "Stop"}
           </button>
+          {emergencyStop ? (
+            <button
+              type="button"
+              className="engine-control__button"
+              disabled={!canReset}
+              onClick={() => void runCommand("reset-emergency-stop")}
+            >
+              {pendingAction === "reset-emergency-stop" ? "Resetting..." : "Reset emergency stop"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="engine-control__button engine-control__button--emergency"
+              disabled={emergencyPending}
+              onClick={() => void runCommand("emergency-stop")}
+            >
+              {emergencyPending ? "Engaging..." : "Emergency stop"}
+            </button>
+          )}
         </div>
         {commandError ? (
           <div className="engine-control__error" role="alert">
             {commandError}
           </div>
+        ) : null}
+        {engineStatus?.controlWriteError ? (
+          <div className="engine-control__error" role="alert">{engineStatus.controlWriteError}</div>
         ) : null}
         {snapshot && statusResource?.error ? (
           <div className="engine-control__error" role="alert">
