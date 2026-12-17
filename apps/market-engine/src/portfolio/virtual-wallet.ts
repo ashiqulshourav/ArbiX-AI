@@ -179,7 +179,7 @@ export class VirtualWallet {
 
   executeBatchWithCommit(
     operations: readonly WalletBatchOperation[],
-    beforeMemoryCommit: (plan: WalletBatchPlan) => void,
+    beforeMemoryCommit: (plan: WalletBatchPlan) => readonly string[] | void,
   ): void {
     if (!Array.isArray(operations) || operations.length === 0) {
       throw new Error("Batch must contain at least one operation");
@@ -248,10 +248,13 @@ export class VirtualWallet {
       ...change,
       balanceAfter: stagedBalances.get(change.exchange)!.get(change.asset)!.toString(),
     }));
-    beforeMemoryCommit({
+    const committedIds = beforeMemoryCommit({
       transactions: pendingTransactions.map((transaction) => ({ ...transaction })),
       balanceChanges,
     });
+    const committedTransactions = committedIds
+      ? pendingTransactions.map((transaction, index) => Object.freeze({ ...transaction, id: committedIds[index]! }))
+      : pendingTransactions;
 
     for (const [exchange, assets] of stagedBalances) {
       const exchangeBalances = this.getOrCreateExchange(exchange);
@@ -261,7 +264,7 @@ export class VirtualWallet {
       }
     }
 
-    this.transactions.push(...pendingTransactions);
+    this.transactions.push(...committedTransactions);
     this.nextTransactionId = transactionId;
   }
 

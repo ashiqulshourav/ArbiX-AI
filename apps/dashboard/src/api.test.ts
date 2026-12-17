@@ -4,9 +4,15 @@ import {
   decodeHealthResponse,
   decodeMarkets,
   getApiJson,
+  loadOverview,
   postEngineControl,
 } from "./api";
 import { scannerOpportunityFixture, scannerPayloadFixture } from "./test/arbitrage-fixtures";
+import { buildApiApp } from "../../market-engine/src/api/app.js";
+import { orderBookManager } from "../../market-engine/src/orderbook/multi-coin-orderbook-manager.js";
+import { OrderBook } from "../../market-engine/src/orderbook/order-book.js";
+import { fetchSpotFixture } from "../../market-engine/src/ops/spot-rest-fixture.js";
+import { MarketEngineRuntime } from "../../market-engine/src/runtime/market-engine-runtime.js";
 
 function marketMetadata(exchange: string, rules: Record<string, unknown> = {}) {
   const exchangeSymbols: Record<string, string> = {
@@ -42,6 +48,48 @@ function marketsResponse(
 }
 
 describe("dashboard API client", () => {
+  it("decodes the actual engine API across running, degraded, latched and recovered states", async () => {
+    const runtime = new MarketEngineRuntime({ symbols: [] });
+    const app = buildApiApp(runtime);
+    const book = new OrderBook();
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      if (!input.startsWith("/api/")) return fetchSpotFixture(input);
+      const response = await app.inject({ method: init?.method === "POST" ? "POST" : "GET", url: input.slice(4) });
+      return new Response(response.body, { status: response.statusCode });
+    });
+    try {
+      expect((await loadOverview()).status.data?.masterState).toBe("STOPPED");
+      expect(await postEngineControl("start")).toMatchObject({ masterState: "RUNNING", executionReady: false });
+      orderBookManager.register("binance", "BTC/USDT", book);
+      const degraded = await loadOverview();
+      expect(degraded.status.data?.masterState).toBe("RUNNING");
+      expect(degraded.orderbooks.data?.orderBooks).toMatchObject([{ valid: false, ageMs: null }]);
+
+      book.loadSnapshot({ updateId: 1, bids: [{ price: "98", quantity: "1" }], asks: [{ price: "99", quantity: "1" }] });
+      orderBookManager.setConnectionState("binance", "BTC/USDT", "connected");
+      expect((await loadOverview()).orderbooks.data?.orderBooks).toMatchObject([{ valid: true }]);
+      orderBookManager.remove("binance", "BTC/USDT");
+      const stopped = await postEngineControl("emergency-stop");
+      expect(stopped).toMatchObject({
+        masterState: "ERROR", canStart: false, canResetEmergencyStop: true,
+        emergencyStop: { trigger: "operator", persisted: false },
+      });
+      expect((await loadOverview()).status.data).toEqual(stopped);
+      await expect(postEngineControl("start")).rejects.toMatchObject({ status: stopped });
+      const reset = await postEngineControl("reset-emergency-stop");
+      expect(reset).toMatchObject({ masterState: "STOPPED", canStart: true, emergencyStop: null });
+      const recovered = await loadOverview();
+      expect(recovered.status.data).toEqual(reset);
+      expect(recovered.orderbooks.data?.orderBooks).toEqual([]);
+      expect(recovered.portfolio.data?.trades).toEqual([]);
+    } finally {
+      orderBookManager.clear();
+      await runtime.stop();
+      await app.close();
+      vi.unstubAllGlobals();
+    }
+  }, 15_000);
+
   it("decodes the complete arbitrage result without converting financial strings", () => {
     const result = decodeArbitrage(scannerPayloadFixture);
     const opportunity = result.opportunities[0];

@@ -1,7 +1,7 @@
 import WebSocket from "ws";
 import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../../orderbook/order-book.js";
-import { closeWebSockets } from "../websocket-shutdown.js";
+import { closeWebSockets, openWebSocket, type OpenWebSocket } from "../websocket-shutdown.js";
 
 export interface BybitOrderBookConfig {
   symbol: string;
@@ -59,7 +59,7 @@ export class BybitOrderBookClient {
   private shutdownComplete = false;
   private shutdownFailed = false;
 
-  constructor(configs: BybitOrderBookConfig[]) {
+  constructor(configs: BybitOrderBookConfig[], private readonly connectSocket: OpenWebSocket = openWebSocket) {
     if (configs.length === 0) {
       throw new Error("At least one Bybit symbol is required");
     }
@@ -185,7 +185,7 @@ export class BybitOrderBookClient {
       `[BYBIT MULTI BOOK] Connecting shared socket for ${this.states.size} symbols...`,
     );
 
-    const socket = new WebSocket(this.wsUrl, {
+    const socket = this.connectSocket(this.wsUrl, {
       handshakeTimeout: 10000,
       perMessageDeflate: false,
     });

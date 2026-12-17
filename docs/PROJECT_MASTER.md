@@ -16,7 +16,7 @@ The business objectives are to screen out uneconomic candidates early, make expo
 | Medium term | Run extended paper exercises with the accepted lifecycle controls, improve operational visibility, and manage exchange metadata freshness. | Proposed roadmap |
 | Long term | Consider separately approved read-only account access, reconciliation, and eventually tightly controlled live execution. Evaluate more venues, performance, and AI assistance after the corresponding gates. | Proposed and approval-gated |
 
-The current operating model serves a local operator or researcher and the developers testing the engine. A Fastify API starts public spot adapters and shares diagnostics with a local React dashboard. The API scans on request and offers paper lifecycle and capital controls. The simulator is an in-process service used by tests and callable by runtime code. The current API routes contain no paper execution submission or recovery action, and the API scanner does not schedule execution. Support for monitoring a market does not imply exchange account support. [Architecture](ARCHITECTURE.md) · [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [API routes](../apps/market-engine/src/api/app.ts)
+The current operating model serves a local operator or researcher and the developers testing the engine. A Fastify API starts public spot adapters and shares diagnostics with a local React dashboard. The API scans on request and offers paper lifecycle and capital controls. The simulator is an in-process service used by tests and callable by runtime code. The current API routes contain no paper execution submission or recovery action, and the API scanner does not schedule execution. Support for monitoring a market does not imply exchange account support. [Architecture](architecture.md) · [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [API routes](../apps/market-engine/src/api/app.ts)
 
 ## Strategy and workflow
 
@@ -35,8 +35,8 @@ The runtime's default base selection is BTC, ETH, BNB, SOL, XRP, ADA, DOGE, TRX,
 | Phase 6.7 implementation checkpoint | `455c6d1` · Persist capital allocation settings · 2026-12-17 |
 | ACC-01 acceptance | `7074698` · Harden durable capital and execution safety. See the audit matrix for all eleven dispositions. |
 | OPS-01 acceptance | Completed on 2026-12-17 in the working tree based on `7074698`. Paper emergency latching, timeout escalation, safe reset and restart are verified. |
-| Latest verified results | 520 market-engine tests and 65 dashboard tests passed. Focused subsets were 348 engine and 24 dashboard tests. Typecheck, production build and Git diff checks passed. |
-| Next gate | OPS-02 · Extended paper operation and restart acceptance. |
+| Latest automated results | 523 engine tests and 66 dashboard tests passed, with focused subsets of 146 engine and 31 dashboard tests. Workspace typecheck, production build and Git diff checks passed. |
+| OPS-02 gate | Engineering, automated acceptance and short public validation completed on the worktree based on `0f81166`. Extended public stages await operator approval. |
 
 Use **source-confirmed** for statements inspected in code, **reported** for past test results, **inferred** for design intent drawn from repository evidence, and **proposed** for unimplemented work. The registry tracks implementation and verification independently. A green suite and an independent acceptance verdict are separate records. [Registry](FEATURE_REGISTRY.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Development log](DEVELOPMENT_LOG.md)
 
@@ -46,9 +46,9 @@ Use **source-confirmed** for statements inspected in code, **reported** for past
 - Paper wallet and paired-execution service with estimated fee handling, reservations, risk limits, zero-fill handling, and simulated recovery.
 - SQLite wallet baselines, exact per-asset restoration, execution and accounting records, durable capital settings, and explicit offline legacy baseline onboarding.
 - Loopback API and seven dashboard views, with paper Start, graceful Stop, emergency latch and separate safe reset.
-- `ACC-01` verified capital and persistence integration. `OPS-01` verified admission during shutdown, timeout escalation and preservation of unresolved exposure through restart. The next task is `OPS-02`, **Extended paper operation and restart acceptance**. [Current handoff](CURRENT_HANDOFF.md) · [Safety invariants](SAFETY_INVARIANTS.md)
+- `ACC-01` verified capital and persistence integration. `OPS-01` verified admission during shutdown, timeout escalation and preservation of unresolved exposure through restart. The OPS-02 harness covers deterministic operations and file-backed process interruption. Extended public validation is the remaining gate. [Current handoff](CURRENT_HANDOFF.md) · [Safety invariants](SAFETY_INVARIANTS.md)
 
-Known limitations include estimated fees, startup-time market discovery with no periodic refresh, a fixed default per-symbol scan size, no continuous paper order dispatch, and in-process-only paper recovery. Wallet totals represent asset units. Extended paper validation, private account integration, inventory reconciliation, additional venues, monitoring, deployment, and AI-assisted optimization remain future work. [Architecture](ARCHITECTURE.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
+Known limitations include estimated fees, startup-time market discovery with no periodic refresh, a fixed default per-symbol scan size, no continuous paper order dispatch, and in-process-only paper recovery. Wallet totals represent asset units. Extended public-feed validation, private account integration, inventory reconciliation, additional venues, monitoring, deployment, and AI-assisted optimization remain future work. [Architecture](architecture.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
 
 ## Financial boundaries
 
@@ -66,12 +66,13 @@ The hard maximum for total paper exposure is **USD 50**, with a lower protected 
 | Document | Use it for |
 | --- | --- |
 | [Current handoff](CURRENT_HANDOFF.md) | Exact next task, current checkpoint, and acceptance blockers |
-| [Architecture](ARCHITECTURE.md) | Packages, data path, integrations, lifecycle, and diagrams |
+| [Architecture](architecture.md) | Packages, data path, integrations, lifecycle, and diagrams |
 | [Feature registry](FEATURE_REGISTRY.md) | Stable capabilities, evidence, dependencies, and status |
 | [Development roadmap](DEVELOPMENT_ROADMAP.md) | History, dependencies, future work, and user approval gates |
 | [Safety invariants](SAFETY_INVARIANTS.md) | Capital and financial requirements and independent audit questions |
 | [Reusable components](REUSABLE_COMPONENTS.md) | Interfaces and safe reuse contracts |
 | [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) | Commands, test evidence, and release gates |
+| [OPS-02 public soak](OPS_02_PUBLIC_SOAK.md) | Staged operator commands, thresholds and evidence |
 | [Development log](DEVELOPMENT_LOG.md) | Append-only record of milestones and verification |
 | [README](../README.md) · [.env example](../.env.example) | Setup, local configuration, and offline onboarding |
 | [Initial architecture note](architecture-initial.md) · [Scope and safety](safety-and-scope.md) | Earlier design and project scope context |

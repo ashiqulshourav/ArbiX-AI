@@ -10,10 +10,7 @@ import { buildApiApp } from "../api/app.js";
 import { createApiRuntime } from "../api/server-runtime.js";
 import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
-import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import type { MappedMarket } from "../market/market-mapper.js";
-import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
-import { OrderBook } from "../orderbook/order-book.js";
 import type { RiskManagerConfig } from "../risk/risk-manager.js";
 import { RiskManager } from "../risk/risk-manager.js";
 import { PaperTradeExecutor } from "./paper-trade-executor.js";
@@ -27,7 +24,7 @@ import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
 import { TRADING_FEES, type PaperFeeAsset } from "../config/trading-fees.js";
 
-const SYMBOL = "BTC/USDT";
+import { createMarket, createOpportunity, createRecoveryRequest, refreshOpportunity, SYMBOL } from "./paper-execution-fixture.js";
 const RESTART_INITIAL_BALANCES = {
   binance: { USDT: "1000" },
   bybit: { BTC: "2" },
@@ -37,111 +34,6 @@ const RESTART_CAPITAL = {
   globalMaxCapitalAllocation: "50",
   exchangeAllocations: { binance: "39", bybit: "11" },
 };
-
-function createMarket(): MappedMarket {
-  return {
-    symbol: SYMBOL,
-    baseAsset: "BTC",
-    quoteAsset: "USDT",
-    exchanges: {
-      binance: {
-        exchange: "binance",
-        symbol: SYMBOL,
-        exchangeSymbol: "BTCUSDT",
-        baseAsset: "BTC",
-        quoteAsset: "USDT",
-        priceTickSize: "0.01",
-        quantityStepSize: "0.001",
-        minQuantity: "0.001",
-        minNotional: "5",
-      },
-      bybit: {
-        exchange: "bybit",
-        symbol: SYMBOL,
-        exchangeSymbol: "BTCUSDT",
-        baseAsset: "BTC",
-        quoteAsset: "USDT",
-        priceTickSize: "0.01",
-        quantityStepSize: "0.001",
-        minQuantity: "0.001",
-        minNotional: "5",
-      },
-    },
-  };
-}
-
-function createBook(bid: string, ask: string): OrderBook {
-  const book = new OrderBook();
-
-  book.loadSnapshot({
-    updateId: 1,
-    bids: [{ price: bid, quantity: "2" }],
-    asks: [{ price: ask, quantity: "2" }],
-  });
-
-  return book;
-}
-
-function createOpportunity(market: MappedMarket, quantity = "1", sellBid = "102"): ArbitrageOpportunity {
-  const manager = new MultiCoinOrderBookManager();
-
-  manager.register("binance", SYMBOL, createBook("98", "99"));
-
-  manager.register("bybit", SYMBOL, createBook(sellBid, new Decimal(sellBid).plus(1).toString()));
-
-  manager.setConnectionState("binance", SYMBOL, "connected");
-  manager.setConnectionState("bybit", SYMBOL, "connected");
-
-  const result = scanArbitrage({
-    markets: [market],
-    quantities: {
-      [SYMBOL]: quantity,
-    },
-    manager,
-    now: Date.now() + 1000,
-  });
-
-  const opportunity = result.opportunities.find(
-    (item) => item.buyExchange === "binance" && item.sellExchange === "bybit",
-  );
-
-  if (!opportunity) {
-    throw new Error("Test opportunity could not be created.");
-  }
-
-  return opportunity;
-}
-
-function refreshOpportunity(opportunity: ArbitrageOpportunity): ArbitrageOpportunity {
-  const now = Date.now();
-  return {
-    ...opportunity,
-    detectedAt: now,
-    orderBooks: {
-      maxAgeMs: opportunity.orderBooks.maxAgeMs,
-      buy: { ...opportunity.orderBooks.buy, observedAt: now },
-      sell: { ...opportunity.orderBooks.sell, observedAt: now },
-    },
-  };
-}
-
-function createRecoveryRequest(
-  opportunity: ArbitrageOpportunity,
-  recoveryId: string,
-  quantity: string,
-  exchange: "binance" | "bybit",
-) {
-  const book = exchange === opportunity.buyExchange
-    ? opportunity.orderBooks.buy
-    : opportunity.orderBooks.sell;
-  return {
-    recoveryId,
-    exchange,
-    symbol: opportunity.symbol,
-    quantity,
-    book: { ...book, observedAt: Date.now() },
-  };
-}
 
 function setPaperFeeAsset(exchange: "binance" | "bybit" | "okx", asset: PaperFeeAsset | undefined): () => void {
   const original = TRADING_FEES[exchange].paperFeeAsset;
@@ -1233,6 +1125,28 @@ describe("PaperTradeExecutor", () => {
     expect(replayResult.success).toBe(true);
 
     expect(executor.getTrades()).toHaveLength(1_002);
+  });
+
+  it("retains persistent duplicate protection beyond the transient fingerprint limit", () => {
+    const directory = mkdtempSync(join(tmpdir(), "arbix-persistent-fingerprints-"));
+    const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
+    try {
+      const fixture = createResolutionFixture(database, "paired-fill");
+      // Exercise the FIFO boundary with two durable cycles.
+      Object.defineProperty(fixture.executor, "maxRememberedOpportunities", { value: 1 });
+      expect(fixture.resolve()).toMatchObject({ success: true });
+      const next = { ...fixture.opportunity, detectedAt: fixture.opportunity.detectedAt + 1 };
+      expect(fixture.executor.execute(next, fixture.market)).toMatchObject({ success: true });
+      const ledger = fixture.wallet.getTransactions();
+      expect(fixture.executor.execute(fixture.opportunity, fixture.market)).toEqual({
+        success: false, reason: "Duplicate opportunity already executed.",
+      });
+      expect(fixture.wallet.getTransactions()).toEqual(ledger);
+      expect(new ExecutionPersistenceRepository(database).initializeSession().executions).toHaveLength(2);
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("does not expose internal trade history for mutation", () => {

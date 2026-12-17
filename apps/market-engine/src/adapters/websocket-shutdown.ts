@@ -1,4 +1,7 @@
-import WebSocket from "ws";
+import WebSocket, { type ClientOptions } from "ws";
+
+export type OpenWebSocket = (url: string, options: ClientOptions) => WebSocket;
+export const openWebSocket: OpenWebSocket = (url, options) => new WebSocket(url, options);
 
 export interface WebSocketShutdownTarget {
   readonly label: string;

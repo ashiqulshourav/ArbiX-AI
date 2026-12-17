@@ -15,6 +15,7 @@ import {
 import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
 import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.js";
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
+import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
@@ -101,6 +102,7 @@ export interface MarketEngineRuntimeConfig {
   adapterShutdownTimeoutMs?: number;
   executionPersistence?: ExecutionPersistenceRepository;
   persistenceStartupError?: string;
+  connectPublicFeed?: OpenWebSocket;
 }
 
 function resolveStartupCapital(
@@ -477,15 +479,15 @@ export class MarketEngineRuntime {
       });
 
       if (binanceMarkets.length) {
-        adapters.push(new BinanceOrderBookClient(binanceMarkets));
+        adapters.push(new BinanceOrderBookClient(binanceMarkets, this.config.connectPublicFeed));
       }
 
       if (bybitMarkets.length) {
-        adapters.push(new BybitOrderBookClient(bybitMarkets));
+        adapters.push(new BybitOrderBookClient(bybitMarkets, this.config.connectPublicFeed));
       }
 
       if (okxMarkets.length) {
-        adapters.push(new OkxOrderBookClient(okxMarkets));
+        adapters.push(new OkxOrderBookClient(okxMarkets, this.config.connectPublicFeed));
       }
 
       this.adapters = adapters;

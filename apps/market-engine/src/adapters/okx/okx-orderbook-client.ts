@@ -1,7 +1,7 @@
 import WebSocket from "ws";
 import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../../orderbook/order-book.js";
-import { closeWebSockets } from "../websocket-shutdown.js";
+import { closeWebSockets, openWebSocket, type OpenWebSocket } from "../websocket-shutdown.js";
 
 export interface OkxOrderBookConfig {
   symbol: string;
@@ -42,7 +42,7 @@ export class OkxOrderBookClient {
   private shutdownComplete = false;
   private shutdownFailed = false;
 
-  constructor(configs: OkxOrderBookConfig[]) {
+  constructor(configs: OkxOrderBookConfig[], private readonly connectSocket: OpenWebSocket = openWebSocket) {
     if (configs.length === 0) {
       throw new Error("At least one OKX symbol is required");
     }
@@ -175,7 +175,7 @@ export class OkxOrderBookClient {
 
     console.log(`[OKX MULTI BOOK] Connecting ${state.config.symbol}...`);
 
-    const socket = new WebSocket(this.wsUrl, {
+    const socket = this.connectSocket(this.wsUrl, {
       handshakeTimeout: 10000,
       perMessageDeflate: false,
     });
@@ -316,14 +316,16 @@ export class OkxOrderBookClient {
       if (!state.book.isValid()) return;
 
       const currentSequence = state.book.getUpdateId();
-      if (data.seqId <= currentSequence) return;
+      if (data.seqId === currentSequence) return;
 
       if (data.prevSeqId !== currentSequence) {
+        if (data.seqId < currentSequence && data.seqId > data.prevSeqId) return;
         throw new Error(
           `OKX order-book sequence gap: expected ${currentSequence}, received ${data.prevSeqId}.`,
         );
       }
 
+      // A linked update can reset the sequence after venue maintenance.
       state.book.applyUpdate(
         this.parseLevels(data.bids),
         this.parseLevels(data.asks),

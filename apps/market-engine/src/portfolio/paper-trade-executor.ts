@@ -40,7 +40,6 @@ import {
   type PersistedRiskAccountingEvent,
   type PersistedRiskDailyState,
   type PersistedExecutionLeg,
-  PersistedExecutionState,
   PersistedRuntimeState,
 } from "../persistence/execution-persistence-repository.js";
 
@@ -1221,9 +1220,11 @@ export class PaperTradeExecutor {
       try {
         if (this.executionPersistence) {
           this.wallet.executeBatchWithCommit(operations, (walletBatch) => {
-            if (!this.persistRecoveryBatch(context, committedCandidate, walletBatch)) {
+            const transactionIds = this.persistRecoveryBatch(context, committedCandidate, walletBatch);
+            if (!transactionIds) {
               throw new Error(context.reason ?? "Recovery persistence failed.");
             }
+            return transactionIds;
           });
         } else {
           this.wallet.executeBatch(operations);
@@ -1300,8 +1301,8 @@ export class PaperTradeExecutor {
     context: ExecutionContext,
     record: PaperRecoveryRecord,
     walletBatch: WalletBatchPlan | null,
-  ): boolean {
-    if (!this.executionPersistence) return true;
+  ): readonly string[] | null {
+    if (!this.executionPersistence) return [];
     context.recoveryPersistenceUncertainIds.add(record.recoveryId);
     const prospectiveContext: ExecutionContext = {
       ...context,
@@ -1321,12 +1322,12 @@ export class PaperTradeExecutor {
       flags: this.persistenceFlags(prospectiveContext),
     };
     try {
-      this.executionPersistence.persistRecoveryBatch(update);
+      const transactionIds = this.executionPersistence.persistRecoveryBatch(update);
       context.recoveryPersistenceUncertainIds.delete(record.recoveryId);
-      return true;
+      return transactionIds;
     } catch (error) {
       this.failClosedPersistence(context, error, "Paper recovery persistence");
-      return false;
+      return null;
     }
   }
 
@@ -1769,9 +1770,8 @@ export class PaperTradeExecutor {
         const balanceError = this.validateWalletOperations(operations, context.reservationId);
         if (balanceError) throw new Error(balanceError);
         if (this.executionPersistence) {
-          this.wallet.executeBatchWithCommit(operations, (walletBatch) => {
-            this.persistLegUpdate(context, side, next, walletBatch);
-          });
+          this.wallet.executeBatchWithCommit(operations, (walletBatch) =>
+            this.persistLegUpdate(context, side, next, walletBatch));
         } else {
           this.wallet.executeBatch(operations);
         }
@@ -1842,7 +1842,7 @@ export class PaperTradeExecutor {
     side: "buy" | "sell",
     next: InternalLegState,
     walletBatch: WalletBatchPlan | null,
-  ): void {
+  ): readonly string[] | undefined {
     if (!this.executionPersistence) return;
     const prospectiveContext = {
       ...context,
@@ -1859,7 +1859,7 @@ export class PaperTradeExecutor {
       flags: this.persistenceFlags(prospectiveContext),
     };
     try {
-      this.executionPersistence.persistLegUpdate(update);
+      return this.executionPersistence.persistLegUpdate(update);
     } catch (error) {
       this.failClosedPersistence(context, error, "Paper leg persistence");
       throw error;
@@ -2489,7 +2489,8 @@ export class PaperTradeExecutor {
 
   private rememberExecutedOpportunity(key: string): void {
     this.executedOpportunityKeys.add(key);
-    if (this.executedOpportunityKeys.size > this.maxRememberedOpportunities) {
+    // Persistent sessions retain the same fingerprints during operation and hydration.
+    if (!this.executionPersistence && this.executedOpportunityKeys.size > this.maxRememberedOpportunities) {
       const oldestKey = this.executedOpportunityKeys.values().next().value;
       if (oldestKey !== undefined) this.executedOpportunityKeys.delete(oldestKey);
     }

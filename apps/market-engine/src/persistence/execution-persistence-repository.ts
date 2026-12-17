@@ -836,7 +836,7 @@ export class ExecutionPersistenceRepository {
         exchange: execution.buyExchange,
         status: "pending",
         filledAmount: "0",
-        residualExposure: "0",
+        residualExposure: expectedQuantity,
         filledQuoteAmount: "0",
         feeAsset: null,
         feeAmount: "0",
@@ -848,7 +848,7 @@ export class ExecutionPersistenceRepository {
         exchange: execution.sellExchange,
         status: "pending",
         filledAmount: "0",
-        residualExposure: "0",
+        residualExposure: expectedQuantity,
         filledQuoteAmount: "0",
         feeAsset: null,
         feeAmount: "0",
@@ -886,13 +886,13 @@ export class ExecutionPersistenceRepository {
     });
   }
 
-  persistLegUpdate(update: PersistExecutionLeg): void {
+  persistLegUpdate(update: PersistExecutionLeg): readonly string[] {
     validateLeg(update.leg);
     const contextJson = canonicalContextJson(update.contextJson);
     const batch = update.walletBatch;
     if (batch) this.validateWalletBatch(update.leg.exchange, batch);
 
-    this.transaction((database) => {
+    return this.transaction((database) => {
       const current = database.prepare(`
         SELECT leg.filled_amount, cycle.status
         FROM execution_legs leg JOIN execution_cycles cycle ON cycle.id = leg.cycle_id
@@ -909,8 +909,7 @@ export class ExecutionPersistenceRepository {
           WHERE batch_idempotency_key = ?
         `).get(update.idempotencyKey) as { idempotency_key: string } | undefined;
         if (existing) {
-          this.assertIdempotentReplay(database, update, batch);
-          return;
+          return this.assertIdempotentReplay(database, update, batch);
         }
       }
 
@@ -932,8 +931,10 @@ export class ExecutionPersistenceRepository {
         throw new Error("Persisted paper fill does not match its venue or held capital bound.");
       }
 
+      const transactionIds = batch
+        ? this.persistWalletBatch(database, update.cycleId, update.idempotencyKey, null, batch)
+        : [];
       if (batch) {
-        this.persistWalletBatch(database, update.cycleId, update.idempotencyKey, null, batch);
         if (this.hasWalletBaseline(database)) {
           const movements = database.prepare(`
             SELECT exchange, asset, type, amount FROM wallet_transactions
@@ -945,6 +946,7 @@ export class ExecutionPersistenceRepository {
 
       insertLeg(database, update.cycleId, update.leg);
       this.updateExecutionContext(database, update.cycleId, contextJson, update.flags);
+      return transactionIds;
     });
   }
 
@@ -1008,12 +1010,12 @@ export class ExecutionPersistenceRepository {
     });
   }
 
-  persistRecoveryBatch(update: PersistRecoveryBatch): void {
+  persistRecoveryBatch(update: PersistRecoveryBatch): readonly string[] {
     const record = update.record;
     const contextJson = canonicalContextJson(update.contextJson);
     this.validateRecoveryRecord(record, update.walletBatch);
 
-    this.transaction((database) => {
+    return this.transaction((database) => {
       const cycle = database.prepare(`
         SELECT status FROM execution_cycles WHERE id = ?
       `).get(update.cycleId) as { status: string } | undefined;
@@ -1022,10 +1024,7 @@ export class ExecutionPersistenceRepository {
       `).get(record.recoveryId);
       if (existing) {
         this.assertSameRecovery(existing as Record<string, unknown>, update);
-        if (update.walletBatch) {
-          this.assertRecoveryBatchReplay(database, update);
-        }
-        return;
+        return update.walletBatch ? this.assertRecoveryBatchReplay(database, update) : [];
       }
       if (!cycle || cycle.status === "resolved" || update.flags.reservationReleased) {
         throw new Error("Recovery requires an existing unresolved execution cycle.");
@@ -1072,15 +1071,15 @@ export class ExecutionPersistenceRepository {
         record.reason,
         record.timestamp,
       );
-      if (update.walletBatch) {
-        this.persistWalletBatch(
+      const transactionIds = update.walletBatch
+        ? this.persistWalletBatch(
           database,
           update.cycleId,
           `recovery:${record.recoveryId}`,
           record.recoveryId,
           update.walletBatch,
-        );
-      }
+        )
+        : [];
       database.prepare(`
         UPDATE execution_cycles SET status = 'unresolved', resolution = NULL, reason = ?
         WHERE id = ?
@@ -1096,6 +1095,7 @@ export class ExecutionPersistenceRepository {
         contextJson,
         update.flags,
       );
+      return transactionIds;
     });
   }
 
@@ -1569,8 +1569,16 @@ export class ExecutionPersistenceRepository {
       } catch {
         throw new Error(`Invalid persisted execution context for ${row.id}.`);
       }
-      const buyLeg = cycleLegs.get("buy")!;
-      const sellLeg = cycleLegs.get("sell")!;
+      const restoreLeg = (leg: PersistedExecutionLeg): PersistedExecutionLeg => {
+        // Earlier writers initialized untouched legs with a zero residual.
+        if (row.status === "active" && leg.status === "pending" &&
+            leg.filledAmount === "0" && leg.residualExposure === "0") {
+          return { ...leg, residualExposure: expectedQuantity };
+        }
+        return leg;
+      };
+      const buyLeg = restoreLeg(cycleLegs.get("buy")!);
+      const sellLeg = restoreLeg(cycleLegs.get("sell")!);
       const contextBuy = isRecord(context.buyLeg) ? context.buyLeg : null;
       const contextSell = isRecord(context.sellLeg) ? context.sellLeg : null;
       let reservation = reservationsByCycle.get(row.id) ?? null;
@@ -2032,11 +2040,11 @@ export class ExecutionPersistenceRepository {
     database: EngineDatabase["connection"],
     update: PersistExecutionLeg,
     batch: WalletBatchPlan,
-  ): void {
+  ): readonly string[] {
     const rows = database.prepare(`
-      SELECT exchange, asset, type, amount, balance_after, timestamp
+      SELECT id, exchange, asset, type, amount, balance_after, timestamp
       FROM wallet_transactions WHERE batch_id = ? ORDER BY batch_index
-    `).all(update.idempotencyKey) as WalletTransactionRow[];
+    `).all(update.idempotencyKey) as (WalletTransactionRow & { id: string })[];
     if (rows.length !== batch.transactions.length ||
         rows.some((row, index) => !sameTransaction(row, batch.transactions[index]!))) {
       throw new Error("Wallet batch idempotency key was reused for different transactions.");
@@ -2054,6 +2062,7 @@ export class ExecutionPersistenceRepository {
         leg.fee_quote_value !== update.leg.feeQuoteValue || leg.reason !== update.leg.reason) {
       throw new Error("Wallet batch idempotency key was reused for a different fill state.");
     }
+    return rows.map(({ id }) => id);
   }
 
   private validateRecoveryRecord(
@@ -2129,16 +2138,17 @@ export class ExecutionPersistenceRepository {
   private assertRecoveryBatchReplay(
     database: EngineDatabase["connection"],
     update: PersistRecoveryBatch,
-  ): void {
+  ): readonly string[] {
     const key = `recovery:${update.record.recoveryId}`;
     const rows = database.prepare(`
-      SELECT exchange, asset, type, amount, balance_after, timestamp
+      SELECT id, exchange, asset, type, amount, balance_after, timestamp
       FROM wallet_transactions WHERE batch_id = ? ORDER BY batch_index
-    `).all(key) as WalletTransactionRow[];
+    `).all(key) as (WalletTransactionRow & { id: string })[];
     if (rows.length !== update.walletBatch!.transactions.length ||
         rows.some((row, index) => !sameTransaction(row, update.walletBatch!.transactions[index]!))) {
       throw new Error("Recovery ID was reused for a different wallet batch.");
     }
+    return rows.map(({ id }) => id);
   }
 
   private persistWalletBatch(
@@ -2147,7 +2157,7 @@ export class ExecutionPersistenceRepository {
     batchKey: string,
     recoveryId: string | null,
     batch: WalletBatchPlan,
-  ): void {
+  ): readonly string[] {
     const baseline = this.hasWalletBaseline(database) ? readInitialWalletBaseline(database) : undefined;
     for (const change of batch.balanceChanges) {
       const currentBalance = database.prepare(`
@@ -2176,9 +2186,10 @@ export class ExecutionPersistenceRepository {
         execution_id, recovery_id, exchange, asset, type, amount, balance_after, timestamp
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    batch.transactions.forEach((transaction, index) => {
+    return batch.transactions.map((transaction, index) => {
+      const id = randomUUID();
       insertTransaction.run(
-        randomUUID(),
+        id,
         batchKey,
         index,
         index === 0 ? batchKey : null,
@@ -2192,6 +2203,7 @@ export class ExecutionPersistenceRepository {
         canonicalDecimal(transaction.balanceAfter, "wallet transaction balance"),
         transaction.timestamp,
       );
+      return id;
     });
   }
 

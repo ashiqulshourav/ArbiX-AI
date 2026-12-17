@@ -17,12 +17,13 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 | Documentation and governance | `41e5876`, following audit exports at `dd9d510` | Establishes the living documentation, evidence standard, scope and resumption point. |
 | ACC-01, capital safety and persistence integration | Accepted on the working tree based on `41e5876` | Audited all eleven questions and hardened direct calls, writes, startup, and reservation valuation. Full automated acceptance passed. [Audit dispositions](SAFETY_INVARIANTS.md#independent-capital-acceptance) |
 | OPS-01, shutdown and emergency control | Accepted on the working tree based on `7074698` | Added the durable paper emergency latch, timeout escalation, restart and reset gates, and operator controls. Verified with isolated restart, financial and dashboard cases. [Regression evidence](TESTING_AND_ACCEPTANCE.md#ops-01-regression-evidence) |
+| OPS-02, extended paper operation and restart | Automated acceptance on the worktree based on `0f81166` | Added the deterministic workload, actual process interruption, lifecycle and feed fault drills, and operator-run public soak CLI. A short public-feed probe passed. Extended public stages remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence) |
 
 Published phase labels come from Git or the implementation handoff. The roadmap leaves other historical and future phase numbers unspecified.
 
 ## Current gate and near-term sequence
 
-1. **OPS-02 · Extended paper operation.** Agree on duration, realistic market-data load and failure scenarios. Exercise venue reconnects, repeated clean and interrupted restarts, disk/write failures, allocation updates, recovery, graceful stop and emergency reset. Compare database snapshots and diagnostics. Any unexplained accounting delta blocks a wider operating scope.
+1. **OPS-02 · Extended paper operation.** Run the operator-approved 30-minute, 2-hour and 24-hour public stages. Review feed stability, memory growth, teardown, operator-state consistency and the associated deterministic financial evidence before marking this gate VERIFIED. [Operator procedure](OPS_02_PUBLIC_SOAK.md)
 2. **MKT-01 · Safe metadata refresh.** Define venue refresh intervals and behavior for partial or stale data. Test last-known-good metadata, invalid rule changes, and freshness cutoffs before enabling automatic refresh.
 
 ## Future development

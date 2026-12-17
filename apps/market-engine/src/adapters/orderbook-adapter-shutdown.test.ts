@@ -3,6 +3,9 @@ import { BinanceOrderBookClient } from "./binance/binance-orderbook-client.js";
 import { BybitOrderBookClient } from "./bybit/bybit-orderbook-client.js";
 import { OkxOrderBookClient } from "./okx/okx-orderbook-client.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
+import { buildApiApp } from "../api/app.js";
+import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 
 const { FakeWebSocket } = vi.hoisted(() => {
   type Handler = (...args: unknown[]) => void;
@@ -19,8 +22,12 @@ const { FakeWebSocket } = vi.hoisted(() => {
     terminateCalls = 0;
     private readonly handlers = new Map<string, Set<Handler>>();
 
-    constructor(..._args: unknown[]) {
+    constructor(readonly url: string) {
       FakeWebSocket.instances.push(this);
+    }
+
+    get listenerCount(): number {
+      return [...this.handlers.values()].reduce((total, handlers) => total + handlers.size, 0);
     }
 
     on(event: string, handler: Handler): this {
@@ -87,6 +94,7 @@ afterEach(async () => {
   FakeWebSocket.instances.splice(0);
   orderBookManager.clear();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe("order book adapter asynchronous shutdown", () => {
@@ -336,4 +344,94 @@ describe("order book adapter asynchronous shutdown", () => {
       expect(vi.getTimerCount()).toBe(0);
     }
   });
+
+  it("keeps API diagnostics and resources consistent across repeated feed interruptions", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-01-15T12:00:00Z"));
+    vi.stubGlobal("fetch", fetchSpotFixture);
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"], quantities: { "BTC/USDT": "0.1" } });
+    const app = buildApiApp(runtime);
+    const socket = (venue: string) => [...FakeWebSocket.instances].reverse().find(({ url }) => url.includes(venue))!;
+    const bybitSnapshot = (ws: InstanceType<typeof FakeWebSocket>) => sendMessage(ws, {
+      topic: "orderbook.50.BTCUSDT", type: "snapshot",
+      data: { s: "BTCUSDT", b: [["102", "2"]], a: [["103", "2"]], u: 10, seq: 100, ts: 1 },
+    });
+    const okxMessage = (action: string, seqId: number, prevSeqId: number, bid: string) => sendMessage(socket("okx"), {
+      action, arg: { instId: "BTC-USDT" },
+      data: [{ bids: [[bid, "2"]], asks: [["101", "2"]], seqId, prevSeqId, ts: "1" }],
+    });
+    const scan = async () => (await app.inject("/arbitrage")).json() as ReturnType<MarketEngineRuntime["scan"]>;
+    const books = async () => (await app.inject("/orderbooks")).json().orderBooks as ReturnType<MarketEngineRuntime["getOrderBooks"]>;
+    const stop = async (action: "stop" | "emergency-stop") => {
+      const stopped = app.inject({ method: "POST", url: `/control/${action}` });
+      await vi.advanceTimersByTimeAsync(0);
+      for (const ws of FakeWebSocket.instances) {
+        if (ws.readyState !== FakeWebSocket.CLOSED) ws.emit("close");
+      }
+      expect((await stopped).statusCode).toBe(200);
+    };
+    const runningTimers: number[] = [];
+    const runningListeners: number[] = [];
+    try {
+      for (let iteration = 0; iteration < 4; iteration++) {
+        expect((await app.inject({ method: "POST", url: "/control/start" })).statusCode).toBe(200);
+        expect(FakeWebSocket.instances).toHaveLength(3);
+        for (const ws of FakeWebSocket.instances) openSocket(ws);
+        bybitSnapshot(socket("bybit"));
+        okxMessage("snapshot", 10, -1, "100");
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await books()).every(({ valid }) => valid)).toBe(true);
+        expect((await scan()).opportunities).toEqual(expect.arrayContaining([
+          expect.objectContaining({ buyExchange: "binance", sellExchange: "bybit", executionReady: false }),
+        ]));
+
+        await vi.advanceTimersByTimeAsync(2_001);
+        expect((await scan()).opportunities).toHaveLength(0);
+        expect((await scan()).diagnostics.staleOrderBook).toBeGreaterThan(0);
+        expect((await books()).every(({ ageMs }) => ageMs === 2_001)).toBe(true);
+
+        okxMessage("update", 3, 10, "99.5");
+        okxMessage("update", 5, 3, "99.75");
+        expect(orderBookManager.get("okx", "BTC/USDT")?.getUpdateId()).toBe(5);
+        okxMessage("update", 8, 7, "100");
+        expect((await books()).find(({ exchange }) => exchange === "okx")?.valid).toBe(false);
+        socket("okx").emit("close");
+        const oldBybit = socket("bybit");
+        oldBybit.emit("close");
+        expect((await books()).find(({ exchange }) => exchange === "bybit")?.valid).toBe(false);
+        expect((await app.inject("/status")).json()).toMatchObject({ masterState: "RUNNING", executionReady: false });
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(FakeWebSocket.instances).toHaveLength(5);
+        openSocket(socket("bybit"));
+        openSocket(socket("okx"));
+        bybitSnapshot(oldBybit);
+        expect((await books()).find(({ exchange }) => exchange === "bybit")?.valid).toBe(false);
+        bybitSnapshot(socket("bybit"));
+        okxMessage("snapshot", 9, -1, "100");
+        expect((await books()).every(({ valid }) => valid)).toBe(true);
+        runningTimers.push(vi.getTimerCount());
+        runningListeners.push(FakeWebSocket.instances
+          .filter(({ readyState }) => readyState === FakeWebSocket.OPEN)
+          .reduce((total, ws) => total + ws.listenerCount, 0));
+
+        await stop(iteration % 2 ? "emergency-stop" : "stop");
+        expect(await books()).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(FakeWebSocket.instances.every(({ readyState }) => readyState === FakeWebSocket.CLOSED)).toBe(true);
+        if (iteration % 2) {
+          const reset = await app.inject({ method: "POST", url: "/control/reset-emergency-stop" });
+          expect(reset.json()).toMatchObject({ masterState: "STOPPED", emergencyStop: null, canStart: true });
+        }
+        expect(runtime.getTrades()).toEqual([]);
+        FakeWebSocket.instances.splice(0);
+      }
+      expect(runningTimers).toEqual([2, 2, 2, 2]);
+      expect(new Set(runningListeners).size).toBe(1);
+      console.info(JSON.stringify({ suite: "ops-02-feeds", runs: 4, staleAfterMs: 2_001,
+        simulatedMs: 16_004, runningTimers, runningListeners, teardownTimers: 0 }));
+    } finally {
+      await stop("stop").catch(() => undefined);
+      await app.close();
+    }
+  }, 15_000);
 });

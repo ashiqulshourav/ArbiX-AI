@@ -2,7 +2,7 @@ import WebSocket from "ws";
 import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../../orderbook/order-book.js";
 import { replayBinanceDepthEvents } from "./binance-sequence.js";
-import { closeWebSockets } from "../websocket-shutdown.js";
+import { closeWebSockets, openWebSocket, type OpenWebSocket } from "../websocket-shutdown.js";
 
 export interface BinanceOrderBookConfig {
   symbol: string;
@@ -51,7 +51,7 @@ export class BinanceOrderBookClient {
   private shutdownComplete = false;
   private shutdownFailed = false;
 
-  constructor(configs: BinanceOrderBookConfig[]) {
+  constructor(configs: BinanceOrderBookConfig[], private readonly connectSocket: OpenWebSocket = openWebSocket) {
     if (configs.length === 0) {
       throw new Error("At least one Binance symbol is required");
     }
@@ -216,7 +216,7 @@ export class BinanceOrderBookClient {
 
     console.log(`[BINANCE MULTI BOOK] Connecting ${state.config.symbol}...`);
 
-    const socket = new WebSocket(`${this.wsUrl}${nativeSymbol}@depth@100ms`, {
+    const socket = this.connectSocket(`${this.wsUrl}${nativeSymbol}@depth@100ms`, {
       handshakeTimeout: 20000,
       perMessageDeflate: false,
     });

@@ -48,7 +48,7 @@ export class RiskManager {
   private readonly maxDailyTrades: number | null;
   private persistentStateRestored = false;
 
-  constructor(private readonly config: RiskManagerConfig) {
+  constructor(config: RiskManagerConfig) {
     this.maxTradeExposure = this.parsePositiveConfig(
       config.maxTradeExposure,
       "maxTradeExposure",

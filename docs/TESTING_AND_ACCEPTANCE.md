@@ -2,6 +2,20 @@
 
 ## Last recorded verification
 
+OPS-02 automated acceptance ran on 2026-12-17 on the local worktree based on `0f81166`, using Node 24.11.0 and pnpm 12.28.0 on Windows. Tests used an in-memory fallback and per-scenario SQLite directories. Windows child processes ran with normal process permissions.
+
+| Command | OPS-02 result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/ops/paper-restart.test.ts src/adapters/orderbook-adapter-shutdown.test.ts src/persistence/execution-persistence-repository.test.ts src/portfolio/paper-trade-executor.test.ts --disableConsoleIntercept --maxWorkers=2` | **146 passed** in 4 files, included in the engine suite |
+| `pnpm --filter @arbix/market-engine exec vitest run --maxWorkers=2` | **523 passed** in 31 files |
+| `pnpm --filter @arbix/dashboard exec vitest run src/api.test.ts src/components/shell.test.tsx src/pages/OrderBooks.test.tsx --maxWorkers=2` | **31 passed** in 3 files, included in the dashboard suite |
+| `pnpm --filter @arbix/dashboard test --maxWorkers=2` | **66 passed** in 10 files |
+| `pnpm typecheck` | **Passed** |
+| `pnpm build` | **Passed** |
+| `git -c safe.directory=D:/Dream/arbix-ai-starter/arbix-ai diff --check` | **Passed** |
+
+## OPS-01 checkpoint
+
 OPS-01 was verified on 2026-12-17 in the working tree based on `7074698`. Engine checks used `ARBIX_DATABASE_PATH=:memory:` as a fallback and isolated temporary files for restart tests. The existing Windows writer-lock and onboarding CLI subprocess tests ran with normal process permissions.
 
 | Command | OPS-01 result |
@@ -64,7 +78,7 @@ For focused investigation, append a Vitest `-t` pattern or name specific test fi
 | --- | --- |
 | ACC-01 capital and persistence | Findings for AUD-01–11, exact callers and guards, reproducible fixture outcomes, correct order and exposure on both venues, idempotent retries, fail-closed diagnostics and no unexpected mutation. Run the focused and full command sets. |
 | OPS-01 shutdown and emergency | Verified admission gating, timeout escalation, unresolved exposure reporting, file-backed restart, reset prerequisites and dashboard controls. |
-| OPS-02 operational paper soak | Approved run duration/workloads, reconnect and clean/dirty restart trials, financial snapshots and failure diagnostics. Prove no accounting drift or duplicated records. |
+| OPS-02 operational paper soak | Exact deterministic accounting and restart acceptance, short public connectivity and teardown, then operator-approved 30-minute, 2-hour and 24-hour evidence. [Public soak procedure](OPS_02_PUBLIC_SOAK.md) |
 | Any account integration or live change | Explicit prior user approval and separate acceptance plan. The current suites exercise public market data and simulated accounting. |
 
 ## ACC-01 regression evidence
@@ -84,6 +98,23 @@ For focused investigation, append a Vitest `-t` pattern or name specific test fi
 | [Signals](../apps/market-engine/src/api/server-shutdown.test.ts) · [WebSocket shutdown](../apps/market-engine/src/adapters/websocket-shutdown.test.ts) | One shared shutdown operation with close and exit reporting, startup cancellation, graceful socket closure and bounded termination. |
 | [Dashboard](../apps/dashboard/src/components/shell.test.tsx) · [Wire API](../apps/dashboard/src/api.test.ts) | Emergency control stays available during graceful Stop. Unresolved exposure stays visible. Latch and persistence failures remain visible during telemetry refresh. Reset leaves Start separate. |
 
-Extended paper operation with public feeds and restart drills remains the OPS-02 gate. [Roadmap](DEVELOPMENT_ROADMAP.md)
+## OPS-02 regression evidence
+
+| Acceptance layer | Observed result |
+| --- | --- |
+| Harness implementation | Completed. The child-process harness owns a temporary file-backed store, uses a fixed UTC clock and models USD and BTC movements independently in integer millionths. `ARBIX_OPS02_CYCLES` accepts 12 to 160 cycles and defaults to 96. The public runner has separate market, sampling, duration and drill options. |
+| Deterministic automated acceptance | Passed. The 96-cycle workload took 5.853 seconds. Six child processes exercised clean reopen, a deliberate SIGKILL after the buy committed, held-cycle recovery, an injected final settlement write failure, armed-marker fallback when the latch write was blocked, and clean reset. End state had 97 paired fills, one recovery, 588 ledger rows, 100 risk events, net paper P&L of 27.0306 USDT, and zero active reservations. The settlement fault left both wallet legs durable with the hold still active and risk unchanged until reconciliation. |
+| Resource and API checks | After a 12-cycle warm-up, workload heap grew by 1,286,080 bytes post-GC and RSS grew by 55,808,000 bytes. The workload retains financial history, so the fixture records RSS and gates post-GC heap at 32 MiB growth. No network or timer resources survived a workload shutdown. Four virtual feed cycles advanced 16,004 ms, held 2 running timers and 13 listeners per cycle, and left zero active timers and sockets on teardown. Dashboard tests decoded live Fastify fixture responses through the normal browser client and checked rendered lifecycle and book states separately. |
+| Short public-market validation | Passed. The supervised BTC/USDT probe ran 20 seconds after synchronization, 30.224 seconds including startup and teardown. All 19 regular polls had fresh books across Binance, Bybit and OKX. Synchronization after discovery took 2.710 seconds and no outage was observed. Median heap grew by 181,632 bytes and RSS fell by 2,318,336 bytes. The live sample had three sockets, 16 listeners and two timers. Teardown had zero sockets, listeners or network and timer handles. Durable financial writes were zero. No live fault drills were selected. |
+| Extended public-market acceptance | Pending. The 30-minute, 2-hour and 24-hour stages require approved load and duration, captured output, and operator review. OPS-02 remains TESTED. [Operator commands and criteria](OPS_02_PUBLIC_SOAK.md) |
+
+The short public command used a new file in the OS temporary directory. Its JSONL result is `arbix-ops02-public-probe-ba886d75-0dad-44f9-b1a4-8ca5cad07f91.jsonl`, recorded at 10:21:36 to 10:22:03 UTC.
+
+```powershell
+$opsProbe = Join-Path ([IO.Path]::GetTempPath()) ('arbix-ops02-public-probe-' + [guid]::NewGuid() + '.jsonl')
+pnpm --filter @arbix/market-engine exec node --unhandled-rejections=strict --expose-gc --import tsx src/ops/public-feed-soak.ts --duration-s 20 --warmup-s 2 --sample-ms 1000 --poll-ms 1000 --symbols BTC --scenarios none --out $opsProbe
+```
+
+Initial runs reproduced ledger identity drift, failed hydration at the crash boundary, duplicate replay after fingerprint eviction, and the OKX sequence reset issue. Windows sandboxed tsx startup failed with `uv_os_get_passwd` and passed with normal process permissions. Running several verification suites together triggered five-second test timeouts. Serial suite invocations with two workers passed without relaxing existing test deadlines.
 
 For each future run, append its date, implementation/checkpoint or dirty scope, exact command, actual pass/fail/skip counts, and failure evidence to the [development log](DEVELOPMENT_LOG.md). Update the [registry](FEATURE_REGISTRY.md) and [handoff](CURRENT_HANDOFF.md) once the evidence changes a status.
