@@ -1,6 +1,6 @@
 # Feature registry
 
-Stable IDs stay with their feature when status changes. The latest acceptance evidence was collected from the OPS-02 startup follow-up worktree based on `6797e3c`. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
+Stable IDs stay with their feature when status changes. The latest OPS-02 evidence is the 30-minute BTC attempt on `8cdc817`. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
 
 Use one delivery status and a separate evidence status.
 
@@ -56,7 +56,7 @@ Use one delivery status and a separate evidence status.
 | UI-07 | Display system state and operate paper lifecycle controls | IMPLEMENTED | TESTED | [System](../apps/dashboard/src/pages/SystemMonitor.tsx), [Shell](../apps/dashboard/src/components/shell.tsx) | [System](../apps/dashboard/src/pages/SystemMonitor.test.tsx), [Shell](../apps/dashboard/src/components/shell.test.tsx) | UI-01, LIFE-01, OPS-01 | Startup ownership errors and durable emergency latches appear separately. Reset leaves the engine stopped. | — |
 | ACC-01 | Independently accept capital safety and persistence integration | IMPLEMENTED | VERIFIED | [Audit dispositions](SAFETY_INVARIANTS.md#independent-capital-acceptance) | [Regression evidence](TESTING_AND_ACCEPTANCE.md#acc-01-regression-evidence) | CAP-01–03, EXE-01–03, DB-01–05, LIFE-01 | Eleven items closed. Extended operation remains planned. | `7074698` |
 | OPS-01 | Emergency admission stop and shutdown exposure acceptance | IMPLEMENTED | VERIFIED | [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts), [API](../apps/market-engine/src/api/app.ts) | [Regression evidence](TESTING_AND_ACCEPTANCE.md#ops-01-regression-evidence) | ACC-01, LIFE-01 | File-backed latch and separate safe reset. Reconciliation remains in process. | OPS-01 worktree on `7074698` |
-| OPS-02 | Extended paper operation and restart acceptance | IMPLEMENTED | TESTED | [Deterministic child harness](../apps/market-engine/src/ops/paper-restart.test.ts), [Public-feed runner](../apps/market-engine/src/ops/public-feed-soak.ts) | [OPS-02 evidence](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence), [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) | ACC-01, OPS-01 | Automated acceptance, short public probe and local startup recovery passed. Extended public stages are pending. | OPS-02 follow-up worktree on `6797e3c` |
+| OPS-02 | Extended paper operation and restart acceptance | IMPLEMENTED | TESTED | [Deterministic child harness](../apps/market-engine/src/ops/paper-restart.test.ts), [Public-feed runner](../apps/market-engine/src/ops/public-feed-soak.ts) | [OPS-02 evidence](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence), [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence), [30-minute attempt](TESTING_AND_ACCEPTANCE.md#ops-02-30-minute-btc-attempt) | ACC-01, OPS-01 | Automated acceptance, short probe and startup recovery passed. The 30-minute attempt failed the feed gate and awaits a full passing rerun. | `8cdc817` (30-minute attempt failed) |
 
 ## Pending capabilities and acceptance
 

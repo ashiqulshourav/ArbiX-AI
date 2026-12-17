@@ -11,6 +11,7 @@ import { openWebSocket } from "../adapters/websocket-shutdown.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { trackFeedOutage, type FeedOutage } from "./public-feed-outage.js";
 
 const args = parseArgs({ options: {
   help: { type: "boolean" },
@@ -102,8 +103,9 @@ async function run() {
   const lastWindow: Sample[] = [];
   let healthy = 0;
   let polls = 0;
-  let outageStart: number | null = null;
-  let maxOutageMs = 0;
+  let outage: FeedOutage = { sinceMs: null, outageMs: 0, maxOutageMs: 0 };
+  let measurementStartedAt: number | null = null;
+  let measuredMs = 0;
   let completedDrills = 0;
   let failure: string | null = null;
   let checksComplete = false;
@@ -163,6 +165,7 @@ async function run() {
         ({ valid, ageMs }) => valid && ageMs !== null && ageMs <= freshAfterMs,
       ),
       scan,
+      orderBooks: books.orderBooks,
     };
   }
 
@@ -191,6 +194,7 @@ async function run() {
     await runtime.start();
     emit("first-fresh", { recoveryMs: await waitForFeed() });
     const from = elapsed();
+    measurementStartedAt = from;
     const end = from + durationMs;
     let nextSample = from + warmupMs;
     const firstDrillAt = from + warmupMs + sampleMs * 5;
@@ -198,7 +202,8 @@ async function run() {
       : Math.floor((durationMs - warmupMs - sampleMs * 10) / scenarios.length);
     while (elapsed() < end) {
       abort.signal.throwIfAborted();
-      if (completedDrills < scenarios.length && elapsed() >= firstDrillAt + completedDrills * drillIntervalMs) {
+      if (outage.sinceMs === null && completedDrills < scenarios.length &&
+          elapsed() >= firstDrillAt + completedDrills * drillIntervalMs) {
         const scenario = scenarios[completedDrills]!;
         const drillStart = elapsed();
         emit("drill-start", { scenario });
@@ -243,21 +248,19 @@ async function run() {
         continue;
       }
 
-      const { ready } = await poll();
+      const { ready, orderBooks } = await poll();
+      const wasDegraded = outage.sinceMs !== null;
+      outage = trackFeedOutage(outage, ready, elapsed());
       polls++;
       if (ready) {
         healthy++;
-        if (outageStart !== null) {
-          maxOutageMs = Math.max(maxOutageMs, elapsed() - outageStart);
-          emit("feed-recovered", { outageMs: elapsed() - outageStart });
-          outageStart = null;
-        }
+        if (wasDegraded) emit("feed-recovered", { outageMs: outage.outageMs });
       } else {
-        if (outageStart === null) {
-          outageStart = elapsed();
-          emit("feed-degraded", {});
+        if (!wasDegraded) emit("feed-degraded", { orderBooks });
+        if (outage.outageMs >= recoveryBudgetMs) {
+          emit("feed-recovery-timeout", { outageMs: outage.outageMs, orderBooks });
+          throw new Error("Unplanned feed degradation persisted beyond 60 seconds");
         }
-        assert(elapsed() - outageStart < recoveryBudgetMs, "Unplanned feed degradation persisted beyond 60 seconds");
       }
       if (elapsed() >= nextSample) {
         const current = sample();
@@ -271,8 +274,9 @@ async function run() {
       }
       await pause(Math.max(0, Math.min(pollMs, end - elapsed())));
     }
+    measuredMs = elapsed() - from;
     assert.equal(completedDrills, scenarios.length);
-    assert(outageStart === null && healthy / polls >= limits.minimumFreshPollFraction, "Feed availability gate failed");
+    assert(outage.sinceMs === null && healthy / polls >= limits.minimumFreshPollFraction, "Feed availability gate failed");
     assert(firstWindow.length === 5 && lastWindow.length === 5 && !firstWindow.some((item) => lastWindow.includes(item)),
       "Two distinct five-sample fresh-feed windows are required");
     const median = (window: Sample[], key: "heapUsed" | "rss") => window.map((item) => item[key]).sort((a, b) => a - b)[2]!;
@@ -290,6 +294,7 @@ async function run() {
 
     checksComplete = true;
   } catch (error) {
+    if (measurementStartedAt !== null && measuredMs === 0) measuredMs = elapsed() - measurementStartedAt;
     failure = error instanceof Error ? error.message : String(error);
   } finally {
     try {
@@ -321,7 +326,10 @@ async function run() {
       await app.close();
       database.close();
       rmSync(directory, { recursive: true, force: true });
-      emit("result", { passed: checksComplete && !failure, failure, polls, healthy, maxOutageMs, completedDrills });
+      emit("result", {
+        passed: checksComplete && !failure, failure, measuredMs, polls, healthy,
+        maxOutageMs: outage.maxOutageMs, completedDrills,
+      });
       closeSync(out);
     }
   }

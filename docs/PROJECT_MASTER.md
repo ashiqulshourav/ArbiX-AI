@@ -36,7 +36,7 @@ The runtime's default base selection is BTC, ETH, BNB, SOL, XRP, ADA, DOGE, TRX,
 | ACC-01 acceptance | `7074698` · Harden durable capital and execution safety. See the audit matrix for all eleven dispositions. |
 | OPS-01 acceptance | Completed on 2026-12-17 in the working tree based on `7074698`. Paper emergency latching, timeout escalation, safe reset and restart are verified. |
 | Latest automated results | 527 engine tests and 67 dashboard tests passed, with focused subsets of 54 engine and 26 dashboard tests. Workspace typecheck, production build and Git diff checks passed. |
-| OPS-02 gate | Engineering, automated acceptance and short public validation completed, with Windows startup and writer recovery verified on the worktree based on `6797e3c`. Extended public stages await operator approval. |
+| OPS-02 gate | Engineering, automated acceptance and short public validation completed, with Windows startup and writer recovery verified on the worktree based on `6797e3c`. The first 30-minute BTC attempt failed the feed gate and needs a complete rerun. Longer stages require separate approval. |
 
 Use **source-confirmed** for statements inspected in code, **reported** for past test results, **inferred** for design intent drawn from repository evidence, and **proposed** for unimplemented work. The registry tracks implementation and verification independently. A green suite and an independent acceptance verdict are separate records. [Registry](FEATURE_REGISTRY.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Development log](DEVELOPMENT_LOG.md)
 
