@@ -86,6 +86,7 @@ function EngineControl({
   const engineStatus = commandStatus ?? (statusResource?.error ? null : statusResource?.data ?? null);
   const masterState = engineStatus?.masterState ?? null;
   const emergencyStop = engineStatus?.emergencyStop;
+  const hydrationBlocked = Boolean(engineStatus?.startupHydrationError);
   const stateLabel = engineStatus ? masterState ?? "Not reported" : !snapshot
     ? "Loading"
     : statusResource?.error
@@ -180,8 +181,8 @@ function EngineControl({
             <strong>{stateLabel}</strong>
           </div>
           <div className="engine-control__metrics">
-            <span>Active: {valueText(engineStatus?.activeExecutionCount)}</span>
-            <span>Unresolved: {valueText(engineStatus?.unresolvedExecutionCount)}</span>
+            <span>Active: {valueText(hydrationBlocked ? null : engineStatus?.activeExecutionCount)}</span>
+            <span>Unresolved: {valueText(hydrationBlocked ? null : engineStatus?.unresolvedExecutionCount)}</span>
             <span>executionReady: {executionReady}</span>
           </div>
           <div className="engine-control__shutdown">
@@ -228,7 +229,7 @@ function EngineControl({
             <button
               type="button"
               className="engine-control__button engine-control__button--emergency"
-              disabled={emergencyPending}
+              disabled={emergencyPending || engineStatus?.canEmergencyStop === false}
               onClick={() => void runCommand("emergency-stop")}
             >
               {emergencyPending ? "Engaging..." : "Emergency stop"}
@@ -242,6 +243,9 @@ function EngineControl({
         ) : null}
         {engineStatus?.controlWriteError ? (
           <div className="engine-control__error" role="alert">{engineStatus.controlWriteError}</div>
+        ) : null}
+        {engineStatus?.startupError && engineStatus.startupError !== commandError ? (
+          <div className="engine-control__error" role="alert">{engineStatus.startupError}</div>
         ) : null}
         {snapshot && statusResource?.error ? (
           <div className="engine-control__error" role="alert">

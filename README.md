@@ -211,7 +211,7 @@ Cross-exchange arbitrage requires sufficient pre-funded inventory on both exchan
 
 The Phase 6.7 implementation persists capital configuration across restarts.
 ACC-01 capital and persistence integration and OPS-01 emergency control acceptance
-are complete. OPS-02 extended paper operation and restart acceptance is next.
+are complete. OPS-02 automated acceptance and local startup recovery passed. The extended public soak awaits operator approval.
 For delivered features, coverage and future approval gates, see the
 [feature registry](docs/FEATURE_REGISTRY.md) and [development roadmap](docs/DEVELOPMENT_ROADMAP.md).
 
@@ -241,6 +241,33 @@ Start the market-engine API in development mode:
 ```bash
 pnpm --filter @arbix/market-engine dev:api
 ```
+
+Start the dashboard in a second terminal with `pnpm dev:dashboard`. The
+development API opens with paper operation stopped. Use **Start** to discover
+markets and connect the public feeds. A source reload closes the old worker and
+its database before the next worker starts. Use **Start** again after reload.
+Ctrl+C shuts down the development API and releases its SQLite writer lock.
+
+### Recover a stale local writer lock
+
+If startup reports a writer lock, check the owner PID in `<database>.writer.lock`.
+If it exists, stop the owning API through its terminal and wait for it to close.
+A reused PID, inaccessible process, or foreign host requires investigation. If
+the recorded process is absent and the store is on its original local host,
+stop the blocked API and run from the repository root:
+
+```powershell
+$store = Join-Path (Get-Location) 'apps/market-engine/data/arbix.sqlite'
+pnpm --filter @arbix/market-engine recover:writer-lock --local $store
+pnpm --filter @arbix/market-engine dev:api
+```
+
+Use the configured path when `ARBIX_DATABASE_PATH` is set. Recovery removes
+the verified stale marker and leaves SQLite, WAL, and SHM files intact. Keep
+the separate `.writer.lock.recovery` guard, which serializes recovery commands.
+If the reopened API reports a durable emergency latch, use **Reset emergency
+stop** once the API reports it is eligible, then use **Start**. Unresolved
+executions and their holds still require safe reconciliation.
 
 ### API paper wallet baseline
 

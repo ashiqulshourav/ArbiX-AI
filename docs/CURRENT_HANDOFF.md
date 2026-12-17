@@ -3,14 +3,16 @@
 | Field | Current state |
 | --- | --- |
 | Date | 2026-12-17 |
-| Checkout at acceptance | OPS-02 worktree based on `0f81166` · Add paper emergency stop safeguards |
-| Harness implementation | Completed. Reusable deterministic financial and child-process restart suite, adapter and dashboard checks, and public spot soak CLI. |
-| Deterministic acceptance | Passed. 523 engine and 66 dashboard tests, including focused subsets of 146 engine and 31 dashboard tests. Workspace typecheck, production build and Git diff check passed. |
-| Short public validation | Passed. 20 seconds measured on Binance, Bybit and OKX BTC/USDT feeds, with 19 of 19 fresh polls and clean teardown. |
+| Checkout at acceptance | OPS-02 startup follow-up on `6797e3c` · Add OPS-02 paper soak and restart coverage |
+| Startup incident | The application lock named absent PID 2264. The old API held no database connection. A scratch copy showed no durable operator latch or execution rows. |
+| Recovery and regression | Recovered the stale application marker with matching SQLite, WAL and SHM checksums. Verified Windows hot reload, Ctrl+C, repeated starts, durable emergency reset and lock release. |
+| Latest automated acceptance | 527 engine and 67 dashboard tests passed. Focused subsets were 54 and 26. Workspace typecheck, production build and Git diff check passed. |
+| Public development check | Binance, Bybit and OKX connected after explicit Start. The short development snapshot had 42 registered books and 34 fresh across the venues. |
 | Extended public validation | Awaiting operator approval of duration and load. OPS-02 remains IMPLEMENTED / TESTED. |
-| Next action | Approve and run the 30-minute BTC stage. Review its evidence before starting the 2-hour and 24-hour stages. |
 
-[Project master](PROJECT_MASTER.md) · [Operational safety](SAFETY_INVARIANTS.md#interrupted-paper-executions) · [Roadmap](DEVELOPMENT_ROADMAP.md) · [Measured results](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence)
+[Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
+
+The restored API serves port 3001 and the dashboard's Vite proxy. Use **Start** on the stopped engine to connect public feeds. When restarting the API, stop the current owner first. For a genuinely stale marker, use the explicit local recovery command. If the reopened state has a durable latch, reconcile any held cycles, wait for reset eligibility, reset, then Start separately.
 
 ## Next operator session
 

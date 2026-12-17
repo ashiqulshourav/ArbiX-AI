@@ -48,3 +48,7 @@ The capital bound is deliberately conservative. Reconciliation and recovery have
 ## Interrupted paper executions
 
 When a process ends between leg commits, startup presents the cycle as unresolved and retains both venue holds. A pending leg carries the full unfilled quantity, including older active rows written with a zero residual for an untouched leg. The prior armed marker requires safe reconciliation and an explicit reset. [OPS-02 evidence](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence)
+
+## Writer ownership
+
+A local API holds one writer lock until SQLite closes. Recovery requires an explicit original-host check and positive evidence that the recorded PID is absent. Active, reused, inaccessible or foreign-host ownership stays blocked. The recovery command serializes concurrent recovery attempts and preserves the application database and its journal files. A diagnostic process without a repository reports the startup failure without creating an operator latch. [Recovery workflow](../README.md#recover-a-stale-local-writer-lock) [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence)

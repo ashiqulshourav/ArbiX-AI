@@ -2,6 +2,20 @@
 
 ## Last recorded verification
 
+The OPS-02 development startup follow-up ran on Windows with Node 24.11.0 and pnpm 12.28.0 on the worktree based on `6797e3c`. Automated checks used temporary or in-memory databases. The recovered application store was opened only for normal development operation.
+
+| Command | Follow-up result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/persistence/database.test.ts src/api/server-runtime.test.ts src/api/dev-api.test.ts src/ops/paper-restart.test.ts src/runtime/market-engine-runtime.test.ts --maxWorkers=2` | **54 passed** in 5 files |
+| `pnpm --filter @arbix/market-engine exec vitest run --maxWorkers=2` | **527 passed** in 32 files |
+| `pnpm --filter @arbix/dashboard exec vitest run src/components/shell.test.tsx src/api.test.ts --maxWorkers=2` | **26 passed** in 2 files |
+| `pnpm --filter @arbix/dashboard test --maxWorkers=2` | **67 passed** in 10 files |
+| `pnpm typecheck` | **Passed** |
+| `pnpm build` | **Passed** |
+| `git -c safe.directory=D:/Dream/arbix-ai-starter/arbix-ai diff --check` | **Passed** |
+
+## OPS-02 harness checkpoint
+
 OPS-02 automated acceptance ran on 2026-12-17 on the local worktree based on `0f81166`, using Node 24.11.0 and pnpm 12.28.0 on Windows. Tests used an in-memory fallback and per-scenario SQLite directories. Windows child processes ran with normal process permissions.
 
 | Command | OPS-02 result |
@@ -118,3 +132,11 @@ pnpm --filter @arbix/market-engine exec node --unhandled-rejections=strict --exp
 Initial runs reproduced ledger identity drift, failed hydration at the crash boundary, duplicate replay after fingerprint eviction, and the OKX sequence reset issue. Windows sandboxed tsx startup failed with `uv_os_get_passwd` and passed with normal process permissions. Running several verification suites together triggered five-second test timeouts. Serial suite invocations with two workers passed without relaxing existing test deadlines.
 
 For each future run, append its date, implementation/checkpoint or dirty scope, exact command, actual pass/fail/skip counts, and failure evidence to the [development log](DEVELOPMENT_LOG.md). Update the [registry](FEATURE_REGISTRY.md) and [handoff](CURRENT_HANDOFF.md) once the evidence changes a status.
+
+## OPS-02 development startup evidence
+
+- **Incident**. The application writer marker dated 2026-12-12 10:03 UTC named PID 2264. Windows process inventory and signal-zero probes showed the PID was absent. The API child on port 3001 was a diagnostic process with a failed SQLite open, zero admitted work and an unconfirmed in-memory operator latch. A read-only scratch copy of the application database and WAL contained schema v1, zero control rows, and zero execution, ledger, reservation and risk rows. The original owner exit event is unknown.
+- **Windows lifecycle**. The installed `tsx watch` implementation used child signals that can terminate workers before cleanup on Windows. The replacement uses IPC disconnect and waits for process exit. The deterministic fixture asserted successive writer ownership, clean stop on reload, a durable emergency latch across a later reload, denied Start until reset, explicit Start after reset, and final lock release. The SIGKILL acceptance fixture now uses the same stale-lock recovery mechanism. Concurrent legacy recovery, reuse of an initialized guard, active ownership, malformed metadata, permission ambiguity and foreign hosts were covered. [Node.js Windows signal behavior](https://nodejs.org/download/release/v24.11.0/docs/api/child_process.html#subprocesskillsignal)
+- **Application recovery**. Stopped the known legacy watcher through its dedicated Windows console. Ran `pnpm --filter @arbix/market-engine recover:writer-lock --local <absolute application SQLite path>`. SHA-256 matched for the application SQLite, WAL and SHM files before and after removing the marker. A normal `pnpm --filter @arbix/market-engine dev:api` opened port 3001 and hydrated the existing store. Direct API and the existing Vite proxy agreed on STOPPED with Start allowed, no latch or startup errors, zero trades and reservations, and the USD 50 cap. A later source reload closed the running worker and reopened the store stopped. The development API remains available for the operator.
+- **Bounded public and Ctrl+C check**. Ran `pnpm --filter @arbix/market-engine dev:api` with a new temporary `ARBIX_DATABASE_PATH`, `API_PORT=31847` and a USD 30 ceiling. Called Start against that loopback API. Discovery reported 1,419 spot instruments and 14 selected markets. A snapshot showed 42 registered books, 37 valid and 34 within the scanner freshness limit, with fresh data on all three venues. Binance logged transient connection resets and handshake retries. Windows Ctrl+C logged a clean API and SQLite close, and the isolated writer marker and journal sidecars were gone afterward. The terminal wrapper returned the interrupt status. This exercise and the deterministic dashboard tests establish startup and restart behavior. Extended public stability is still pending.
+- **Verification history**. The first watcher test exposed a Windows child `close` notification that did not advance reload after disconnection. Waiting for child `exit` completed the handoff. The first full run also caught an overbroad diagnostic emergency gate. Restricting it to sessions without an acquired persistence repository preserved the existing corrupt-control-state regression. The final commands above passed.

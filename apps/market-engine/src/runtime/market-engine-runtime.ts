@@ -536,6 +536,10 @@ export class MarketEngineRuntime {
   }
 
   async emergencyStop(): Promise<void> {
+    // A diagnostic session without the database cannot act as its writer.
+    if (this.config.persistenceStartupError !== undefined) {
+      throw new Error(this.startupError ?? this.config.persistenceStartupError);
+    }
     this.latchEmergencyStop("operator");
     await this.stop();
   }
@@ -569,7 +573,12 @@ export class MarketEngineRuntime {
   }
 
   resetEmergencyStop(): void {
-    if (!this.emergencyStopState) return;
+    if (!this.emergencyStopState) {
+      if (this.startupHydrationError !== null) {
+        throw new Error(this.startupError ?? this.startupHydrationError);
+      }
+      return;
+    }
     const blocked = this.getResetBlockReason();
     if (blocked) throw new Error(blocked);
     this.config.executionPersistence?.savePaperControlState({ kind: "stopped", updatedAt: Date.now() });
@@ -713,11 +722,12 @@ export class MarketEngineRuntime {
     return {
       status: trackerStatus.state.toLowerCase(),
       masterState: trackerStatus.state,
-      shutdownReason: trackerStatus.reason,
+      shutdownReason: trackerStatus.reason === this.startupError ? null : trackerStatus.reason,
       shutdownInProgress: this.shutdownPending,
       emergencyStop: this.emergencyStopState ? { ...this.emergencyStopState } : null,
       controlWriteError: this.controlWriteError,
       canStart: this.getStartBlockReason() === null,
+      canEmergencyStop: this.config.persistenceStartupError === undefined,
       canResetEmergencyStop: this.emergencyStopState !== null && resetBlockReason === null,
       emergencyResetBlockReason: resetBlockReason,
       activeExecutionCount: trackerStatus.activeExecutionCount,
@@ -730,6 +740,7 @@ export class MarketEngineRuntime {
       executionReady: false,
       startedAt: this.startedAt,
       startupError: this.startupError,
+      startupHydrationError: this.startupHydrationError,
       startupReconciledReservations: [...this.startupReconciledReservations],
       markets: {
         discovered: this.discovery?.markets.length ?? 0,

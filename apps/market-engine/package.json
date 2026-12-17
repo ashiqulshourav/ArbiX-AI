@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/main.ts",
-    "dev:api": "tsx watch src/api/server.ts",
+    "dev:api": "node --import tsx src/api/dev-api.ts",
     "start": "tsx src/main.ts",
     "onboard:baseline": "tsx src/persistence/onboard-wallet-baseline-cli.ts",
+    "recover:writer-lock": "node --import tsx src/persistence/recover-writer-lock-cli.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit"
   },

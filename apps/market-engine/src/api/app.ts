@@ -144,12 +144,13 @@ export function buildApiApp(
     await runtime.stop();
     const status = runtime.getStatus();
     if (status.masterState === "ERROR") {
+      const detail = status.shutdownReason ?? status.startupError;
       const adapterFailureReason = status.adapterShutdownFailures
         .map((failure) => `${failure.adapter}: ${failure.reason}`)
         .join("; ");
       return reply.code(503).send({
-        error: status.shutdownReason ?? "Runtime shutdown failed.",
-        failureReason: adapterFailureReason || status.shutdownReason,
+        error: detail ?? "Runtime shutdown failed.",
+        failureReason: adapterFailureReason || detail,
         status,
       });
     }
@@ -158,7 +159,14 @@ export function buildApiApp(
 
   app.post("/control/emergency-stop", async (_request, reply) => {
     if (!runtime) return reply.code(503).send({ error: "Runtime is not initialized." });
-    await runtime.emergencyStop();
+    try {
+      await runtime.emergencyStop();
+    } catch (error) {
+      return reply.code(503).send({
+        error: error instanceof Error ? error.message : String(error),
+        status: runtime.getStatus(),
+      });
+    }
     const status = runtime.getStatus();
     if (status.controlWriteError || status.adapterShutdownFailures.length > 0) {
       const failures = status.adapterShutdownFailures.map(({ adapter, reason }) => `${adapter}: ${reason}`);

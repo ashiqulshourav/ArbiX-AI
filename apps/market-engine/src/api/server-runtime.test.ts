@@ -241,6 +241,38 @@ describe("API paper wallet baseline startup", () => {
     }
   });
 
+  it("reports a competing writer without creating or clearing an operator latch", async () => {
+    open();
+    const owner = database!;
+    const before = owner.connection.serialize();
+    const { runtime, engineDatabase } = createApiRuntime({ [DATABASE_PATH_ENV]: path });
+    const app = buildApiApp(runtime);
+    const expected = {
+      masterState: "ERROR",
+      startupError: expect.stringContaining("writer lock"),
+      startupHydrationError: expect.stringContaining("writer lock"),
+      shutdownReason: null,
+      emergencyStop: null,
+      controlWriteError: null,
+      canStart: false,
+      canEmergencyStop: false,
+      canResetEmergencyStop: false,
+      executionReady: false,
+    };
+    try {
+      expect(engineDatabase).toBeUndefined();
+      expect((await app.inject("/status")).json()).toMatchObject(expected);
+      for (const [action, code] of [["emergency-stop", 503], ["reset-emergency-stop", 409], ["start", 409]] as const) {
+        const response = await app.inject({ method: "POST", url: `/control/${action}` });
+        expect(response.statusCode).toBe(code);
+        expect(response.json().status).toMatchObject(expected);
+      }
+      expect(owner.connection.serialize().equals(before)).toBe(true);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("rejects malformed persisted asset symbols even when configuration is omitted", async () => {
     open(JSON.stringify(initial));
     database!.connection.prepare(`

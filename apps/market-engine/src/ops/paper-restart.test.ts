@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { recoverStaleWriterLock } from "../persistence/database.js";
 
 const childPath = fileURLToPath(new URL("./paper-restart-child.ts", import.meta.url));
 const count = process.env.ARBIX_OPS02_CYCLES ?? "96";
@@ -47,7 +48,7 @@ async function runStage(directory: string, stage: string) {
       // EngineDatabase intentionally requires explicit stale-lock ownership review.
       const lock = join(directory, "paper.sqlite.writer.lock");
       expect(JSON.parse(readFileSync(lock, "utf8")).pid).toBe(child.pid);
-      rmSync(lock);
+      expect(recoverStaleWriterLock(join(directory, "paper.sqlite"))).toBe(child.pid);
     } else {
       expect(exit, log).toEqual({ code: 0, signal: null });
     }

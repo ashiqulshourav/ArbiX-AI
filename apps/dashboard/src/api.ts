@@ -22,11 +22,13 @@ export interface EngineStatusPayload {
   activeExecutionCount: number | null;
   unresolvedExecutionCount: number | null;
   startupError: string | null;
+  startupHydrationError?: string | null;
   shutdownReason: string | null;
   shutdownInProgress?: boolean;
   emergencyStop?: { trigger: "operator" | "drain-timeout" | "interrupted"; activatedAt: number; persisted: boolean } | null;
   controlWriteError?: string | null;
   canStart?: boolean;
+  canEmergencyStop?: boolean;
   canResetEmergencyStop?: boolean;
   emergencyResetBlockReason?: string | null;
   configuredAdapters: number | null;
@@ -456,11 +458,13 @@ function decodeStatus(value: unknown): EngineStatusPayload {
       ? body.unresolvedExecutionCount
       : null,
     startupError: typeof body.startupError === "string" ? body.startupError : null,
+    startupHydrationError: typeof body.startupHydrationError === "string" ? body.startupHydrationError : null,
     shutdownReason: typeof body.shutdownReason === "string" ? body.shutdownReason : null,
     shutdownInProgress: typeof body.shutdownInProgress === "boolean" ? body.shutdownInProgress : undefined,
     emergencyStop,
     controlWriteError: typeof body.controlWriteError === "string" ? body.controlWriteError : null,
     canStart: typeof body.canStart === "boolean" ? body.canStart : undefined,
+    canEmergencyStop: typeof body.canEmergencyStop === "boolean" ? body.canEmergencyStop : undefined,
     canResetEmergencyStop: typeof body.canResetEmergencyStop === "boolean" ? body.canResetEmergencyStop : undefined,
     emergencyResetBlockReason: typeof body.emergencyResetBlockReason === "string" ? body.emergencyResetBlockReason : null,
     configuredAdapters: typeof adapters?.configured === "number"

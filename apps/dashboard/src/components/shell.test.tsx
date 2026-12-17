@@ -94,6 +94,25 @@ beforeEach(() => {
 });
 
 describe("DashboardShell engine controls", () => {
+  it("shows writer-lock startup failure without a latch or confirmed execution counts", async () => {
+    mockLoadOverview.mockResolvedValue(snapshot(engineStatus("ERROR", {
+      startupError: "Startup recovery failed: Database already has a writer lock.",
+      startupHydrationError: "Database already has a writer lock.",
+      emergencyStop: null,
+      shutdownReason: null,
+      canStart: false,
+      canEmergencyStop: false,
+      canResetEmergencyStop: false,
+    })));
+    renderShell();
+    expect((await screen.findByRole("alert")).textContent).toContain("Database already has a writer lock");
+    expect(screen.getByText("Active: Not reported")).toBeTruthy();
+    expect(screen.getByText("Unresolved: Not reported")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Emergency stop" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText(/Restart lock unconfirmed/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset emergency stop" })).toBeNull();
+  });
+
   it("marks the directly loaded route active and follows browser back and forward", () => {
     renderShell("/risk");
     const riskLink = screen.getByRole("link", { name: "Risk Management" });

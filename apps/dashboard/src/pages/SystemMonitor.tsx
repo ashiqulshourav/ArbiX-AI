@@ -242,13 +242,13 @@ export function SystemMonitor() {
           />
           <MetricCard
             label="Active executions"
-            value={showValue(engine?.activeExecutionCount, Boolean(engine), loading)}
+            value={showValue(engine?.startupHydrationError ? undefined : engine?.activeExecutionCount, Boolean(engine), loading)}
             note="Active execution count."
             icon="paper"
           />
           <MetricCard
             label="Unresolved executions"
-            value={showValue(engine?.unresolvedExecutionCount, Boolean(engine), loading)}
+            value={showValue(engine?.startupHydrationError ? undefined : engine?.unresolvedExecutionCount, Boolean(engine), loading)}
             note="Unresolved execution count."
             icon="clock"
           />

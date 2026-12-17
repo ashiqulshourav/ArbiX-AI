@@ -1,20 +1,23 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DATABASE_PATH_ENV,
   EngineDatabase,
   ENGINE_DATABASE_MIGRATIONS,
   openEngineDatabase,
+  recoverStaleWriterLock,
   resolveDatabasePath,
   runMigrations,
 } from "./database.js";
@@ -250,6 +253,9 @@ describe("SQLite persistence foundation", () => {
     expect(child.error).toBeUndefined();
     expect(child.status).toBe(0);
     expect(child.stdout).toContain("writer lock");
+    const lock = readFileSync(`${path}.writer.lock`);
+    expect(() => recoverStaleWriterLock(path)).toThrow(/owner PID .* exists/);
+    expect(readFileSync(`${path}.writer.lock`)).toEqual(lock);
     store.connection.prepare("SELECT 1").get();
   });
 
@@ -261,10 +267,74 @@ describe("SQLite persistence foundation", () => {
 
     store.close();
     openStores.pop();
-    store.close();
-
     expect(() => readFileSync(lockPath)).toThrow();
-    expect(createStore(path).connection.open).toBe(true);
+    const reopened = createStore(path);
+    const newLock = readFileSync(lockPath);
+    store.close();
+    expect(readFileSync(lockPath)).toEqual(newLock);
+    expect(reopened.connection.open).toBe(true);
+  });
+
+  it("serializes recovery of a stranded legacy lock without changing the paper data", async () => {
+    const path = join(makeTempDirectory(), "stranded.sqlite");
+    const moduleUrl = new URL("./database.ts", import.meta.url).href;
+    const childArgs = ["--import", "tsx", "--input-type=module", "--eval"];
+    const options = { cwd: fileURLToPath(new URL("../../", import.meta.url)),
+      env: { ...process.env, ARBIX_TEST_DATABASE_PATH: path }, timeout: 20_000 };
+    const child = await promisify(execFile)(process.execPath, [...childArgs, `
+      import { EngineDatabase } from ${JSON.stringify(moduleUrl)};
+      const store = new EngineDatabase({ path: process.env.ARBIX_TEST_DATABASE_PATH });
+      store.connection.exec("INSERT INTO runtime_state VALUES (1, 'RUNNING', null, 0, 'paper-only', 0, 1)");
+      console.log(process.pid);
+      // Intentionally leave the writer lock through process exit.
+      process.exit(0);
+    `], options);
+    const lock = `${path}.writer.lock`;
+    const { token, pid, createdAt } = JSON.parse(readFileSync(lock, "utf8"));
+    expect(pid).toBe(Number(child.stdout.trim()));
+    writeFileSync(lock, JSON.stringify({ token, pid, createdAt }));
+    const before = readFileSync(path);
+    const walBefore = readFileSync(`${path}-wal`);
+    const script = `
+      import { recoverStaleWriterLock } from ${JSON.stringify(moduleUrl)};
+      console.log(JSON.stringify(recoverStaleWriterLock(process.env.ARBIX_TEST_DATABASE_PATH)));
+    `;
+    const results = await Promise.all([0, 1].map(async () => {
+      const result = await promisify(execFile)(process.execPath, [...childArgs, script], options);
+      return JSON.parse(result.stdout);
+    }));
+    expect(results).toContain(pid);
+    expect(results).toContain(null);
+    // Reuse the same guard after SQLite has initialized its file.
+    writeFileSync(lock, JSON.stringify({ token, pid, createdAt }));
+    expect(recoverStaleWriterLock(path)).toBe(pid);
+    expect(readFileSync(path)).toEqual(before);
+    expect(readFileSync(`${path}-wal`)).toEqual(walBefore);
+    expect(createStore(path).connection.prepare("SELECT master_state FROM runtime_state").get())
+      .toEqual({ master_state: "RUNNING" });
+  }, 30_000);
+
+  it("preserves malformed, foreign and inaccessible writer locks", () => {
+    const path = join(makeTempDirectory(), "unverified.sqlite");
+    createStore(path).close();
+    const lock = `${path}.writer.lock`;
+    const owner = { token: randomUUID(), pid: 269_000, createdAt: Date.now(), host: hostname() };
+    for (const content of ["{", JSON.stringify({ ...owner, host: `${hostname()}-foreign` })]) {
+      writeFileSync(lock, content);
+      expect(() => recoverStaleWriterLock(path)).toThrow();
+      expect(readFileSync(lock, "utf8")).toBe(content);
+    }
+    writeFileSync(lock, JSON.stringify(owner));
+    const signal = vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+    });
+    try {
+      expect(() => recoverStaleWriterLock(path)).toThrow(/Cannot establish/);
+      expect(readFileSync(lock, "utf8")).toBe(JSON.stringify(owner));
+      expect(signal).toHaveBeenCalledWith(owner.pid, 0);
+    } finally {
+      signal.mockRestore();
+    }
   });
 
   it("adds the wallet baseline schema without changing existing financial rows", () => {
