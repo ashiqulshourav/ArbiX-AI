@@ -1,0 +1,322 @@
+﻿
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:9:} from "../config/trading-fees.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:10:import type { ExchangeId, SpotMarket } from 
+"../market/market-discovery.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:11:import type { MappedMarket } from 
+"../market/market-mapper.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:12:import { validateMarketOrderRules } from 
+"../market/trading-rules.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:13:import type { RiskManager } from 
+"../risk/risk-manager.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:14:import type {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:15:  ExecutionTracker,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:16:  LegStatus,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:17:  PairedExecutionCycle,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:18:  PaperRecoveryRecord,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:19:} from "../runtime/execution-tracker.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:20:import {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:21:  CapitalAllocationManager,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:22:  type CapitalReservation,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:23:  type CapitalReservationRecord,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:24:  type CapitalReservationOwnership,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:25:} from "./capital-allocation-manager.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:26:import {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:27:  VirtualWallet,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:28:  type WalletBatchOperation,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:29:  type WalletBatchPlan,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:30:} from "./virtual-wallet.js";
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:31:import {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:32:  ExecutionPersistenceRepository,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:33:  type ExecutionPersistenceFlags,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:34:  type PersistExecutionLeg,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:35:  type PersistRecoveryBatch,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:36:  type PersistRecoveryResolution,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:37:  type PersistedRiskAccountingEvent,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:38:  type PersistedRiskDailyState,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:39:  type PersistedExecutionLeg,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:381:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:382:export class PaperTradeExecutor {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:383:  private readonly trades: PaperTrade[] = [];
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:384:  private readonly executedOpportunityKeys = 
+new Set<string>();
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:385:  private readonly executions = new Map<string, 
+ExecutionContext>();
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:386:  private readonly maxRememberedOpportunities = 
+1_000;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:387:  private nextTradeId = 1;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:388:  private nextLocalCycleId = 1;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:389:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:390:  constructor(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:391:    private readonly wallet: VirtualWallet,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:392:    private readonly riskManager?: RiskManager,
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:393:    private readonly capitalManager?: 
+CapitalAllocationManager,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:394:    private readonly executionTracker?: 
+ExecutionTracker,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:395:    private readonly executionPersistence?: 
+ExecutionPersistenceRepository,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:396:    hydratedState?: PersistedRuntimeState,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:397:    private readonly startupHydrationError?: 
+string,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:398:  ) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:399:    if (this.startupHydrationError !== 
+undefined) return;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:400:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:401:    if (executionPersistence) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:402:      const state = 
+executionPersistence.initializeSession();
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:403:      const persistedRecords = 
+state.walletBalances.length > 0 ||
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:404:        state.walletTransactions.length > 0 ||
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:405:        state.executions.length > 0 ||
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:406:        state.riskDailyStates.length > 0 ||
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:407:        state.accountingEvents.length > 0;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:408:      if (persistedRecords && !hydratedState) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:409:        throw new Error("Persisted runtime 
+state must be hydrated by MarketEngineRuntime before execution.");
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:410:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:411:      if (hydratedState && state !== 
+hydratedState) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:649:    if (!outcomes.buy && !outcomes.sell) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:650:      const buyOperations = 
+this.createWalletOperations("buy", buyPlan, market, opportunity);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:651:      const sellOperations = 
+this.createWalletOperations("sell", sellPlan, market, opportunity);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:652:      const buyBalanceError = 
+this.validateWalletOperations(buyOperations);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:653:      const sellBalanceError = 
+this.validateWalletOperations(sellOperations);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:654:      if (buyBalanceError || sellBalanceError) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:655:        return { success: false, reason: 
+buyBalanceError ?? sellBalanceError ?? "Insufficient wallet balance." };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:656:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:657:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:658:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:659:    let reservationId: string | undefined;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:660:    let reservationOwnership: 
+CapitalReservationOwnership | undefined;
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:661:    if (this.capitalManager) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:662:      const request: CapitalReservation = {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:663:        buyExchange: opportunity.buyExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:664:        sellExchange: opportunity.sellExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:665:        amount: requiredQuote,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:666:        quoteAsset: market.quoteAsset,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:667:        quantityAsset: market.baseAsset,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:668:        quantity: opportunity.quantity,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:669:      };
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:670:      const capitalCheck = 
+this.capitalManager.reserve(request, this.wallet);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:671:      if (!capitalCheck.allowed) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:672:        return { success: false, reason: 
+`Capital allocation rejected: ${capitalCheck.reason}` };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:673:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:674:      reservationId = 
+capitalCheck.reservationId;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:675:      reservationOwnership = {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:676:        buyExchange: opportunity.buyExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:677:        sellExchange: opportunity.sellExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:678:      };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:679:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:680:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:681:    const cycleStartedAt = Date.now();
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:682:    let cycleId: string | null;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:683:    try {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:684:      cycleId = this.executionTracker
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:685:        ? this.executionTracker.beginCycle(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:686:            market.symbol,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:687:            opportunity.buyExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:688:            opportunity.sellExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:689:            opportunity.quantity,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:690:            this.executionPersistence ? 
+randomUUID() : undefined,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:691:          )
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:692:        : this.executionPersistence
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:693:          ? randomUUID()
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:694:          : 
+`paper-cycle-${this.nextLocalCycleId++}`;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:695:    } catch (error) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:696:      if (reservationId) {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:697:        
+this.capitalManager?.rollbackReservationCreation(reservationId);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:698:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:699:      return { success: false, reason: 
+this.errorMessage(error) };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:700:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:701:    if (!cycleId) {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:702:      if (reservationId) 
+this.capitalManager?.rollbackReservationCreation(reservationId);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:703:      return { success: false, reason: "Bot is 
+stopped or stopping; no new paper trade cycle is accepted." };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:704:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:705:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:706:    if (reservationId) {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:707:      const association = 
+this.capitalManager?.associateExecution(reservationId, cycleId);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:708:      if (!association?.associated) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:709:        this.rollbackNewExecution(cycleId, 
+reservationId);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:710:        this.reportCleanupFailure(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:711:          "Capital reservation association",
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:712:          new Error("Reservation could not be 
+associated with the paper execution cycle."),
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:713:        );
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:714:        return { success: false, reason: 
+"Capital reservation could not be associated with the execution cycle." };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:715:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:716:      reservationOwnership = {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:717:        buyExchange: opportunity.buyExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:718:        sellExchange: opportunity.sellExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:719:        executionId: cycleId,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:720:      };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:721:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:722:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:723:    const context: ExecutionContext = {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:724:      cycleId,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:725:      opportunityKey,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:750:      pendingAccountingEvents: [],
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:751:      accountingEventSequence: 0,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:752:      recoveryPersistenceUncertainIds: new 
+Set(),
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:753:      walletChangesCommitted: false,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:754:      reservationReleased: false,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:755:      resolution: null,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:756:      recoveryTransactions: [],
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:757:      trade: null,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:758:    };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:759:    if (this.executionPersistence) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:760:      try {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:761:        const reservation = reservationId
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:762:          ? 
+this.capitalManager?.getReservations().find(({ id }) => id === reservationId) ?? null
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:763:          : null;
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:764:        
+this.executionPersistence.createExecution({
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:765:          cycleId,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:766:          symbol: context.symbol,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:767:          expectedQuantity: 
+context.expectedQuantity,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:768:          startedAt: cycleStartedAt,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:769:          opportunityKey,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:770:          contextJson: 
+this.serializeExecutionContext(context),
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:771:          buyExchange: context.buyExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:772:          sellExchange: context.sellExchange,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:773:          reservation,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:774:        });
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:775:      } catch (error) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:776:        this.rollbackNewExecution(cycleId, 
+reservationId);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:777:        return {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:778:          success: false,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:779:          reason: `Execution persistence failed 
+before wallet changes: ${this.errorMessage(error)}`,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:780:        };
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:781:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:782:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1825:      pendingAccountingEvents: [],
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1826:      recoveryPersistenceUncertainIds: [],
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1827:    });
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1828:  }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1829:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1830:  private rollbackNewExecution(cycleId: 
+string, reservationId?: string): void {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1831:    try {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1832:      
+this.executionTracker?.rollbackCycleCreation(cycleId);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1833:    } catch (error) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1834:      this.reportCleanupFailure("Execution 
+cycle rollback", error);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1835:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1836:    if (!reservationId) return;
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:1837:    const reservation = 
+this.capitalManager?.getReservations()
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1838:      .find(({ id }) => id === reservationId);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1839:    try {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:1840:      
+this.capitalManager?.rollbackReservationCreation(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1841:        reservationId,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1842:        reservation?.executionId ?? undefined,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1843:      );
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1844:    } catch (error) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1845:      this.reportCleanupFailure("Capital 
+reservation rollback", error);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1846:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1847:  }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1848:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1849:  private createWalletOperations(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1850:    side: "buy" | "sell",
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1851:    plan: PlannedLegUpdate,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1852:    market: MappedMarket,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1853:    opportunity: ArbitrageOpportunity,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1854:  ): WalletBatchOperation[] {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1855:    if (plan.deltaAmount.isZero()) return [];
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1856:    const exchange = side === "buy" ? 
+opportunity.buyExchange : opportunity.sellExchange;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1857:    const operations: WalletBatchOperation[] = 
+side === "buy"
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:1858:      ? [
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2229:      executionId: context.cycleId,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2230:      recoveryId,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2231:      eventType,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2232:      amount,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2233:      timestamp: Date.now(),
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2234:    });
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2235:  }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2236:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2237:  private releaseReservation(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2238:    reservationId: string | undefined,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2239:    ownership: CapitalReservationOwnership | 
+undefined,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2240:  ): boolean {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:2241:    if (!reservationId || 
+!this.capitalManager) return true;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2242:    try {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:2243:      const result = 
+this.capitalManager.release(reservationId, ownership);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2244:      if (result.status === "rejected" || 
+result.status === "unknown") {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2245:        throw new Error(`Reservation 
+${result.status}: ${"reason" in result ? result.reason : result.reservationId}`);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2246:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2247:      return true;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2248:    } catch (error) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2249:      this.reportCleanupFailure("Capital 
+reservation release", error);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2250:      return false;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2251:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2252:  }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2253:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2254:  private releaseContextReservation(context: 
+ExecutionContext): boolean {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2255:    if (context.reservationReleased) return 
+true;
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:2256:    if (!context.reservationId || 
+!this.capitalManager) return true;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2257:    try {
+> apps\market-engine\src\portfolio\paper-trade-executor.ts:2258:      const result = 
+this.capitalManager.release(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2259:        context.reservationId,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2260:        context.reservationOwnership,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2261:      );
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2262:      if (result.status === "rejected" || 
+result.status === "unknown") {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2263:        throw new Error(
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2264:          `Reservation ${result.status}: 
+${"reason" in result ? result.reason : result.reservationId}`,
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2265:        );
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2266:      }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2267:      context.reservationReleased = true;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2268:      return true;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2269:    } catch (error) {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2270:      this.reportCleanupFailure("Capital 
+reservation release", error);
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2271:      return false;
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2272:    }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2273:  }
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2274:
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2275:  private resolvedWithoutTradeResult(context: 
+ExecutionContext): PaperTradeExecutionResult {
+  apps\market-engine\src\portfolio\paper-trade-executor.ts:2276:    const released = 
+this.releaseContextReservation(context);
+
+
