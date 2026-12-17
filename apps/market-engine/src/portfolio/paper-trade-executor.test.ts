@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Decimal } from "decimal.js";
 import Database from "better-sqlite3";
+import { buildApiApp } from "../api/app.js";
 import { createApiRuntime } from "../api/server-runtime.js";
 import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
@@ -34,7 +35,7 @@ const RESTART_INITIAL_BALANCES = {
 };
 const RESTART_CAPITAL = {
   globalMaxCapitalAllocation: "50",
-  exchangeAllocations: { binance: "40", bybit: "10" },
+  exchangeAllocations: { binance: "39", bybit: "11" },
 };
 
 function createMarket(): MappedMarket {
@@ -81,12 +82,12 @@ function createBook(bid: string, ask: string): OrderBook {
   return book;
 }
 
-function createOpportunity(market: MappedMarket, quantity = "1"): ArbitrageOpportunity {
+function createOpportunity(market: MappedMarket, quantity = "1", sellBid = "102"): ArbitrageOpportunity {
   const manager = new MultiCoinOrderBookManager();
 
   manager.register("binance", SYMBOL, createBook("98", "99"));
 
-  manager.register("bybit", SYMBOL, createBook("102", "103"));
+  manager.register("bybit", SYMBOL, createBook(sellBid, new Decimal(sellBid).plus(1).toString()));
 
   manager.setConnectionState("binance", SYMBOL, "connected");
   manager.setConnectionState("bybit", SYMBOL, "connected");
@@ -173,6 +174,15 @@ function createRiskManager(
   });
 }
 
+function createPersistedCapitalManager(
+  repository: ExecutionPersistenceRepository,
+  config = RESTART_CAPITAL,
+): CapitalAllocationManager {
+  const manager = new CapitalAllocationManager(config, undefined, undefined, undefined, repository);
+  repository.initializeCapitalConfiguration(manager.getConfiguration());
+  return manager;
+}
+
 function persistExecutionInDatabase(directory: string, unresolved = false): EngineDatabase {
   const database = new EngineDatabase({ path: join(directory, "state.sqlite") });
   const market = createMarket();
@@ -180,9 +190,9 @@ function persistExecutionInDatabase(directory: string, unresolved = false): Engi
   const tracker = new ExecutionTracker();
   tracker.setStarting();
   tracker.setRunning();
-  const capital = new CapitalAllocationManager(RESTART_CAPITAL);
   const repository = new ExecutionPersistenceRepository(database);
   repository.reconcileInitialWalletBaseline(RESTART_INITIAL_BALANCES);
+  const capital = createPersistedCapitalManager(repository);
   const executor = new PaperTradeExecutor(
     new VirtualWallet(RESTART_INITIAL_BALANCES),
     createRiskManager({ minNetProfit: "0.01" }),
@@ -204,6 +214,7 @@ function persistExecutionInDatabase(directory: string, unresolved = false): Engi
     database.close();
     throw new Error("Could not create the persisted execution fixture.");
   }
+  database.connection.exec("DELETE FROM capital_configuration");
   return database;
 }
 
@@ -213,13 +224,15 @@ function createResolutionFixture(
 ) {
   const repository = new ExecutionPersistenceRepository(database);
   repository.reconcileInitialWalletBaseline(RESTART_INITIAL_BALANCES);
-  const capital = new CapitalAllocationManager(RESTART_CAPITAL);
+  const capital = createPersistedCapitalManager(repository);
   const tracker = new ExecutionTracker();
   tracker.setStarting();
   tracker.setRunning();
+  const wallet = new VirtualWallet(RESTART_INITIAL_BALANCES);
+  const risk = createRiskManager({ minNetProfit: "0.01" });
   const executor = new PaperTradeExecutor(
-    new VirtualWallet(RESTART_INITIAL_BALANCES),
-    createRiskManager({ minNetProfit: "0.01" }),
+    wallet,
+    risk,
     capital,
     tracker,
     repository,
@@ -238,7 +251,7 @@ function createResolutionFixture(
     }
     return executor.execute(opportunity, market);
   };
-  return { capital, repository, market, opportunity, recovery, resolve };
+  return { capital, repository, market, opportunity, recovery, resolve, wallet, risk, executor };
 }
 
 function readResolution(database: EngineDatabase) {
@@ -260,6 +273,252 @@ function readResolution(database: EngineDatabase) {
     contextReleasedFlag: number;
   };
 }
+
+describe("ACC-01 durable capital boundaries", () => {
+  it("requires a repository-bound manager and keeps runtime accounting behind the executor", () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      const repository = new ExecutionPersistenceRepository(database);
+      const before = database.connection.serialize();
+      const wallet = createWallet();
+      expect(() => new PaperTradeExecutor(wallet, undefined, undefined, undefined, repository))
+        .toThrow(/requires a capital manager bound to the same repository/);
+      expect(() => new PaperTradeExecutor(wallet, undefined, new CapitalAllocationManager(RESTART_CAPITAL), undefined, repository))
+        .toThrow(/bound to the same repository/);
+      expect(database.connection.serialize()).toEqual(before);
+      const runtime = new MarketEngineRuntime({ initialBalances: RESTART_INITIAL_BALANCES, executionPersistence: repository });
+      runtime.executionTracker.setStarting();
+      runtime.executionTracker.setRunning();
+      expect(runtime.wallet).not.toHaveProperty("executeBatch");
+      expect(runtime.riskManager).not.toHaveProperty("recordExecution");
+      const configured = database.connection.serialize();
+      const market = createMarket();
+      expect(runtime.paperExecutor.execute(createOpportunity(market, "0.1"), market)).toMatchObject({
+        success: false, reason: expect.stringContaining("allocation is missing"),
+      });
+      expect(database.connection.serialize()).toEqual(configured);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("commits the hold before wallet writes and rejects direct release or rollback before settlement", () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      const fixture = createResolutionFixture(database, "paired-fill");
+      const commitBatch = fixture.wallet.executeBatchWithCommit.bind(fixture.wallet);
+      const writes = vi.spyOn(fixture.wallet, "executeBatchWithCommit").mockImplementation((operations, commit) => {
+        expect(readResolution(database)).toMatchObject({ reservationStatus: "ACTIVE", releasedFlag: 0 });
+        expect(fixture.capital.getStatus().activeGlobalExposure).toBe("20.4204");
+        commitBatch(operations, commit);
+      });
+      const opened = fixture.executor.execute(fixture.opportunity, fixture.market, { sell: { status: "pending" } });
+      expect(opened).toMatchObject({ success: false, unresolved: true });
+      expect(writes).toHaveBeenCalledOnce();
+      const { reservationId, cycleId } = readResolution(database);
+      const owner = { executionId: cycleId, buyExchange: "binance", sellExchange: "bybit" } as const;
+      const before = database.connection.serialize();
+      expect(fixture.capital.release(reservationId)).toMatchObject({ status: "rejected" });
+      expect(fixture.capital.release(reservationId, owner)).toMatchObject({ status: "rejected" });
+      expect(() => fixture.capital.rollbackReservationCreation(reservationId, cycleId)).toThrow(/durably recorded/);
+      expect(database.connection.serialize()).toEqual(before);
+      expect(fixture.executor.reconcileExecution(cycleId, refreshOpportunity(fixture.opportunity), fixture.market,
+        { sell: { status: "filled" } })).toMatchObject({ success: true });
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(fixture.capital.release(reservationId, owner)).toMatchObject({ status: "already_released" });
+      expect(fixture.capital.getStatus().activeGlobalExposure).toBe("0");
+    } finally {
+      database.close();
+    }
+  });
+
+  it("retains the cycle and hold when creation commits but its acknowledgement fails", () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fixture = createResolutionFixture(database, "paired-fill");
+      const create = fixture.repository.createExecution.bind(fixture.repository);
+      vi.spyOn(fixture.repository, "createExecution").mockImplementationOnce((execution) => {
+        create(execution);
+        throw new Error("Lost creation acknowledgement.");
+      });
+      expect(fixture.resolve()).toMatchObject({ success: false, reason: expect.stringContaining("Lost creation acknowledgement") });
+      expect(readResolution(database)).toMatchObject({ reservationStatus: "ACTIVE", releasedFlag: 0 });
+      expect(fixture.capital.getStatus().activeGlobalExposure).toBe("20.4204");
+      expect(fixture.executor.getExecutionStatus().unresolvedExecutionCount).toBe(1);
+      expect(fixture.wallet.getTransactions()).toEqual([]);
+    } finally {
+      report.mockRestore();
+      database.close();
+    }
+  });
+
+  it.each(["execution_legs", "risk_accounting_events"] as const)(
+    "blocks subsequent mutations and rolls back speculative accounting after a %s write failure",
+    async (table) => {
+      const database = new EngineDatabase({ path: ":memory:" });
+      const report = vi.spyOn(console, "error").mockImplementation(() => {});
+      const runtime = new MarketEngineRuntime({
+        initialBalances: RESTART_INITIAL_BALANCES, capital: RESTART_CAPITAL,
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      const app = buildApiApp(runtime);
+      try {
+        runtime.executionTracker.setStarting();
+        runtime.executionTracker.setRunning();
+        const market = createMarket();
+        const opportunity = createOpportunity(market, "0.1");
+        const riskBefore = runtime.getRiskStatus();
+        database.connection.exec(`
+          CREATE TEMP TRIGGER fail_write BEFORE INSERT ON ${table}
+          ${table === "execution_legs" ? "WHEN NEW.filled_amount != '0'" : ""}
+          BEGIN SELECT RAISE(ABORT, 'injected durable write failure'); END
+        `);
+        expect(runtime.paperExecutor.execute(opportunity, market)).toMatchObject({ success: false, unresolved: true });
+        const { cycleId } = readResolution(database);
+        const before = database.connection.serialize();
+        const wallet = runtime.getPortfolio();
+        const held = runtime.getCapitalStatus();
+        const blocked = { success: false, reason: expect.stringContaining("injected durable write failure") };
+        expect(runtime.getRiskStatus()).toEqual(riskBefore);
+        expect(runtime.wallet.getTransactions()).toHaveLength(table === "execution_legs" ? 0 : 6);
+        expect(runtime.paperExecutor.execute(opportunity, market)).toEqual(blocked);
+        expect(runtime.paperExecutor.reconcileExecution(cycleId, opportunity, market, {})).toEqual(blocked);
+        expect(runtime.paperExecutor.recoverExecution(cycleId,
+          createRecoveryRequest(opportunity, "failed-session", "0.1", "binance"))).toEqual(blocked);
+        const update = await app.inject({ method: "POST", url: "/capital", payload: { exchangeAllocations: { binance: "38" } } });
+        expect(update.statusCode).toBe(400);
+        expect(update.json().error).toContain("injected durable write failure");
+        expect(runtime.getPortfolio()).toEqual(wallet);
+        expect(runtime.getCapitalStatus()).toEqual(held);
+        expect(database.connection.serialize()).toEqual(before);
+      } finally {
+        report.mockRestore();
+        await app.close();
+        database.close();
+      }
+    },
+  );
+
+  it("rejects a repriced sell above the held amount before either venue wallet changes", () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      const fixture = createResolutionFixture(database, "paired-fill");
+      const pending = { status: "pending" } as const;
+      fixture.executor.execute(fixture.opportunity, fixture.market, { buy: pending, sell: pending });
+      const { cycleId } = readResolution(database);
+      const before = database.connection.serialize();
+      const filled = { status: "filled" } as const;
+      const highBid = createOpportunity(fixture.market, "0.1", "115");
+      expect(fixture.executor.reconcileExecution(cycleId, highBid, fixture.market, { buy: filled, sell: filled }))
+        .toMatchObject({ success: false, reason: expect.stringContaining("exceeds the held capital bound") });
+      expect(fixture.wallet.getTransactions()).toEqual([]);
+      expect(database.connection.serialize()).toEqual(before);
+      expect(fixture.executor.reconcileExecution(cycleId, refreshOpportunity(fixture.opportunity), fixture.market,
+        { buy: filled, sell: filled })).toMatchObject({ success: true });
+    } finally {
+      database.close();
+    }
+  });
+
+  it("holds the sell fee in base inventory and separates the buy quote debit from the paired bound", () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    const restoreFee = setPaperFeeAsset("bybit", { kind: "base" });
+    try {
+      const market = createMarket();
+      const opportunity = createOpportunity(market, "0.1");
+      const repository = new ExecutionPersistenceRepository(database);
+      const wallet = new VirtualWallet({ binance: { USDT: "9.9099" }, bybit: { BTC: "0.1" } });
+      const capital = createPersistedCapitalManager(repository);
+      const executor = new PaperTradeExecutor(wallet, undefined, capital, undefined, repository);
+      expect(executor.execute(opportunity, market)).toMatchObject({ success: false, reason: expect.stringContaining("BTC balance") });
+      expect(capital.getReservations()).toEqual([]);
+      wallet.deposit("bybit", "BTC", "0.0001");
+      const capped = new CapitalAllocationManager({
+        globalMaxCapitalAllocation: "21", exchangeAllocations: { binance: "11", bybit: "10" },
+      });
+      expect(new PaperTradeExecutor(wallet, undefined, capped).execute(opportunity, market))
+        .toMatchObject({ success: false, reason: expect.stringContaining("Effective usable capital") });
+      expect(executor.execute(opportunity, market, { buy: { status: "pending" }, sell: { status: "pending" } }))
+        .toMatchObject({ success: false, unresolved: true });
+      expect(capital.getStatus()).toMatchObject({
+        activeExchangeExposure: { binance: "10.2102", bybit: "10.2102" },
+        reservations: [{ buyQuoteRequired: "9.9099", sellBaseRequired: "0.1001" }],
+      });
+    } finally {
+      restoreFee();
+      database.close();
+    }
+  });
+
+  it.each(["pending", "partial", "unknown"] as const)(
+    "reports %s exposure in the stop API and restores the legacy hold without rewriting it",
+    async (status) => {
+      const directory = mkdtempSync(join(tmpdir(), "arbix-capital-shutdown-"));
+      const path = join(directory, "state.sqlite");
+      let database = new EngineDatabase({ path });
+      const runtime = new MarketEngineRuntime({
+        initialBalances: RESTART_INITIAL_BALANCES, capital: RESTART_CAPITAL, gracefulShutdownTimeoutMs: 20,
+        executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      const app = buildApiApp(runtime);
+      try {
+        runtime.executionTracker.setStarting();
+        runtime.executionTracker.setRunning();
+        const market = createMarket();
+        const opportunity = createOpportunity(market, "0.1");
+        const buy = status === "partial" ? { status, filledQuantity: "0.04" } as const : { status };
+        const result = runtime.paperExecutor.execute(opportunity, market, { buy, sell: { status: "pending" } });
+        expect(result).toMatchObject({ success: false, unresolved: true });
+        const stop = await app.inject({ method: "POST", url: "/control/stop" });
+        expect(stop.statusCode).toBe(503);
+        expect(stop.json().status).toMatchObject({ masterState: "ERROR" });
+        expect(runtime.paperExecutor.execute(createOpportunity(market, "0.09"), market)).toMatchObject({ success: false });
+        const held = readResolution(database);
+        expect(held).toMatchObject({ reservationStatus: "ACTIVE", releasedFlag: 0 });
+        database.connection.prepare("UPDATE capital_reservations SET amount = ?").run("9.9099");
+        database.close();
+        database = new EngineDatabase({ path });
+        const restarted = new MarketEngineRuntime({ executionPersistence: new ExecutionPersistenceRepository(database) });
+        expect(restarted.startupHydrationError).toBeNull();
+        expect(restarted.executionTracker.getStatus().unresolvedExecutionCount).toBe(1);
+        expect(restarted.getCapitalStatus().activeGlobalExposure).toBe("20.4204");
+        expect(readResolution(database)).toEqual(held);
+        expect(database.connection.prepare("SELECT amount FROM capital_reservations").get()).toEqual({ amount: "9.9099" });
+      } finally {
+        await app.close();
+        database.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rolls back new legacy settings when startup cannot durably release a resolved hold", async () => {
+    const database = new EngineDatabase({ path: ":memory:" });
+    try {
+      const fixture = createResolutionFixture(database, "zero-fill");
+      expect(fixture.resolve()).toMatchObject({ resolvedWithoutTrade: true });
+      database.connection.exec(`
+        DELETE FROM capital_configuration;
+        UPDATE capital_reservations SET status = 'ACTIVE', released_at = NULL;
+        UPDATE execution_context SET reservation_released = 0,
+          context_json = json_set(context_json, '$.reservationReleased', json('false'));
+        CREATE TEMP TRIGGER fail_legacy_release BEFORE UPDATE ON capital_reservations
+        BEGIN SELECT RAISE(ABORT, 'injected legacy release failure'); END;
+      `);
+      const before = database.connection.serialize();
+      const blocked = new MarketEngineRuntime({
+        capital: RESTART_CAPITAL, executionPersistence: new ExecutionPersistenceRepository(database),
+      });
+      await expect(blocked.start()).rejects.toThrow(/injected legacy release failure/);
+      expect(database.connection.serialize()).toEqual(before);
+      expect(readResolution(database)).toMatchObject({ reservationStatus: "ACTIVE", releasedFlag: 0 });
+      expect(database.connection.prepare("SELECT * FROM capital_configuration").get()).toBeUndefined();
+    } finally {
+      database.close();
+    }
+  });
+});
 
 describe.each(["paired-fill", "zero-fill", "recovered"] as const)("%s capital settlement", (resolution) => {
   it("commits the resolution and release flags before memory release and survives restart and retry", () => {
@@ -422,6 +681,7 @@ it("keeps a partial reservation and fails closed when its persisted resolution c
   try {
     database = persistExecutionInDatabase(directory, true);
     const partial = readResolution(database);
+    createPersistedCapitalManager(new ExecutionPersistenceRepository(database!));
     expect(() => new ExecutionPersistenceRepository(database!)
       .releaseReservation(partial.cycleId, partial.reservationId)).toThrow(/before execution .* is resolved/);
     expect(readResolution(database)).toEqual(partial);
@@ -469,7 +729,7 @@ describe("PaperTradeExecutor", () => {
   it("rejects paper execution when capital or master state would be exceeded", () => {
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const tracker = new ExecutionTracker(100);
     tracker.setStarting();
@@ -508,7 +768,8 @@ describe("PaperTradeExecutor", () => {
       const tracker = new ExecutionTracker(100);
       tracker.setStarting();
       tracker.setRunning();
-      const capital = new CapitalAllocationManager({
+      const repository = new ExecutionPersistenceRepository(database);
+      const capital = createPersistedCapitalManager(repository, {
         globalMaxCapitalAllocation: "50",
         exchangeAllocations: { binance: "25", bybit: "25" },
       });
@@ -518,7 +779,7 @@ describe("PaperTradeExecutor", () => {
         riskManager,
         capital,
         tracker,
-        new ExecutionPersistenceRepository(database),
+        repository,
       );
 
       const result = executor.execute(smallOpportunity, market);
@@ -578,7 +839,8 @@ describe("PaperTradeExecutor", () => {
       const tracker = new ExecutionTracker(100);
       tracker.setStarting();
       tracker.setRunning();
-      const capital = new CapitalAllocationManager({
+      const repository = new ExecutionPersistenceRepository(database);
+      const capital = createPersistedCapitalManager(repository, {
         globalMaxCapitalAllocation: "50",
         exchangeAllocations: { binance: "25", bybit: "25" },
       });
@@ -588,7 +850,7 @@ describe("PaperTradeExecutor", () => {
         riskManager,
         capital,
         tracker,
-        new ExecutionPersistenceRepository(database),
+        repository,
       );
       const execution = executor.execute(opportunity, market, {
         buy: { status: "filled" },
@@ -665,7 +927,8 @@ describe("PaperTradeExecutor", () => {
       const tracker = new ExecutionTracker(100);
       tracker.setStarting();
       tracker.setRunning();
-      const capital = new CapitalAllocationManager({
+      const repository = new ExecutionPersistenceRepository(database);
+      const capital = createPersistedCapitalManager(repository, {
         globalMaxCapitalAllocation: "50",
         exchangeAllocations: { binance: "25", bybit: "25" },
       });
@@ -674,7 +937,7 @@ describe("PaperTradeExecutor", () => {
         createRiskManager({ minNetProfit: "0.01" }),
         capital,
         tracker,
-        new ExecutionPersistenceRepository(database),
+        repository,
       );
       const execution = executor.execute(opportunity, market, {
         buy: { status: "filled" },
@@ -729,7 +992,8 @@ describe("PaperTradeExecutor", () => {
       const tracker = new ExecutionTracker(100);
       tracker.setStarting();
       tracker.setRunning();
-      const capital = new CapitalAllocationManager({
+      const repository = new ExecutionPersistenceRepository(database);
+      const capital = createPersistedCapitalManager(repository, {
         globalMaxCapitalAllocation: "50",
         exchangeAllocations: { binance: "25", bybit: "25" },
       });
@@ -738,7 +1002,7 @@ describe("PaperTradeExecutor", () => {
         undefined,
         capital,
         tracker,
-        new ExecutionPersistenceRepository(database),
+        repository,
       );
 
       const result = executor.execute(createOpportunity(market, "0.1"), market);
@@ -1144,7 +1408,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const release = vi.spyOn(capital, "release");
     const reconcile = vi.spyOn(tracker, "reconcile").mockImplementation(() => {
@@ -1180,7 +1444,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const release = vi.spyOn(capital, "release");
     const reconcile = vi.spyOn(tracker, "reconcile");
@@ -1209,7 +1473,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const release = vi.spyOn(capital, "release");
     const reconcile = vi.spyOn(tracker, "reconcile");
@@ -1245,7 +1509,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
@@ -1310,7 +1574,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const reserve = vi.spyOn(capital, "reserve");
     const release = vi.spyOn(capital, "release").mockImplementation(() => {
@@ -1366,7 +1630,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const reserve = vi.spyOn(capital, "reserve");
     const release = vi.spyOn(capital, "release");
@@ -1637,7 +1901,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
@@ -1764,7 +2028,7 @@ describe("PaperTradeExecutor", () => {
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
     const walletBefore = wallet.getPortfolioSummary();
@@ -1810,7 +2074,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
@@ -1846,7 +2110,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
     const initial = executor.execute(opportunity, market, {
@@ -1918,7 +2182,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
     executor.execute(opportunity, market, {
@@ -1927,16 +2191,22 @@ describe("PaperTradeExecutor", () => {
     });
     const binanceBefore = wallet.getExchangeBalances("binance");
 
-    const result = executor.recoverExecution("paired-1", createRecoveryRequest(
+    const request = createRecoveryRequest(
       opportunity, "buy-back-on-sell-venue", "0.1", "bybit",
-    ));
+    );
+    expect(executor.recoverExecution("paired-1", request)).toMatchObject({
+      success: false, reason: "Paper recovery exceeds the held capital bound.",
+    });
+    const result = executor.recoverExecution("paired-1", {
+      ...request, book: { ...request.book, asks: [{ price: "102", quantity: "1" }] },
+    });
 
     expect(result).toMatchObject({ success: true, resolved: true });
     if (!result.success) return;
-    expect(result.recovery).toMatchObject({ exchange: "bybit", side: "buy", price: "103", committed: true });
+    expect(result.recovery).toMatchObject({ exchange: "bybit", side: "buy", price: "102", committed: true });
     expect(wallet.getExchangeBalances("binance")).toEqual(binanceBefore);
     expect(wallet.getBalance("bybit", "BTC")).toBe("2");
-    expect(wallet.getBalance("bybit", "USDT")).toBe("0.8795");
+    expect(wallet.getBalance("bybit", "USDT")).toBe("0.9796");
     expect(capital.getStatus().reservations[0]?.status).toBe("RELEASED");
     expect(executor.getTrades()).toHaveLength(0);
   });
@@ -1950,7 +2220,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
     const initial = executor.execute(opportunity, market, {
@@ -1990,7 +2260,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
     executor.execute(opportunity, market, {
@@ -2053,7 +2323,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
@@ -2092,7 +2362,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     const report = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -2149,7 +2419,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     executor = new PaperTradeExecutor(wallet, undefined, capital, tracker);
     const result = executor.execute(opportunity, market, {
@@ -2443,7 +2713,7 @@ describe("PaperTradeExecutor", () => {
       const updated = runtime.capitalManager.updateConfig({
         globalMaxCapitalAllocation: "45", exchangeAllocations: { binance: "26", bybit: "18" },
       });
-      expect(updated.activeGlobalExposure).toBe("19.8198");
+      expect(updated.activeGlobalExposure).toBe("20.4204");
       database.close();
       database = new EngineDatabase({ path });
 
@@ -2607,10 +2877,7 @@ describe("PaperTradeExecutor", () => {
       const localOpportunity = createOpportunity(localMarket, "0.1");
       const localWallet = createWallet();
       const localRisk = createRiskManager({ minNetProfit: "0.01" });
-      const localCapital = new CapitalAllocationManager({
-        globalMaxCapitalAllocation: "50",
-        exchangeAllocations: { binance: "40", bybit: "10" },
-      });
+
       const localTracker = new ExecutionTracker();
       localTracker.setStarting();
       localTracker.setRunning();
@@ -2619,6 +2886,7 @@ describe("PaperTradeExecutor", () => {
         binance: { USDT: "1000" },
         bybit: { BTC: "2" },
       });
+      const localCapital = createPersistedCapitalManager(localRepository);
       const localExecutor = new PaperTradeExecutor(
         localWallet,
         localRisk,
@@ -2650,7 +2918,7 @@ describe("PaperTradeExecutor", () => {
         initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" } },
         capital: {
           globalMaxCapitalAllocation: "50",
-          exchangeAllocations: { binance: "40", bybit: "10" },
+          exchangeAllocations: { binance: "39", bybit: "11" },
         },
         executionPersistence: new ExecutionPersistenceRepository(database),
       });
@@ -2774,7 +3042,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const riskManager = createRiskManager({ minNetProfit: "0.01" });
     executor = new PaperTradeExecutor(wallet, riskManager, capital, tracker);
@@ -2948,7 +3216,7 @@ describe("PaperTradeExecutor", () => {
     tracker.setRunning();
     const capital = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",
-      exchangeAllocations: { binance: "40", bybit: "10" },
+      exchangeAllocations: { binance: "39", bybit: "11" },
     });
     const release = vi.spyOn(capital, "release").mockImplementation(() => {
       throw new Error("Injected capital release failure.");
@@ -3007,7 +3275,7 @@ describe("verified legacy wallet baseline onboarding", () => {
       const tracker = new ExecutionTracker();
       tracker.setStarting();
       tracker.setRunning();
-      const capital = new CapitalAllocationManager(RESTART_CAPITAL);
+      const capital = createPersistedCapitalManager(repository);
       const risk = createRiskManager({ minNetProfit: "0.01", maxDailyTrades: 20 });
       const executor = new PaperTradeExecutor(wallet, risk, capital, tracker, repository);
       expect(executor.execute(createOpportunity(market, "0.1"), market).success).toBe(true);
@@ -3024,6 +3292,7 @@ describe("verified legacy wallet baseline onboarding", () => {
         buy: { status: "partial", filledQuantity: "0.04" }, sell: { status: "filled" },
       });
       if (!("unresolved" in partial)) throw new Error("Expected a partial fill in the legacy fixture.");
+      connection.exec("DELETE FROM capital_configuration");
       return { wallet, tracker, capital, risk, executor, cycleId: partial.cycleId };
     } finally {
       connection.close();

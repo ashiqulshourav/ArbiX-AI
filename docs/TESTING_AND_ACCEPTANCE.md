@@ -2,19 +2,19 @@
 
 ## Last recorded verification
 
-The Phase 6.7 handoff reports automated verification against implementation commit `455c6d1` on the **2026-12-17 checkpoint**. The exact test-run timestamps and CLI transcripts were unavailable to the documentation review. The source and test inventory were inspected on 2026-12-17 at checkout `dd9d510`, which changed only audit exports relative to `455c6d1`.
+ACC-01 was verified on 2026-12-17 in the working tree based on `41e5876`. Engine checks used `ARBIX_DATABASE_PATH=:memory:` as a fallback. File-backed cases created isolated temporary databases. The existing Windows writer-lock and onboarding CLI subprocess tests ran with normal process permissions after the restricted subprocess environment failed.
 
-| Check | Result from the Phase 6.7 handoff |
+| Command | ACC-01 result |
 | --- | --- |
-| Market engine full suite | **496 passed** |
-| Dashboard full suite | **61 passed** |
-| Focused engine tests | **352 passed**, included within the 496 engine tests |
-| Workspace typecheck | **Passed** |
-| Production build | **Passed** |
-| Git diff check | **Passed** |
-| Independent cross-file capital and persistence acceptance | **Pending** under ACC-01 |
+| `pnpm --filter @arbix/market-engine exec vitest run src/config src/api src/persistence src/runtime src/portfolio` | **368 passed** in 13 files, included in the engine suite |
+| `pnpm --filter @arbix/market-engine exec vitest run` | **512 passed** in 30 files |
+| `pnpm --filter @arbix/dashboard test` | **61 passed** in 10 files |
+| `pnpm --filter @arbix/market-engine typecheck` | **Passed** |
+| `pnpm typecheck` | **Passed** |
+| `pnpm build` | **Passed** |
+| `git diff --check` | **Passed** |
 
-The documentation task checks links, scope and Git whitespace and leaves the reported automated baseline as historical evidence. A passing test supports its assertions and reachable paths. Independent acceptance requires examining the contracts across callers, layers and failure modes and reporting all outstanding items.
+Independent capital and persistence acceptance is recorded as complete for the paper runtime. [AUD-01 through AUD-11](SAFETY_INVARIANTS.md#independent-capital-acceptance). The previous Phase 6.7 handoff at `455c6d1` reported 496 engine tests and 61 dashboard tests passing, including 352 focused engine tests, plus passing typecheck, build and Git diff checks.
 
 ## Commands
 
@@ -67,6 +67,15 @@ For focused investigation, append a Vitest `-t` pattern or name specific test fi
 | OPS-02 operational paper soak | Approved run duration/workloads, reconnect and clean/dirty restart trials, financial snapshots and failure diagnostics. Prove no accounting drift or duplicated records. |
 | Any account integration or live change | Explicit prior user approval and separate acceptance plan. The current suites exercise public market data and simulated accounting. |
 
-The main pending coverage decisions are lower-level direct calls versus runtime-owned paths, repository admission against active limits, cross-layer failure and restart sequencing, per-leg exposure valuation, and combined unresolved shutdown. Review [the audit matrix](SAFETY_INVARIANTS.md#independent-capital-acceptance) before treating any of those as a proven defect or a verified safeguard.
+## ACC-01 regression evidence
+
+| Test location | Evidence |
+| --- | --- |
+| [Executor integration](../apps/market-engine/src/portfolio/paper-trade-executor.test.ts) | Same-repository wiring, durable hold before first wallet callback, direct call rejection, lost acknowledgement, two-leg fee-inclusive exposure, repriced fill and recovery bounds, poisoned write session, risk rollback, and pending/partial/unknown holds after API stop and restart. |
+| [Repository](../apps/market-engine/src/persistence/execution-persistence-repository.test.ts) | Missing or mismatched reservation, unsupported venue capacity, aggregate cap, nested commit rejection, and wallet first-write validation against the baseline. |
+| [Existing atomic settlement and restart](../apps/market-engine/src/portfolio/paper-trade-executor.test.ts) | Paired, confirmed zero-fill and recovery settlement, commit-to-memory failure, idempotent retries, legacy release and exact restart restoration. |
+| [Existing runtime, API and shutdown](../apps/market-engine/src/api/server-runtime.test.ts) · [Shutdown exit](../apps/market-engine/src/api/server-shutdown.test.ts) | Protected ceiling, durable configuration, blocked startup, capital writes after failure, adapter cleanup and nonzero process exit on failed shutdown. |
+
+OPS-01 still needs an agreed emergency-control contract and broader combined stop and adapter fault coverage. Extended public-data soak and deployment resilience are separate gates. [Roadmap](DEVELOPMENT_ROADMAP.md)
 
 For each future run, append its date, implementation/checkpoint or dirty scope, exact command, actual pass/fail/skip counts, and failure evidence to the [development log](DEVELOPMENT_LOG.md). Update the [registry](FEATURE_REGISTRY.md) and [handoff](CURRENT_HANDOFF.md) once the evidence changes a status.

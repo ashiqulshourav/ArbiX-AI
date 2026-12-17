@@ -23,10 +23,31 @@ afterEach(() => {
   directory = "";
 });
 
-function createRepository(): ExecutionPersistenceRepository {
+function createRepository(withCapital = false): ExecutionPersistenceRepository {
   directory = mkdtempSync(join(tmpdir(), "arbix-execution-persistence-"));
   database = new EngineDatabase({ path: join(directory, "state.sqlite") });
-  return new ExecutionPersistenceRepository(database);
+  const repository = new ExecutionPersistenceRepository(database);
+  if (withCapital) {
+    repository.initializeCapitalConfiguration({
+      maximumSafetyCapitalLimit: "50",
+      globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "25", bybit: "25" },
+    });
+  }
+  return repository;
+}
+
+function reservationContext(reservationId: string | undefined, amount = "10") {
+  return {
+    expectedQuantity: "0.1000",
+    quoteAsset: "USDT",
+    baseAsset: "BTC",
+    reservationId,
+    reservationReleased: false,
+    initialOpportunity: {
+      result: { buyCost: "10", buyFee: "0", sellRevenue: amount, sellFee: "0" },
+    },
+  };
 }
 
 function createExecution(
@@ -50,7 +71,7 @@ function createExecution(
     startedAt: 1,
     opportunityKey: `opportunity-${cycleId}`,
     contextJson: JSON.stringify({
-      expectedQuantity: "0.1000",
+      ...reservationContext(reservation?.id),
       buyLeg: { filledAmount: "0.000000000000000001" },
     }),
     buyExchange: "binance",
@@ -88,6 +109,7 @@ function persistenceUpdate(
     idempotencyKey: `leg:${cycleId}:${leg.side}:0.1`,
     leg,
     contextJson: JSON.stringify({
+      ...reservationContext(`reservation-${cycleId}`),
       buyLeg: leg.side === "buy" ? leg : undefined,
       sellLeg: leg.side === "sell" ? leg : undefined,
       walletChangesCommitted: walletBatch !== null,
@@ -104,8 +126,69 @@ function persistenceUpdate(
 }
 
 describe("ExecutionPersistenceRepository", () => {
-  it("creates a cycle and its reservation atomically, and rejects duplicate cycle IDs", () => {
+  it("requires a matching reservation and saved configuration before admitting a durable cycle", () => {
     const repository = createRepository();
+    const before = database!.connection.serialize();
+    const execution = createExecution();
+    expect(() => repository.createExecution({ ...execution, reservation: null })).toThrow(/reservation does not match/);
+    expect(() => repository.createExecution({ ...execution, sellExchange: "okx" })).toThrow(/reservation does not match/);
+    expect(() => repository.createExecution(execution)).toThrow(/Durable capital configuration is required/);
+    expect(database!.connection.serialize()).toEqual(before);
+  });
+
+  it("rejects aggregate durable exposure above the limits", () => {
+    const repository = createRepository(true);
+    repository.createExecution(createExecution("first"));
+    repository.createExecution(createExecution("second"));
+    const before = database!.connection.serialize();
+    expect(() => repository.createExecution(createExecution("third"))).toThrow(/exceed the active global capital limit/);
+    expect(database!.connection.serialize()).toEqual(before);
+  });
+
+  it("rejects an unallocated venue and underquoted sell-side capital at creation", () => {
+    const repository = createRepository(true);
+    const execution = createExecution();
+    const before = database!.connection.serialize();
+    expect(() => repository.createExecution({
+      ...execution, contextJson: JSON.stringify(reservationContext(execution.reservation!.id, "12")),
+    })).toThrow(/reservation amounts do not match/);
+    expect(() => repository.createExecution({
+      ...execution, sellExchange: "okx", reservation: { ...execution.reservation!, sellExchange: "okx" },
+    })).toThrow(/explicit okx capital allocation/);
+    expect(database!.connection.serialize()).toEqual(before);
+  });
+
+  it("refuses a nested creation even if the caller catches the error and commits the outer transaction", () => {
+    const repository = createRepository(true);
+    const before = database!.connection.serialize();
+    database!.connection.transaction(() => {
+      expect(() => repository.createExecution(createExecution())).toThrow(/top-level SQLite transaction/);
+    })();
+    expect(database!.connection.serialize()).toEqual(before);
+    expect(repository.getWriteBlockReason()).toMatch(/fail-closed/);
+  });
+
+  it("rejects a first-wallet-write batch funded by a balance different from the durable baseline", () => {
+    const repository = createRepository();
+    repository.reconcileInitialWalletBaseline({ binance: { USDT: "10" } });
+    repository.initializeCapitalConfiguration({
+      maximumSafetyCapitalLimit: "50", globalMaxCapitalAllocation: "50",
+      exchangeAllocations: { binance: "25", bybit: "25" },
+    });
+    repository.createExecution(createExecution());
+    const before = database!.connection.serialize();
+    const wallet = new VirtualWallet({ binance: { USDT: "11" } });
+    expect(() => wallet.executeBatchWithCommit([
+      { exchange: "binance", asset: "USDT", type: "withdrawal", amount: "10" },
+      { exchange: "binance", asset: "BTC", type: "deposit", amount: "0.1" },
+    ], (batch) => repository.persistLegUpdate(persistenceUpdate("cycle-1", batch))))
+      .toThrow(/balance on binance does not match the wallet/);
+    expect(wallet.getTransactions()).toEqual([]);
+    expect(database!.connection.serialize()).toEqual(before);
+  });
+
+  it("creates a cycle and its reservation atomically, and rejects duplicate cycle IDs", () => {
+    const repository = createRepository(true);
     repository.createExecution(createExecution());
     const connection = database!.connection;
     expect(
@@ -128,13 +211,14 @@ describe("ExecutionPersistenceRepository", () => {
         .get(),
     ).toEqual({
       context_json: JSON.stringify({
+        ...reservationContext("reservation-cycle-1"),
         expectedQuantity: "0.1",
         buyLeg: { filledAmount: "1e-18" },
       }),
     });
 
     expect(() => repository.createExecution(createExecution())).toThrow(
-      /UNIQUE constraint failed/,
+      /duplicate persisted capital reservation/,
     );
     expect(
       connection
@@ -144,7 +228,7 @@ describe("ExecutionPersistenceRepository", () => {
   });
 
   it("rejects persisted rows whose execution context cannot be reconciled", () => {
-    const repository = createRepository();
+    const repository = createRepository(true);
     repository.createExecution(createExecution());
     expect(() => repository.initializeSession()).toThrow(
       /Persisted execution context does not match records/,
@@ -200,7 +284,7 @@ describe("ExecutionPersistenceRepository", () => {
   });
 
   it("refuses to establish a baseline when financial records already exist", () => {
-    const repository = createRepository();
+    const repository = createRepository(true);
     repository.createExecution(createExecution());
 
     expect(() =>
@@ -269,7 +353,7 @@ describe("ExecutionPersistenceRepository", () => {
   });
 
   it("rolls back cycle and reservation together when reservation data is invalid", () => {
-    const repository = createRepository();
+    const repository = createRepository(true);
     const invalidReservation = {
       ...createExecution().reservation!,
       executionId: "cycle-bad",
@@ -293,7 +377,7 @@ describe("ExecutionPersistenceRepository", () => {
   });
 
   it("commits exchange-specific balances, ledger rows, and fill state atomically", () => {
-    const repository = createRepository();
+    const repository = createRepository(true);
     repository.createExecution(createExecution());
     const wallet = new VirtualWallet({
       binance: { USDT: "100", BTC: "0" },
@@ -358,7 +442,7 @@ describe("ExecutionPersistenceRepository", () => {
   });
 
   it("rolls back database and wallet changes when any fill-state write fails", () => {
-    const repository = createRepository();
+    const repository = createRepository(true);
     repository.createExecution(createExecution());
     const wallet = new VirtualWallet({ binance: { USDT: "100" } });
     const invalidLeg = {
@@ -410,8 +494,8 @@ describe("ExecutionPersistenceRepository", () => {
   });
 
   it("makes wallet batch retries idempotent and preserves decimal precision", () => {
-    const repository = createRepository();
-    repository.createExecution(createExecution("cycle-precision", null));
+    const repository = createRepository(true);
+    repository.createExecution(createExecution("cycle-precision"));
     const wallet = new VirtualWallet({
       binance: { USDT: "100000000000000000000.000000000000000001" },
     });
@@ -463,8 +547,8 @@ describe("ExecutionPersistenceRepository", () => {
   });
 
   it("does not resolve a cycle until both exact fills are persisted", () => {
-    const repository = createRepository();
-    repository.createExecution(createExecution("cycle-unresolved", null));
+    const repository = createRepository(true);
+    repository.createExecution(createExecution("cycle-unresolved"));
     const pending = {
       ...filledLeg(),
       status: "pending" as const,

@@ -8,8 +8,11 @@ import {
 } from "../config/paper-wallet-baseline-config.js";
 import {
   CapitalAllocationManager,
+  paperCapitalCharge,
+  paperReservationAmount,
   type CapitalConfigurationSnapshot,
   type CapitalReservationRecord,
+  type CapitalReservationStatus,
 } from "../portfolio/capital-allocation-manager.js";
 import type {
   InitialWalletBalances,
@@ -214,7 +217,7 @@ function isStringRecord(value: unknown): value is Record<string, string> {
     Object.values(value).every((entry) => typeof entry === "string");
 }
 
-function canonicalDecimal(value: string, label: string): string {
+function canonicalDecimal(value: unknown, label: string): string {
   if (typeof value !== "string" || value.trim() === "") {
     throw new Error(`Invalid persisted ${label}.`);
   }
@@ -269,11 +272,56 @@ function restoreActiveCapitalReservations(
   manager: CapitalAllocationManager,
 ): void {
   const active = database.prepare(`
-    SELECT id, execution_id AS executionId, buy_exchange AS buyExchange, sell_exchange AS sellExchange,
-      amount, quote_asset AS quoteAsset, quantity_asset AS quantityAsset, quantity, status
-    FROM capital_reservations WHERE status = 'ACTIVE'
-  `).all() as CapitalReservationRecord[];
-  manager.restoreReservations(active);
+    SELECT r.id, r.execution_id AS executionId, r.buy_exchange AS buyExchange, r.sell_exchange AS sellExchange,
+      r.amount, r.quote_asset AS quoteAsset, r.quantity_asset AS quantityAsset, r.quantity, r.status, x.context_json
+    FROM capital_reservations r JOIN execution_context x ON x.cycle_id = r.execution_id WHERE r.status = 'ACTIVE'
+  `).all() as Array<CapitalReservationRecord & { context_json: string }>;
+  manager.restoreReservations(active.map(({ context_json, ...reservation }) =>
+    validateReservationAmounts(reservation, JSON.parse(context_json)),
+  ));
+}
+
+function validateReservationAmounts(
+  reservation: CapitalReservationRecord,
+  context: Record<string, unknown>,
+  allowLegacy = true,
+): CapitalReservationRecord {
+  const result = reservationResult(context);
+  const quote = {
+    buyCost: canonicalDecimal(result.buyCost, "opportunity buy cost"),
+    buyFee: canonicalDecimal(result.buyFee, "opportunity buy fee"),
+    sellRevenue: canonicalDecimal(result.sellRevenue, "opportunity sell revenue"),
+    sellFee: canonicalDecimal(result.sellFee, "opportunity sell fee"),
+  };
+  if (!new Decimal(quote.buyCost).gt(0) || !new Decimal(quote.sellRevenue).gt(0) ||
+      new Decimal(quote.buyFee).lt(0) || new Decimal(quote.sellFee).lt(0)) {
+    throw new Error("Reservation requires positive notional and nonnegative fees on both venues.");
+  }
+  const amount = paperReservationAmount(quote);
+  // One historic per-venue amount was calculated only from the buy leg. Validate
+  // that representation but restore the conservative bound without changing the row.
+  const legacyAmount = new Decimal(quote.buyCost).plus(quote.buyFee);
+  if ((reservation.amount !== amount && (!allowLegacy || !legacyAmount.eq(reservation.amount))) ||
+      reservation.quoteAsset !== "USDT" || reservation.quoteAsset !== context.quoteAsset ||
+      reservation.quantityAsset !== context.baseAsset ||
+      !isPaperWalletBaselineAsset(reservation.quantityAsset) || reservation.quantityAsset === reservation.quoteAsset ||
+      !new Decimal(reservation.quantity).eq(String(context.expectedQuantity))) {
+    throw new Error(`Persisted reservation amounts do not match execution ${reservation.executionId}.`);
+  }
+  const buyQuoteRequired = paperCapitalCharge(
+    quote.buyCost,
+    result.buyFeeAsset === reservation.quoteAsset ? quote.buyFee : "0",
+  ).toString();
+  const sellBaseRequired = paperCapitalCharge(
+    reservation.quantity,
+    result.sellFeeAsset === reservation.quantityAsset ? canonicalDecimal(result.sellFeeAmount, "sell base fee") : "0",
+  ).toString();
+  return { ...reservation, amount, buyQuoteRequired, sellBaseRequired };
+}
+
+function reservationResult(context: Record<string, unknown>): Record<string, unknown> {
+  const opportunity = context.initialOpportunity;
+  return isRecord(opportunity) && isRecord(opportunity.result) ? opportunity.result : {};
 }
 
 function capitalConfigurationValues(configuration: CapitalConfigurationSnapshot) {
@@ -542,6 +590,44 @@ export class ExecutionPersistenceRepository {
 
   constructor(private readonly database: Pick<EngineDatabase, "connection" | "transaction">) {}
 
+  getWriteBlockReason(): string | null {
+    if (!this.transactionFailed) return null;
+    const detail = this.transactionFailure instanceof Error
+      ? this.transactionFailure.message
+      : "unknown transaction failure";
+    return `Execution persistence is fail-closed after a transaction error: ${detail}`;
+  }
+
+  blockWritesAfterFailure(error: unknown): void {
+    if (this.transactionFailed) return;
+    this.transactionFailed = true;
+    this.transactionFailure = error;
+  }
+
+  getCommittedReservationStatus(reservationId: string, executionId: string | null): CapitalReservationStatus | null {
+    const database = this.database.connection;
+    if (database.inTransaction) throw new Error("Reservation state must be read outside a SQLite transaction.");
+    const row = database.prepare(`
+      SELECT r.execution_id, r.status, r.released_at, c.status AS cycle_status, c.resolution,
+        x.reservation_released, json_extract(x.context_json, '$.reservationReleased') AS context_released
+      FROM capital_reservations r JOIN execution_cycles c ON c.id = r.execution_id
+        JOIN execution_context x ON x.cycle_id = r.execution_id WHERE r.id = ?
+    `).get(reservationId) as Record<string, unknown> | undefined;
+    if (!row) {
+      const reservation = database.prepare("SELECT 1 FROM capital_reservations WHERE id = ?").get(reservationId);
+      const cycle = executionId && database.prepare("SELECT 1 FROM execution_cycles WHERE id = ?").get(executionId);
+      if (reservation || cycle) throw new Error("Durable reservation ownership is inconsistent.");
+      return null;
+    }
+    if (row.execution_id !== executionId) throw new Error("Durable reservation ownership is inconsistent.");
+    if (row.status === "ACTIVE") return "ACTIVE";
+    if (row.status === "RELEASED" && row.cycle_status === "resolved" && row.resolution !== null &&
+        row.released_at !== null && row.reservation_released === 1 && row.context_released === 1) {
+      return "RELEASED";
+    }
+    throw new Error("Durable reservation release lacks completed settlement.");
+  }
+
   initializeSession(): PersistedRuntimeState {
     this.assertUsable();
     if (this.sessionInitialized) return this.sessionState!;
@@ -558,18 +644,20 @@ export class ExecutionPersistenceRepository {
 
   initializeCapitalConfiguration(configuration: CapitalConfigurationSnapshot): void {
     this.assertCapitalTransactionBoundary();
-    this.transaction((database) => {
-      const manager = new CapitalAllocationManager(configuration);
-      restoreActiveCapitalReservations(database, manager);
-      const validated = manager.getConfiguration();
-      const result = database.prepare(`
-        INSERT INTO capital_configuration (singleton_id, maximum_safety_capital_limit,
-          active_global_capital_limit, binance_allocation, bybit_allocation, okx_allocation, updated_at)
-        VALUES (1, ?, ?, ?, ?, ?, ?)
-      `).run(...capitalConfigurationValues(validated));
-      if (result.changes !== 1) throw new Error("Initial capital configuration was not written.");
-      assertCapitalConfigurationCommitted(database, validated);
-    });
+    this.transaction((database) => this.insertCapitalConfiguration(database, configuration));
+  }
+
+  private insertCapitalConfiguration(database: EngineDatabase["connection"], configuration: CapitalConfigurationSnapshot): void {
+    const manager = new CapitalAllocationManager(configuration);
+    restoreActiveCapitalReservations(database, manager);
+    const validated = manager.getConfiguration();
+    const result = database.prepare(`
+      INSERT INTO capital_configuration (singleton_id, maximum_safety_capital_limit,
+        active_global_capital_limit, binance_allocation, bybit_allocation, okx_allocation, updated_at)
+      VALUES (1, ?, ?, ?, ?, ?, ?)
+    `).run(...capitalConfigurationValues(validated));
+    if (result.changes !== 1) throw new Error("Initial capital configuration was not written.");
+    assertCapitalConfigurationCommitted(database, validated);
   }
 
   updateCapitalConfiguration(next: CapitalConfigurationSnapshot, current: CapitalConfigurationSnapshot): void {
@@ -609,15 +697,18 @@ export class ExecutionPersistenceRepository {
     }
   }
 
-  reconcileResolvedReservations(): PersistedRuntimeState {
+  reconcileResolvedReservations(initialConfiguration?: CapitalConfigurationSnapshot): PersistedRuntimeState {
     const state = this.initializeSession();
     const pending = state.executions.filter(({ status, reservation }) =>
       status === "resolved" && reservation?.status === "ACTIVE");
-    if (pending.length === 0) return state;
+    if (pending.length === 0 && !initialConfiguration) return state;
 
     this.sessionState = this.transaction((database) => {
+      if (initialConfiguration) this.insertCapitalConfiguration(database, initialConfiguration);
+      if (pending.length === 0) return state;
       // Validate the entire ledger before completing releases left by older versions.
       const validated = this.loadAndValidateRuntimeState();
+      this.validateSavedExposure(database);
       for (const { cycleId, status, reservation } of validated.executions) {
         if (status === "resolved" && reservation?.status === "ACTIVE") {
           this.releaseResolvedReservation(database, cycleId, reservation.id);
@@ -651,15 +742,24 @@ export class ExecutionPersistenceRepository {
   }
 
   createExecution(execution: CreatePersistedExecution): void {
-    canonicalDecimal(execution.expectedQuantity, "expected quantity");
+    this.assertUsable();
+    const expectedQuantity = canonicalDecimal(execution.expectedQuantity, "expected quantity");
     const contextJson = canonicalContextJson(execution.contextJson);
-    if (execution.reservation &&
-        (execution.reservation.executionId !== execution.cycleId ||
-         execution.reservation.status !== "ACTIVE")) {
+    const context: Record<string, unknown> = JSON.parse(contextJson);
+    const reservation = execution.reservation;
+    if (!reservation || reservation.executionId !== execution.cycleId ||
+        reservation.buyExchange !== execution.buyExchange || reservation.sellExchange !== execution.sellExchange ||
+        reservation.status !== "ACTIVE" || canonicalDecimal(reservation.quantity, "reservation quantity") !== expectedQuantity ||
+        context.reservationId !== reservation.id || context.reservationReleased !== false) {
       throw new Error("Initial capital reservation does not match the execution cycle.");
     }
+    canonicalDecimal(reservation.amount, "reservation amount");
+    const validated = validateReservationAmounts(reservation, context, false);
 
     this.transaction((database) => {
+      const manager = this.validateSavedExposure(database);
+      const active = manager.getReservations();
+      new CapitalAllocationManager(manager.getConfiguration()).restoreReservations([...active, validated]);
       database.prepare(`
         INSERT INTO execution_cycles (
           id, symbol, expected_quantity, started_at, status, resolution, reason
@@ -694,26 +794,22 @@ export class ExecutionPersistenceRepository {
         feeQuoteValue: "0",
         reason: null,
       });
-      if (execution.reservation) {
-        canonicalDecimal(execution.reservation.amount, "reservation amount");
-        canonicalDecimal(execution.reservation.quantity, "reservation quantity");
-        database.prepare(`
+      database.prepare(`
           INSERT INTO capital_reservations (
             id, execution_id, buy_exchange, sell_exchange, amount,
             quote_asset, quantity_asset, quantity, status, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)
-        `).run(
-          execution.reservation.id,
+      `).run(
+          reservation.id,
           execution.cycleId,
-          execution.reservation.buyExchange,
-          execution.reservation.sellExchange,
-          execution.reservation.amount,
-          execution.reservation.quoteAsset,
-          execution.reservation.quantityAsset,
-          execution.reservation.quantity,
+          reservation.buyExchange,
+          reservation.sellExchange,
+          reservation.amount,
+          reservation.quoteAsset,
+          reservation.quantityAsset,
+          reservation.quantity,
           execution.startedAt,
-        );
-      }
+      );
       database.prepare(`
         INSERT INTO execution_context (
           cycle_id, opportunity_key, context_json, risk_failure_recorded,
@@ -763,68 +859,31 @@ export class ExecutionPersistenceRepository {
       if (!batch && new Decimal(update.leg.filledAmount).gt(current.filled_amount)) {
         throw new Error("An increased fill requires a durable wallet batch.");
       }
+      const reservation = this.requireActiveReservation(database, update.cycleId);
+      const venue = update.leg.side === "buy" ? reservation.buyExchange : reservation.sellExchange;
+      const limit = update.leg.side === "buy" ? reservation.buyQuoteRequired! : reservation.sellBaseRequired!;
+      const debit = update.leg.side === "buy"
+        ? paperCapitalCharge(update.leg.filledQuoteAmount, update.leg.feeAsset === reservation.quoteAsset ? update.leg.feeAmount : "0")
+        : paperCapitalCharge(update.leg.filledAmount, update.leg.feeAsset === reservation.quantityAsset ? update.leg.feeAmount : "0");
+      if (update.leg.exchange !== venue ||
+          debit.gt(limit) ||
+          paperCapitalCharge(update.leg.filledQuoteAmount, update.leg.feeQuoteValue).gt(reservation.amount)) {
+        throw new Error("Persisted paper fill does not match its venue or held capital bound.");
+      }
 
       if (batch) {
-        for (const change of batch.balanceChanges) {
-          const currentBalance = database.prepare(`
-            SELECT balance FROM wallet_balances WHERE exchange = ? AND asset = ?
-          `).get(change.exchange, change.asset) as { balance: string } | undefined;
-          if (currentBalance && currentBalance.balance !== change.balanceBefore) {
-            throw new Error(
-              `Persisted ${change.asset} balance on ${change.exchange} does not match the wallet.`,
-            );
-          }
-          database.prepare(`
-            INSERT INTO wallet_balances (exchange, asset, balance, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(exchange, asset) DO UPDATE SET
-              balance = excluded.balance,
-              updated_at = excluded.updated_at
-          `).run(change.exchange, change.asset, change.balanceAfter, Date.now());
+        this.persistWalletBatch(database, update.cycleId, update.idempotencyKey, null, batch);
+        if (this.hasWalletBaseline(database)) {
+          const movements = database.prepare(`
+            SELECT exchange, asset, type, amount FROM wallet_transactions
+            WHERE execution_id = ? AND exchange = ? AND recovery_id IS NULL ORDER BY rowid
+          `).all(update.cycleId, venue) as WalletMovement[];
+          assertExecutionWalletMovement(update.cycleId, [update.leg], reservation.quantityAsset, reservation.quoteAsset, movements);
         }
-
-        const insertTransaction = database.prepare(`
-          INSERT INTO wallet_transactions (
-            id, batch_id, batch_index, batch_idempotency_key, idempotency_key,
-            execution_id, exchange, asset, type, amount, balance_after, timestamp
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `);
-        const batchId = update.idempotencyKey;
-        batch.transactions.forEach((transaction, index) => {
-          insertTransaction.run(
-            randomUUID(),
-            batchId,
-            index,
-            index === 0 ? update.idempotencyKey : null,
-            `${update.idempotencyKey}:${index}`,
-            update.cycleId,
-            transaction.exchange,
-            transaction.asset,
-            transaction.type,
-            transaction.amount,
-            transaction.balanceAfter,
-            transaction.timestamp,
-          );
-        });
       }
 
       insertLeg(database, update.cycleId, update.leg);
-      database.prepare(`
-        UPDATE execution_context
-        SET context_json = ?, risk_failure_recorded = ?, realized_pnl_recorded = ?,
-          recovery_realized_pnl = ?, wallet_changes_committed = ?,
-          reservation_released = ?, updated_at = ?
-        WHERE cycle_id = ?
-      `).run(
-        contextJson,
-        update.flags.riskFailureRecorded ? 1 : 0,
-        canonicalDecimal(update.flags.realizedPnlRecorded, "realized P&L"),
-        canonicalDecimal(update.flags.recoveryRealizedPnl, "recovery realized P&L"),
-        update.flags.walletChangesCommitted ? 1 : 0,
-        update.flags.reservationReleased ? 1 : 0,
-        Date.now(),
-        update.cycleId,
-      );
+      this.updateExecutionContext(database, update.cycleId, contextJson, update.flags);
     });
   }
 
@@ -856,6 +915,7 @@ export class ExecutionPersistenceRepository {
       if (progress.flags.reservationReleased) {
         throw new Error("Execution progress cannot release capital before durable resolution.");
       }
+      this.requireActiveReservation(database, progress.cycleId);
       const result = database.prepare(`
         UPDATE execution_cycles
         SET status = ?, resolution = ?, reason = ?
@@ -881,6 +941,7 @@ export class ExecutionPersistenceRepository {
         progress.flags,
       );
       if (progress.status === "resolved") {
+        this.loadAndValidateRuntimeState();
         this.releaseResolvedReservation(database, progress.cycleId);
       }
     });
@@ -907,6 +968,19 @@ export class ExecutionPersistenceRepository {
       }
       if (!cycle || cycle.status === "resolved" || update.flags.reservationReleased) {
         throw new Error("Recovery requires an existing unresolved execution cycle.");
+      }
+      const reservation = this.requireActiveReservation(database, update.cycleId);
+      const venue = record.side === "buy" ? reservation.sellExchange : reservation.buyExchange;
+      if (record.exchange !== venue || record.baseAsset !== reservation.quantityAsset || record.quoteAsset !== reservation.quoteAsset) {
+        throw new Error("Paper recovery does not match the capital reservation.");
+      }
+      if (record.committed) {
+        let total = paperCapitalCharge(record.quoteAmount, record.feeQuoteValue);
+        const committed = database.prepare(`
+          SELECT quote_amount, fee_quote_value FROM paper_recoveries WHERE cycle_id = ? AND committed = 1
+        `).all(update.cycleId) as Array<{ quote_amount: string; fee_quote_value: string }>;
+        for (const previous of committed) total = total.plus(paperCapitalCharge(previous.quote_amount, previous.fee_quote_value));
+        if (total.gt(reservation.amount)) throw new Error("Persisted paper recovery exceeds the held capital bound.");
       }
 
       database.prepare(`
@@ -991,6 +1065,7 @@ export class ExecutionPersistenceRepository {
       if (update.flags.reservationReleased) {
         throw new Error("Recovery progress cannot release capital before durable resolution.");
       }
+      this.requireActiveReservation(database, update.cycleId);
       const result = database.prepare(`
         UPDATE execution_cycles SET status = ?, resolution = ?, reason = ?
         WHERE id = ?
@@ -1018,8 +1093,23 @@ export class ExecutionPersistenceRepository {
   releaseReservation(cycleId: string, reservationId: string): void {
     this.transaction((database) => {
       this.loadAndValidateRuntimeState();
+      this.validateSavedExposure(database);
       this.releaseResolvedReservation(database, cycleId, reservationId);
     });
+  }
+
+  private validateSavedExposure(database: EngineDatabase["connection"]): CapitalAllocationManager {
+    const saved = readCapitalConfiguration(database);
+    if (!saved) throw new Error("Durable capital configuration is required.");
+    const manager = new CapitalAllocationManager(saved);
+    restoreActiveCapitalReservations(database, manager);
+    return manager;
+  }
+
+  private requireActiveReservation(database: EngineDatabase["connection"], cycleId: string): CapitalReservationRecord {
+    const reservation = this.validateSavedExposure(database).getReservations().find(({ executionId }) => executionId === cycleId);
+    if (!reservation) throw new Error(`Execution ${cycleId} requires its active capital reservation.`);
+    return reservation;
   }
 
   private readCycle(database: EngineDatabase["connection"], cycleId: string): {
@@ -1422,7 +1512,7 @@ export class ExecutionPersistenceRepository {
       const sellLeg = cycleLegs.get("sell")!;
       const contextBuy = isRecord(context.buyLeg) ? context.buyLeg : null;
       const contextSell = isRecord(context.sellLeg) ? context.sellLeg : null;
-      const reservation = reservationsByCycle.get(row.id) ?? null;
+      let reservation = reservationsByCycle.get(row.id) ?? null;
       const contextReservationId = context.reservationId;
       const contextRecoveries = context.recoveryTransactions;
       const contextStatus = context.status;
@@ -1472,24 +1562,25 @@ export class ExecutionPersistenceRepository {
         throw new Error(`Persisted reservation ownership/status mismatch for cycle ${row.id}.`);
       }
       if (reservation) {
-        const opportunity = isRecord(context.initialOpportunity) ? context.initialOpportunity : null;
-        const result = opportunity && isRecord(opportunity.result) ? opportunity.result : null;
-        if (!result || typeof result.buyCost !== "string" ||
-            typeof result.buyFee !== "string" ||
-            !new Decimal(reservation.amount).eq(
-              new Decimal(canonicalDecimal(result.buyCost, "opportunity buy cost"))
-                .plus(canonicalDecimal(result.buyFee, "opportunity buy fee")),
-            ) ||
-            reservation.quoteAsset !== context.quoteAsset ||
-            reservation.quantityAsset !== context.baseAsset ||
-            !new Decimal(reservation.quantity).eq(expectedQuantity)) {
-          throw new Error(`Persisted reservation amounts do not match execution ${row.id}.`);
-        }
+        reservation = validateReservationAmounts(reservation, context);
+      } else if (row.status !== "resolved") {
+        throw new Error(`Unresolved cycle ${row.id} has no durable capital reservation.`);
       }
       if (!reservation && contextRow.reservation_released === 1) {
         throw new Error(`Cycle ${row.id} records a released reservation that does not exist.`);
       }
       const cycleRecoveries = recoveriesByCycle.get(row.id) ?? [];
+      if (reservation?.status === "ACTIVE") {
+        let recoveryTotal = paperCapitalCharge("0", "0");
+        for (const recovery of cycleRecoveries) {
+          if (recovery.committed) recoveryTotal = recoveryTotal.plus(paperCapitalCharge(recovery.quoteAmount, recovery.feeQuoteValue));
+        }
+        if ([buyLeg, sellLeg].some((leg) =>
+          paperCapitalCharge(leg.filledQuoteAmount, leg.feeQuoteValue).gt(reservation.amount)) ||
+          recoveryTotal.gt(reservation.amount)) {
+          throw new Error(`Persisted exposure exceeds the held capital bound for cycle ${row.id}.`);
+        }
+      }
       let outstandingRecoveryExposure = new Decimal(buyLeg.filledAmount)
         .minus(sellLeg.filledAmount).abs();
       cycleRecoveries.forEach((recovery, index) => {
@@ -1993,14 +2084,18 @@ export class ExecutionPersistenceRepository {
     database: EngineDatabase["connection"],
     cycleId: string,
     batchKey: string,
-    recoveryId: string,
+    recoveryId: string | null,
     batch: WalletBatchPlan,
   ): void {
+    const baseline = this.hasWalletBaseline(database) ? readInitialWalletBaseline(database) : undefined;
     for (const change of batch.balanceChanges) {
       const currentBalance = database.prepare(`
         SELECT balance FROM wallet_balances WHERE exchange = ? AND asset = ?
       `).get(change.exchange, change.asset) as { balance: string } | undefined;
-      if (currentBalance && currentBalance.balance !== change.balanceBefore) {
+      const expected = currentBalance?.balance ?? (baseline?.established
+        ? baseline.entries.find(({ exchange, asset }) => exchange === change.exchange && asset === change.asset)?.balance ?? "0"
+        : undefined);
+      if (expected !== undefined && expected !== change.balanceBefore) {
         throw new Error(
           `Persisted ${change.asset} balance on ${change.exchange} does not match the wallet.`,
         );
@@ -2037,6 +2132,11 @@ export class ExecutionPersistenceRepository {
         transaction.timestamp,
       );
     });
+  }
+
+  private hasWalletBaseline(database: EngineDatabase["connection"]): boolean {
+    return database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'wallet_initial_baseline'").get() !== undefined &&
+      database.prepare("SELECT 1 FROM wallet_initial_baseline WHERE singleton_id = 1").get() !== undefined;
   }
 
   private persistPaperTrade(
@@ -2231,6 +2331,18 @@ export class ExecutionPersistenceRepository {
     contextJson: string,
     flags: ExecutionPersistenceFlags,
   ): void {
+    const row = database.prepare("SELECT context_json FROM execution_context WHERE cycle_id = ?").get(cycleId) as
+      { context_json: string } | undefined;
+    if (!row) throw new Error("Execution context was not created before persistence.");
+    const current: Record<string, unknown> = JSON.parse(row.context_json);
+    const next: Record<string, unknown> = JSON.parse(contextJson);
+    const currentResult = reservationResult(current);
+    const nextResult = reservationResult(next);
+    if (["reservationId", "expectedQuantity", "baseAsset", "quoteAsset"].some((key) => current[key] !== next[key]) ||
+        ["buyCost", "buyFee", "buyFeeAsset", "sellRevenue", "sellFee", "sellFeeAmount", "sellFeeAsset"]
+          .some((key) => currentResult[key] !== nextResult[key])) {
+      throw new Error(`The capital reservation basis cannot change for execution ${cycleId}.`);
+    }
     const result = database.prepare(`
       UPDATE execution_context
       SET context_json = ?, risk_failure_recorded = ?, realized_pnl_recorded = ?,
@@ -2253,21 +2365,19 @@ export class ExecutionPersistenceRepository {
   private transaction<T>(work: (database: EngineDatabase["connection"]) => T): T {
     this.assertUsable();
     try {
+      if (this.database.connection.inTransaction) {
+        throw new Error("Financial writes require a top-level SQLite transaction.");
+      }
       return this.database.transaction(work);
     } catch (error) {
-      this.transactionFailed = true;
-      this.transactionFailure = error;
+      this.blockWritesAfterFailure(error);
       throw error;
     }
   }
 
   private assertUsable(): void {
-    if (this.transactionFailed) {
-      const detail = this.transactionFailure instanceof Error
-        ? this.transactionFailure.message
-        : "unknown transaction failure";
-      throw new Error(`Execution persistence is fail-closed after a transaction error: ${detail}`);
-    }
+    const blocked = this.getWriteBlockReason();
+    if (blocked) throw new Error(blocked);
   }
 
   private validateWalletBatch(exchange: string, batch: WalletBatchPlan): void {

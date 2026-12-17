@@ -248,7 +248,7 @@ describe("MarketEngineRuntime lifecycle", () => {
 
     const runtime = new MarketEngineRuntime({
       initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" }, okx: {} },
-      capital: { globalMaxCapitalAllocation: "50", exchangeAllocations: { binance: "40", bybit: "10" } },
+      capital: { globalMaxCapitalAllocation: "50", exchangeAllocations: { binance: "39", bybit: "11" } },
     });
     runtime.executionTracker.setStarting();
     runtime.executionTracker.setRunning();

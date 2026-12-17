@@ -32,6 +32,21 @@ export function validateMaximumSafetyCapitalLimit(value: string): Decimal {
   return maximum;
 }
 
+export function paperCapitalCharge(notional: string, fee: string): Decimal {
+  return new ExposureDecimal(notional).plus(fee);
+}
+
+export function paperReservationAmount(result: {
+  buyCost: string;
+  buyFee: string;
+  sellRevenue: string;
+  sellFee: string;
+}): string {
+  const buy = paperCapitalCharge(result.buyCost, result.buyFee);
+  const sell = paperCapitalCharge(result.sellRevenue, result.sellFee);
+  return (buy.gte(sell) ? buy : sell).toString();
+}
+
 export interface CapitalAllocationConfig {
   /** Protected startup setting. MAX_SAFETY_CAPITAL_LIMIT can lower the USD 50 maximum. */
   readonly maximumSafetyCapitalLimit?: string;
@@ -57,6 +72,9 @@ export interface CapitalReservation {
   readonly quoteAsset: string;
   readonly quantityAsset: string;
   readonly quantity: string;
+  /** Venue-local debits can differ from the common capital bound. */
+  readonly buyQuoteRequired?: string;
+  readonly sellBaseRequired?: string;
   readonly executionId?: string;
 }
 
@@ -119,12 +137,18 @@ interface ExposureSnapshot {
   readonly exchanges: Map<ExchangeId, Decimal>;
 }
 
+export interface CapitalReservationAuthority {
+  getWriteBlockReason(): string | null;
+  getCommittedReservationStatus(reservationId: string, executionId: string | null): CapitalReservationStatus | null;
+}
+
 export class CapitalAllocationManager {
   private readonly maximumSafetyCapitalLimit: Decimal;
   private activeGlobalCapitalLimit: Decimal;
   private exchangeAllocations = new Map<ExchangeId, Decimal>();
   private readonly reservations = new Map<string, CapitalReservationRecord>();
   private committingConfiguration = false;
+  private reservationsRestored = false;
 
   constructor(
     config: CapitalAllocationConfig = {},
@@ -134,6 +158,7 @@ export class CapitalAllocationManager {
       current: CapitalConfigurationSnapshot,
     ) => void,
     private readonly mutationBlockedReason: () => string | null = () => null,
+    private readonly reservationAuthority?: CapitalReservationAuthority,
   ) {
     this.maximumSafetyCapitalLimit = validateMaximumSafetyCapitalLimit(
       config.maximumSafetyCapitalLimit === undefined ? HARD_MAXIMUM_CAPITAL_LIMIT : config.maximumSafetyCapitalLimit,
@@ -218,9 +243,9 @@ export class CapitalAllocationManager {
 
   reserve(
     reservation: CapitalReservation,
-    wallet: VirtualWallet,
+    wallet: Pick<VirtualWallet, "getBalance">,
   ): CapitalCheckResult {
-    const blocked = this.mutationBlockedReason();
+    const blocked = this.getMutationBlockReason();
     if (blocked !== null) return { allowed: false, reason: blocked };
     if (this.committingConfiguration) {
       return { allowed: false, reason: "A capital configuration update is committing." };
@@ -229,12 +254,20 @@ export class CapitalAllocationManager {
     let quantity: Decimal;
     let quoteAsset: string;
     let quantityAsset: string;
+    let buyQuoteRequired: Decimal;
+    let sellBaseRequired: Decimal;
 
     try {
       amount = parsePositive(reservation.amount, "reservation amount");
       quantity = parsePositive(reservation.quantity, "reservation quantity");
       quoteAsset = this.parseAsset(reservation.quoteAsset, "quote asset");
       quantityAsset = this.parseAsset(reservation.quantityAsset, "quantity asset");
+      if (quoteAsset !== "USDT") throw new Error("Paper capital reservations require a USDT quote.");
+      buyQuoteRequired = parsePositive(reservation.buyQuoteRequired ?? reservation.amount, "buy quote requirement");
+      sellBaseRequired = parsePositive(reservation.sellBaseRequired ?? reservation.quantity, "sell base requirement");
+      if (buyQuoteRequired.gt(amount) || sellBaseRequired.lt(quantity)) {
+        throw new Error("Wallet requirements do not match the capital reservation.");
+      }
     } catch (error) {
       return {
         allowed: false,
@@ -270,14 +303,14 @@ export class CapitalAllocationManager {
       return { allowed: false, reason: "Unable to validate available wallet balances." };
     }
     if (!buyBalance.isFinite() ||
-        this.getReservedWalletBalance(reservation.buyExchange, quoteAsset).plus(amount).gt(buyBalance)) {
+        this.getReservedWalletBalance(reservation.buyExchange, quoteAsset).plus(buyQuoteRequired).gt(buyBalance)) {
       return {
         allowed: false,
         reason: `Insufficient available ${quoteAsset} balance on ${reservation.buyExchange}.`,
       };
     }
     if (!sellBalance.isFinite() ||
-        this.getReservedWalletBalance(reservation.sellExchange, quantityAsset).plus(quantity).gt(sellBalance)) {
+        this.getReservedWalletBalance(reservation.sellExchange, quantityAsset).plus(sellBaseRequired).gt(sellBalance)) {
       return {
         allowed: false,
         reason: `Insufficient available ${quantityAsset} balance on ${reservation.sellExchange}.`,
@@ -313,6 +346,8 @@ export class CapitalAllocationManager {
       quoteAsset,
       quantityAsset,
       quantity: quantity.toString(),
+      ...(reservation.buyQuoteRequired === undefined ? {} : { buyQuoteRequired: buyQuoteRequired.toString() }),
+      ...(reservation.sellBaseRequired === undefined ? {} : { sellBaseRequired: sellBaseRequired.toString() }),
       executionId: reservation.executionId ?? null,
       status: "ACTIVE",
     });
@@ -357,11 +392,17 @@ export class CapitalAllocationManager {
   }
 
   rollbackReservationCreation(reservationId: string, executionId?: string): void {
-    this.assertMutationAllowed();
+    // A rolled-back SQLite creation can poison writes while its absence can still be read.
+    const blocked = this.mutationBlockedReason();
+    if (blocked !== null) throw new Error(blocked);
     const current = this.reservations.get(reservationId);
+    if (!current && this.reservationAuthority) return;
     if (!current || current.status !== "ACTIVE" ||
         (current.executionId !== null && current.executionId !== executionId)) {
       throw new Error("Only a new active reservation associated with this execution can be rolled back.");
+    }
+    if (this.reservationAuthority?.getCommittedReservationStatus(reservationId, current.executionId)) {
+      throw new Error("A durably recorded or active execution reservation cannot be rolled back.");
     }
     this.reservations.delete(reservationId);
   }
@@ -371,7 +412,7 @@ export class CapitalAllocationManager {
     owner?: CapitalReservationOwnership,
     beforeRelease?: () => void,
   ): CapitalReleaseResult {
-    const blocked = this.mutationBlockedReason();
+    const blocked = this.getMutationBlockReason();
     if (blocked !== null) return { status: "rejected", reservationId, reason: blocked };
     const current = this.reservations.get(reservationId);
     if (!current) return { status: "unknown", reservationId };
@@ -388,6 +429,10 @@ export class CapitalAllocationManager {
       return { status: "already_released", reservationId };
     }
 
+    if (this.reservationAuthority &&
+        this.reservationAuthority.getCommittedReservationStatus(reservationId, current.executionId) !== "RELEASED") {
+      return { status: "rejected", reservationId, reason: "Capital release requires committed execution settlement." };
+    }
     beforeRelease?.();
     this.reservations.set(reservationId, this.freezeReservation({
       ...current,
@@ -409,7 +454,7 @@ export class CapitalAllocationManager {
   restoreReservations(records: readonly CapitalReservationRecord[]): void {
     this.assertMutationAllowed();
     if (this.committingConfiguration) throw new Error("Cannot restore reservations during a capital configuration update.");
-    if (this.reservations.size > 0) {
+    if (this.reservationsRestored || this.reservations.size > 0) {
       throw new Error("Cannot hydrate capital reservations after allocation has begun.");
     }
     const executionIds = new Set<string>();
@@ -448,6 +493,7 @@ export class CapitalAllocationManager {
       }
     }
     for (const [id, reservation] of restored) this.reservations.set(id, reservation);
+    this.reservationsRestored = true;
   }
 
   getStatus(): CapitalAllocationStatus {
@@ -474,8 +520,16 @@ export class CapitalAllocationManager {
     return this.configurationSnapshot(this.activeGlobalCapitalLimit, this.exchangeAllocations);
   }
 
+  usesReservationPersistence(persistence: CapitalReservationAuthority): boolean {
+    return this.reservationAuthority === persistence;
+  }
+
+  getMutationBlockReason(): string | null {
+    return this.mutationBlockedReason() ?? this.reservationAuthority?.getWriteBlockReason() ?? null;
+  }
+
   private assertMutationAllowed(): void {
-    const blocked = this.mutationBlockedReason();
+    const blocked = this.getMutationBlockReason();
     if (blocked !== null) throw new Error(blocked);
   }
 
@@ -517,15 +571,15 @@ export class CapitalAllocationManager {
     return { global, exchanges };
   }
 
-  private getReservedWalletBalance(exchange: ExchangeId, asset: string): Decimal {
+  getReservedWalletBalance(exchange: ExchangeId, asset: string, exceptReservationId?: string): Decimal {
     let reserved = new ExposureDecimal(0);
     for (const reservation of this.reservations.values()) {
-      if (reservation.status !== "ACTIVE") continue;
+      if (reservation.status !== "ACTIVE" || reservation.id === exceptReservationId) continue;
       if (reservation.buyExchange === exchange && reservation.quoteAsset === asset) {
-        reserved = reserved.plus(reservation.amount);
+        reserved = reserved.plus(reservation.buyQuoteRequired ?? reservation.amount);
       }
       if (reservation.sellExchange === exchange && reservation.quantityAsset === asset) {
-        reserved = reserved.plus(reservation.quantity);
+        reserved = reserved.plus(reservation.sellBaseRequired ?? reservation.quantity);
       }
     }
     return reserved;

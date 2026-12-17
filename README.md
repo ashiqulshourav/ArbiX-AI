@@ -202,7 +202,8 @@ Cross-exchange arbitrage requires sufficient pre-funded inventory on both exchan
 ## Development Roadmap
 
 The Phase 6.7 implementation persists capital configuration across restarts.
-Independent capital safety and persistence integration acceptance is the next task.
+ACC-01 capital and persistence integration acceptance is complete. OPS-01
+graceful shutdown and emergency control verification is the next task.
 For delivered features, coverage and future approval gates, see the
 [feature registry](docs/FEATURE_REGISTRY.md) and [development roadmap](docs/DEVELOPMENT_ROADMAP.md).
 

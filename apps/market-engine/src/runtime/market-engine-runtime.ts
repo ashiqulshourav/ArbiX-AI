@@ -134,21 +134,21 @@ export class MarketEngineRuntime {
   private startupRecoveryError: string | null = null;
   private readonly startupReconciledReservations: string[] = [];
 
-  readonly wallet: VirtualWallet;
-  readonly riskManager: RiskManager;
+  readonly wallet: Pick<VirtualWallet, "getBalance" | "getExchangeBalances" | "getPortfolioSummary" | "getTransactions">;
+  readonly riskManager: Pick<RiskManager, "getStatus">;
   readonly paperExecutor: PaperTradeExecutor;
   readonly capitalManager: CapitalAllocationManager;
   readonly executionTracker: ExecutionTracker;
   readonly startupHydrationError: string | null;
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
-    this.wallet = new VirtualWallet(
+    const wallet = new VirtualWallet(
       config.executionPersistence || config.persistenceStartupError !== undefined
         ? {}
         : config.initialBalances,
     );
 
-    this.riskManager = new RiskManager({
+    const riskManager = new RiskManager({
       maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
       maxDailyLoss: config.risk?.maxDailyLoss ?? "25",
       minNetProfit: config.risk?.minNetProfit ?? "0.01",
@@ -156,6 +156,13 @@ export class MarketEngineRuntime {
       cooldownMs: config.risk?.cooldownMs ?? 60_000,
       maxDailyTrades: config.risk?.maxDailyTrades ?? 20,
     });
+    this.wallet = Object.freeze({
+      getBalance: wallet.getBalance.bind(wallet),
+      getExchangeBalances: wallet.getExchangeBalances.bind(wallet),
+      getPortfolioSummary: wallet.getPortfolioSummary.bind(wallet),
+      getTransactions: wallet.getTransactions.bind(wallet),
+    });
+    this.riskManager = Object.freeze({ getStatus: riskManager.getStatus.bind(riskManager) });
 
     this.executionTracker = new ExecutionTracker(
       config.gracefulShutdownTimeoutMs ?? 30_000,
@@ -188,6 +195,10 @@ export class MarketEngineRuntime {
         hasOngoingExecutions,
         commitCapitalConfiguration,
         mutationBlockedReason,
+        config.executionPersistence ?? {
+          getWriteBlockReason: () => null,
+          getCommittedReservationStatus: (id, cycleId) => this.paperExecutor.getLocalReservationStatus(id, cycleId),
+        },
       );
       const active = new Set<string>();
       if (config.executionPersistence && loadedState) {
@@ -209,7 +220,7 @@ export class MarketEngineRuntime {
             (item) => `${item.exchange}:${item.asset}`,
           ),
         );
-        this.wallet.restorePersistentState(
+        wallet.restorePersistentState(
           [
             ...baseline.filter(
               (item) => !persistedKeys.has(`${item.exchange}:${item.asset}`),
@@ -230,7 +241,7 @@ export class MarketEngineRuntime {
           loadedState.riskDailyStates[
             loadedState.riskDailyStates.length - 1
           ];
-        this.riskManager.restorePersistentState(latestRiskState);
+        riskManager.restorePersistentState(latestRiskState);
         this.executionTracker.restoreCycles(
           loadedState.executions.map((execution) => ({
             id: execution.cycleId,
@@ -260,20 +271,24 @@ export class MarketEngineRuntime {
       }
 
       const createPaperExecutor = (state: PersistedRuntimeState | undefined) => new PaperTradeExecutor(
-        this.wallet,
-        this.riskManager,
+        wallet,
+        riskManager,
         capitalManager,
         this.executionTracker,
         config.executionPersistence,
         state,
       );
       let paperExecutor = createPaperExecutor(loadedState);
-      if (!persistedCapital) config.executionPersistence?.initializeCapitalConfiguration(capitalManager.getConfiguration());
-      const reconciled = config.executionPersistence?.reconcileResolvedReservations();
+      const reconciled = config.executionPersistence?.reconcileResolvedReservations(
+        persistedCapital ? undefined : capitalManager.getConfiguration(),
+      );
       if (reconciled && reconciled !== loadedState) {
         for (const { reservation } of reconciled.executions) {
           if (reservation?.status === "RELEASED" && active.has(reservation.id)) {
-            capitalManager.release(reservation.id);
+            const release = capitalManager.release(reservation.id);
+            if (release.status !== "released") {
+              throw new Error(`Could not restore the committed release for reservation ${reservation.id}.`);
+            }
             this.startupReconciledReservations.push(reservation.id);
           }
         }
@@ -285,8 +300,8 @@ export class MarketEngineRuntime {
       this.startupRecoveryError = error instanceof Error ? error.message : String(error);
       capitalManager ??= new CapitalAllocationManager(undefined, hasOngoingExecutions, commitCapitalConfiguration, mutationBlockedReason);
       this.paperExecutor = new PaperTradeExecutor(
-        this.wallet,
-        this.riskManager,
+        wallet,
+        riskManager,
         capitalManager,
         this.executionTracker,
         undefined,
@@ -317,6 +332,8 @@ export class MarketEngineRuntime {
         new Error(this.startupError ?? this.startupRecoveryError),
       );
     }
+    const blocked = this.paperExecutor.getMutationBlockReason();
+    if (blocked) return Promise.reject(new Error(blocked));
     if (this.started || this.starting)
       return this.startupTask ?? Promise.resolve();
     if (this.adapterShutdownFailures.length > 0) {

@@ -19,8 +19,11 @@ import type {
 } from "../runtime/execution-tracker.js";
 import {
   CapitalAllocationManager,
+  paperCapitalCharge,
+  paperReservationAmount,
   type CapitalReservation,
   type CapitalReservationRecord,
+  type CapitalReservationStatus,
   type CapitalReservationOwnership,
 } from "./capital-allocation-manager.js";
 import {
@@ -386,6 +389,7 @@ export class PaperTradeExecutor {
   private readonly maxRememberedOpportunities = 1_000;
   private nextTradeId = 1;
   private nextLocalCycleId = 1;
+  private persistenceFailure: string | null = null;
 
   constructor(
     private readonly wallet: VirtualWallet,
@@ -399,6 +403,9 @@ export class PaperTradeExecutor {
     if (this.startupHydrationError !== undefined) return;
 
     if (executionPersistence) {
+      if (!capitalManager?.usesReservationPersistence(executionPersistence)) {
+        throw new Error("Persistent paper execution requires a capital manager bound to the same repository.");
+      }
       const state = executionPersistence.initializeSession();
       const persistedRecords = state.walletBalances.length > 0 ||
         state.walletTransactions.length > 0 ||
@@ -413,6 +420,18 @@ export class PaperTradeExecutor {
       }
     }
     if (hydratedState) this.hydratePersistedState(hydratedState);
+  }
+
+  getMutationBlockReason(): string | null {
+    return this.startupHydrationError ?? this.persistenceFailure ??
+      this.capitalManager?.getMutationBlockReason() ?? this.executionPersistence?.getWriteBlockReason() ?? null;
+  }
+
+  getLocalReservationStatus(reservationId: string, cycleId: string | null): CapitalReservationStatus | null {
+    const context = cycleId === null ? undefined : this.executions.get(cycleId);
+    if (!context) return null;
+    if (context.reservationId !== reservationId) throw new Error("Execution reservation ownership does not match.");
+    return this.isResolved(context) ? "RELEASED" : "ACTIVE";
   }
 
   getTrades(): PaperTrade[] {
@@ -578,9 +597,8 @@ export class PaperTradeExecutor {
     market: MappedMarket,
     outcomes: PaperExecutionOutcomes = {},
   ): PaperTradeExecutionResult {
-    if (this.startupHydrationError !== undefined) {
-      return { success: false, reason: this.startupHydrationError };
-    }
+    const blocked = this.getMutationBlockReason();
+    if (blocked) return { success: false, reason: blocked };
 
     const opportunityKey = this.createOpportunityKey(opportunity);
     let validated: ValidatedOpportunity;
@@ -639,10 +657,6 @@ export class PaperTradeExecutor {
       return { success: false, reason: this.errorMessage(error) };
     }
 
-    const requiredQuote = new Decimal(opportunity.result.buyCost)
-      .plus(opportunity.result.buyFee)
-      .toString();
-
     // Preserve the legacy all-or-nothing preflight for the default full-fill simulation.
     // Explicit outcomes model independent exchange legs, so one leg may still commit if
     // the other exchange wallet rejects its own atomic batch.
@@ -659,13 +673,16 @@ export class PaperTradeExecutor {
     let reservationId: string | undefined;
     let reservationOwnership: CapitalReservationOwnership | undefined;
     if (this.capitalManager) {
+      const { result } = opportunity;
       const request: CapitalReservation = {
         buyExchange: opportunity.buyExchange,
         sellExchange: opportunity.sellExchange,
-        amount: requiredQuote,
+        amount: paperReservationAmount(result),
         quoteAsset: market.quoteAsset,
         quantityAsset: market.baseAsset,
         quantity: opportunity.quantity,
+        buyQuoteRequired: paperCapitalCharge(result.buyCost, result.buyFeeAsset === market.quoteAsset ? result.buyFee : "0").toString(),
+        sellBaseRequired: paperCapitalCharge(opportunity.quantity, result.sellFeeAsset === market.baseAsset ? result.sellFeeAmount : "0").toString(),
       };
       const capitalCheck = this.capitalManager.reserve(request, this.wallet);
       if (!capitalCheck.allowed) {
@@ -688,6 +705,7 @@ export class PaperTradeExecutor {
             opportunity.sellExchange,
             opportunity.quantity,
             this.executionPersistence ? randomUUID() : undefined,
+            cycleStartedAt,
           )
         : this.executionPersistence
           ? randomUUID()
@@ -773,7 +791,12 @@ export class PaperTradeExecutor {
           reservation,
         });
       } catch (error) {
-        this.rollbackNewExecution(cycleId, reservationId);
+        if (this.rollbackNewExecution(cycleId, reservationId)) {
+          this.blockAfterPersistenceFailure(error);
+        } else {
+          this.executions.set(cycleId, context);
+          this.failClosedPersistence(context, error, "Uncertain durable execution creation");
+        }
         return {
           success: false,
           reason: `Execution persistence failed before wallet changes: ${this.errorMessage(error)}`,
@@ -782,21 +805,12 @@ export class PaperTradeExecutor {
     }
     this.executions.set(cycleId, context);
 
-    this.applyLegPlan(context, "buy", buyPlan);
-    this.applyLegPlan(context, "sell", sellPlan);
+    if (!this.applyLegPlans(context, buyPlan, sellPlan)) return this.unresolvedPersistenceResult(context);
     this.updateTracker(context);
 
-    if (this.executionPersistence && context.status === "unresolved" &&
-        context.reason?.startsWith("Execution persistence failed")) {
+    if (this.persistenceFailure) {
       this.rememberExecutedOpportunity(opportunityKey);
-      const diagnostic = this.toDiagnostic(context);
-      return {
-        success: false,
-        unresolved: true,
-        cycleId,
-        reason: context.reason,
-        execution: this.cloneDiagnostic(diagnostic),
-      };
+      return this.unresolvedPersistenceResult(context);
     }
 
     const knownFillCommitted =
@@ -834,9 +848,10 @@ export class PaperTradeExecutor {
       return this.unresolvedPersistenceResult(context);
     }
 
-    this.recordRiskFailure(context);
-    this.recordIncompleteRealizedPnl(context);
-    this.persistExecutionProgress(context);
+    this.persistWithRiskAccounting(context, () => {
+      this.recordRiskFailure(context);
+      this.recordIncompleteRealizedPnl(context);
+    }, () => this.persistExecutionProgress(context));
     if (this.isResolved(context)) this.releaseContextReservation(context);
     const diagnostic = this.toDiagnostic(context);
     return {
@@ -858,9 +873,8 @@ export class PaperTradeExecutor {
     market: MappedMarket,
     outcomes: PaperExecutionOutcomes,
   ): PaperTradeExecutionResult {
-    if (this.startupHydrationError !== undefined) {
-      return { success: false, reason: this.startupHydrationError };
-    }
+    const blocked = this.getMutationBlockReason();
+    if (blocked) return { success: false, reason: blocked };
 
     const context = this.executions.get(cycleId);
     if (!context) return { success: false, reason: "Paper execution cycle not found." };
@@ -912,13 +926,14 @@ export class PaperTradeExecutor {
         opportunity,
         market,
       );
+      this.validateHeldCapital(context, buyPlan, sellPlan);
     } catch (error) {
       return { success: false, reason: this.errorMessage(error) };
     }
 
-    this.applyLegPlan(context, "buy", buyPlan);
-    this.applyLegPlan(context, "sell", sellPlan);
+    if (!this.applyLegPlans(context, buyPlan, sellPlan)) return this.unresolvedPersistenceResult(context);
     this.updateTracker(context);
+    if (this.persistenceFailure) return this.unresolvedPersistenceResult(context);
 
     if (context.trade) {
       if (this.isResolved(context)) {
@@ -955,16 +970,17 @@ export class PaperTradeExecutor {
     }
 
     if (context.status === "resolved") {
-      this.recordRiskFailure(context);
-      this.persistExecutionProgress(context);
+      this.persistWithRiskAccounting(context, () => this.recordRiskFailure(context),
+        () => this.persistExecutionProgress(context));
       if (context.status === "resolved") this.releaseContextReservation(context);
       if (context.status !== "resolved") return this.unresolvedPersistenceResult(context);
       return { success: false, reason: "Paired fills resolved without positive net paper P&L." };
     }
 
-    this.recordIncompleteRealizedPnl(context);
-    this.recordRiskFailure(context);
-    this.persistExecutionProgress(context);
+    this.persistWithRiskAccounting(context, () => {
+      this.recordIncompleteRealizedPnl(context);
+      this.recordRiskFailure(context);
+    }, () => this.persistExecutionProgress(context));
     if (context.reason?.startsWith("Execution persistence failed")) {
       return this.unresolvedPersistenceResult(context);
     }
@@ -978,9 +994,8 @@ export class PaperTradeExecutor {
   }
 
   recoverExecution(cycleId: string, request: PaperRecoveryRequest): PaperRecoveryResult {
-    if (this.startupHydrationError !== undefined) {
-      return { success: false, reason: this.startupHydrationError };
-    }
+    const blocked = this.getMutationBlockReason();
+    if (blocked) return { success: false, reason: blocked };
 
     const context = this.executions.get(cycleId);
     if (!context) return { success: false, reason: "Paper execution cycle not found." };
@@ -1107,6 +1122,14 @@ export class PaperTradeExecutor {
         baseAsset: context.baseAsset,
         quoteAsset: context.quoteAsset,
       });
+      const reservation = this.getActiveReservation(context);
+      if (reservation) {
+        let total = paperCapitalCharge(quoteAmount.toString(), fee.quoteValue);
+        for (const recovery of context.recoveryTransactions) {
+          if (recovery.committed) total = total.plus(paperCapitalCharge(recovery.quoteAmount, recovery.feeQuoteValue));
+        }
+        if (total.gt(reservation.amount)) throw new Error("Paper recovery exceeds the held capital bound.");
+      }
     } catch (error) {
       return this.recoveryFailure(context, this.errorMessage(error));
     }
@@ -1134,14 +1157,12 @@ export class PaperTradeExecutor {
 
     const before = this.wallet.getExchangeBalances(exchange);
     const expectedAfter = { ...before };
-    let committedBalancesValid = true;
-    let balanceValidationError: string | null = null;
+    let balanceValidationError = this.validateWalletOperations(operations, context.reservationId);
     for (const operation of operations) {
       const asset = operation.asset.trim().toUpperCase();
       const current = new Decimal(expectedAfter[asset] ?? "0");
       const amount = new Decimal(operation.amount);
       if (operation.type === "withdrawal" && amount.gt(current)) {
-        committedBalancesValid = false;
         balanceValidationError ??= `Insufficient ${asset} balance on ${exchange}.`;
       }
       expectedAfter[asset] = (operation.type === "deposit" ? current.plus(amount) : current.minus(amount)).toString();
@@ -1174,15 +1195,13 @@ export class PaperTradeExecutor {
       reason: "Wallet transaction failed.",
     });
     try {
-      if (committedBalancesValid) this.executionTracker?.validateRecovery(cycleId, committedCandidate);
+      if (!balanceValidationError) this.executionTracker?.validateRecovery(cycleId, committedCandidate);
       this.executionTracker?.validateRecovery(cycleId, failedCandidate);
     } catch (error) {
       return this.recoveryFailure(context, this.errorMessage(error));
     }
 
-    let commitError: string | null = committedBalancesValid
-      ? null
-      : balanceValidationError ?? "Wallet balances are insufficient for the recovery batch.";
+    let commitError = balanceValidationError;
     if (commitError === null) {
       try {
         if (this.executionPersistence) {
@@ -1332,11 +1351,9 @@ export class PaperTradeExecutor {
           : `Paper recovery was not committed: ${record.reason ?? "wallet transaction failed"}`;
     }
 
-    if (record.committed) this.accountCommittedRecovery(context, record);
-    if (this.executionPersistence && !this.persistRecoveryResolution(context, record)) {
-      return false;
-    }
-    return true;
+    return this.persistWithRiskAccounting(context, () => {
+      if (record.committed) this.accountCommittedRecovery(context, record);
+    }, () => this.persistRecoveryResolution(context, record));
   }
 
   private persistRecoveryResolution(
@@ -1379,16 +1396,22 @@ export class PaperTradeExecutor {
     context.resolution = null;
     context.reason = `Execution persistence failed: ${this.errorMessage(error)}`;
     this.reportCleanupFailure(operation, error);
+    this.blockAfterPersistenceFailure(error, context);
+  }
+
+  private blockAfterPersistenceFailure(error: unknown, context?: ExecutionContext): void {
+    this.persistenceFailure ??= `Execution persistence failed: ${this.errorMessage(error)}`;
+    this.executionPersistence?.blockWritesAfterFailure(error);
     if (!this.executionTracker) return;
     try {
-      this.executionTracker.markUnresolved(context.cycleId, context.reason);
+      if (context) this.executionTracker.markUnresolved(context.cycleId, this.persistenceFailure);
     } catch (trackerError) {
       this.reportCleanupFailure("Execution cycle persistence failure state", trackerError);
     }
     const state = this.executionTracker.getStatus().state;
     if (state !== "ERROR" && state !== "STOPPED") {
       try {
-        this.executionTracker.setError(context.reason);
+        this.executionTracker.setError(this.persistenceFailure);
       } catch (trackerError) {
         this.reportCleanupFailure("Execution tracker persistence failure state", trackerError);
       }
@@ -1728,6 +1751,8 @@ export class PaperTradeExecutor {
     };
     try {
       if (operations.length > 0) {
+        const balanceError = this.validateWalletOperations(operations, context.reservationId);
+        if (balanceError) throw new Error(balanceError);
         if (this.executionPersistence) {
           this.wallet.executeBatchWithCommit(operations, (walletBatch) => {
             this.persistLegUpdate(context, side, next, walletBatch);
@@ -1742,6 +1767,7 @@ export class PaperTradeExecutor {
       if (side === "buy") context.buyLeg = next;
       else context.sellLeg = next;
     } catch (error) {
+      if (this.persistenceFailure) return;
       const failed: InternalLegState = {
         ...current,
         status: "failed",
@@ -1750,6 +1776,49 @@ export class PaperTradeExecutor {
       if (side === "buy") context.buyLeg = failed;
       else context.sellLeg = failed;
       this.reportCleanupFailure(`${side} paper wallet leg`, error);
+    }
+  }
+
+  private applyLegPlans(context: ExecutionContext, buy: PlannedLegUpdate, sell: PlannedLegUpdate): boolean {
+    this.applyLegPlan(context, "buy", buy);
+    if (this.persistenceFailure) return false;
+    this.applyLegPlan(context, "sell", sell);
+    return this.persistenceFailure === null;
+  }
+
+  private getActiveReservation(context: ExecutionContext): CapitalReservationRecord | undefined {
+    if (!this.capitalManager) return undefined;
+    const reservation = this.capitalManager.getReservations().find(({ id }) => id === context.reservationId);
+    if (!reservation || reservation.status !== "ACTIVE" || reservation.executionId !== context.cycleId) {
+      throw new Error("Paper execution requires its active capital reservation.");
+    }
+    return reservation;
+  }
+
+  private validateHeldCapital(context: ExecutionContext, buy: PlannedLegUpdate, sell: PlannedLegUpdate): void {
+    const reservation = this.getActiveReservation(context);
+    if (!reservation) return;
+    const { result } = context.initialOpportunity;
+    for (const [leg, plan, feeAsset] of [
+      [context.buyLeg, buy, result.buyFeeAsset], [context.sellLeg, sell, result.sellFeeAsset],
+    ] as const) {
+      if (plan.deltaFee && plan.deltaFee.asset !== feeAsset) {
+        throw new Error("Paper reconciliation cannot change the reserved fee asset.");
+      }
+      const nextCharge = paperCapitalCharge(leg.filledQuoteAmount, leg.feeQuoteValue)
+        .plus(paperCapitalCharge(plan.deltaQuote.toString(), plan.deltaFee?.quoteValue ?? "0"));
+      if (nextCharge.gt(reservation.amount)) {
+        throw new Error("Reconciled paper fill exceeds the held capital bound.");
+      }
+    }
+    const buyQuote = paperCapitalCharge(context.buyLeg.filledQuoteAmount, buy.deltaQuote.toString())
+      .plus(result.buyFeeAsset === context.quoteAsset
+        ? paperCapitalCharge(context.buyLeg.feeAmount, buy.deltaFee?.amount ?? "0") : "0");
+    const sellBase = paperCapitalCharge(sell.filledAmount.toString(), result.sellFeeAsset === context.baseAsset
+      ? paperCapitalCharge(context.sellLeg.feeAmount, sell.deltaFee?.amount ?? "0").toString() : "0");
+    if (buyQuote.gt(reservation.buyQuoteRequired ?? reservation.amount) ||
+        sellBase.gt(reservation.sellBaseRequired ?? reservation.quantity)) {
+      throw new Error("Reconciled paper fill exceeds its reserved wallet inventory.");
     }
   }
 
@@ -1774,7 +1843,12 @@ export class PaperTradeExecutor {
       walletBatch,
       flags: this.persistenceFlags(prospectiveContext),
     };
-    this.executionPersistence.persistLegUpdate(update);
+    try {
+      this.executionPersistence.persistLegUpdate(update);
+    } catch (error) {
+      this.failClosedPersistence(context, error, "Paper leg persistence");
+      throw error;
+    }
   }
 
   private persistedLeg(
@@ -1827,23 +1901,22 @@ export class PaperTradeExecutor {
     });
   }
 
-  private rollbackNewExecution(cycleId: string, reservationId?: string): void {
+  private rollbackNewExecution(cycleId: string, reservationId?: string): boolean {
+    if (reservationId) {
+      const reservation = this.capitalManager?.getReservations().find(({ id }) => id === reservationId);
+      try {
+        this.capitalManager?.rollbackReservationCreation(reservationId, reservation?.executionId ?? undefined);
+      } catch (error) {
+        this.reportCleanupFailure("Capital reservation rollback", error);
+        if (this.executionPersistence) return false;
+      }
+    }
     try {
       this.executionTracker?.rollbackCycleCreation(cycleId);
     } catch (error) {
       this.reportCleanupFailure("Execution cycle rollback", error);
     }
-    if (!reservationId) return;
-    const reservation = this.capitalManager?.getReservations()
-      .find(({ id }) => id === reservationId);
-    try {
-      this.capitalManager?.rollbackReservationCreation(
-        reservationId,
-        reservation?.executionId ?? undefined,
-      );
-    } catch (error) {
-      this.reportCleanupFailure("Capital reservation rollback", error);
-    }
+    return true;
   }
 
   private createWalletOperations(
@@ -1874,7 +1947,7 @@ export class PaperTradeExecutor {
     return operations;
   }
 
-  private validateWalletOperations(operations: readonly WalletBatchOperation[]): string | null {
+  private validateWalletOperations(operations: readonly WalletBatchOperation[], reservationId?: string): string | null {
     const changes = new Map<string, { exchange: ExchangeId; asset: string; delta: Decimal }>();
     for (const operation of operations) {
       const key = `${operation.exchange}:${operation.asset.toUpperCase()}`;
@@ -1891,7 +1964,8 @@ export class PaperTradeExecutor {
     }
     for (const item of changes.values()) {
       const balance = new Decimal(this.wallet.getBalance(item.exchange, item.asset));
-      if (balance.plus(item.delta).lt(0)) {
+      const heldElsewhere = this.capitalManager?.getReservedWalletBalance(item.exchange, item.asset, reservationId) ?? 0;
+      if (item.delta.lt(0) && paperCapitalCharge(heldElsewhere.toString(), item.delta.negated().toString()).gt(balance)) {
         return `Insufficient ${item.asset} balance on ${item.exchange}.`;
       }
     }
@@ -2027,25 +2101,7 @@ export class PaperTradeExecutor {
       this.markAccountingEventsPersisted(accountingEvents);
       return true;
     } catch (error) {
-      context.status = "unresolved";
-      context.resolution = null;
-      context.reason = `Execution persistence failed: ${this.errorMessage(error)}`;
-      this.reportCleanupFailure("Execution progress persistence", error);
-      if (this.executionTracker) {
-        try {
-          this.executionTracker.markUnresolved(context.cycleId, context.reason);
-        } catch (trackerError) {
-          this.reportCleanupFailure("Execution cycle persistence failure state", trackerError);
-        }
-        const state = this.executionTracker.getStatus().state;
-        if (state !== "ERROR" && state !== "STOPPED") {
-          try {
-            this.executionTracker.setError(context.reason);
-          } catch (trackerError) {
-            this.reportCleanupFailure("Execution tracker persistence failure state", trackerError);
-          }
-        }
-      }
+      this.failClosedPersistence(context, error, "Execution progress persistence");
       return false;
     }
   }
@@ -2146,14 +2202,36 @@ export class PaperTradeExecutor {
     trade: PaperTrade,
   ): boolean {
     if (this.executionPersistence) {
-      this.recordRiskSuccess(context, trade.netProfit);
-      if (!this.persistExecutionProgress(context, trade)) return false;
+      if (!this.persistWithRiskAccounting(context, () => this.recordRiskSuccess(context, trade.netProfit),
+        () => this.persistExecutionProgress(context, trade))) return false;
       this.recordTrade(context, trade);
       return true;
     }
     this.recordTrade(context, trade);
     this.recordRiskSuccess(context, trade.netProfit);
     return true;
+  }
+
+  private persistWithRiskAccounting(context: ExecutionContext, account: () => void, persist: () => boolean): boolean {
+    const rollback = this.executionPersistence ? this.riskManager?.createAccountingRollback() : undefined;
+    if (!rollback) {
+      account();
+      return persist();
+    }
+    const before = {
+      riskFailureRecorded: context.riskFailureRecorded,
+      riskSuccessRecorded: context.riskSuccessRecorded,
+      realizedPnlRecorded: context.realizedPnlRecorded,
+      recoveryRealizedPnl: context.recoveryRealizedPnl,
+      accountedRecoveryIds: new Set(context.accountedRecoveryIds),
+      pendingAccountingEvents: [...context.pendingAccountingEvents],
+      accountingEventSequence: context.accountingEventSequence,
+    };
+    account();
+    if (persist()) return true;
+    rollback();
+    Object.assign(context, before);
+    return false;
   }
 
   private recordRiskSuccess(context: ExecutionContext, netProfit: string): void {
@@ -2232,23 +2310,6 @@ export class PaperTradeExecutor {
       amount,
       timestamp: Date.now(),
     });
-  }
-
-  private releaseReservation(
-    reservationId: string | undefined,
-    ownership: CapitalReservationOwnership | undefined,
-  ): boolean {
-    if (!reservationId || !this.capitalManager) return true;
-    try {
-      const result = this.capitalManager.release(reservationId, ownership);
-      if (result.status === "rejected" || result.status === "unknown") {
-        throw new Error(`Reservation ${result.status}: ${"reason" in result ? result.reason : result.reservationId}`);
-      }
-      return true;
-    } catch (error) {
-      this.reportCleanupFailure("Capital reservation release", error);
-      return false;
-    }
   }
 
   private releaseContextReservation(context: ExecutionContext): boolean {

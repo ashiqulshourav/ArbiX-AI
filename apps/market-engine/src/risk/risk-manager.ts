@@ -208,6 +208,18 @@ export class RiskManager {
     this.dailyNetProfit = this.dailyNetProfit.plus(realized);
   }
 
+  /** Undo staged accounting if its synchronous durable transaction fails. */
+  createAccountingRollback(): () => void {
+    const { currentDate, dailyNetProfit, dailyTradeCount } = this;
+    const rollbackCooldown = this.tradeCooldown.createAccountingRollback();
+    return () => {
+      this.currentDate = currentDate;
+      this.dailyNetProfit = dailyNetProfit;
+      this.dailyTradeCount = dailyTradeCount;
+      rollbackCooldown();
+    };
+  }
+
   restorePersistentState(
     state: PersistedRiskDailyState | undefined,
     now = Date.now(),

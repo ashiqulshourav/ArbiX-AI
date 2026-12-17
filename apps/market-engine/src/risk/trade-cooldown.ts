@@ -71,6 +71,14 @@ export class TradeCooldown {
     return this.getStatus(now);
   }
 
+  createAccountingRollback(): () => void {
+    const { consecutiveFailures, cooldownUntil } = this;
+    return () => {
+      this.consecutiveFailures = consecutiveFailures;
+      this.cooldownUntil = cooldownUntil;
+    };
+  }
+
   restorePersistentState(
     consecutiveFailures: number,
     cooldownUntil: number | null,

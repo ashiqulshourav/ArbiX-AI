@@ -32,11 +32,10 @@ The runtime's default base selection is BTC, ETH, BNB, SOL, XRP, ADA, DOGE, TRX,
 
 | Item | State |
 | --- | --- |
-| Last implementation checkpoint | `455c6d1` · Persist capital allocation settings · 2026-12-17 |
-| Repository HEAD at this review | `dd9d510` · Add capital allocation review artifacts · 2026-12-17. Its diff from the implementation checkpoint contains only three audit exports. |
-| Phase 6.7 | Implemented and reported tested. Independent cross-file capital safety and persistence acceptance is pending. |
-| Reported Phase 6.7 suites | 496 market-engine tests and 61 dashboard tests passed. The 352 focused tests are within the market-engine suite. Typecheck, production build, and Git diff checks passed. |
-| This documentation review | Source and Git history inspected on 2026-12-17. Test counts above are the reported implementation results. This task verifies documentation and scope. |
+| Phase 6.7 implementation checkpoint | `455c6d1` · Persist capital allocation settings · 2026-12-17 |
+| ACC-01 acceptance | Completed on the 2026-12-17 working tree based on `41e5876` · Add project governance and safety docs. See the audit matrix for the disposition of all eleven items. |
+| Latest verified results | 512 market-engine tests and 61 dashboard tests passed. The 368 focused tests are within the market-engine suite. Typecheck, production build and Git diff checks passed. |
+| Next gate | OPS-01 · Graceful shutdown and emergency control verification. Dedicated emergency behavior requires explicit agreement on operator semantics. |
 
 Use **source-confirmed** for statements inspected in code, **reported** for past test results, **inferred** for design intent drawn from repository evidence, and **proposed** for unimplemented work. The registry tracks implementation and verification independently. A green suite and an independent acceptance verdict are separate records. [Registry](FEATURE_REGISTRY.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Development log](DEVELOPMENT_LOG.md)
 
@@ -46,7 +45,7 @@ Use **source-confirmed** for statements inspected in code, **reported** for past
 - Paper wallet and paired-execution service with estimated fee handling, reservations, risk limits, zero-fill handling, and simulated recovery.
 - SQLite wallet baselines, exact per-asset restoration, execution and accounting records, durable capital settings, and explicit offline legacy baseline onboarding.
 - Loopback API, seven dashboard views, and guarded paper engine start and graceful stop.
-- Next work is `ACC-01`, **Independent final capital safety and persistence integration acceptance**. Exercise runtime, manager, executor, repository, restart, and shutdown boundaries together. The handoff and safety invariants document the questions and observed gaps. [Current handoff](CURRENT_HANDOFF.md) · [Safety invariants](SAFETY_INVARIANTS.md)
+- `ACC-01` verified capital and persistence integration, including durable admission, ownership, conservative fee-inclusive exposure, write failure and unresolved shutdown. The next task is `OPS-01`, **Graceful shutdown and emergency control verification**. [Current handoff](CURRENT_HANDOFF.md) · [Safety invariants](SAFETY_INVARIANTS.md)
 
 Known limitations include estimated rather than account-verified fees, startup-time market discovery with no periodic refresh, a fixed default per-symbol scan size, no continuous paper order dispatch, and no API action for paper recovery. The wallet represents asset units and has no USD valuation for cryptocurrency holdings. A dedicated emergency stop and private account integration remain future work. The operational roadmap covers extended paper validation, inventory reconciliation, additional venues, monitoring, deployment, and future AI-assisted optimization. [Architecture](ARCHITECTURE.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
 

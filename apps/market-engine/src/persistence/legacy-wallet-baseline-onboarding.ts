@@ -33,12 +33,10 @@ class OnboardingValidationRepository extends ExecutionPersistenceRepository {
     return this.candidate;
   }
 
+  // Review runs hydration without writing initial allocations or releasing legacy reservations.
   override reconcileResolvedReservations() {
     return this.initializeSession();
   }
-
-  // The runtime validates its initial allocation during review. Only API startup seeds it.
-  override initializeCapitalConfiguration(): void {}
 }
 
 function financialFingerprint(database: Database.Database): string {

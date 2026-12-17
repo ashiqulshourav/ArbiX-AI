@@ -192,11 +192,13 @@ export class ExecutionTracker {
     sellExchange: string,
     expectedQuantity: string,
     requestedId?: string,
+    startedAt = Date.now(),
   ): string | null {
     const expected = this.parseNonNegativeDecimal(expectedQuantity, "expected quantity");
     if (expected.isZero()) {
       throw new Error("Expected quantity must be greater than zero.");
     }
+    if (!Number.isSafeInteger(startedAt) || startedAt < 0) throw new Error("Invalid execution start timestamp.");
     if (!this.canAcceptExecution()) return null;
 
     const id = requestedId ?? `paired-${this.nextCycleId++}`;
@@ -207,7 +209,7 @@ export class ExecutionTracker {
       id,
       symbol,
       expectedQuantity: expected.toString(),
-      startedAt: Date.now(),
+      startedAt,
       buyLeg: {
         exchange: buyExchange,
         status: "pending",
