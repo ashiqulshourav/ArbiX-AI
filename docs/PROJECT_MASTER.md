@@ -1,0 +1,78 @@
+# ArbiX-AI project master
+
+## Identity and purpose
+
+ArbiX-AI is a local research and paper-trading platform for cross-exchange cryptocurrency spot arbitrage. It uses public market data to estimate whether a buy on one venue and a sell on another remain economically interesting after order-book depth, taker fees, trading constraints, and operational risk are considered. It also provides a simulator and durable accounting for studying execution failures, incomplete fills, and restarts. Profitability depends on market conditions and execution assumptions. Paper results are estimates.
+
+The original problem described in the project materials is that a visible price difference alone cannot establish a viable cross-exchange trade. The two books can age or diverge, available depth can disappear, fees can consume the spread, and the sell venue needs inventory before the cycle begins. The code and Git history suggest a staged design that starts with public data, models execution and exposure, and establishes durable paper safety before considering private exchange access. [README](../README.md) · [Initial architecture note](architecture-initial.md)
+
+## Objectives and operating model
+
+The business objectives are to screen out uneconomic candidates early, make exposure and failure costs visible to the operator, and collect evidence for deciding whether to advance beyond simulation. The repository establishes no revenue target or expectation of profitability.
+
+| Horizon | Objective | Evidence |
+| --- | --- | --- |
+| Short term | Establish repeatable paper safety acceptance, preserve capital and accounting during restarts, and let operators explain why a scan or execution was blocked. | Current engineering objective |
+| Medium term | Run extended paper exercises, verify lifecycle and emergency behavior, and improve operational visibility and exchange metadata freshness. | Proposed roadmap |
+| Long term | Consider separately approved read-only account access, reconciliation, and eventually tightly controlled live execution. Evaluate more venues, performance, and AI assistance after the corresponding gates. | Proposed and approval-gated |
+
+The current operating model serves a local operator or researcher and the developers testing the engine. A Fastify API starts public spot adapters and shares diagnostics with a local React dashboard. The API scans on request and offers paper lifecycle and capital controls. The simulator is an in-process service used by tests and callable by runtime code. The current API routes contain no paper execution submission or recovery action, and the API scanner does not schedule execution. Support for monitoring a market does not imply exchange account support. [Architecture](ARCHITECTURE.md) · [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [API routes](../apps/market-engine/src/api/app.ts)
+
+## Strategy and workflow
+
+1. Discover active public spot instruments from Binance, Bybit, and OKX. Map native symbols to common base and quote pairs. The runtime selects allowlisted base assets with a `USDT` quote on at least two venues.
+2. Synchronize per-exchange books from public WebSockets and venue-specific snapshot handling. The scanner evaluates both directions for each available venue pair at a configured quantity.
+3. Estimate buy cost from asks and sell proceeds from bids with VWAP. Apply estimated taker fees, check depth and market-order rules, and return positive estimated results and rejection diagnostics.
+4. When the paper executor is called, it validates book snapshots and inputs, checks risk and capital, and models independent fills and wallet movements. The runtime supplies the tracker, wallet, risk manager, capital manager, and available persistence.
+5. Persist paper outcomes and risk events in SQLite. Incomplete or unknown outcomes keep their capital reserved and require reconciliation. Confirmed outcomes settle through the durable execution path. Dashboard pages present API-reported data.
+
+The runtime's default base selection is BTC, ETH, BNB, SOL, XRP, ADA, DOGE, TRX, LINK, LTC, AVAX, DOT, BCH, UNI, and TON. Scanner quantities are defined separately. LINK and TON are in the default base selection and currently have no default scan quantity. Actual selected markets depend on discovery, provider availability, and valid metadata. Fees reflect estimated public baselines in code. [Discovery](../apps/market-engine/src/market/market-discovery.ts) · [Runtime defaults](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [Scanner](../apps/market-engine/src/arbitrage/arbitrage-scanner.ts) · [Fees](../apps/market-engine/src/config/trading-fees.ts)
+
+## Checkpoint and evidence
+
+| Item | State |
+| --- | --- |
+| Last implementation checkpoint | `455c6d1` · Persist capital allocation settings · 2026-12-17 |
+| Repository HEAD at this review | `dd9d510` · Add capital allocation review artifacts · 2026-12-17. Its diff from the implementation checkpoint contains only three audit exports. |
+| Phase 6.7 | Implemented and reported tested. Independent cross-file capital safety and persistence acceptance is pending. |
+| Reported Phase 6.7 suites | 496 market-engine tests and 61 dashboard tests passed. The 352 focused tests are within the market-engine suite. Typecheck, production build, and Git diff checks passed. |
+| This documentation review | Source and Git history inspected on 2026-12-17. Test counts above are the reported implementation results. This task verifies documentation and scope. |
+
+Use **source-confirmed** for statements inspected in code, **reported** for past test results, **inferred** for design intent drawn from repository evidence, and **proposed** for unimplemented work. The registry tracks implementation and verification independently. A green suite and an independent acceptance verdict are separate records. [Registry](FEATURE_REGISTRY.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Development log](DEVELOPMENT_LOG.md)
+
+## Implemented capabilities and remaining work
+
+- Public spot discovery, market normalization, sequence-aware book clients, rule validation, executable-depth scanning, and reasons for rejected opportunities.
+- Paper wallet and paired-execution service with estimated fee handling, reservations, risk limits, zero-fill handling, and simulated recovery.
+- SQLite wallet baselines, exact per-asset restoration, execution and accounting records, durable capital settings, and explicit offline legacy baseline onboarding.
+- Loopback API, seven dashboard views, and guarded paper engine start and graceful stop.
+- Next work is `ACC-01`, **Independent final capital safety and persistence integration acceptance**. Exercise runtime, manager, executor, repository, restart, and shutdown boundaries together. The handoff and safety invariants document the questions and observed gaps. [Current handoff](CURRENT_HANDOFF.md) · [Safety invariants](SAFETY_INVARIANTS.md)
+
+Known limitations include estimated rather than account-verified fees, startup-time market discovery with no periodic refresh, a fixed default per-symbol scan size, no continuous paper order dispatch, and no API action for paper recovery. The wallet represents asset units and has no USD valuation for cryptocurrency holdings. A dedicated emergency stop and private account integration remain future work. The operational roadmap covers extended paper validation, inventory reconciliation, additional venues, monitoring, deployment, and future AI-assisted optimization. [Architecture](ARCHITECTURE.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
+
+## Financial boundaries
+
+The hard maximum for total paper exposure is **USD 50**, with a lower protected startup ceiling allowed. The capital manager must enforce the active global and venue limits, available balances, and both legs of every paired reservation. The wallets are independent and the sell-side inventory must already be present at the sell venue. Wallet baselines and allocation settings are separate. The normal persistent paths commit capital configuration and wallet batches before updating their in-memory values, and commit terminal settlement before releasing the corresponding in-memory reservation. Incomplete hydration blocks execution mutations, while fully hydrated unresolved cycles retain their reservations pending safe reconciliation. The current mode is paper-only. Read-only account integration, live trading, and a higher hard cap require separate explicit approval. [Safety invariants](SAFETY_INVARIANTS.md)
+
+## Work from the repository
+
+1. Read the handoff and safety invariants before changing any behavior. Use the registry and architecture to find the real entry points and tests.
+2. Inspect the current working tree and reconcile HEAD with the handoff. Preserve local changes and audit exports. Treat saved audit text as a lead until verified.
+3. Run focused tests against isolated fixtures before wider checks. Keep implementation and acceptance status separate.
+4. Update the handoff, append the development log, and update relevant feature and roadmap rows before handing back work. Record actual commands, counts, and blockers. [Agent instructions](../AGENTS.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md)
+
+## Documentation index
+
+| Document | Use it for |
+| --- | --- |
+| [Current handoff](CURRENT_HANDOFF.md) | Exact next task, current checkpoint, and acceptance blockers |
+| [Architecture](ARCHITECTURE.md) | Packages, data path, integrations, lifecycle, and diagrams |
+| [Feature registry](FEATURE_REGISTRY.md) | Stable capabilities, evidence, dependencies, and status |
+| [Development roadmap](DEVELOPMENT_ROADMAP.md) | History, dependencies, future work, and user approval gates |
+| [Safety invariants](SAFETY_INVARIANTS.md) | Capital and financial requirements and independent audit questions |
+| [Reusable components](REUSABLE_COMPONENTS.md) | Interfaces and safe reuse contracts |
+| [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) | Commands, test evidence, and release gates |
+| [Development log](DEVELOPMENT_LOG.md) | Append-only record of milestones and verification |
+| [README](../README.md) · [.env example](../.env.example) | Setup, local configuration, and offline onboarding |
+| [Initial architecture note](architecture-initial.md) · [Scope and safety](safety-and-scope.md) | Earlier design and project scope context |
+| [Paper execution reliability](paper-execution-reliability.md) · [System reliability audit](system-reliability-audit.md) | Historical reliability rationale and findings. Check the current code and registry for their current status. |

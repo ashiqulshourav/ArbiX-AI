@@ -12,6 +12,10 @@ The goal is to build a reliable, risk-aware arbitrage engine with a professional
 >
 > ArbiX-AI currently uses public market data and simulated execution. It does not place real exchange orders or move real funds. Live trading is not implemented.
 
+Start with the [living project master](docs/PROJECT_MASTER.md) for architecture,
+development history, and governance. The [current handoff](docs/CURRENT_HANDOFF.md)
+records the next task and the current verification status.
+
 ## Project Goals
 
 - Monitor multiple cryptocurrency exchanges in real time.
@@ -84,7 +88,7 @@ The following core components have been implemented:
 - Order-book-depth-based opportunity evaluation.
 - Trading-rule validation.
 - Virtual wallet and portfolio management.
-- Automated paper buy/sell execution.
+- Callable paper buy/sell simulation. The local API scans on demand and exposes paper diagnostics.
 - Risk management.
 - Trade cooldown.
 - Daily trade limits.
@@ -108,6 +112,10 @@ The local market-engine API currently exposes:
 | `GET /risk`       | Risk-management status         |
 | `GET /portfolio`  | Virtual portfolio              |
 | `GET /arbitrage`  | Arbitrage scan results         |
+| `GET /capital` | Active allocations and reservation exposure |
+| `POST /capital` | Validated paper capital settings update |
+| `POST /control/start` | Request paper runtime startup |
+| `POST /control/stop` | Request graceful paper runtime stop |
 
 Default local API address:
 
@@ -117,7 +125,7 @@ Default local API address:
 
 Capital protection is a central design requirement.
 
-Planned controls include:
+Implemented paper controls include:
 
 - Configurable global capital allocation limit.
 - Configurable per-exchange allocation limits.
@@ -164,7 +172,7 @@ $env:ARBIX_CAPITAL_ALLOCATIONS = '{"globalMaxCapitalAllocation":"40","exchangeAl
 
 ## Safe Bot Lifecycle
 
-The system is being designed with explicit runtime states:
+The engine uses explicit runtime states:
 
 - STOPPED
 - STARTING
@@ -193,26 +201,10 @@ Cross-exchange arbitrage requires sufficient pre-funded inventory on both exchan
 
 ## Development Roadmap
 
-- [x] Market discovery
-- [x] Multi-exchange market mapping
-- [x] Trading-rule validation
-- [x] Multi-coin order-book management
-- [x] Arbitrage scanner
-- [x] Virtual wallet
-- [x] Automated paper execution
-- [x] Risk-management integration
-- [x] Cooldown and daily trade limits
-- [x] Duplicate trade protection
-- [x] Paper execution reliability
-- [x] API bootstrap and runtime integration
-- [ ] Complete market-data reliability improvements
-- [ ] Improve trading-rule metadata coverage
-- [x] Durable global and per-exchange capital controls
-- [ ] Graceful shutdown and active-execution reconciliation
-- [ ] Complete unit and integration test coverage
-- [x] Dashboard foundation, responsive shell, and Overview
-- [ ] Complete dashboard pages and monitoring workflows
-- [ ] Final paper-trading validation and user review
+The Phase 6.7 implementation persists capital configuration across restarts.
+Independent capital safety and persistence integration acceptance is the next task.
+For delivered features, coverage and future approval gates, see the
+[feature registry](docs/FEATURE_REGISTRY.md) and [development roadmap](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Future Scope
 
@@ -330,7 +322,7 @@ connectivity are not currently provided by its endpoints.
 Run market-engine tests:
 
 ```bash
-pnpm --filter @arbix/market-engine test
+pnpm --filter @arbix/market-engine exec vitest run
 ```
 
 Run TypeScript checks:

@@ -1,10 +1,135 @@
-# Architecture (initial)
+# Architecture
 
-- `apps/market-engine`: public market data ingestion and in-memory processing.
-- `packages/shared-types`: exchange-neutral market data contracts.
-- `packages/exchange-interface`: adapter contract shared by exchange integrations.
+This describes the source at implementation checkpoint `455c6d1`. The paper execution boundary is documented in [Safety invariants](SAFETY_INVARIANTS.md). Current acceptance status is recorded in the [handoff](CURRENT_HANDOFF.md).
 
-## Data flow
-Exchange public WebSocket -> adapter -> normalized, validated order-book event -> in-memory market state -> opportunity scanner -> paper simulator.
+## Workspace and process boundaries
 
-The dashboard and persistence layers must not block the market-data hot path. Order-book snapshot/delta synchronization must be implemented per exchange before a book is marked valid.
+| Package | Technology and responsibility | Entry points |
+| --- | --- | --- |
+| `apps/market-engine` | Node.js, TypeScript, tsx, Fastify, ws, Decimal.js, and better-sqlite3. It owns public data ingestion, scanner, paper execution services, accounting, and runtime controls. | [API server](../apps/market-engine/src/api/server.ts) · [Research scanner](../apps/market-engine/src/main.ts) · [Package scripts](../apps/market-engine/package.json) |
+| `apps/dashboard` | React 18, React Router, and Vite. It decodes HTTP payloads, displays status, and calls paper Start and Stop. | [App](../apps/dashboard/src/App.tsx) · [API client](../apps/dashboard/src/api.ts) · [Vite config](../apps/dashboard/vite.config.ts) |
+| `packages/shared-types` | Exchange-neutral TypeScript market, level, snapshot, and adapter status contracts. | [Exports](../packages/shared-types/src/index.ts) |
+| `packages/exchange-interface` | Generic asynchronous adapter contract that imports the shared types. | [ExchangeAdapter](../packages/exchange-interface/src/index.ts) |
+
+pnpm workspaces cover both apps and packages. TypeScript is strict, with an ES2022 target and NodeNext shared defaults. The engine declares dependencies on the two shared packages. Source imports show that its current venue clients, market discovery, and internal book types use local contracts. The dashboard also owns its wire decoders and DTOs. Vitest runs engine and dashboard suites. The build performs no-emit type checks for the TypeScript packages and builds frontend assets through Vite. [Workspace](../pnpm-workspace.yaml) · [TypeScript base](../tsconfig.base.json) · [Root scripts](../package.json)
+
+`pnpm --filter @arbix/market-engine dev:api` starts the integrated runtime. The root `dev:engine` script and engine `start` run a separate Binance/OKX BTC/USDT research scanner from `main.ts`, which polls local book data and prints estimates to the console. Use the API path for dashboard, capital, and persistence work. [Engine scripts](../apps/market-engine/package.json) · [Research entry point](../apps/market-engine/src/main.ts)
+
+```mermaid
+flowchart LR
+    REST["Public spot instrument REST"] --> DISC["Discovery and market mapping"]
+    DISC --> RT["MarketEngineRuntime"]
+    RT --> WS["Binance, Bybit, OKX public WS clients"]
+    WS --> BOOK["OrderBook and multi-coin manager"]
+    BOOK --> SCAN["Arbitrage scanner and rule checks"]
+    RT -->|scan on request| SCAN
+    WEB["React dashboard"] <-->|local HTTP| API["Fastify API"]
+    API --> RT
+    RT --> EXEC["PaperTradeExecutor in-process service"]
+    EXEC --> WALLET["VirtualWallet"]
+    EXEC --> RISK["RiskManager and cooldown"]
+    EXEC --> CAP["CapitalAllocationManager"]
+    EXEC --> TRACK["ExecutionTracker"]
+    EXEC --> REPO["ExecutionPersistenceRepository"]
+    CAP -->|validated configuration commit| REPO
+    REPO <-->|SQLite transactions| DB["EngineDatabase"]
+```
+
+The runtime wires the simulator and scanner as separate capabilities. The route map currently exposes a scan and diagnostics, while paper execution and recovery remain in-process methods. [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [API](../apps/market-engine/src/api/app.ts)
+
+## Market data and opportunity detection
+
+1. Discovery loads public instruments and normalizes venue trading status, native symbol, base/quote assets, and available filter fields. Results include failures per exchange. Mapping merges venue coverage by base/quote and ignores duplicate venue entries. The runtime uses the configured symbol selection and minimum two-venue USDT coverage, and retains previously complete metadata if a restart discovery becomes incomplete. [Discovery](../apps/market-engine/src/market/market-discovery.ts) · [Mapping](../apps/market-engine/src/market/market-mapper.ts) · [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts)
+2. Binance opens a depth stream per symbol, buffers deltas while retrieving a REST snapshot, and replays consistent updates. Bybit batches subscriptions on a shared public spot socket with snapshot/delta processing and heartbeat. OKX opens public books per symbol and checks the previous sequence before accepting a delta. The clients invalidate books on failure and manage reconnections. [Binance client](../apps/market-engine/src/adapters/binance/binance-orderbook-client.ts) · [Binance replay](../apps/market-engine/src/adapters/binance/binance-sequence.ts) · [Bybit client](../apps/market-engine/src/adapters/bybit/bybit-orderbook-client.ts) · [OKX client](../apps/market-engine/src/adapters/okx/okx-orderbook-client.ts)
+3. `OrderBook` stages level maps before applying a validated snapshot or delta. Zero quantity removes a price level. The manager indexes by exchange and common symbol and tracks a separate connection state. Scanner eligibility depends on validity, connection, and freshness. The health monitor provides a reusable view of book health. [Book](../apps/market-engine/src/orderbook/order-book.ts) · [Manager](../apps/market-engine/src/orderbook/multi-coin-orderbook-manager.ts) · [Health monitor](../apps/market-engine/src/orderbook/orderbook-health-monitor.ts)
+4. `scanArbitrage` evaluates ordered venue pairs using the configured base quantity, local book age, sorted top book levels, and the default 2-second observation-age threshold. VWAP walks depth on each side, and the depth calculator estimates quote cost, proceeds, fees, profit, and ROI. The scanner rejects invalid rules, missing coverage, thin depth, and unprofitable directions. Returned results include book snapshots and are sorted by estimated net profit. [Scanner](../apps/market-engine/src/arbitrage/arbitrage-scanner.ts) · [VWAP](../apps/market-engine/src/arbitrage/vwap-calculator.ts) · [Depth calculator](../apps/market-engine/src/arbitrage/depth-profit-calculator.ts) · [Trading rules](../apps/market-engine/src/market/trading-rules.ts)
+
+The current fee table estimates a 0.1% taker fee for Binance, Bybit, and OKX. Current paper defaults charge quote. The simulator supports base and explicit third-asset fee modeling, with requisite valuation inputs for a third asset. Decimal values in the market and execution path use strings and Decimal.js. The numeric `calculateNetProfit` and ticker modules are separate research helpers. [Fee model](../apps/market-engine/src/config/trading-fees.ts) · [Numeric helper](../apps/market-engine/src/arbitrage/profit-calculator.ts) · [Ticker store](../apps/market-engine/src/market/market-store.ts)
+
+## Paper execution, risk, and inventory
+
+The runtime-owned executor revalidates opportunity identity, freshness, rule/fee inputs, wallet availability, and master state. Risk evaluation checks UTC daily limits, cooldown, minimum profit, and buy cost plus fee against its separate trade exposure limit. The capital manager applies the hard USD 50 maximum, protected startup ceiling, active global limit, venue allocations, and available quote/base balances after existing reservations. The paired request uses estimated buy cost plus buy fee as its amount for **each** venue. Sell inventory is reserved in base units. Whether that proxy covers all sell-side and fee exposure under every scenario is an open acceptance question. [Executor](../apps/market-engine/src/portfolio/paper-trade-executor.ts) · [Risk manager](../apps/market-engine/src/risk/risk-manager.ts) · [Capital manager](../apps/market-engine/src/portfolio/capital-allocation-manager.ts) · [Audit matrix](SAFETY_INVARIANTS.md#independent-capital-acceptance)
+
+`VirtualWallet` owns independent exchange/asset balances and simulated transaction history. `executeBatchWithCommit` calculates all movements for that batch, calls the persistence callback, then updates memory. The buy and sell legs can commit independently, so a failure of the later leg can leave real **simulated** residual exposure. The tracker distinguishes active, unresolved, and resolved cycles. Two authoritative zero fills without wallet changes can resolve without a trade. A recovery simulates an offset on the venue holding the exposure. Unknown outcomes must be reconciled before a capital release. [Wallet](../apps/market-engine/src/portfolio/virtual-wallet.ts) · [Tracker](../apps/market-engine/src/runtime/execution-tracker.ts) · [Executor](../apps/market-engine/src/portfolio/paper-trade-executor.ts)
+
+```mermaid
+sequenceDiagram
+    participant C as In-process caller
+    participant E as PaperTradeExecutor
+    participant M as Capital manager
+    participant T as Execution tracker
+    participant W as Virtual wallet
+    participant P as Repository and SQLite
+    C->>E: Request paper execution
+    E->>M: Reserve on both venues
+    E->>T: Begin cycle
+    E->>M: Associate reservation with cycle ID
+    E->>P: Commit cycle, context, legs, and reservation
+    alt Creation succeeds
+        loop Each reported fill leg
+            E->>W: Stage venue wallet batch
+            W->>P: Commit leg and ledger rows
+            P-->>W: Commit success
+            W->>W: Apply in-memory wallet batch
+        end
+        E->>T: Reconcile leg outcomes
+        alt Verified terminal resolution
+            E->>P: Commit resolution, accounting, and reservation release
+            P-->>E: Commit success
+            E->>M: Release in-memory reservation
+        else Pending or ambiguous exposure
+            E->>P: Record execution progress
+            Note over E,M: Reservation remains active for reconciliation
+        end
+    else Creation fails
+        E->>T: Roll back new cycle
+        E->>M: Roll back new reservation
+    end
+```
+
+The diagram describes the normal runtime-owned path. Recovery can commit a wallet batch and recovery record before final resolution so a retry can replay the result safely. Final resolution and the durable release flags share a transaction. Risk history uses daily snapshots and idempotent events for successful trades, execution failures, and realized P&L. Partial or recovery P&L can be recorded without incrementing the completed trade count. [Persistence](../apps/market-engine/src/persistence/execution-persistence-repository.ts) · [Risk](../apps/market-engine/src/risk/risk-manager.ts)
+
+## SQLite and restart behavior
+
+| Boundary | Stored state and behavior |
+| --- | --- |
+| Migration metadata | `schema_migrations` and application identity. Migration v1 creates paper state, v2 adds wallet baseline tables. Phase 6.7 reuses the v1 capital configuration table. |
+| Execution | `execution_cycles`, `execution_legs`, `execution_context`, `paper_recoveries`, and `paper_trades` retain identities, fills, flags, and outcomes. |
+| Wallet | `wallet_transactions` records ordered idempotent batches. `wallet_balances` stores the latest balances for ledger-touched keys. `wallet_initial_baseline` and `wallet_initial_baseline_balances` retain original inventory, including untouched keys. |
+| Capital | `capital_reservations` retains active and released records. `capital_configuration` stores the singleton allocation settings with exact decimal text values and ceiling provenance. |
+| Risk and runtime schema | `risk_daily_state` and `risk_accounting_events` persist accounting. v1 also defines a `runtime_state` table. The master lifecycle is driven by the runtime and tracker. |
+
+`EngineDatabase` owns transactional migrations, integrity and foreign-key checks, path identity, and an exclusive writer lock. File-backed engine connections request WAL mode and FULL synchronous commits. The repository validates financial relationships and rejects further writes on the same session after a transaction error. Database amounts use decimal text. [Schema and database](../apps/market-engine/src/persistence/database.ts) · [Repository](../apps/market-engine/src/persistence/execution-persistence-repository.ts)
+
+Startup loads the durable execution snapshot and capital settings, checks startup constraints, and restores reservations against those settings. It verifies the baseline against first ledger movements, combines untouched baseline rows with saved balances, restores wallet history and risk state, restores cycles, and hydrates the executor. Interrupted active cycles become unresolved. After hydration, eligible legacy resolved reservations are settled durably before memory release and reported by ID. A hydration failure creates a blocked executor and preserves diagnostics. Fully hydrated unresolved cycles require reconciliation before normal startup. [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [Tracker hydration](../apps/market-engine/src/runtime/execution-tracker.ts)
+
+An offline onboarding CLI validates legacy wallet history on a scratch copy. Its approval digest includes the canonical database path, reviewed bytes, normalized candidate inventory, and capital inputs. Apply rechecks the source under writer locking, creates a verified backup, and runs migration and baseline insertion in one transaction. It refuses journal sidecars and preserves existing financial rows. The API establishes viable capital settings independently. [Onboarding workflow](../apps/market-engine/src/persistence/legacy-wallet-baseline-onboarding.ts) · [Operator commands](../README.md#onboard-a-populated-legacy-paper-database)
+
+Capital startup precedence depends on the stored state. A pristine database uses explicit settings or the active global default equal to the startup ceiling with no venue allocations. A saved configuration supplies active limits and compares any explicitly supplied global/venue values against the saved values. The current startup ceiling still applies. A legacy database without settings and with active reservations requires an explicit global limit and allocations that cover every exposed venue. Wallet inventory cannot be used to invent allocations. [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [Capital configuration](../README.md#risk--capital-protection)
+
+## API, dashboard, and lifecycle
+
+| Operation | Interface |
+| --- | --- |
+| Service and engine state | `GET /health`, `GET /status` |
+| Markets and analysis | `GET /markets`, `GET /orderbooks`, `GET /arbitrage` |
+| Paper finance | `GET /portfolio` includes paper trades, `GET /risk`, `GET /capital` |
+| Paper controls | `POST /control/start`, `POST /control/stop`, `POST /capital` |
+
+Fastify defaults to `127.0.0.1:3001` and restricts configured hosts to IPv4 or IPv6 loopback. It exposes local control routes without an application authentication layer. Vite's dev proxy maps `/api` to the default API address. The dashboard API client decodes the eight read resources independently, and the shared shell refreshes roughly every 15 seconds and after controls. Routes show Overview, Markets, Arbitrage Scanner, Order Books, Paper Trading, Risk Management, and System Monitor. The UI's commands are paper Start and graceful Stop. The Paper Trading page reads wallet and trade data, and configuration writes are an API operation. [Server config](../apps/market-engine/src/api/server-config.ts) · [Routes](../apps/market-engine/src/api/app.ts) · [Dashboard client](../apps/dashboard/src/api.ts) · [Dashboard shell](../apps/dashboard/src/components/shell.tsx) · [Dashboard routes](../apps/dashboard/src/App.tsx)
+
+`ExecutionTracker` governs `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`, and `ERROR`. Graceful stop denies new cycles, waits for exposure and adapter closure, and reports timeout or unresolved conditions. The API returns a failed stop when the runtime remains in `ERROR`. Process signals coordinate runtime stop, server close, database close, and an exit status. A dedicated emergency control is planned. [Tracker](../apps/market-engine/src/runtime/execution-tracker.ts) · [Runtime shutdown](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [WebSocket shutdown](../apps/market-engine/src/adapters/websocket-shutdown.ts) · [Server shutdown](../apps/market-engine/src/api/server-shutdown.ts)
+
+## Configuration and operational limits
+
+| Setting | Owner and current behavior |
+| --- | --- |
+| `API_HOST`, `API_PORT` | API startup, loopback and default port 3001 |
+| `ARBIX_DATABASE_PATH` | Engine path override, with a package-relative default at `apps/market-engine/data/arbix.sqlite` and `:memory:` available for isolation |
+| `ARBIX_PAPER_WALLET_BASELINE` | JSON baseline entries for paper inventory. Once stored, omit the override to reuse the baseline or supply an equivalent explicit value. |
+| `ARBIX_CAPITAL_ALLOCATIONS` | Explicit JSON global and complete per-exchange allocations. Saved settings prevail and explicit settings must match on restart. |
+| `MAX_SAFETY_CAPITAL_LIMIT` | Protected startup ceiling between zero and USD 50, with zero excluded |
+| `VITE_API_BASE_URL` | Dashboard client base URL, defaults to `/api` |
+| `LOG_LEVEL` | Present in the example environment file. The current logger uses its constructor argument with an `info` default. No runtime read of this variable was found. |
+
+This architecture has no production deployment runbook, native exchange account reconciler, transfer subsystem, scheduled paper execution loop, or live-order implementation. The separate [roadmap](DEVELOPMENT_ROADMAP.md) tracks those decisions and approval gates. The [initial architecture note](architecture-initial.md) is retained as historical context.

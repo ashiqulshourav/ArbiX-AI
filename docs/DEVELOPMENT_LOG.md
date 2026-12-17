@@ -1,0 +1,62 @@
+# Development log
+
+Append entries in chronological order. Retain previous entries and append a correction when a later review changes the evidence. Record dates with the tested commit or worktree scope, registry IDs, changed paths, decisions, safety effects, actual commands and results, limitations, and remaining work.
+
+This initial history was reconstructed from first-parent Git history and source and test inspection on 2026-12-17. Dates in the historical entries are Git commit dates. Changed paths are grouped where several commits form one milestone. Historical test filenames establish coverage additions. A run is recorded only where the handoff reports a result. To inspect the full path set, run `git show --name-status <commit>`.
+
+## 2026-12-11 · Foundation and Phase 1
+
+- **Commits and files** · `87eb39d` initial workspace, `5ae59e4` README, `096fffc` tracker, tracker tests and paper executor. Earlier architecture notes are preserved in the [archive](architecture-initial.md).
+- **Decision and safety** · Establish separate market-data and paper execution responsibilities, then represent execution as tracked paired cycles. EXE-01/02. The full Phase 1 scope is unclear beyond the commit title and affected files.
+- **Verification and remaining work** · Tracker tests appear in Git. Historical invocation and counts are unavailable. Subsequent commits developed lifecycle, exposure ownership and persistence.
+
+## 2026-12-11 · Lifecycle, allocation and paper execution
+
+- **Commits and files** · `2dc8761`, `3e9594c`, `d970c6a`, `dbf84c1`, `da73160`, `0844cc0` and `07be2c3` changed runtime/tracker, WebSocket adapters, capital manager, executor and corresponding tests.
+- **Decision and safety** · Add explicit lifecycle, async adapter teardown, capital reservation IDs, idempotent release, configurable limits, explicit zero-fill resolution and conservative handling of recovery/tracker failures. LIFE-01, CAP-01/02 and EXE-01–03.
+- **Verification and remaining work** · Test edits cover shutdown, manager and paper execution scenarios. Historical commands and counts are unavailable. These milestones preceded durable wallet/execution state and the later immutable ceiling.
+
+## 2026-12-11 to 2026-12-12 · Reliability and operator dashboard
+
+- **Commits and files** · `e6cf3bc` changed discovery/rules, public adapters, scanner, runtime, API and related tests and added the [system audit](system-reliability-audit.md). `e85ca26`, `ffc4fea`, `83bcff5`, `214d493`, `153c46e`, `f1e7de9`, `128d77a` and `9154473` introduced and expanded the dashboard app, wire API module, shell, tests and page views.
+- **Decision and safety** · Expose real public market data and paper diagnostics and then add guarded paper lifecycle controls. “Live Data” in `ffc4fea` refers to public data. MD-01–07, ARB-01/02, API-01 and UI-01–07.
+- **Verification and remaining work** · Git records adapter, discovery, trading-rule and API/dashboard fixtures. Historical run commands and counts are unavailable. Some reliability audit risks changed after durable persistence. Remote operational acceptance remains pending.
+
+## 2026-12-12 · SQLite foundation and atomic execution writes
+
+- **Commits and files** · `5c6de6f` added database, migrations, database tests, package dependency/lockfile and ignore rules. `b8df2b2` added the execution persistence repository and tests and linked capital, executor, wallet, tracker and runtime.
+- **Decision and safety** · Store paper financial history in SQLite with transactional write paths and exact decimal storage. DB-01/02.
+- **Verification and remaining work** · Database and repository tests added. Historical invocations and counts are unavailable. Durable risk accounting and safe restart hydration followed.
+
+## 2026-12-12 · Phase 6.3 accounting and startup hydration
+
+- **Commits and files** · `5c46e28` changed execution persistence/executor and desktop shell. `bad5553` wired API startup, repository, executor, wallet, risk/cooldown, capital, tracker and runtime restoration.
+- **Decision and safety** · Persist execution accounting and hydrate runtime from stored paper history. EXE-02, DB-03/04, UI-01.
+- **Verification and remaining work** · Covered by repository and executor test edits. Historical commands and counts are unavailable. The following milestones addressed original wallet balances, incomplete hydration and release ordering.
+
+## 2026-12-17 · Phase 6.5 baseline, settlement and onboarding
+
+- **`f2cd4f8` · Wallet baseline and hydration protection** · Database migration, repository, runtime, executor and their tests. Preserve seeded assets and block write entry points after incomplete hydration. WAL-02, DB-04.
+- **`d7c6c47` · Atomic settlement** · Repository, executor, runtime and executor tests. Commit terminal outcome, durable release and context flags atomically, with the manager release following commit. DB-02, CAP-02, EXE-02/03.
+- **`3f19af9` · API wallet config** · Environment sample and README, server/runtime startup, baseline config loader, repository, runtime, and tests. Parse venue-local balances and reject divergence from the persisted baseline. WAL-02, API-01.
+- **`a643cc1` · Legacy onboarding** · README and package script, database, repository, onboarding service and CLI, runtime, and executor tests. Add read-only assessment and token-bound, locked apply with verified backup. v1 upgrade and baseline write occur in one transaction for v1 stores. Untouched balances require operator attestation. DB-05.
+- **Verification and remaining work** · Git records focused baseline, rollback, restart, legacy and hydration tests. Exact historical commands and results for each individual commit are unavailable in this log. The Phase 6.7 full baseline provides the latest reported automated evidence; ACC-01 reviews cross-file safety.
+
+## 2026-12-17 · Phase 6.6 immutable capital ceiling
+
+- **Commit and files** · `cdaab1c`, environment sample and README, server runtime and API tests, capital config and tests, capital manager and tests, executor tests.
+- **Decision and safety** · Reject ceilings above USD 50 at the manager boundary. An explicitly lower positive startup ceiling is immutable in process. CAP-01.
+- **Verification and remaining work** · Git records boundary and startup test changes. Exact historical commands/counts for this commit are unavailable. ACC-01 covers aggregation, persistence and alternate caller paths. Raising the cap would require a separate approved safety design.
+
+## 2026-12-17 · Phase 6.7 durable capital settings
+
+- **Commit and files** · `455c6d1`, `Persist capital allocation settings`. Environment sample, README, server runtime test, capital config and tests, persistence repository, legacy onboarding, capital manager and tests, executor tests and market runtime.
+- **Decision and safety** · Reuse the existing configuration table. Persist exact active global and per-exchange amounts before publishing to memory, restore settings before validating reservations, and require explicit allocation evidence where legacy exposure lacks settings. Keep the USD 50 hard maximum and lower startup ceiling constraints. CAP-03, DB-04.
+- **Reported verification** · Market engine full suite 496 passed, dashboard 61 passed, focused engine selection 352 passed as a subset of the 496. The handoff also reports passing typecheck, build and Git diff checks. Individual command transcripts are unavailable. [Commands and evidence](TESTING_AND_ACCEPTANCE.md)
+- **Remaining work** · Independent cross-file capital safety and persistence integration acceptance under ACC-01. Verify direct manager and repository paths, settlement ordering and restart, fail-closed mutations, fee and exposure bounds, and graceful drain.
+
+## 2026-12-17 · Audit artifacts and living documentation
+
+- **Commit and files** · `dd9d510` added three capital and persistence audit exports. The documentation worktree starts from that checkout and adds root agent instructions and the nine living docs, updates the README and preserves the initial architecture under a distinct archive name.
+- **Decision and safety** · Separate source observations, reported regression results and independent acceptance. The audit matrix differentiates static guard gaps from unproven integration outcomes. Establish paper-only scope, owner approvals and append-only evidence updates.
+- **Verification and remaining work** · Ran `git diff --check` and an in-memory Python check of the Markdown links, source references, registry counts, preserved-file hashes and Git scope. Both passed. The documentation task did not rerun the implementation suites. Execute ACC-01 next.
