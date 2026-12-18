@@ -1,7 +1,9 @@
 import {
+  CORE_MARKET_VENUES,
   discoverMarkets,
   type ExchangeId,
   type MarketDiscoveryResult,
+  type MarketExchangeId,
   type SpotMarket,
 } from "../market/market-discovery.js";
 
@@ -14,13 +16,13 @@ import {
   canReplaceMarketRules,
   MARKET_METADATA_MAX_AGE_MS,
   MARKET_METADATA_REFRESH_MS,
-  MARKET_VENUES,
   MarketRuleMetadata,
 } from "../market/market-rule-metadata.js";
 
 import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
 import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.js";
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
+import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
 import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
@@ -109,6 +111,7 @@ export interface MarketEngineRuntimeConfig {
   executionPersistence?: ExecutionPersistenceRepository;
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
+  enableGatePublicSpot?: boolean;
 }
 
 function resolveStartupCapital(
@@ -141,6 +144,7 @@ export class MarketEngineRuntime {
   private metadataTimer: ReturnType<typeof setTimeout> | null = null;
   private metadataController: AbortController | null = null;
   private metadataTask: Promise<void> | null = null;
+  private readonly marketVenues: readonly MarketExchangeId[];
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
@@ -169,6 +173,7 @@ export class MarketEngineRuntime {
   readonly startupHydrationError: string | null;
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
+    this.marketVenues = config.enableGatePublicSpot ? [...CORE_MARKET_VENUES, "gate"] : CORE_MARKET_VENUES;
     this.adapterShutdownTimeoutMs = config.adapterShutdownTimeoutMs ?? 8_000;
     if (!Number.isInteger(this.adapterShutdownTimeoutMs) || this.adapterShutdownTimeoutMs <= 0) {
       throw new Error("Invalid adapter shutdown timeout.");
@@ -430,7 +435,9 @@ export class MarketEngineRuntime {
 
   private async startInternal(signal: AbortSignal): Promise<void> {
     try {
-      const discovery = await discoverMarkets(signal);
+      const discovery = this.config.enableGatePublicSpot
+        ? await discoverMarkets(signal, { includeGate: true })
+        : await discoverMarkets(signal);
       signal.throwIfAborted();
       const incompleteRefreshes = this.discovery
         ? this.findIncompleteMetadataRefreshes(
@@ -492,6 +499,10 @@ export class MarketEngineRuntime {
           ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }]
           : [];
       });
+      const gateMarkets = this.selectedMarkets.flatMap((market) => {
+        const spot = market.exchanges.gate;
+        return spot ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }] : [];
+      });
 
       if (binanceMarkets.length) {
         adapters.push(new BinanceOrderBookClient(binanceMarkets, this.config.connectPublicFeed));
@@ -503,6 +514,9 @@ export class MarketEngineRuntime {
 
       if (okxMarkets.length) {
         adapters.push(new OkxOrderBookClient(okxMarkets, this.config.connectPublicFeed));
+      }
+      if (this.config.enableGatePublicSpot && gateMarkets.length) {
+        adapters.push(new GateOrderBookClient(gateMarkets, this.config.connectPublicFeed));
       }
 
       this.adapters = adapters;
@@ -710,14 +724,14 @@ export class MarketEngineRuntime {
   private findIncompleteMetadataRefreshes(
     previousMarkets: readonly SpotMarket[],
     refreshedMarkets: readonly SpotMarket[],
-  ): ExchangeId[] {
+  ): MarketExchangeId[] {
     const refreshedByNativeSymbol = new Map(
       refreshedMarkets.map((market) => [
         `${market.exchange}:${market.exchangeSymbol}`,
         market,
       ]),
     );
-    const failed = new Set<ExchangeId>();
+    const failed = new Set<MarketExchangeId>();
     for (const previous of previousMarkets) {
       const refreshed = refreshedByNativeSymbol.get(
         `${previous.exchange}:${previous.exchangeSymbol}`,
@@ -746,7 +760,9 @@ export class MarketEngineRuntime {
 
   private async refreshMetadata(signal: AbortSignal): Promise<void> {
     try {
-      const discovery = await discoverMarkets(signal, { logSummary: false });
+      const discovery = await discoverMarkets(signal, {
+        logSummary: false, ...(this.config.enableGatePublicSpot && { includeGate: true }),
+      });
       if (!signal.aborted) this.metadata.accept(discovery);
     } catch (error) {
       if (!signal.aborted) this.metadata.failed(error instanceof Error ? error.message : String(error));
@@ -777,6 +793,7 @@ export class MarketEngineRuntime {
       binance: 0,
       bybit: 0,
       okx: 0,
+      ...(this.config.enableGatePublicSpot && { gate: 0 }),
     };
 
     const trackerStatus = this.executionTracker.getStatus();
@@ -815,7 +832,7 @@ export class MarketEngineRuntime {
         metadata: {
           refreshIntervalMs: MARKET_METADATA_REFRESH_MS,
           maxAgeMs: MARKET_METADATA_MAX_AGE_MS,
-          venues: Object.fromEntries(MARKET_VENUES.map((exchange) => [exchange, {
+          venues: Object.fromEntries(this.marketVenues.map((exchange) => [exchange, {
             ...this.metadata.status(exchange),
             unavailableSelectedMarkets: this.selectedMarkets.filter((market) =>
               market.exchanges[exchange] && this.metadata.issue(exchange, market.symbol) === "unavailableMarketMetadata").length,
@@ -838,7 +855,7 @@ export class MarketEngineRuntime {
   getMarkets(): MappedMarket[] {
     return this.selectedMarkets.map((market) => ({
       ...market,
-      exchanges: Object.fromEntries(MARKET_VENUES.flatMap((exchange) => {
+      exchanges: Object.fromEntries(this.marketVenues.flatMap((exchange) => {
         const current = market.exchanges[exchange] && this.metadata.lastKnown(exchange, market.symbol);
         return current ? [[exchange, current]] : [];
       })),
@@ -878,6 +895,7 @@ export class MarketEngineRuntime {
       markets: this.getMarkets(),
       quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities },
       manager: orderBookManager,
+      exchanges: this.marketVenues,
       marketMetadataIssue: (exchange, symbol) => this.metadata.issue(exchange, symbol),
     });
   }

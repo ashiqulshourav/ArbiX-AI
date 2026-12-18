@@ -1,9 +1,9 @@
 import { Decimal } from "decimal.js";
-import type { ExchangeId, MarketDiscoveryResult, SpotMarket } from "./market-discovery.js";
+import { CORE_MARKET_VENUES, type MarketExchangeId, type MarketDiscoveryResult, type SpotMarket } from "./market-discovery.js";
 
 export const MARKET_METADATA_REFRESH_MS = 60_000;
 export const MARKET_METADATA_MAX_AGE_MS = 300_000;
-export const MARKET_VENUES = ["binance", "bybit", "okx"] as const;
+const MARKET_VENUES = [...CORE_MARKET_VENUES, "gate"] as const;
 
 const ruleFields = [
   "minPrice", "maxPrice", "priceTickSize", "quantityStepSize", "marketQuantityStepSize",
@@ -53,8 +53,8 @@ function emptyVenue(): VenueMetadata {
 
 export class MarketRuleMetadata {
   private seeded = false;
-  private readonly venues: Record<ExchangeId, VenueMetadata> = {
-    binance: emptyVenue(), bybit: emptyVenue(), okx: emptyVenue(),
+  private readonly venues: Record<MarketExchangeId, VenueMetadata> = {
+    binance: emptyVenue(), bybit: emptyVenue(), okx: emptyVenue(), gate: emptyVenue(),
   };
 
   accept(discovery: MarketDiscoveryResult) {
@@ -108,12 +108,12 @@ export class MarketRuleMetadata {
     for (const venue of MARKET_VENUES) this.venues[venue].lastError = message;
   }
 
-  lastKnown(exchange: ExchangeId, symbol: string): SpotMarket | undefined {
+  lastKnown(exchange: MarketExchangeId, symbol: string): SpotMarket | undefined {
     const market = this.venues[exchange].markets.get(symbol);
     return market && { ...market };
   }
 
-  issue(exchange: ExchangeId, symbol: string): MarketMetadataIssue | undefined {
+  issue(exchange: MarketExchangeId, symbol: string): MarketMetadataIssue | undefined {
     const venue = this.venues[exchange];
     if (!venue.markets.has(symbol) || venue.unavailable.has(symbol)) return "unavailableMarketMetadata";
     if (this.isStale(venue)) return "staleMarketMetadata";
@@ -123,7 +123,7 @@ export class MarketRuleMetadata {
     return venue.observedTick === null || performance.now() - venue.observedTick >= MARKET_METADATA_MAX_AGE_MS;
   }
 
-  status(exchange: ExchangeId) {
+  status(exchange: MarketExchangeId) {
     const venue = this.venues[exchange];
     const state = venue.observedAt === null ? "unavailable"
       : this.isStale(venue) ? "stale" : venue.lastError ? "retained" : "fresh";

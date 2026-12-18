@@ -1,6 +1,6 @@
 import { Decimal } from "decimal.js";
-import { getTakerFeeInfo } from "../config/trading-fees.js";
-import type { ExchangeId } from "../market/market-discovery.js";
+import { getTakerFeeInfo, type ExchangeFee } from "../config/trading-fees.js";
+import { CORE_MARKET_VENUES, type ExchangeId, type MarketExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import type { MarketMetadataIssue } from "../market/market-rule-metadata.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
@@ -11,12 +11,15 @@ import {
 import type { PriceLevel } from "../orderbook/order-book.js";
 import { calculateDepthProfit } from "./depth-profit-calculator.js";
 
-const EXCHANGES: ExchangeId[] = ["binance", "bybit", "okx"];
+const GATE_SPOT_FEE_ESTIMATE: ExchangeFee = {
+  maker: 0.001, taker: 0.001, status: "estimated", source: "Gate global published spot VIP 0 rate",
+  paperFeeAsset: { kind: "quote" },
+};
 
-export interface ArbitrageOpportunity {
+export interface ArbitrageOpportunity<Venue extends MarketExchangeId = ExchangeId> {
   symbol: string;
-  buyExchange: ExchangeId;
-  sellExchange: ExchangeId;
+  buyExchange: Venue;
+  sellExchange: Venue;
   quantity: string;
   buyBookAgeMs: number;
   sellBookAgeMs: number;
@@ -27,14 +30,14 @@ export interface ArbitrageOpportunity {
   tradingRulesComplete: boolean;
   /** Detached, timestamped data used to revalidate conservative paper fills. */
   orderBooks: {
-    buy: ExecutionBookSnapshot;
-    sell: ExecutionBookSnapshot;
+    buy: ExecutionBookSnapshot<Venue>;
+    sell: ExecutionBookSnapshot<Venue>;
     maxAgeMs: number;
   };
 }
 
-export interface ExecutionBookSnapshot {
-  readonly exchange: ExchangeId;
+export interface ExecutionBookSnapshot<Venue extends MarketExchangeId = ExchangeId> {
+  readonly exchange: Venue;
   readonly symbol: string;
   readonly observedAt: number;
   readonly valid: boolean;
@@ -61,8 +64,8 @@ export interface ScannerDiagnostics {
 
 export type TradingRuleFailure = {
   symbol: string;
-  buyExchange: ExchangeId;
-  sellExchange: ExchangeId;
+  buyExchange: MarketExchangeId;
+  sellExchange: MarketExchangeId;
   quantity: string;
   buyNotional: string;
   sellNotional: string;
@@ -72,8 +75,8 @@ export type TradingRuleFailure = {
   sellFailures: ReturnType<typeof validateMarketOrderRules>["checks"];
 };
 
-export interface ArbitrageScanResult {
-  opportunities: ArbitrageOpportunity[];
+export interface ArbitrageScanResult<Venue extends MarketExchangeId = ExchangeId> {
+  opportunities: ArbitrageOpportunity<Venue>[];
   evaluatedDirections: number;
   rejectedDirections: number;
   skippedMarkets: number;
@@ -87,13 +90,18 @@ export interface ArbitrageScannerConfig {
   manager?: MultiCoinOrderBookManager;
   maxBookAgeMs?: number;
   now?: number;
-  marketMetadataIssue?: (exchange: ExchangeId, symbol: string) => MarketMetadataIssue | undefined;
+  marketMetadataIssue?: (exchange: MarketExchangeId, symbol: string) => MarketMetadataIssue | undefined;
 }
 
+export function scanArbitrage(config: ArbitrageScannerConfig & { exchanges?: undefined }): ArbitrageScanResult;
+export function scanArbitrage<Venue extends MarketExchangeId>(
+  config: ArbitrageScannerConfig & { exchanges: readonly Venue[] },
+): ArbitrageScanResult<Venue>;
 export function scanArbitrage(
-  config: ArbitrageScannerConfig,
-): ArbitrageScanResult {
+  config: ArbitrageScannerConfig & { exchanges?: readonly MarketExchangeId[] },
+): ArbitrageScanResult<MarketExchangeId> {
   const manager = config.manager ?? orderBookManager;
+  const exchanges = config.exchanges ?? CORE_MARKET_VENUES;
   const maxBookAgeMs = config.maxBookAgeMs ?? 2000;
   const now = config.now ?? Date.now();
 
@@ -105,7 +113,7 @@ export function scanArbitrage(
     throw new Error("Invalid scan timestamp");
   }
 
-  const opportunities: ArbitrageOpportunity[] = [];
+  const opportunities: ArbitrageOpportunity<MarketExchangeId>[] = [];
   const ruleFailures: TradingRuleFailure[] = [];
 
   const diagnostics: ScannerDiagnostics = {
@@ -148,7 +156,7 @@ export function scanArbitrage(
       throw new Error(`Invalid quantity for ${market.symbol}`);
     }
 
-    const availableExchanges = EXCHANGES.filter(
+    const availableExchanges = exchanges.filter(
       (exchange) => market.exchanges[exchange] !== undefined,
     );
 
@@ -218,8 +226,8 @@ export function scanArbitrage(
           continue;
         }
 
-        const buyFee = getTakerFeeInfo(buyExchange);
-        const sellFee = getTakerFeeInfo(sellExchange);
+        const buyFee = buyExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : getTakerFeeInfo(buyExchange);
+        const sellFee = sellExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : getTakerFeeInfo(sellExchange);
 
         evaluatedDirections++;
 
@@ -358,7 +366,9 @@ export function scanArbitrage(
   };
 }
 
-function freezeExecutionBookSnapshot(snapshot: ExecutionBookSnapshot): ExecutionBookSnapshot {
+function freezeExecutionBookSnapshot<Venue extends MarketExchangeId>(
+  snapshot: ExecutionBookSnapshot<Venue>,
+): ExecutionBookSnapshot<Venue> {
   const asks = snapshot.asks.map((level) => Object.freeze({ ...level }));
   const bids = snapshot.bids.map((level) => Object.freeze({ ...level }));
   return Object.freeze({

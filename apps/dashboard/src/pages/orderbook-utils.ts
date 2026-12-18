@@ -1,4 +1,5 @@
-import type { ExchangeId, MarketSummary, OrderBookSummary } from "../api";
+import type { MarketExchangeId, MarketSummary, OrderBookSummary } from "../api";
+import { EXCHANGE_IDS } from "./market-utils";
 
 export const ORDER_BOOK_STALE_AFTER_MS = 3_000;
 
@@ -6,17 +7,15 @@ export type OrderBookStatus = "unavailable" | "invalid" | "stale" | "valid";
 
 export interface OrderBookRow {
   market: MarketSummary;
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   book: OrderBookSummary | null;
   status: OrderBookStatus;
 }
 
 export interface OrderBookFilters {
   search: string;
-  exchange: ExchangeId | "all";
+  exchange: MarketExchangeId | "all";
 }
-
-const EXCHANGES: ExchangeId[] = ["binance", "bybit", "okx"];
 
 function getStatus(book: OrderBookSummary | null): OrderBookStatus {
   if (!book) return "unavailable";
@@ -30,7 +29,7 @@ export function buildOrderBookRows(
   orderBooks: OrderBookSummary[],
 ): OrderBookRow[] {
   return markets.flatMap((market) =>
-    EXCHANGES.flatMap((exchange) => {
+    EXCHANGE_IDS.flatMap((exchange) => {
       if (!market.exchanges[exchange]) return [];
       const book =
         orderBooks.find(

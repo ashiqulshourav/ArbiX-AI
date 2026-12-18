@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type {
-  ExchangeId,
+  MarketExchangeId,
   MarketSummary,
   OrderBookSummary,
   SpotMarketMetadata,
@@ -12,10 +12,11 @@ import {
   getOrderBookCoverage,
 } from "./market-utils";
 
-const EXCHANGE_LABELS: Record<ExchangeId, string> = {
+const EXCHANGE_LABELS: Record<MarketExchangeId, string> = {
   binance: "Binance",
   bybit: "Bybit",
   okx: "OKX",
+  gate: "Gate.io",
 };
 
 const RULE_FIELDS: Array<{ key: keyof SpotMarketMetadata; label: string }> = [
@@ -133,10 +134,12 @@ export function MarketRow({
   market,
   orderBooks,
   orderBookStatusUnavailable,
+  displayedVenues = EXCHANGE_IDS.filter((exchange) => exchange !== "gate" || market.exchanges.gate),
 }: {
   market: MarketSummary;
   orderBooks: readonly OrderBookSummary[] | null;
   orderBookStatusUnavailable: boolean;
+  displayedVenues?: readonly MarketExchangeId[];
 }) {
   const [expanded, setExpanded] = useState(false);
   const detailsPanelRef = useRef<HTMLDivElement>(null);
@@ -159,7 +162,7 @@ export function MarketRow({
         </td>
         <td data-label="Base asset">{market.baseAsset}</td>
         <td data-label="Quote asset">{market.quoteAsset}</td>
-        {EXCHANGE_IDS.map((exchange) => {
+        {displayedVenues.map((exchange) => {
           const listed = market.exchanges[exchange] !== undefined;
           return (
             <td data-label={`${EXCHANGE_LABELS[exchange]} availability`} key={exchange}>
@@ -199,7 +202,7 @@ export function MarketRow({
         </td>
       </tr>
       <tr id={detailsId} hidden={!expanded} className="market-details-row">
-        <td colSpan={8}>
+        <td colSpan={5 + displayedVenues.length}>
           <MarketDetailsPanel
             market={market}
             orderBooks={orderBooks}

@@ -8,6 +8,7 @@ import {
   type FeeCharge,
 } from "../config/trading-fees.js";
 import type { ExchangeId, SpotMarket } from "../market/market-discovery.js";
+import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
 import type { RiskManager } from "../risk/risk-manager.js";
@@ -608,6 +609,9 @@ export class PaperTradeExecutor {
   ): PaperTradeExecutionResult {
     const blocked = this.getMutationBlockReason();
     if (blocked) return { success: false, reason: blocked };
+    if (!isPaperWalletBaselineExchange(opportunity.buyExchange) || !isPaperWalletBaselineExchange(opportunity.sellExchange)) {
+      return { success: false, reason: "Paper execution is unavailable for public-data-only venues." };
+    }
     if (this.executionTracker && !this.executionTracker.isExecutionAdmissionOpen()) {
       return {
         success: false,

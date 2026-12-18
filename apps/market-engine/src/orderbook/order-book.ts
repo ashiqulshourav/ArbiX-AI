@@ -19,7 +19,9 @@ export class OrderBook {
   private lastUpdatedAt = 0;
   private valid = false;
 
-  loadSnapshot(snapshot: OrderBookSnapshot): void {
+  constructor(private readonly depthLimit?: number) {}
+
+  loadSnapshot(snapshot: OrderBookSnapshot, observedAt = Date.now()): void {
     this.validateUpdateId(snapshot.updateId);
 
     const nextBids = new Map<string, string>();
@@ -27,16 +29,17 @@ export class OrderBook {
 
     this.applyLevels(nextBids, snapshot.bids);
     this.applyLevels(nextAsks, snapshot.asks);
+    this.trimDepth(nextBids, nextAsks);
 
     this.bids = nextBids;
     this.asks = nextAsks;
 
     this.lastUpdateId = snapshot.updateId;
-    this.lastUpdatedAt = Date.now();
+    this.lastUpdatedAt = observedAt;
     this.valid = true;
   }
 
-  applyUpdate(bids: PriceLevel[], asks: PriceLevel[], updateId: number): void {
+  applyUpdate(bids: PriceLevel[], asks: PriceLevel[], updateId: number, observedAt = Date.now()): void {
     if (!this.valid) {
       throw new Error("Cannot update an invalid order book");
     }
@@ -48,12 +51,22 @@ export class OrderBook {
 
     this.applyLevels(nextBids, bids);
     this.applyLevels(nextAsks, asks);
+    this.trimDepth(nextBids, nextAsks);
 
     this.bids = nextBids;
     this.asks = nextAsks;
 
     this.lastUpdateId = updateId;
-    this.lastUpdatedAt = Date.now();
+    this.lastUpdatedAt = observedAt;
+  }
+
+  private trimDepth(bids: Map<string, string>, asks: Map<string, string>): void {
+    if (this.depthLimit === undefined) return;
+    for (const [levels, order] of [[bids, -1], [asks, 1]] as const) {
+      if (levels.size <= this.depthLimit) continue;
+      const prices = [...levels.keys()].sort((a, b) => order * new Decimal(a).cmp(b));
+      for (const price of prices.slice(this.depthLimit)) levels.delete(price);
+    }
   }
 
   private validateUpdateId(updateId: number): void {

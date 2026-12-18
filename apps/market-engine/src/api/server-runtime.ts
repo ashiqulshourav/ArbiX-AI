@@ -26,6 +26,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
       capital,
       executionPersistence,
       persistenceStartupError,
+      enableGatePublicSpot: environment.ARBIX_ENABLE_GATE_PUBLIC_SPOT === "1",
     });
     return { runtime, engineDatabase };
   } catch (error) {

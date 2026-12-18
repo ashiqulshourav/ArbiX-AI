@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { ExchangeId } from "../api";
+import type { MarketExchangeId } from "../api";
 import { Icon, type IconName } from "./icons";
 
 export type BadgeTone = "positive" | "warning" | "negative" | "neutral" | "teal";
@@ -219,12 +219,12 @@ export function ExchangeStatus({
   detail,
   compact = false,
 }: {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   state: "connected" | "disconnected" | "unknown";
   detail: string;
   compact?: boolean;
 }) {
-  const label = exchange === "okx" ? "OKX" : exchange[0].toUpperCase() + exchange.slice(1);
+  const label = exchange === "gate" ? "Gate.io" : exchange === "okx" ? "OKX" : exchange[0].toUpperCase() + exchange.slice(1);
   const tone: BadgeTone = state === "connected"
     ? "positive"
     : state === "disconnected"

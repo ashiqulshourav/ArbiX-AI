@@ -225,6 +225,25 @@ describe("dashboard API client", () => {
     expect(result.markets[0].exchanges.bybit?.minPrice).toBeUndefined();
   });
 
+  it("decodes Gate.io public market rules and diagnostic opportunities", () => {
+    const selected = decodeMarkets(marketsResponse({
+      binance: marketMetadata("binance"),
+      gate: marketMetadata("gate", { exchangeSymbol: "BTC_USDT", minNotional: "3" }),
+    }));
+    expect(selected.markets[0].exchanges.gate).toMatchObject({ exchangeSymbol: "BTC_USDT", minNotional: "3" });
+    const opportunity = {
+      ...scannerOpportunityFixture,
+      sellExchange: "gate",
+      orderBooks: {
+        ...scannerOpportunityFixture.orderBooks,
+        sell: { ...scannerOpportunityFixture.orderBooks.sell, exchange: "gate" },
+      },
+    };
+    expect(decodeArbitrage({ ...scannerPayloadFixture, opportunities: [opportunity] }).opportunities[0]).toMatchObject({
+      sellExchange: "gate", executionReady: false, orderBooks: { sell: { exchange: "gate" } },
+    });
+  });
+
   it("rejects malformed or inconsistent nested exchange metadata", () => {
     expect(() =>
       decodeMarkets(marketsResponse({

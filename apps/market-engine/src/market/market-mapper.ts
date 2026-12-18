@@ -1,16 +1,16 @@
-import type { ExchangeId, SpotMarket } from "./market-discovery.js";
+import { CORE_MARKET_VENUES, type MarketExchangeCounts, type MarketExchangeId, type SpotMarket } from "./market-discovery.js";
 
 export interface MappedMarket {
   symbol: string;
   baseAsset: string;
   quoteAsset: string;
-  exchanges: Partial<Record<ExchangeId, SpotMarket>>;
+  exchanges: Partial<Record<MarketExchangeId, SpotMarket>>;
 }
 
 export interface MarketMappingResult {
   markets: MappedMarket[];
   totalMarkets: number;
-  exchangeCoverage: Record<ExchangeId, number>;
+  exchangeCoverage: MarketExchangeCounts;
   coverage: {
     twoOrMoreExchanges: number;
     allThreeExchanges: number;
@@ -20,7 +20,7 @@ export interface MarketMappingResult {
 export function mapMarkets(markets: SpotMarket[]): MarketMappingResult {
   const marketMap = new Map<string, MappedMarket>();
 
-  const exchangeCoverage: Record<ExchangeId, number> = {
+  const exchangeCoverage: MarketExchangeCounts = {
     binance: 0,
     bybit: 0,
     okx: 0,
@@ -53,7 +53,7 @@ export function mapMarkets(markets: SpotMarket[]): MarketMappingResult {
     }
 
     mappedMarket.exchanges[market.exchange] = market;
-    exchangeCoverage[market.exchange]++;
+    exchangeCoverage[market.exchange] = (exchangeCoverage[market.exchange] ?? 0) + 1;
   }
 
   const allMarkets = [...marketMap.values()];
@@ -63,7 +63,7 @@ export function mapMarkets(markets: SpotMarket[]): MarketMappingResult {
   ).length;
 
   const allThreeExchanges = allMarkets.filter(
-    (market) => Object.keys(market.exchanges).length === 3,
+    (market) => CORE_MARKET_VENUES.every((venue) => Boolean(market.exchanges[venue])),
   ).length;
 
   return {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type {
   ArbitrageOpportunitySummary,
-  ExchangeId,
+  MarketExchangeId,
   ScannerDiagnostics,
   TradingRuleCheck,
   TradingRuleFailure,
@@ -24,11 +24,12 @@ import {
   type ArbitrageFilters,
 } from "./arbitrage-utils";
 
-const EXCHANGES: ExchangeId[] = ["binance", "bybit", "okx"];
-const EXCHANGE_LABELS: Record<ExchangeId, string> = {
+const EXCHANGES: MarketExchangeId[] = ["binance", "bybit", "okx", "gate"];
+const EXCHANGE_LABELS: Record<MarketExchangeId, string> = {
   binance: "Binance",
   bybit: "Bybit",
   okx: "OKX",
+  gate: "Gate.io",
 };
 
 const DIAGNOSTICS: Array<{
@@ -124,7 +125,7 @@ function opportunityId(opportunity: ArbitrageOpportunitySummary): string {
   ].join("-").replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 }
 
-function exchangeName(exchange: ExchangeId): string {
+function exchangeName(exchange: MarketExchangeId): string {
   return EXCHANGE_LABELS[exchange];
 }
 
@@ -191,7 +192,7 @@ function BookSnapshot({
   snapshot,
 }: {
   label: string;
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   ageMs: number;
   snapshot: ArbitrageOpportunitySummary["orderBooks"]["buy"];
@@ -379,6 +380,9 @@ export function ArbitrageScanner() {
   const resource = snapshot?.arbitrage;
   const scan = resource?.data ?? null;
   const opportunities = scan?.opportunities ?? [];
+  const displayedVenues = EXCHANGES.filter((exchange) => exchange !== "gate" ||
+    snapshot?.status.data?.markets?.exchangeCounts.gate !== undefined ||
+    opportunities.some(({ buyExchange, sellExchange }) => buyExchange === "gate" || sellExchange === "gate"));
   const quoteAssets = useMemo(
     () => new Map(snapshot?.markets.data?.markets.map((market) => [
       market.symbol,
@@ -407,7 +411,7 @@ export function ArbitrageScanner() {
     key: "buyExchange" | "sellExchange",
     value: string,
   ) => {
-    const exchange = EXCHANGES.find((candidate) => candidate === value) ?? "all";
+    const exchange = displayedVenues.find((candidate) => candidate === value) ?? "all";
     setFilters((current) => ({ ...current, [key]: exchange }));
   };
 
@@ -521,7 +525,7 @@ export function ArbitrageScanner() {
                 aria-label={`Filter by ${filterKey === "buyExchange" ? "buy" : "sell"} exchange`}
               >
                 <option value="all">Any exchange</option>
-                {EXCHANGES.map((exchange) => (
+                {displayedVenues.map((exchange) => (
                   <option value={exchange} key={exchange}>{exchangeName(exchange)}</option>
                 ))}
               </select>

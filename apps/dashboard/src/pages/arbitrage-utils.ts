@@ -1,9 +1,9 @@
-import type { ArbitrageOpportunitySummary, ExchangeId } from "../api";
+import type { ArbitrageOpportunitySummary, MarketExchangeId } from "../api";
 
 export interface ArbitrageFilters {
   search: string;
-  buyExchange: ExchangeId | "all";
-  sellExchange: ExchangeId | "all";
+  buyExchange: MarketExchangeId | "all";
+  sellExchange: MarketExchangeId | "all";
   positiveNetProfit: boolean;
   completeTradingRules: boolean;
   sortDirection: "descending" | "ascending";

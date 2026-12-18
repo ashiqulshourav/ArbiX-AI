@@ -1,6 +1,6 @@
 import type {
   ArbitrageOpportunitySummary,
-  ExchangeId,
+  MarketExchangeId,
   OrderBookSummary,
   PaperTradeSummary,
 } from "../api";
@@ -20,9 +20,10 @@ import {
 } from "../components/ui";
 import { useDashboardContext } from "../components/shell";
 
-const exchanges: ExchangeId[] = ["binance", "bybit", "okx"];
+const exchanges: MarketExchangeId[] = ["binance", "bybit", "okx", "gate"];
 
-function exchangeName(exchange: ExchangeId): string {
+function exchangeName(exchange: MarketExchangeId): string {
+  if (exchange === "gate") return "Gate.io";
   return exchange === "okx"
     ? "OKX"
     : exchange[0].toUpperCase() + exchange.slice(1);
@@ -91,7 +92,7 @@ const tradeColumns: TableColumn<PaperTradeSummary>[] = [
 ];
 
 function getBookCoverage(books: OrderBookSummary[]) {
-  return exchanges.map((exchange) => {
+  return exchanges.filter((exchange) => exchange !== "gate" || books.some((book) => book.exchange === exchange)).map((exchange) => {
     const exchangeBooks = books.filter((book) => book.exchange === exchange);
     return {
       exchange,
@@ -356,11 +357,10 @@ export function Overview() {
           action={<StatusBadge>UNREPORTED</StatusBadge>}
         >
           <div className="exchange-list">
-            {exchanges.map((exchange) => {
-              const item = coverage.find((entry) => entry.exchange === exchange);
+            {coverage.map(({ exchange, valid, tracked }) => {
               const detail = snapshot?.orderbooks.error
                 ? "Order-book telemetry unavailable"
-                : `${item?.valid ?? 0} valid · ${item?.tracked ?? 0} tracked books`;
+                : `${valid} valid · ${tracked} tracked books`;
               return (
                 <ExchangeStatus
                   key={exchange}

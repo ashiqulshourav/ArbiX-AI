@@ -119,3 +119,8 @@ This initial history was reconstructed from first-parent Git history and source 
 - Scanner diagnostics and the Markets page show rule availability. New runtime-owned cycles revalidate current rules before reserving capital. A file-backed restart remains governed by the durable lifecycle marker, and reconciliation of existing holds stays available under its existing guards.
 - Automated acceptance passed 166 focused engine tests, 537 full engine tests and 68 dashboard tests. Workspace typecheck, production build and Git diff check passed.
 - OPS-02 remains TESTED with extended public acceptance pending. [MKT-01 acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-01-market-rule-refresh-acceptance)
+
+## 2026-12-19 | MKT-02 Gate.io public spot
+
+- Added opt-in Gate.io discovery, market rules, one shared depth connection with sequence and freshness checks, and scanner and dashboard diagnostics. Gate.io stays outside paper execution and capital allocation.
+- A bounded public BTC/USDT probe confirmed snapshot and delta handling. Full acceptance passed 542 engine and 69 dashboard tests, workspace typecheck, production build and Git diff check. OPS-02 extended validation remains pending. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance)

@@ -6,7 +6,7 @@ import {
   EngineControlRequestError,
   type EngineControlAction,
   type EngineStatusPayload,
-  type ExchangeId,
+  type MarketExchangeId,
   type OverviewSnapshot,
 } from "../api";
 import { Icon, type IconName } from "./icons";
@@ -22,7 +22,7 @@ const navigation: Array<{ label: string; path: string; icon: IconName }> = [
   { label: "System Monitor", path: "/system", icon: "system" },
 ];
 
-const exchanges: ExchangeId[] = ["binance", "bybit", "okx"];
+const exchanges: MarketExchangeId[] = ["binance", "bybit", "okx", "gate"];
 
 function useOverviewSnapshot() {
   const [snapshot, setSnapshot] = useState<OverviewSnapshot | null>(null);
@@ -309,7 +309,9 @@ export function DashboardShell() {
   const exchangeDetails = useMemo(() => {
     const bookResource = snapshot?.orderbooks;
     const books = bookResource?.data?.orderBooks ?? null;
-    return exchanges.map((exchange) => {
+    return exchanges.filter((exchange) => exchange !== "gate" ||
+      snapshot?.status.data?.markets?.exchangeCounts.gate !== undefined ||
+      books?.some((book) => book.exchange === exchange)).map((exchange) => {
       if (books === null) {
         return {
           exchange,
@@ -403,14 +405,13 @@ export function DashboardShell() {
           </div>
           <div className="topbar__right">
             <div className="topbar__exchange-status" aria-label="Exchange book status">
-              {exchanges.map((exchange) => {
-                const detail = exchangeDetails.find((item) => item.exchange === exchange);
+              {exchangeDetails.map(({ exchange, detail }) => {
                 return (
                   <ExchangeStatus
                     key={exchange}
                     exchange={exchange}
                     state="unknown"
-                    detail={detail?.detail ?? "No book telemetry"}
+                    detail={detail}
                     compact
                   />
                 );

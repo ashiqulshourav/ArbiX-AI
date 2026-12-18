@@ -1,4 +1,4 @@
-import type { ExchangeId } from "../market/market-discovery.js";
+import type { MarketExchangeId } from "../market/market-discovery.js";
 import { OrderBook } from "./order-book.js";
 
 export type OrderBookConnectionState =
@@ -8,13 +8,13 @@ export type OrderBookConnectionState =
   | "disconnected";
 
 export interface ManagedOrderBook {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   book: OrderBook;
 }
 
 export interface OrderBookStatus {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   valid: boolean;
   lastUpdatedAt: number;
@@ -26,11 +26,11 @@ export class MultiCoinOrderBookManager {
 
   private connectionStates = new Map<string, OrderBookConnectionState>();
 
-  private getKey(exchange: ExchangeId, symbol: string): string {
+  private getKey(exchange: MarketExchangeId, symbol: string): string {
     return `${exchange}:${symbol}`;
   }
 
-  register(exchange: ExchangeId, symbol: string, book: OrderBook): void {
+  register(exchange: MarketExchangeId, symbol: string, book: OrderBook): void {
     const key = this.getKey(exchange, symbol);
 
     if (this.books.has(key)) {
@@ -46,12 +46,12 @@ export class MultiCoinOrderBookManager {
     this.connectionStates.set(key, "disconnected");
   }
 
-  get(exchange: ExchangeId, symbol: string): OrderBook | undefined {
+  get(exchange: MarketExchangeId, symbol: string): OrderBook | undefined {
     return this.books.get(this.getKey(exchange, symbol))?.book;
   }
 
   setConnectionState(
-    exchange: ExchangeId,
+    exchange: MarketExchangeId,
     symbol: string,
     state: OrderBookConnectionState,
   ): void {
@@ -65,13 +65,13 @@ export class MultiCoinOrderBookManager {
   }
 
   getConnectionState(
-    exchange: ExchangeId,
+    exchange: MarketExchangeId,
     symbol: string,
   ): OrderBookConnectionState | undefined {
     return this.connectionStates.get(this.getKey(exchange, symbol));
   }
 
-  remove(exchange: ExchangeId, symbol: string): boolean {
+  remove(exchange: MarketExchangeId, symbol: string): boolean {
     const key = this.getKey(exchange, symbol);
     this.connectionStates.delete(key);
     return this.books.delete(key);

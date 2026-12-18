@@ -1,4 +1,5 @@
 export type ExchangeId = "binance" | "bybit" | "okx";
+export type MarketExchangeId = ExchangeId | "gate";
 
 export interface ApiResource<T> {
   data: T | null;
@@ -40,19 +41,21 @@ export interface RuntimeMarketStatus {
   mapped: number;
   selected: number;
   symbols: string[];
-  exchangeCounts: Record<ExchangeId, number>;
-  failedExchanges: ExchangeId[];
+  exchangeCounts: Record<ExchangeId, number> & Partial<Record<"gate", number>>;
+  failedExchanges: MarketExchangeId[];
   metadata?: {
-    venues: Record<ExchangeId, {
-      state: "fresh" | "retained" | "stale" | "unavailable";
-      lastSuccessfulAt: string | null;
-      unavailableSelectedMarkets: number;
-    }>;
+    venues: Record<ExchangeId, MarketMetadataVenue> & Partial<Record<"gate", MarketMetadataVenue>>;
   };
 }
 
+interface MarketMetadataVenue {
+  state: "fresh" | "retained" | "stale" | "unavailable";
+  lastSuccessfulAt: string | null;
+  unavailableSelectedMarkets: number;
+}
+
 export interface SpotMarketMetadata {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   exchangeSymbol: string;
   baseAsset: string;
@@ -74,7 +77,7 @@ export interface MarketSummary {
   symbol: string;
   baseAsset: string;
   quoteAsset: string;
-  exchanges: Partial<Record<ExchangeId, SpotMarketMetadata>>;
+  exchanges: Partial<Record<MarketExchangeId, SpotMarketMetadata>>;
 }
 
 export interface MarketsPayload {
@@ -83,7 +86,7 @@ export interface MarketsPayload {
 }
 
 export interface OrderBookSummary {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   valid: boolean;
   lastUpdatedAt: number;
@@ -149,7 +152,7 @@ export interface DepthProfitResult {
 }
 
 export interface ExecutionBookSnapshot {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   observedAt: number;
   valid: boolean;
@@ -160,8 +163,8 @@ export interface ExecutionBookSnapshot {
 
 export interface ArbitrageOpportunitySummary {
   symbol: string;
-  buyExchange: ExchangeId;
-  sellExchange: ExchangeId;
+  buyExchange: MarketExchangeId;
+  sellExchange: MarketExchangeId;
   quantity: string;
   buyBookAgeMs: number;
   sellBookAgeMs: number;
@@ -201,8 +204,8 @@ export interface TradingRuleCheck {
 
 export interface TradingRuleFailure {
   symbol: string;
-  buyExchange: ExchangeId;
-  sellExchange: ExchangeId;
+  buyExchange: MarketExchangeId;
+  sellExchange: MarketExchangeId;
   quantity: string;
   buyNotional: string;
   sellNotional: string;
@@ -330,6 +333,10 @@ function requireExchange(value: unknown): ExchangeId {
   throw new Error("Unexpected exchange identifier in API response.");
 }
 
+function requireMarketExchange(value: unknown): MarketExchangeId {
+  return value === "gate" ? value : requireExchange(value);
+}
+
 const MARKET_RULE_FIELDS = [
   "minPrice",
   "maxPrice",
@@ -348,11 +355,11 @@ const NON_NEGATIVE_NUMERIC_STRING = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 
 function decodeSpotMarketMetadata(
   value: unknown,
-  exchangeId: ExchangeId,
+  exchangeId: MarketExchangeId,
   mappedMarket: Pick<MarketSummary, "symbol" | "baseAsset" | "quoteAsset">,
 ): SpotMarketMetadata {
   const market = requireRecord(value, `${exchangeId} market metadata`);
-  const exchange = requireExchange(market.exchange);
+  const exchange = requireMarketExchange(market.exchange);
   const symbol = requireNonEmptyString(market.symbol, `${exchangeId} market symbol`);
   const exchangeSymbol = requireNonEmptyString(
     market.exchangeSymbol,
@@ -400,10 +407,11 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
     markets.exchangeCounts,
     "runtime exchange market counts",
   );
-  const exchangeCounts: Record<ExchangeId, number> = {
+  const exchangeCounts: RuntimeMarketStatus["exchangeCounts"] = {
     binance: requireCount(exchangeCountsInput.binance, "Binance market count"),
     bybit: requireCount(exchangeCountsInput.bybit, "Bybit market count"),
     okx: requireCount(exchangeCountsInput.okx, "OKX market count"),
+    ...(exchangeCountsInput.gate === undefined ? {} : { gate: requireCount(exchangeCountsInput.gate, "Gate.io market count") }),
   };
   const selected = requireCount(markets.selected, "selected market count");
   const symbols = markets.symbols.map((symbol) =>
@@ -415,7 +423,7 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
   let metadata: RuntimeMarketStatus["metadata"];
   if (markets.metadata !== undefined) {
     const venues = requireRecord(requireRecord(markets.metadata, "runtime market metadata").venues, "metadata venues");
-    const decodeVenue = (exchange: ExchangeId) => {
+    const decodeVenue = (exchange: MarketExchangeId): MarketMetadataVenue => {
       const venue = requireRecord(venues[exchange], `${exchange} market metadata status`);
       const { state, lastSuccessfulAt } = venue;
       if (state !== "fresh" && state !== "retained" && state !== "stale" && state !== "unavailable") {
@@ -426,9 +434,12 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
       }
       return { state, lastSuccessfulAt, unavailableSelectedMarkets: requireCount(
         venue.unavailableSelectedMarkets, `${exchange} unavailable market metadata count`,
-      ) } satisfies NonNullable<RuntimeMarketStatus["metadata"]>["venues"][ExchangeId];
+      ) };
     };
-    metadata = { venues: { binance: decodeVenue("binance"), bybit: decodeVenue("bybit"), okx: decodeVenue("okx") } };
+    metadata = { venues: {
+      binance: decodeVenue("binance"), bybit: decodeVenue("bybit"), okx: decodeVenue("okx"),
+      ...(venues.gate === undefined ? {} : { gate: decodeVenue("gate") }),
+    } };
   }
   return {
     discovered: requireCount(markets.discovered, "discovered market count"),
@@ -436,7 +447,7 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
     selected,
     symbols,
     exchangeCounts,
-    failedExchanges: markets.failedExchanges.map(requireExchange),
+    failedExchanges: markets.failedExchanges.map(requireMarketExchange),
     ...(metadata && { metadata }),
   };
 }
@@ -521,7 +532,7 @@ export function decodeMarkets(value: unknown): MarketsPayload {
     const exchangeMetadata = requireRecord(market.exchanges, "market exchanges");
     const exchanges: MarketSummary["exchanges"] = {};
     for (const [exchangeKey, metadata] of Object.entries(exchangeMetadata)) {
-      const exchange = requireExchange(exchangeKey);
+      const exchange = requireMarketExchange(exchangeKey);
       exchanges[exchange] = decodeSpotMarketMetadata(metadata, exchange, {
         symbol,
         baseAsset,
@@ -559,7 +570,7 @@ function decodeOrderBooks(value: unknown): OrderBooksPayload {
         throw new Error("Unexpected order-book age response shape.");
       }
       return {
-        exchange: requireExchange(book.exchange),
+        exchange: requireMarketExchange(book.exchange),
         symbol: requireString(book.symbol, "order-book symbol"),
         valid: requireBoolean(book.valid, "order-book validity"),
         lastUpdatedAt: requireFiniteNumber(book.lastUpdatedAt, "order-book timestamp"),
@@ -690,7 +701,7 @@ function decodeExecutionBookSnapshot(
 ): ExecutionBookSnapshot {
   const snapshot = requireRecord(value, label);
   return {
-    exchange: requireExchange(snapshot.exchange),
+    exchange: requireMarketExchange(snapshot.exchange),
     symbol: requireNonEmptyString(snapshot.symbol, `${label} symbol`),
     observedAt: requireTimestamp(snapshot.observedAt, `${label} timestamp`),
     valid: requireBoolean(snapshot.valid, `${label} validity`),
@@ -726,8 +737,8 @@ function decodeTradingRuleFailure(value: unknown): TradingRuleFailure {
     : requireNonNegativeNumericString(failure.sellMinNotional, "sell minimum notional");
   return {
     symbol: requireNonEmptyString(failure.symbol, "rule-failure symbol"),
-    buyExchange: requireExchange(failure.buyExchange),
-    sellExchange: requireExchange(failure.sellExchange),
+    buyExchange: requireMarketExchange(failure.buyExchange),
+    sellExchange: requireMarketExchange(failure.sellExchange),
     quantity: requirePositiveNumericString(failure.quantity, "rule-failure quantity"),
     buyNotional: requirePositiveNumericString(failure.buyNotional, "buy notional"),
     sellNotional: requirePositiveNumericString(failure.sellNotional, "sell notional"),
@@ -782,8 +793,8 @@ export function decodeArbitrage(value: unknown): ArbitragePayload {
   return {
     opportunities: body.opportunities.map((entry) => {
       const opportunity = requireRecord(entry, "arbitrage opportunity");
-      const buyExchange = requireExchange(opportunity.buyExchange);
-      const sellExchange = requireExchange(opportunity.sellExchange);
+      const buyExchange = requireMarketExchange(opportunity.buyExchange);
+      const sellExchange = requireMarketExchange(opportunity.sellExchange);
       if (buyExchange === sellExchange) {
         throw new Error("An arbitrage opportunity must use two distinct exchanges.");
       }

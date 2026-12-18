@@ -1,4 +1,4 @@
-import type { ExchangeId } from "../market/market-discovery.js";
+import type { MarketExchangeId } from "../market/market-discovery.js";
 import {
   MultiCoinOrderBookManager,
   orderBookManager,
@@ -8,7 +8,7 @@ import {
 export type OrderBookHealth = "healthy" | "stale" | "unavailable";
 
 export interface OrderBookHealthStatus {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   status: OrderBookHealth;
   connectionState: OrderBookConnectionState | undefined;
@@ -54,7 +54,7 @@ export class OrderBookHealthMonitor {
     return this.getStatus().filter((item) => item.status !== "healthy");
   }
 
-  isHealthy(exchange: ExchangeId, symbol: string): boolean {
+  isHealthy(exchange: MarketExchangeId, symbol: string): boolean {
     return this.getStatus().some(
       (item) =>
         item.exchange === exchange &&

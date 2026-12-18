@@ -35,7 +35,7 @@ The runtime's default base selection is BTC, ETH, BNB, SOL, XRP, ADA, DOGE, TRX,
 | Phase 6.7 implementation checkpoint | `455c6d1` · Persist capital allocation settings · 2026-12-17 |
 | ACC-01 acceptance | `7074698` · Harden durable capital and execution safety. See the audit matrix for all eleven dispositions. |
 | OPS-01 acceptance | Completed on 2026-12-17 in the working tree based on `7074698`. Paper emergency latching, timeout escalation, safe reset and restart are verified. |
-| Latest automated results | 537 engine and 68 dashboard tests passed in the MKT-01 worktree based on `fb65e0c`. Workspace typecheck and production build passed. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-01-market-rule-refresh-acceptance) |
+| Latest automated results | 542 engine and 69 dashboard tests passed in the MKT-02 worktree based on `34401c0`. Workspace typecheck and production build passed. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance) |
 | OPS-02 gate | Engineering, automated acceptance and short public validation completed, with Windows startup and writer recovery verified on the worktree based on `6797e3c`. The first 30-minute BTC attempt failed the feed gate and the repeat stopped at Binance startup. The 20-second handshake deadline restored retry behavior in the short preflight. Operator connectivity and the 30-minute acceptance gate remain pending. [Connectivity evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic) |
 
 Use **source-confirmed** for statements inspected in code, **reported** for past test results, **inferred** for design intent drawn from repository evidence, and **proposed** for unimplemented work. The registry tracks implementation and verification independently. A green suite and an independent acceptance verdict are separate records. [Registry](FEATURE_REGISTRY.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Development log](DEVELOPMENT_LOG.md)
@@ -43,6 +43,7 @@ Use **source-confirmed** for statements inspected in code, **reported** for past
 ## Implemented capabilities and remaining work
 
 - Public spot discovery, market normalization, sequence-aware book clients, rule validation, executable-depth scanning, and reasons for rejected opportunities.
+- Opt-in Gate.io public spot discovery, books and scanner diagnostics.
 - Paper wallet and paired-execution service with estimated fee handling, reservations, risk limits, zero-fill handling, and simulated recovery.
 - SQLite wallet baselines, exact per-asset restoration, execution and accounting records, durable capital settings, and explicit offline legacy baseline onboarding.
 - Loopback API and seven dashboard views, with paper Start, graceful Stop, emergency latch and separate safe reset.

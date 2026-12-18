@@ -254,3 +254,21 @@ MKT-01 ran on the Windows worktree based on `fb65e0c` with public REST fixtures 
 Controlled clocks covered expiry precisely at five minutes, a wall-clock rollback, independent progress during partial discovery, valid rule changes, quarantine and restoration of venue eligibility, and cancellation during both Stop and emergency stop. The paper executor rejected an old copy of relaxed rules before reservation. In the durable test, expiry left SQLite byte-identical and the active hold intact. Reconciliation settled once and released the hold. The feed lifecycle suite measured one metadata timer alongside the two existing feed timers and zero timers after each of four teardown cycles.
 
 Initial checks exposed a fixture assertion for the old two-timer baseline, an incomplete TypeScript result guard, and rendering of new diagnostic counters for older API responses. The final checks include those corrections. Public preflights and soak retries were outside this acceptance. [Engine suite](../tmp/mkt-01-acceptance-20261218-183137/engine-final.log) [Dashboard suite](../tmp/mkt-01-acceptance-20261218-183137/dashboard.log) [Typecheck](../tmp/mkt-01-acceptance-20261218-183137/typecheck-final.log) [Build](../tmp/mkt-01-acceptance-20261218-183137/build-final.log)
+
+## MKT-02 Gate.io public spot acceptance
+
+Gate.io public spot was approved on the Windows worktree based on `34401c0`. The opt-in engine requests the public currency-pair catalogue at Start and on the existing metadata refresh cadence. It maps tick and quantity precision, quantity and notional bounds, and market-order caps. The diagnostic estimate uses the published global VIP 0 taker rate of 0.1% in quote terms. Dynamic price bands, placement slippage and account-specific rates are outside the estimate. [Gate.io spot REST](https://www.gate.com/docs/developers/apiv4/en/spot/) [Published fee assumptions](https://www.gate.com/announcements/article/50390)
+
+One shared `spot.obu` subscription supplies 50-level snapshots and deltas. A gap, malformed update or missed heartbeat invalidates Gate.io books and triggers a fresh subscription through bounded backoff. Metadata refresh issues one catalogue request per cycle against the documented limit of 200 public requests per endpoint per 10 seconds per IP. [Gate.io Spot WebSocket v4](https://www.gate.com/docs/developers/apiv4/ws/en/#order-book-v2) [Public REST limits](https://www.gate.com/docs/developers/apiv4/en/#frequency-limit-rule)
+
+On 2026-12-18 at 18:49:18 UTC the standalone public BTC/USDT adapter probe received its first valid book in 776 ms, advanced the sequence in 798 ms, and measured 1 ms book age. The probe closed its socket and unregistered the book. The prior wire probe established that a snapshot can arrive before its acknowledgement and that deltas can omit either side. Fixture coverage includes these cases, gaps, staleness, reconnect, heartbeat timeout, rule limits and rejection at both the paper executor and capital configuration API. The initial integration fixture stalled under a fake I/O scheduler and passed with fake time limited to the clocks and timers under test. [Public probe output](../tmp/mkt-02-gate-acceptance/public-probe.log)
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/adapters/gate/gate-orderbook-client.test.ts src/market/market-discovery.test.ts src/arbitrage/arbitrage-scanner.test.ts --maxWorkers=2` | 26 passed |
+| `pnpm --filter @arbix/dashboard exec vitest run src/api.test.ts --maxWorkers=2` | 16 passed |
+| `pnpm --filter @arbix/market-engine exec vitest run --maxWorkers=2` | 542 passed in 35 files |
+| `pnpm --filter @arbix/dashboard test --maxWorkers=2` | 69 passed in 10 files |
+| `pnpm typecheck`, `pnpm build`, and `git diff --check` | Passed |
+
+Tests used fixture data and isolated or in-memory SQLite stores. Gate.io acceptance covers public diagnostics. OPS-02 extended soak remains pending, and MKT-03 still depends on that acceptance. [Engine results](../tmp/mkt-02-gate-acceptance/engine.log) [Dashboard results](../tmp/mkt-02-gate-acceptance/dashboard.log)

@@ -36,6 +36,7 @@ records the next task and the current verification status.
 | Binance  | Spot        |
 | Bybit    | Spot        |
 | OKX      | Spot        |
+| Gate.io  | Public spot diagnostics (opt-in) |
 
 The system uses public market data. Exchange-specific trading constraints are considered during market validation.
 
@@ -247,6 +248,14 @@ development API opens with paper operation stopped. Use **Start** to discover
 markets and connect the public feeds. A source reload closes the old worker and
 its database before the next worker starts. Use **Start** again after reload.
 Ctrl+C shuts down the development API and releases its SQLite writer lock.
+
+To include Gate.io in the public scanner, start the API from PowerShell with the
+flag below, then select **Start** in the dashboard. Gate.io is a public-data-only venue.
+
+```powershell
+$env:ARBIX_ENABLE_GATE_PUBLIC_SPOT = '1'
+pnpm --filter @arbix/market-engine dev:api
+```
 
 ### Recover a stale local writer lock
 

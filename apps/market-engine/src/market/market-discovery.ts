@@ -1,9 +1,12 @@
 import { Decimal } from "decimal.js";
 
 export type ExchangeId = "binance" | "bybit" | "okx";
+export type MarketExchangeId = ExchangeId | "gate";
+export const CORE_MARKET_VENUES = ["binance", "bybit", "okx"] as const;
+export type MarketExchangeCounts = Record<ExchangeId, number> & Partial<Record<"gate", number>>;
 
 export interface SpotMarket {
-  exchange: ExchangeId;
+  exchange: MarketExchangeId;
   symbol: string;
   exchangeSymbol: string;
   baseAsset: string;
@@ -236,13 +239,75 @@ export async function fetchOkxMarkets(signal?: AbortSignal): Promise<SpotMarket[
 export interface MarketDiscoveryResult {
   markets: SpotMarket[];
   matchedMarkets: Map<string, SpotMarket[]>;
-  exchangeCounts: Record<ExchangeId, number>;
-  failedExchanges: ExchangeId[];
+  exchangeCounts: MarketExchangeCounts;
+  failedExchanges: MarketExchangeId[];
+}
+
+interface GateCurrencyPair {
+  id: string;
+  base: string;
+  quote: string;
+  trade_status: string;
+  type?: string;
+  precision: number;
+  amount_precision: number;
+  min_base_amount?: string | null;
+  max_base_amount?: string | null;
+  min_quote_amount?: string | null;
+  max_quote_amount?: string | null;
+  market_order_max_stock?: string | null;
+  market_order_max_money?: string | null;
+  buy_start?: number;
+  sell_start?: number;
+  delisting_time?: number;
+}
+
+function gatePrecisionStep(precision: number): string {
+  if (!Number.isInteger(precision) || precision < 0 || precision > 30) return "";
+  return precision === 0 ? "1" : `0.${"0".repeat(precision - 1)}1`;
+}
+
+function gateMaximumNotional(general?: string | null, market?: string | null): string | undefined {
+  const marketLimit = activeFilterValue(market ?? undefined);
+  if (general == null || marketLimit === undefined) return general ?? marketLimit;
+  try {
+    const generalValue = new Decimal(general);
+    const marketValue = new Decimal(marketLimit);
+    if (!generalValue.isFinite() || !marketValue.isFinite() || generalValue.lte(0) || marketValue.lte(0)) return "";
+    return generalValue.lte(marketValue) ? general : marketLimit;
+  } catch {
+    return "";
+  }
+}
+
+export async function fetchGateMarkets(signal?: AbortSignal): Promise<SpotMarket[]> {
+  const data = await fetchJson<GateCurrencyPair[]>("https://api.gateio.ws/api/v4/spot/currency_pairs", signal);
+  if (!Array.isArray(data)) throw new Error("Invalid Gate.io spot currency pairs.");
+  const now = Math.floor(Date.now() / 1000);
+  return data.filter((pair) =>
+    pair.quote === "USDT" && pair.trade_status === "tradable" && (pair.type === undefined || pair.type === "normal") &&
+    /^[A-Z0-9]+$/.test(pair.base) && pair.id === `${pair.base}_USDT` &&
+    (pair.buy_start ?? 0) <= now && (pair.sell_start ?? 0) <= now &&
+    (!pair.delisting_time || pair.delisting_time > now),
+  ).map((pair) => ({
+    exchange: "gate",
+    symbol: `${pair.base}/USDT`,
+    exchangeSymbol: pair.id,
+    baseAsset: pair.base,
+    quoteAsset: pair.quote,
+    priceTickSize: gatePrecisionStep(pair.precision),
+    quantityStepSize: gatePrecisionStep(pair.amount_precision),
+    minQuantity: pair.min_base_amount ?? undefined,
+    maxQuantity: pair.max_base_amount ?? undefined,
+    marketMaxQuantity: activeFilterValue(pair.market_order_max_stock ?? undefined),
+    minNotional: pair.min_quote_amount ?? undefined,
+    maxNotional: gateMaximumNotional(pair.max_quote_amount, pair.market_order_max_money),
+  }));
 }
 
 export async function discoverMarkets(
   signal?: AbortSignal,
-  { logSummary = true }: { logSummary?: boolean } = {},
+  { logSummary = true, includeGate = false }: { logSummary?: boolean; includeGate?: boolean } = {},
 ): Promise<MarketDiscoveryResult> {
   signal?.throwIfAborted();
   if (logSummary) {
@@ -251,7 +316,7 @@ export async function discoverMarkets(
     console.log("========================================");
   }
 
-  const exchanges = [
+  const exchanges: { name: MarketExchangeId; fetch: typeof fetchBinanceMarkets }[] = [
     {
       name: "binance" as const,
       fetch: fetchBinanceMarkets,
@@ -265,6 +330,7 @@ export async function discoverMarkets(
       fetch: fetchOkxMarkets,
     },
   ];
+  if (includeGate) exchanges.push({ name: "gate", fetch: fetchGateMarkets });
 
   const results = await Promise.allSettled(
     exchanges.map(async (exchange) => ({
@@ -275,12 +341,13 @@ export async function discoverMarkets(
   signal?.throwIfAborted();
 
   const markets: SpotMarket[] = [];
-  const failedExchanges: ExchangeId[] = [];
+  const failedExchanges: MarketExchangeId[] = [];
 
-  const exchangeCounts: Record<ExchangeId, number> = {
+  const exchangeCounts: MarketExchangeCounts = {
     binance: 0,
     bybit: 0,
     okx: 0,
+    ...(includeGate && { gate: 0 }),
   };
 
   for (let i = 0; i < results.length; i++) {
@@ -329,19 +396,19 @@ export async function discoverMarkets(
 
   if (!logSummary) return { markets, matchedMarkets: sharedMarkets, exchangeCounts, failedExchanges };
 
-  const allThreeMarkets = [...matchedMarkets.entries()].filter(
-    ([, exchangeMarkets]) => exchangeMarkets.length === 3,
-  );
+  const allThreeMarkets = [...matchedMarkets.values()].filter((markets) =>
+    CORE_MARKET_VENUES.every((venue) => markets.some(({ exchange }) => exchange === venue)));
 
   console.log("\n========== DISCOVERY SUMMARY ==========");
   console.log("Total active spot markets:", markets.length);
   console.log("Binance:", exchangeCounts.binance);
   console.log("Bybit:", exchangeCounts.bybit);
   console.log("OKX:", exchangeCounts.okx);
+  if (includeGate) console.log("Gate.io:", exchangeCounts.gate);
 
   console.log("\n========== CROSS-EXCHANGE MATCHING ==========");
   console.log("Markets on 2+ exchanges:", sharedMarkets.size);
-  console.log("Markets on all 3 exchanges:", allThreeMarkets.length);
+  console.log("Markets on Binance, Bybit and OKX:", allThreeMarkets.length);
 
   console.log("\n========== SHARED MARKET SAMPLES ==========");
 

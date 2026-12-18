@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { ExchangeId } from "../api";
+import type { MarketExchangeId } from "../api";
 import { useDashboardContext } from "../components/shell";
 import {
   EmptyState,
@@ -20,10 +20,11 @@ import {
   type OrderBookStatus,
 } from "./orderbook-utils";
 
-const EXCHANGES: Array<{ id: ExchangeId; label: string }> = [
+const EXCHANGES: Array<{ id: MarketExchangeId; label: string }> = [
   { id: "binance", label: "Binance" },
   { id: "bybit", label: "Bybit" },
   { id: "okx", label: "OKX" },
+  { id: "gate", label: "Gate.io" },
 ];
 
 const INITIAL_FILTERS: OrderBookFilters = { search: "", exchange: "all" };
@@ -103,6 +104,9 @@ export function OrderBooks() {
     () => filterOrderBookRows(expectedRows, filters),
     [expectedRows, filters],
   );
+  const displayedVenues = EXCHANGES.filter(({ id }) => id !== "gate" ||
+    snapshot?.status.data?.markets?.exchangeCounts.gate !== undefined ||
+    expectedRows.some(({ exchange }) => exchange === id));
   const counts = useMemo(
     () => ({
       valid: expectedRows.filter((row) => row.status === "valid").length,
@@ -241,7 +245,7 @@ export function OrderBooks() {
               value={filters.exchange}
               onChange={(event) => {
                 const value = event.currentTarget.value;
-                const exchange = EXCHANGES.find((candidate) => candidate.id === value);
+                const exchange = displayedVenues.find((candidate) => candidate.id === value);
                 setFilters((current) => ({
                   ...current,
                   exchange: value === "all" ? "all" : exchange?.id ?? "all",
@@ -250,7 +254,7 @@ export function OrderBooks() {
               aria-label="Filter order books by exchange"
             >
               <option value="all">All exchanges</option>
-              {EXCHANGES.map((exchange) => (
+              {displayedVenues.map((exchange) => (
                 <option key={exchange.id} value={exchange.id}>{exchange.label}</option>
               ))}
             </select>

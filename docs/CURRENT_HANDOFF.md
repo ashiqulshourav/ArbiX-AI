@@ -6,7 +6,7 @@
 | Checkout at startup acceptance | OPS-02 startup follow-up on `6797e3c` · Add OPS-02 paper soak and restart coverage |
 | Startup incident | The application lock named absent PID 2264. The old API held no database connection. A scratch copy showed no durable operator latch or execution rows. |
 | Recovery and regression | Recovered the stale application marker with matching SQLite, WAL and SHM checksums. Verified Windows hot reload, Ctrl+C, repeated starts, durable emergency reset and lock release. |
-| Latest automated acceptance | 537 engine and 68 dashboard tests passed on the MKT-01 worktree based on `fb65e0c`. Workspace typecheck, production build and Git diff check passed. |
+| Latest automated acceptance | 542 engine and 69 dashboard tests passed on the MKT-02 worktree based on `34401c0`. Workspace typecheck, production build and Git diff check passed. |
 | Public development check | Binance, Bybit and OKX connected after explicit Start. The short development snapshot had 42 registered books and 34 fresh across the venues. |
 | 30-minute BTC attempt on `8cdc817` | **FAIL.** The soak stopped after 24m 09.6s measured. A shared feed stall exceeded 60 seconds and freshness was 94.68%. All four planned drills passed and the isolated store closed cleanly. |
 | 30-minute BTC repeat on `f950b02` | **FAIL during startup.** Binance port 9443 reset and never synchronized inside 60 s. Bybit and OKX synchronized, but the measured window remained at 0 s. The isolated writer and sockets closed cleanly. |
@@ -14,8 +14,9 @@
 | Repeatability gate | **FAIL, 2/3.** The third preflight exceeded the 60-second feed recovery budget after two Binance handshake deadlines. Bybit and OKX synchronized. Cleanup passed and the 30-minute stage did not launch. |
 | Windows background workflow | Verified detached PID monitoring, duplicate prevention, automatic failure reporting at the startup deadline, cooperative cancellation, and clean teardown. |
 | MKT-01 | IMPLEMENTED / TESTED. Public market rules refresh after 60 seconds and expire per venue after five minutes. Invalid or withdrawn rules block affected pairs before reservation. Explicit Start enrolls feed identities. |
+| MKT-02 | IMPLEMENTED / TESTED for Gate.io public spot. Set `ARBIX_ENABLE_GATE_PUBLIC_SPOT=1` before starting the API, then use Start to enroll Gate.io markets for diagnostics. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance) |
 | Next gate | Restore repeatable Binance startup on the operator's network and pass three consecutive preflights before using the 30-minute preset. OPS-02 remains IMPLEMENTED / TESTED. |
-| Next engineering task | MKT-03 awaits OPS-02 extended soak acceptance. MKT-02 can proceed once the operator selects a venue and approves its public spot adapter scope. [Roadmap](DEVELOPMENT_ROADMAP.md#future-development) |
+| Next engineering task | MKT-03 awaits OPS-02 extended soak acceptance. Additional exchange adapters require a separately agreed scope. [Roadmap](DEVELOPMENT_ROADMAP.md#future-development) |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
 

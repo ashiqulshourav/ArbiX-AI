@@ -1,5 +1,5 @@
 import type {
-  ExchangeId,
+  MarketExchangeId,
   ScannerDiagnostics,
 } from "../api";
 import { useDashboardContext } from "../components/shell";
@@ -16,10 +16,11 @@ import {
 } from "../components/ui";
 import { Icon } from "../components/icons";
 
-const EXCHANGES: Array<{ id: ExchangeId; label: string }> = [
+const EXCHANGES: Array<{ id: MarketExchangeId; label: string }> = [
   { id: "binance", label: "Binance" },
   { id: "bybit", label: "Bybit" },
   { id: "okx", label: "OKX" },
+  { id: "gate", label: "Gate.io" },
 ];
 
 const DIAGNOSTICS: Array<{ key: keyof ScannerDiagnostics; label: string }> = [
@@ -118,13 +119,14 @@ export function SystemMonitor() {
       ? arbitrageResource.data
       : null;
   const marketCounts: ExchangeMarketCount[] = runtimeMarkets
-    ? EXCHANGES.map(({ id, label }) => ({
-        exchange: label,
-        count: runtimeMarkets.exchangeCounts[id],
-      }))
+    ? EXCHANGES.flatMap(({ id, label }) => {
+        const count = runtimeMarkets.exchangeCounts[id];
+        return count === undefined ? [] : [{ exchange: label, count }];
+      })
     : [];
   const bookCounts: ExchangeBookCount[] = orderBooks
-    ? EXCHANGES.map(({ id, label }) => {
+    ? EXCHANGES.filter(({ id }) => id !== "gate" || runtimeMarkets?.exchangeCounts.gate !== undefined ||
+        orderBooks.some((book) => book.exchange === id)).map(({ id, label }) => {
         const booksForExchange = orderBooks.filter((book) => book.exchange === id);
         return {
           exchange: label,

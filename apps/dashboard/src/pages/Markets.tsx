@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { ExchangeId } from "../api";
+import type { MarketExchangeId } from "../api";
 import { useDashboardContext } from "../components/shell";
 import {
   EmptyState,
@@ -19,10 +19,11 @@ import {
   type MarketFilters,
 } from "./market-utils";
 
-const EXCHANGE_LABELS: Record<ExchangeId, string> = {
+const EXCHANGE_LABELS: Record<MarketExchangeId, string> = {
   binance: "Binance",
   bybit: "Bybit",
   okx: "OKX",
+  gate: "Gate.io",
 };
 
 const INITIAL_FILTERS: MarketFilters = {
@@ -46,6 +47,8 @@ export function Markets() {
   const orderBookResource = snapshot?.orderbooks;
   const orderBooks = orderBookResource?.data?.orderBooks ?? null;
   const runtimeMarkets = snapshot?.status.data?.markets ?? null;
+  const displayedVenues = EXCHANGE_IDS.filter((exchange) => exchange !== "gate" ||
+    runtimeMarkets?.exchangeCounts.gate !== undefined || marketPayload?.markets.some((market) => market.exchanges.gate));
   const selectedMarketSymbols = new Set(
     marketPayload?.markets.map((market) => market.symbol) ?? [],
   );
@@ -86,7 +89,7 @@ export function Markets() {
   );
   const orderBookStatusUnavailable = orderBooks === null;
   const failedExchanges = runtimeMarkets?.failedExchanges ?? [];
-  const metadataWarnings = EXCHANGE_IDS.flatMap((exchange) => {
+  const metadataWarnings = displayedVenues.flatMap((exchange) => {
     const metadata = runtimeMarkets?.metadata?.venues[exchange];
     if (!metadata) return [];
     const label = EXCHANGE_LABELS[exchange];
@@ -161,7 +164,7 @@ export function Markets() {
           tone="teal"
         />
         <MetricCard
-          label="Available on all three"
+          label="Available on Binance, Bybit and OKX"
           value={displayCount(marketSourceAvailable ? marketCounts.allThreeExchanges : null)}
           note="Market metadata present on Binance, Bybit, and OKX."
           icon="spark"
@@ -249,7 +252,7 @@ export function Markets() {
               value={filters.exchange}
               onChange={(event) => {
                 const selected = event.currentTarget.value;
-                const exchange = EXCHANGE_IDS.find((candidate) => candidate === selected);
+                const exchange = displayedVenues.find((candidate) => candidate === selected);
                 setFilters((current) => ({
                   ...current,
                   exchange: selected === "all" ? "all" : exchange ?? "all",
@@ -258,7 +261,7 @@ export function Markets() {
               aria-label="Filter by exchange availability"
             >
               <option value="all">Any exchange</option>
-              {EXCHANGE_IDS.map((exchange) => (
+              {displayedVenues.map((exchange) => (
                 <option key={exchange} value={exchange}>
                   {EXCHANGE_LABELS[exchange]}
                 </option>
@@ -276,7 +279,7 @@ export function Markets() {
                 }))
               }
             />
-            <span>Available on all three</span>
+            <span>Available on Binance, Bybit and OKX</span>
           </label>
           <label className="markets-checkbox">
             <input
@@ -353,9 +356,9 @@ export function Markets() {
                       </th>
                       <th scope="col">Base asset</th>
                       <th scope="col">Quote asset</th>
-                      <th scope="col">Binance availability</th>
-                      <th scope="col">Bybit availability</th>
-                      <th scope="col">OKX availability</th>
+                      {displayedVenues.map((exchange) => (
+                        <th scope="col" key={exchange}>{EXCHANGE_LABELS[exchange]} availability</th>
+                      ))}
                       <th scope="col">Valid order-book coverage</th>
                       <th scope="col">Market details</th>
                     </tr>
@@ -367,6 +370,7 @@ export function Markets() {
                         market={market}
                         orderBooks={orderBooks}
                         orderBookStatusUnavailable={orderBookStatusUnavailable}
+                        displayedVenues={displayedVenues}
                       />
                     ))}
                   </tbody>

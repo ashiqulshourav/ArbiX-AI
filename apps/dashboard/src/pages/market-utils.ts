@@ -1,14 +1,15 @@
 import type {
-  ExchangeId,
+  MarketExchangeId,
   MarketSummary,
   OrderBookSummary,
 } from "../api";
 
-export const EXCHANGE_IDS: ExchangeId[] = ["binance", "bybit", "okx"];
+export const CORE_EXCHANGE_IDS = ["binance", "bybit", "okx"] as const;
+export const EXCHANGE_IDS: readonly MarketExchangeId[] = [...CORE_EXCHANGE_IDS, "gate"];
 
 export interface MarketFilters {
   search: string;
-  exchange: ExchangeId | "all";
+  exchange: MarketExchangeId | "all";
   allThreeExchanges: boolean;
   validOrderBook: boolean;
   sortDirection: "ascending" | "descending";
@@ -70,7 +71,7 @@ export function getMarketCounts(
   return {
     total: markets.length,
     allThreeExchanges: markets.filter(
-      (market) => EXCHANGE_IDS.every((exchange) => market.exchanges[exchange] !== undefined),
+      (market) => CORE_EXCHANGE_IDS.every((exchange) => market.exchanges[exchange] !== undefined),
     ).length,
     exactlyTwoExchanges: markets.filter(
       (market) =>
@@ -106,7 +107,7 @@ export function filterMarkets(
       }
       if (
         filters.allThreeExchanges &&
-        !EXCHANGE_IDS.every((exchange) => market.exchanges[exchange] !== undefined)
+        !CORE_EXCHANGE_IDS.every((exchange) => market.exchanges[exchange] !== undefined)
       ) {
         return false;
       }
