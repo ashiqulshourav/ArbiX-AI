@@ -106,3 +106,9 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Standalone Binance probes reproduced intermittent TLS stalls after TCP connected on both ports. On successful handshakes, the existing adapter synchronized and advanced BTC/USDT. The market-data-only hostname passed its short probes. The network or venue component responsible for the stalls remains unidentified.
 - Added a 20-second wall-clock handshake deadline for Binance with timer cleanup on open, close and stop. Two live stalls triggered retries at 2 and 4 seconds. The third connection synchronized, and the isolated three-venue preflight passed 19/19 polls over 20.007 seconds with clean teardown. Repeatable connectivity on the intended operator network is still the gate for another approved 30-minute run. [Diagnostic and focused test evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic)
+
+## 2026-12-19 | OPS-02 repeatability and background workflow
+
+- Two of three preflights passed. Binance's third preflight exhausted the 60-second startup budget. Each preflight closed the isolated database and sockets. The 30-minute stage remains pending.
+- Added a detached Windows launcher with a workspace launch guard, tracked worker PID, incremental JSONL, cooperative stop and a final JSON report. Validation exposed a tsx cache artifact in scratch and an early-cancellation scanner call before market discovery. Fixed both and added isolated cancellation regression coverage. [Workflow and acceptance evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow)
+- The final short worker wrote its startup-failure report and a second worker shut down on request. Both released their PIDs and isolated stores. The full suites passed 530 engine and 67 dashboard tests. The focused cancellation regression, typecheck, build and Git diff check passed on the final worktree.

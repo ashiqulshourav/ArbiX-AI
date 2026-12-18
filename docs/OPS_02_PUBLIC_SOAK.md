@@ -13,7 +13,24 @@ $opsArgs = 'node','--unhandled-rejections=strict','--expose-gc','--import','tsx'
 pnpm --filter @arbix/market-engine exec @opsArgs --help
 ```
 
-Run only the approved stage. All examples poll the eight local API resources once per second and record memory and active resources every ten seconds. Binance and OKX use one WebSocket per market, while Bybit multiplexes the selected markets on one socket.
+### Unattended Windows run
+
+Run from the workspace root. Use `start short` for a 20-second smoke test. Use `start btc30` after all three short preflights and the acceptance checks pass, with current approval for the 30-minute run. The latter uses BTC/USDT, one poll per second, the four existing drills, and 20-second observation windows. Each worker binds an ephemeral loopback API port and creates a new isolated database. The launcher returns the run ID, worker PID and output directory.
+
+```powershell
+$background = 'src/ops/public-feed-background.ts'
+pnpm --filter @arbix/market-engine exec node --import tsx $background start short
+$runId = '<runId returned by start>'
+pnpm --filter @arbix/market-engine exec node --import tsx $background status $runId
+pnpm --filter @arbix/market-engine exec node --import tsx $background report $runId
+pnpm --filter @arbix/market-engine exec node --import tsx $background stop $runId
+```
+
+`status` shows recent telemetry and the soak API address. The worker writes `events.jsonl`, `stdout.log`, `stderr.log` and the final `report.json` under `tmp/ops-02-background/<runId>/`. `stop` requests cooperative teardown. Check the final report for `status: cancelled`, `cleanShutdown: true`, and an empty scratch directory. Cancellation during the emergency drill retains the durable latch through cleanup. The workspace launch guard rejects a second background run. An abandoned guard requires positive verification that its recorded worker is absent and its isolated store is closed before archival.
+
+Treat the final report as the runner verdict. Dashboard comparison requires observation through a separate dashboard proxy aimed at the isolated API shown by `status`. A missing report or a missing dashboard observation leaves operational acceptance pending.
+
+Run only the approved stage. The measured stage presets poll the eight local API resources once per second and record memory and active resources every ten seconds. Binance and OKX use one WebSocket per market, while Bybit multiplexes the selected markets on one socket.
 
 | Stage | Symbols | Expected public sockets | Purpose |
 | --- | --- | --- | --- |

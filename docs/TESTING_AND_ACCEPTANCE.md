@@ -214,3 +214,27 @@ git diff --check
 23 focused tests across 4 files, engine typecheck and Git diff check passed. Full suites and the production build were outside this focused follow-up. The ignored local evidence contains [transport and adapter JSONL](../tmp/ops-02-binance-diagnostic-20261218-180325/diagnostic.jsonl), [address-family comparisons](../tmp/ops-02-binance-diagnostic-20261218-180325/address-family.jsonl), [Windows proxy and firewall](../tmp/ops-02-binance-diagnostic-20261218-180325/windows-network.json), [Windows routes](../tmp/ops-02-binance-diagnostic-20261218-180325/routes.json), [initial preflight](../tmp/ops-02-binance-diagnostic-20261218-180325/preflight.jsonl), [post-fix preflight](../tmp/ops-02-binance-diagnostic-20261218-180325/preflight-fixed.jsonl) and [post-fix console](../tmp/ops-02-binance-diagnostic-20261218-180325/preflight-fixed-console.txt).
 
 Compare repeat preflight startup on the intended or another operator-approved network. If stalls recur, use the captured addresses and UTC timestamps to trace outbound TLS before seeking approval for a fresh 30-minute run. [Short preflight procedure](OPS_02_PUBLIC_SOAK.md#short-connectivity-preflight)
+
+## OPS-02 repeatability and Windows background workflow
+
+On 2026-12-18 UTC the three consecutive foreground preflights ran on clean `69cdbc2`, using new SQLite stores, BTC/USDT, one poll per second and 20-second measured windows. Each preflight used the existing [command](OPS_02_PUBLIC_SOAK.md#short-connectivity-preflight).
+
+| Start UTC | Binance attempts | Handshake deadlines | Three fresh books | Measured | Fresh polls | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 18:12:20 | 1 | 0 | 2.279 s | 20.000 s | 19/19 | PASS |
+| 18:12:50 | 2 | 1 | 23.718 s | 20.002 s | 19/19 | PASS |
+| 18:13:38 | 3 | 2 | Exceeded 60 s | 0 s | 0 | FAIL |
+
+Bybit and OKX synchronized on the third attempt. Binance reached two 20-second handshake deadlines and the third connection stayed pending until teardown. These are pre-open timeouts. The previous transport probe observed the TLS stall directly. All three preflights ended with zero sockets and listeners, empty isolated scratch directories and no unhandled errors. The repeatability gate failed and no 30-minute run launched. [Machine-readable summary](../tmp/ops-02-operator-20261218-181219/preflight-summary.json) [Third run JSONL](../tmp/ops-02-operator-20261218-181219/preflight-3/events.jsonl) [Third run adapter errors](../tmp/ops-02-operator-20261218-181219/preflight-3/stderr.txt)
+
+| Check | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run --maxWorkers=2` | 530 passed in 33 files |
+| `pnpm --filter @arbix/dashboard test --maxWorkers=2` | 67 passed in 10 files |
+| `pnpm --filter @arbix/market-engine exec vitest run src/ops/public-feed-soak.test.ts` | 1 passed. Verified early cancellation and database closure in a real child with isolated scratch. |
+| `pnpm typecheck` and `pnpm build` | Passed on the final worktree |
+| `git diff --check` | Passed |
+
+The full suites ran once on the `69cdbc2` worktree with the background workflow. The short validation then exposed two workflow issues. The tsx loader left cache files in the SQLite scratch directory, and teardown during early cancellation tried to scan before discovery existed. The worker disables the loader cache, and early teardown checks its own resources and safety state without calling market-dependent diagnostics. The focused regression, typecheck, and build ran after these changes. [Engine results](../tmp/ops-02-operator-20261218-181219/engine.log) [Dashboard results](../tmp/ops-02-operator-20261218-181219/dashboard.log) [Cancellation regression](../tmp/ops-02-operator-20261218-181219/cancel-regression.log)
+
+The [Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run) observed a live detached PID from another shell, rejected a competing launch, and retrieved final reports. The initial runner reached 19/19 fresh polls over 20.006 s, with the cache artifact causing its wrapper report to fail. After both fixes, the short worker completed automatically in 63.777 s with a valid failed report for the Binance startup deadline. A separate early stop produced a cancelled report after 1.619 s. Both final runs reported clean shutdown, zero sockets and listeners, and empty scratch roots. Both PIDs and the workspace launch guard were released. [Initial runner receipt](../tmp/ops-02-operator-20261218-181219/background-short-report.json) [Duplicate attempt](../tmp/ops-02-operator-20261218-181219/background-duplicate.log) [Automatic completion receipt](../tmp/ops-02-operator-20261218-181219/background-final-short-report.json) [Cancellation receipt](../tmp/ops-02-operator-20261218-181219/background-final-cancel-report.json)

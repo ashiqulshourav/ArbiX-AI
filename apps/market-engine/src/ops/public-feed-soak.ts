@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { closeSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -23,6 +23,7 @@ const args = parseArgs({ options: {
   scenarios: { type: "string", default: "stale,socket-drop,graceful,emergency" },
   "view-s": { type: "string", default: "0" },
   port: { type: "string" },
+  "cancel-file": { type: "string" },
   out: { type: "string" },
 } }).values;
 
@@ -39,7 +40,7 @@ const recoveryBudgetMs = 60_000;
 
 if (args.help) {
   console.log("Required: --duration-s SECONDS --out NEW_JSONL_FILE");
-  console.log("Options: --symbols BTC,ETH --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios stale,socket-drop,graceful,emergency --port 3001 --view-s 20");
+  console.log("Options: --symbols BTC,ETH --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios stale,socket-drop,graceful,emergency --port 3001 --view-s 20 --cancel-file PATH");
 } else {
   await run();
 }
@@ -50,7 +51,8 @@ async function run() {
   const sampleMs = integer(args["sample-ms"], "sample-ms", 1_000, 60_000);
   const warmupMs = integer(args["warmup-s"], "warmup-s", 1, 600) * 1000;
   const viewMs = integer(args["view-s"], "view-s", 0, 60) * 1000;
-  const port = args.port === undefined ? undefined : integer(args.port, "port", 1024, 65_535);
+  const port = args.port === undefined ? undefined
+    : args.port === "0" ? 0 : integer(args.port, "port", 1024, 65_535);
   const symbols = [...new Set(args.symbols!.split(",").map((symbol) => symbol.trim().toUpperCase()))];
   assert(symbols.length <= 8 && symbols.every((symbol) => /^[A-Z0-9]{2,12}$/.test(symbol)), "Choose 1–8 base symbols");
   const scenarios = args.scenarios === "none" ? [] : args.scenarios!.split(",");
@@ -77,11 +79,14 @@ async function run() {
     capital: { maximumSafetyCapitalLimit: "30" },
     executionPersistence: repo,
     connectPublicFeed: (url, options) => {
+      const { host } = new URL(url);
+      emit("socket-attempt", { host });
       const socket = openWebSocket(url, options);
       sockets.add(socket);
+      socket.once("open", () => emit("socket-open", { host }));
       socket.once("close", (code) => {
         sockets.delete(socket);
-        emit("socket-close", { host: new URL(url).host, code, openSockets: sockets.size });
+        emit("socket-close", { host, code, openSockets: sockets.size });
       });
       return socket;
     },
@@ -89,7 +94,17 @@ async function run() {
   const app = buildApiApp(runtime);
   const resourceBaseline = process.getActiveResourcesInfo().sort();
   const abort = new AbortController();
-  const onSignal = () => abort.abort(new Error("Operator interrupted the soak"));
+  let shuttingDown = false;
+  const onSignal = () => {
+    if (shuttingDown || abort.signal.aborted) return;
+    emit("cancel-requested", {});
+    abort.abort(new Error("Operator interrupted the soak"));
+  };
+  const cancelPath = args["cancel-file"] === undefined ? undefined : resolve(args["cancel-file"]);
+  const checkCancellation = () => {
+    if (cancelPath && existsSync(cancelPath)) onSignal();
+  };
+  const cancellationTimer = cancelPath ? setInterval(checkCancellation, 250).unref() : undefined;
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
   const onUnhandledError = (error: Error, origin: string) => emit("unhandled-error", { origin, error: error.message });
@@ -109,6 +124,8 @@ async function run() {
   let completedDrills = 0;
   let failure: string | null = null;
   let checksComplete = false;
+  let teardownVerified = false;
+  let startedRuntime = false;
 
   function sample() {
     global.gc?.();
@@ -119,19 +136,21 @@ async function run() {
   }
 
   async function poll(expectedState = "RUNNING", latch: string | null = null) {
-    const [status, books, scan, health, portfolio, risk, capital, markets] = await Promise.all(
-      ["/status", "/orderbooks", "/arbitrage", "/health", "/portfolio", "/risk", "/capital", "/markets"]
-        .map(async (url) => {
-          const response = await app.inject(url);
-          assert.equal(response.statusCode, 200, `${url} HTTP ${response.statusCode}`);
-          return response.json();
-        }),
+    const checkMarketData = expectedState === "RUNNING" || startedRuntime;
+    const request = async (url: string) => {
+      const response = await app.inject(url);
+      assert.equal(response.statusCode, 200, `${url} HTTP ${response.statusCode}`);
+      return response.json();
+    };
+    const [status, books, health, portfolio, risk, capital, markets, scan] = await Promise.all(
+      [...["/status", "/orderbooks", "/health", "/portfolio", "/risk", "/capital"].map(request),
+        checkMarketData ? request("/markets") : undefined, checkMarketData ? request("/arbitrage") : undefined],
     ) as [
       ReturnType<typeof runtime.getStatus>, { orderBooks: ReturnType<typeof runtime.getOrderBooks> },
-      ReturnType<typeof runtime.scan>, { mode: string; executionReady: boolean },
+      { mode: string; executionReady: boolean },
       { portfolio: ReturnType<typeof runtime.getPortfolio>; trades: ReturnType<typeof runtime.getTrades> },
       { risk: ReturnType<typeof runtime.getRiskStatus> }, { capital: ReturnType<typeof runtime.getCapitalStatus> },
-      { markets: ReturnType<typeof runtime.getMarkets> },
+      { markets: ReturnType<typeof runtime.getMarkets> } | undefined, ReturnType<typeof runtime.scan> | undefined,
     ];
     assert.equal(status.masterState, expectedState);
     assert.equal(status.emergencyStop?.trigger ?? null, latch);
@@ -150,11 +169,13 @@ async function run() {
     assert.equal(status.orderBooks.registered, books.orderBooks.length);
     assert.deepEqual(status.orderBooks.status.map(({ exchange, symbol, valid }) => [exchange, symbol, valid]),
       books.orderBooks.map(({ exchange, symbol, valid }) => [exchange, symbol, valid]));
-    for (const symbol of symbols) {
-      const market = markets.markets.find(({ baseAsset }) => baseAsset === symbol);
-      assert(market && venues.every((venue) => market.exchanges[venue]), `Missing three-venue coverage for ${symbol}`);
+    if (markets) {
+      for (const symbol of symbols) {
+        const market = markets.markets.find(({ baseAsset }) => baseAsset === symbol);
+        assert(market && venues.every((venue) => market.exchanges[venue]), `Missing three-venue coverage for ${symbol}`);
+      }
     }
-    for (const opportunity of scan.opportunities) {
+    for (const opportunity of scan?.opportunities ?? []) {
       assert.equal(opportunity.executionReady, false);
       for (const book of [opportunity.orderBooks.buy, opportunity.orderBooks.sell]) {
         assert(book.valid && book.connected && opportunity.detectedAt - book.observedAt <= freshAfterMs);
@@ -184,14 +205,19 @@ async function run() {
     assert.equal(runtime.getOrderBooks().length, 0);
     assert.equal(sockets.size, 0);
     assert.deepEqual(runtime.getStatus().adapterShutdownFailures, []);
-    assert.equal(runtime.scan().opportunities.length, 0);
+    if (startedRuntime) assert.equal(runtime.scan().opportunities.length, 0);
   }
 
   try {
     emit("start", { version: 1, node: process.version, platform: process.platform, symbols, resourceBaseline,
       durationMs, pollMs, warmupMs, sampleMs, viewMs, port, scenarios, limits, gc: Boolean(global.gc) });
-    if (port !== undefined) await app.listen({ host: "127.0.0.1", port });
+    checkCancellation();
+    abort.signal.throwIfAborted();
+    if (port !== undefined) {
+      emit("api-listening", { address: await app.listen({ host: "127.0.0.1", port }) });
+    }
     await runtime.start();
+    startedRuntime = true;
     emit("first-fresh", { recoveryMs: await waitForFeed() });
     const from = elapsed();
     measurementStartedAt = from;
@@ -215,7 +241,7 @@ async function run() {
           try {
             await pause(freshAfterMs + 250);
             const { ready, scan } = await poll();
-            assert(!ready && scan.opportunities.length === 0 && scan.diagnostics.staleOrderBook > 0);
+            assert(scan && !ready && scan.opportunities.length === 0 && scan.diagnostics.staleOrderBook > 0);
             emit("stale-rejected", { rejectedDirections: scan.diagnostics.staleOrderBook });
             await pause(viewMs);
           } finally {
@@ -264,7 +290,7 @@ async function run() {
       }
       if (elapsed() >= nextSample) {
         const current = sample();
-        emit("sample", { ready, ...current });
+        emit("sample", { ready, polls, healthy, completedDrills, maxOutageMs: outage.maxOutageMs, ...current });
         if (ready) {
           if (firstWindow.length < 5) firstWindow.push(current);
           lastWindow.push(current);
@@ -295,15 +321,21 @@ async function run() {
     checksComplete = true;
   } catch (error) {
     if (measurementStartedAt !== null && measuredMs === 0) measuredMs = elapsed() - measurementStartedAt;
-    failure = error instanceof Error ? error.message : String(error);
+    const reason = abort.signal.aborted ? abort.signal.reason : error;
+    failure = reason instanceof Error ? reason.message : String(reason);
   } finally {
+    shuttingDown = true;
+    clearInterval(cancellationTimer);
+    emit("teardown-start", {});
     try {
-      assert.equal((await runtime.stop()).state, "STOPPED");
+      const retainedLatch = abort.signal.aborted && runtime.getStatus().emergencyStop?.trigger === "operator";
+      const stoppedState = retainedLatch ? "ERROR" : "STOPPED";
+      assert.equal((await runtime.stop()).state, stoppedState);
       verifyTeardown();
-      await poll("STOPPED");
+      await poll(stoppedState, retainedLatch ? "operator" : null);
       const durable = new ExecutionPersistenceRepository(database).initializeSession();
       assert(Object.values(durable).every((rows) => rows.length === 0), "Public feeds produced a financial write");
-      assert.equal(repo.loadPaperControlState()?.kind, "stopped");
+      assert.equal(repo.loadPaperControlState()?.kind, retainedLatch ? "operator" : "stopped");
       await app.close();
       database.close();
       // Allow close callbacks and IPC/HTTP handle destruction one turn before the final sample.
@@ -317,6 +349,7 @@ async function run() {
             resourceBaseline.filter((item) => item === type).length, `Unexpected active ${type} after teardown`);
         }
       }
+      teardownVerified = true;
     } catch (error) {
       failure = [failure, String(error)].filter(Boolean).join(" | ");
     } finally {
@@ -328,7 +361,7 @@ async function run() {
       rmSync(directory, { recursive: true, force: true });
       emit("result", {
         passed: checksComplete && !failure, failure, measuredMs, polls, healthy,
-        maxOutageMs: outage.maxOutageMs, completedDrills,
+        maxOutageMs: outage.maxOutageMs, completedDrills, cancelled: abort.signal.aborted, teardownVerified,
       });
       closeSync(out);
     }
