@@ -22,6 +22,7 @@ const args = parseArgs({ options: {
   "warmup-s": { type: "string", default: "60" },
   scenarios: { type: "string", default: "stale,socket-drop,graceful,emergency" },
   "view-s": { type: "string", default: "0" },
+  "binance-market-data": { type: "boolean" },
   port: { type: "string" },
   "cancel-file": { type: "string" },
   out: { type: "string" },
@@ -40,7 +41,7 @@ const recoveryBudgetMs = 60_000;
 
 if (args.help) {
   console.log("Required: --duration-s SECONDS --out NEW_JSONL_FILE");
-  console.log("Options: --symbols BTC,ETH --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios stale,socket-drop,graceful,emergency --port 3001 --view-s 20 --cancel-file PATH");
+  console.log("Options: --symbols BTC,ETH --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios stale,socket-drop,graceful,emergency --port 3001 --view-s 20 --cancel-file PATH --binance-market-data");
 } else {
   await run();
 }
@@ -79,9 +80,14 @@ async function run() {
     capital: { maximumSafetyCapitalLimit: "30" },
     executionPersistence: repo,
     connectPublicFeed: (url, options) => {
-      const { host } = new URL(url);
+      const endpoint = new URL(url);
+      if (args["binance-market-data"] && endpoint.hostname === "stream.binance.com") {
+        endpoint.hostname = "data-stream.binance.vision";
+        endpoint.port = "";
+      }
+      const { host } = endpoint;
       emit("socket-attempt", { host });
-      const socket = openWebSocket(url, options);
+      const socket = openWebSocket(endpoint.href, options);
       sockets.add(socket);
       socket.once("open", () => emit("socket-open", { host }));
       socket.once("close", (code) => {

@@ -1,91 +1,115 @@
 # OPS-02 public spot soak
 
-Run from the repository root. The deterministic acceptance suite uses priced fixtures, simulated fills and temporary SQLite files. This procedure measures the real public Binance, Bybit and OKX spot feeds using a separate temporary store with an empty wallet and a USD 30 startup ceiling. The scanner runs as a read-only diagnostic. Each selected base asset must have a USDT market on all three venues.
+Run these Windows PowerShell commands from the repository root with the workspace dependencies installed. The existing runner uses real public Binance, Bybit and OKX USDT spot feeds, a fresh SQLite store, an empty wallet, a USD 30 paper startup ceiling and a loopback API. The scanner produces diagnostics with `executionReady: false`. Financial and restart acceptance uses the completed deterministic harness. [Recorded evidence](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence)
 
-## Operator procedure
+The background presets use Binance's market-data-only WebSocket at `data-stream.binance.vision:443`. The same adapter previously synchronized and advanced depth on this route during the saved diagnostic. Preflights and measured stages use that route with the adapter's public REST snapshots, subscriptions and reconnect logic. [Connectivity evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic)
 
-Approve the stage duration, quoted markets, polling load and fault scenarios before starting it. Run stages in order and review the evidence before increasing duration or market count. The commands below are proposals for foreground sessions. The runner starts the measured duration after first three-venue synchronization, with up to 60 seconds to synchronize after discovery and time for final teardown.
+## Short connectivity preflight
 
-```powershell
-$opsDir = Join-Path ([IO.Path]::GetTempPath()) ('arbix-ops02-evidence-' + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $opsDir
-$opsArgs = 'node','--unhandled-rejections=strict','--expose-gc','--import','tsx','src/ops/public-feed-soak.ts'
-pnpm --filter @arbix/market-engine exec @opsArgs --help
-```
-
-### Unattended Windows run
-
-Run from the workspace root. Use `start short` for a 20-second smoke test. Use `start btc30` after all three short preflights and the acceptance checks pass, with current approval for the 30-minute run. The latter uses BTC/USDT, one poll per second, the four existing drills, and 20-second observation windows. Each worker binds an ephemeral loopback API port and creates a new isolated database. The launcher returns the run ID, worker PID and output directory.
+On the intended operator network, pass three consecutive fresh-process checks before the 30-minute run. Each measures 20 seconds after three-venue synchronization. This loop stops at the first failed check and retains the evidence of every attempt. Use the same approved network for the measured stages.
 
 ```powershell
-$background = 'src/ops/public-feed-background.ts'
-pnpm --filter @arbix/market-engine exec node --import tsx $background start short
-$runId = '<runId returned by start>'
-pnpm --filter @arbix/market-engine exec node --import tsx $background status $runId
-pnpm --filter @arbix/market-engine exec node --import tsx $background report $runId
-pnpm --filter @arbix/market-engine exec node --import tsx $background stop $runId
+function Invoke-Ops02 {
+    pnpm --filter @arbix/market-engine exec node --import tsx src/ops/public-feed-background.ts @args
+}
+
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+    $run = Invoke-Ops02 start short | Out-String | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$run.runId) { throw "Preflight $attempt failed to launch" }
+    $deadline = (Get-Date).AddMinutes(3)
+    do {
+        Start-Sleep -Seconds 3
+        $report = Invoke-Ops02 status $run.runId | Out-String | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "Status failed for $($run.runId)" }
+        if ((Get-Date) -ge $deadline) { throw "Check or stop preflight $($run.runId) before retrying" }
+    } while ($report.status -eq 'in progress')
+    if ($report.status -ne 'passed' -or $report.exitCode -ne 0 -or
+        !$report.cleanShutdown -or !$report.firstFresh -or $report.firstFresh.recoveryMs -gt 60000 -or
+        !$report.result.passed -or $report.result.measuredMs -lt 20000 -or $report.result.polls -lt 1 -or
+        $report.result.healthy -ne $report.result.polls -or $report.unexpectedErrors.Count -ne 0) {
+        throw "Preflight $attempt failed. Review tmp/ops-02-background/$($run.runId)"
+    }
+    $report | Select-Object runId, status, firstFresh
+}
 ```
 
-`status` shows recent telemetry and the soak API address. The worker writes `events.jsonl`, `stdout.log`, `stderr.log` and the final `report.json` under `tmp/ops-02-background/<runId>/`. `stop` requests cooperative teardown. Check the final report for `status: cancelled`, `cleanShutdown: true`, and an empty scratch directory. Cancellation during the emergency drill retains the durable latch through cleanup. The workspace launch guard rejects a second background run. An abandoned guard requires positive verification that its recorded worker is absent and its isolated store is closed before archival.
+If preflight fails, review `events.jsonl`, `stderr.log` and `report.json`. Give the network operator the UTC failure times and affected endpoint. Start a new set of three on an operator-approved connection once public feed access is stable.
 
-Treat the final report as the runner verdict. Dashboard comparison requires observation through a separate dashboard proxy aimed at the isolated API shown by `status`. A missing report or a missing dashboard observation leaves operational acceptance pending.
+## Unattended Windows run
 
-Run only the approved stage. The measured stage presets poll the eight local API resources once per second and record memory and active resources every ten seconds. Binance and OKX use one WebSocket per market, while Bybit multiplexes the selected markets on one socket.
+Use the same PowerShell session with `Invoke-Ops02` defined. Start one approved stage at a time, review its full evidence, then approve the next duration and market load. Each worker binds an ephemeral loopback API port and runs independently of the launching terminal. Measured time starts after all selected books synchronize. Allow extra wall time for discovery, synchronization and teardown.
 
-| Stage | Symbols | Expected public sockets | Purpose |
-| --- | --- | --- | --- |
-| 30 minutes | BTC | 3 | Establish venue access, complete the four fault drills and capture the first resource baseline. |
-| 2 hours | BTC, ETH | 5 | Check recovery and sustained observability with two subscribed markets per venue. |
-| 24 hours | BTC, ETH, SOL | 7 | Measure long-duration stability and natural reconnects at the proposed market load. |
+| Stage | Start command | USDT base assets | Expected sockets |
+| --- | --- | --- | ---: |
+| 30 minutes | `Invoke-Ops02 start btc30` | BTC | 3 |
+| 2 hours | `Invoke-Ops02 start btceth2h` | BTC, ETH | 5 |
+| 24 hours | `Invoke-Ops02 start btcethsol24h` | BTC, ETH, SOL | 7 |
 
 ```powershell
-$opsDrills = 'stale,socket-drop,graceful,emergency'
+$run = Invoke-Ops02 start btc30 | Out-String | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$run.runId) { throw 'Check the launcher output before retrying' }
+$run
+Invoke-Ops02 status $run.runId
+# After completion
+Invoke-Ops02 report $run.runId
+# To cancel a running stage
+# Invoke-Ops02 stop $run.runId
 ```
 
-### 30-minute stage
+Use the corresponding start command for each later stage. The worker writes `run.json` (including Git SHA, working tree, Node and OS versions and exact runner arguments), `events.jsonl`, `stdout.log`, `stderr.log` and the final `report.json` under `tmp/ops-02-background/<runId>/`. To resume monitoring from another terminal, define `Invoke-Ops02` there and pass the saved run ID to `status` or `report`.
+
+The runner polls eight local API resources once per second and samples memory and active resources every ten seconds. It pauses incoming sockets to make books stale, terminates the sockets and waits for reconnects, gracefully stops and starts, and performs an emergency stop with a denied Start, reset and separate Start. The drills start at approximately the following offsets from `first-fresh`, in order. Delays are possible when the runner waits for recovery from an unplanned outage. Use the `drill-start` events as the record of actual timing.
+
+| Stage | Stale | Socket drop | Graceful stop | Emergency stop |
+| --- | --- | --- | --- | --- |
+| 30 minutes | 00:01:50 | 00:08:40 | 00:15:30 | 00:22:20 |
+| 2 hours | 00:01:50 | 00:31:10 | 01:00:30 | 01:29:50 |
+| 24 hours | 00:01:50 | 06:01:10 | 12:00:30 | 17:59:50 |
+
+`stop` requests cooperative teardown. A clean cancellation reports `status: cancelled`, `cleanShutdown: true` and empty scratch. Cancellation while the emergency latch is active keeps it durable through cleanup. The workspace launch guard rejects a second background run. Archive an abandoned guard only after positively verifying that its worker is absent and its isolated store is closed. An interrupted stage requires a fresh run for acceptance.
+
+### Dashboard and API evidence
+
+While the stage is running, open a second terminal at the repository root. Use the recorded run ID to route the dedicated dashboard to the isolated API. If the API address has yet to appear, rerun the status lookup. Open `http://127.0.0.1:31868` after Vite starts. Close that Vite session after the stage and use the next run's address for the next observation.
 
 ```powershell
-pnpm --filter @arbix/market-engine exec @opsArgs --duration-s 1800 --symbols BTC --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios $opsDrills --port 3001 --view-s 20 --out (Join-Path $opsDir '30m.jsonl')
+$runId = Read-Host 'Soak run ID'
+$state = pnpm --filter @arbix/market-engine exec node --import tsx src/ops/public-feed-background.ts status $runId |
+    Out-String | ConvertFrom-Json
+if ($state.status -ne 'in progress' -or $state.api -notmatch '^http://127\.0\.0\.1:\d+$') {
+    throw 'The isolated API address is unavailable. Check status again.'
+}
+$env:ARBIX_SOAK_API_PORT = ([uri]$state.api).Port.ToString()
+$env:VITE_API_BASE_URL = '/api'
+pnpm --filter @arbix/dashboard exec vite --host 127.0.0.1 --port 31868 --strictPort
 ```
 
-### 2-hour stage
+Observe the dashboard while the runner operates controls. Capture matching UTC timestamps, screenshots and API responses for running and fresh, stale, stopped and unavailable, emergency latched with reset eligibility, reset and stopped, and recovered and fresh. The runner holds the stale, stopped, latched and reset views long enough for one normal dashboard poll. In another shell, save paired direct and proxied reads during each observed state. Save the screenshots in the run directory.
 
 ```powershell
-pnpm --filter @arbix/market-engine exec @opsArgs --duration-s 7200 --symbols BTC,ETH --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios $opsDrills --port 3001 --view-s 20 --out (Join-Path $opsDir '2h.jsonl')
+$runId = Read-Host 'Soak run ID'
+$state = pnpm --filter @arbix/market-engine exec node --import tsx src/ops/public-feed-background.ts status $runId |
+    Out-String | ConvertFrom-Json
+if ($state.status -ne 'in progress' -or $state.api -notmatch '^http://127\.0\.0\.1:\d+$') {
+    throw 'The isolated API address is unavailable. Check status again.'
+}
+$stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
+@{
+    utc = [DateTime]::UtcNow.ToString('o')
+    api = Invoke-RestMethod "$($state.api)/status"
+    dashboardProxy = Invoke-RestMethod 'http://127.0.0.1:31868/api/status'
+} | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 "tmp/ops-02-background/$runId/observation-$stamp.json"
 ```
-
-### 24-hour stage
-
-```powershell
-pnpm --filter @arbix/market-engine exec @opsArgs --duration-s 86400 --symbols BTC,ETH,SOL --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios $opsDrills --port 3001 --view-s 20 --out (Join-Path $opsDir '24h.jsonl')
-```
-
-Reserve loopback port 3001 for the soak API before using the dashboard. If the normal API needs that port, choose a separate loopback port and observe it through a dedicated dashboard proxy with an isolated cache. In a second terminal run `pnpm dev:dashboard` and open the URL Vite prints. Use the dashboard for observation while the runner operates the controls. A 20-second observation window allows at least one normal dashboard poll during the stale, stopped, latched and reset states. Capture the UTC time and corresponding API status alongside the dashboard evidence. The runner also supports API injection alone by omitting `--port` and `--view-s`. Use a new output filename for each run.
-
-The drills pause incoming public sockets to make books stale, terminate the sockets and wait for adapter reconnects, perform graceful stop and start, and perform emergency stop, verify the Start denial, reset and start again. Sequence gaps and sequence reset correctness are independently exercised with controlled input in the deterministic adapter suite. Ctrl+C or an unplanned outage reaching the 60-second deadline ends a run and triggers teardown. An interrupted or incomplete result needs a fresh run for acceptance.
 
 ## Acceptance for each stage
 
 | Check | Required evidence |
 | --- | --- |
-| Accounting and capital | Deterministic regression results show zero unexplained balance, ledger or P&L drift, zero cap violations, zero duplicate effects, zero latch admissions and zero lost or prematurely released holds. The public run ends with empty wallet, execution, reservation and risk accounting tables, zero active exposure and an acknowledged stop. |
-| Process health | Exit code 0, a final `result` record with `passed: true`, zero unexpected crashes and zero `unhandled-error` records. Keep stdout and stderr for adapter incidents. An absent result or unexpected exit fails the stage. |
-| Feed stability | All three venue books per market synchronize initially and after every drill within 60 seconds. At least 99% of regular polls have valid books no older than 2 seconds for every selected venue and market. Planned drill windows are excluded from that fraction and recorded individually. Explain every unplanned outage and confirm each resolves within 60 seconds. |
-| Staleness and teardown | Paused books produce stale scanner rejections and zero candidates. Returned opportunities always use connected, valid books within the 2-second scanner limit. Stop removes all books, closes all tracked sockets and returns active TCP, TLS, DNS and timer resources to their process baseline. |
-| Growth | Compare medians of the first five fresh-feed samples after warm-up and the last five fresh-feed samples. The allowed positive increase is the greater of 32 MiB or 10% for post-GC heap and 64 MiB or 15% for RSS. The floors allow for JavaScript and native allocation granularity, TLS, SQLite and allocator reuse. The percentage allowances account for larger baselines as market count grows. Socket count must match the configured load. Final timer and listener counts must stay within the warm baseline. Review the JSONL time series for sustained growth within the tolerance. |
-| Operator view | The dashboard and API agree on running and stopped state, unavailable or stale feeds, a durable latch, reset eligibility and recovered feeds. The scanner and engine retain `executionReady: false`. Dashboard book health uses its 3-second display threshold, while scanner eligibility uses 2 seconds. |
+| Duration and process health | Full measured duration, four `drill-pass` events, final `report.json` with `status: passed`, exit code 0 and a final `result.passed: true`. Zero unexpected crashes or `unhandled-error` records. |
+| Feed stability | All selected venue books synchronize within 60 seconds initially and after each drill. At least 99% of regular polls have valid books no older than two seconds across all selected venues and markets. Planned drill windows are excluded from that fraction. Explain unplanned outages and confirm each recovers within 60 seconds. |
+| Staleness and teardown | Paused books produce stale scanner rejections and zero candidates. Returned opportunities use connected and valid books within two seconds. Acknowledged Stop removes all books and tracked sockets. TCP, TLS, DNS and timer resources return to the process baseline, the writer closes and scratch is empty. |
+| Growth | Compare medians of the first and last five fresh samples after warm-up. The allowable increase is the greater of 32 MiB or 10% for post-GC heap and 64 MiB or 15% for RSS. Final socket counts match the stage and listener and timer counts stay within the warm baseline. Review the sample series for sustained growth. |
+| Operator view | Matched dashboard and API evidence for the observed states and healthy recovery. The scanner and engine retain `executionReady: false`. Dashboard book health uses a three-second display threshold, while scanner eligibility uses two seconds. |
+| Accounting and capital | Reuse deterministic evidence of zero unexplained balance, ledger or P&L drift, cap violations, duplicate effects, latch admissions, or lost or prematurely released holds. The public run has zero financial writes and zero active exposure under the USD 30 startup ceiling. |
 
-Keep the JSONL file, console logs, exit code, exact command, Git SHA and dirty state, Node and OS versions, workload parameters, UTC timestamps and dashboard observations. Review the `first-fresh`, `drill-pass`, `feed-recovery-timeout` if present, `resource-comparison`, `teardown` and `result` records together. Record any deviation and append the decision to the [development log](DEVELOPMENT_LOG.md). Update OPS-02 in the registry and handoff after every agreed stage passes. [Current acceptance evidence](TESTING_AND_ACCEPTANCE.md)
-
-The first approved 30-minute attempt ended on a shared connectivity stall. Review its [evidence and repeat gate](TESTING_AND_ACCEPTANCE.md#ops-02-30-minute-btc-attempt) before increasing duration.
-
-## Short connectivity preflight
-
-The 30-minute repeat failed at Binance startup. The bounded follow-up reproduced intermittent TLS stalls on `stream.binance.com` on both supported ports. When the WebSocket opened, the adapter synchronized and applied advancing depth updates. The Binance adapter now terminates a stalled handshake after 20 seconds so its existing reconnect can run. [Repeat evidence](TESTING_AND_ACCEPTANCE.md#ops-02-30-minute-btc-repeat) [Connectivity evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic)
-
-Run this foreground command on the operator-approved network intended for the soak. It uses API injection and a fresh temporary SQLite store. Repeat from a fresh process and output file to verify reproducible startup. Check the logs for Binance synchronization, `first-fresh` within 60 seconds, `result` with all polls healthy, and clean `teardown`. Any repeated TLS stall warrants a check of outbound TCP/TLS to `stream.binance.com:9443` on that connection before another measured attempt. Share the UTC timestamps, destination IPs and TLS stage with the network operator to compare against egress or inspection logs.
-
-```powershell
-$preflightOut = Join-Path ([IO.Path]::GetTempPath()) ('arbix-btc-preflight-' + [guid]::NewGuid() + '.jsonl')
-pnpm --filter @arbix/market-engine exec node --unhandled-rejections=strict --expose-gc --import tsx src/ops/public-feed-soak.ts --duration-s 20 --symbols BTC --poll-ms 1000 --sample-ms 1000 --warmup-s 2 --scenarios none --out $preflightOut
-```
+Review `first-fresh`, all `drill-pass` events, any `feed-recovery-timeout`, `resource-comparison`, `teardown` and `result` together with the dashboard evidence. A missing final report, incomplete duration or missing dashboard evidence leaves the stage pending. Record the verdict and deviations in the [development log](DEVELOPMENT_LOG.md) and update OPS-02 in the registry and handoff as evidence changes. Mark OPS-02 VERIFIED after all required stages pass.

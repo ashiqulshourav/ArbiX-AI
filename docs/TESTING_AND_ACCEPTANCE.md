@@ -120,7 +120,7 @@ For focused investigation, append a Vitest `-t` pattern or name specific test fi
 | Deterministic automated acceptance | Passed. The 96-cycle workload took 5.853 seconds. Six child processes exercised clean reopen, a deliberate SIGKILL after the buy committed, held-cycle recovery, an injected final settlement write failure, armed-marker fallback when the latch write was blocked, and clean reset. End state had 97 paired fills, one recovery, 588 ledger rows, 100 risk events, net paper P&L of 27.0306 USDT, and zero active reservations. The settlement fault left both wallet legs durable with the hold still active and risk unchanged until reconciliation. |
 | Resource and API checks | After a 12-cycle warm-up, workload heap grew by 1,286,080 bytes post-GC and RSS grew by 55,808,000 bytes. The workload retains financial history, so the fixture records RSS and gates post-GC heap at 32 MiB growth. No network or timer resources survived a workload shutdown. Four virtual feed cycles advanced 16,004 ms, held 2 running timers and 13 listeners per cycle, and left zero active timers and sockets on teardown. Dashboard tests decoded live Fastify fixture responses through the normal browser client and checked rendered lifecycle and book states separately. |
 | Short public-market validation | Passed. The supervised BTC/USDT probe ran 20 seconds after synchronization, 30.224 seconds including startup and teardown. All 19 regular polls had fresh books across Binance, Bybit and OKX. Synchronization after discovery took 2.710 seconds and no outage was observed. Median heap grew by 181,632 bytes and RSS fell by 2,318,336 bytes. The live sample had three sockets, 16 listeners and two timers. Teardown had zero sockets, listeners or network and timer handles. Durable financial writes were zero. No live fault drills were selected. |
-| Extended public-market acceptance | The first attempt failed the feed stability gate. The repeat stopped at initial Binance synchronization. The stage awaits a full passing run, and longer stages require separate approval. OPS-02 remains TESTED. [Repeat evidence](#ops-02-30-minute-btc-repeat) |
+| Extended public-market acceptance | The first attempt failed the feed stability gate. The repeat stopped at initial Binance synchronization. The current operator runbook requires three passing preflights and complete evidence for each extended stage. OPS-02 remains TESTED. [Operator preparation](#ops-02-operator-run-preparation) |
 
 The short public command used a new file in the OS temporary directory. Its JSONL result is `arbix-ops02-public-probe-ba886d75-0dad-44f9-b1a4-8ca5cad07f91.jsonl`, recorded at 10:21:36 to 10:22:03 UTC.
 
@@ -217,7 +217,7 @@ Compare repeat preflight startup on the intended or another operator-approved ne
 
 ## OPS-02 repeatability and Windows background workflow
 
-On 2026-12-18 UTC the three consecutive foreground preflights ran on clean `69cdbc2`, using new SQLite stores, BTC/USDT, one poll per second and 20-second measured windows. Each preflight used the existing [command](OPS_02_PUBLIC_SOAK.md#short-connectivity-preflight).
+On 2026-12-18 UTC the three consecutive foreground preflights ran on clean `69cdbc2`, using new SQLite stores, BTC/USDT, one poll per second and 20-second measured windows. Each used the direct [short public command](#ops-02-regression-evidence) with the default Binance stream.
 
 | Start UTC | Binance attempts | Handshake deadlines | Three fresh books | Measured | Fresh polls | Result |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -238,6 +238,20 @@ Bybit and OKX synchronized on the third attempt. Binance reached two 20-second h
 The full suites ran once on the `69cdbc2` worktree with the background workflow. The short validation then exposed two workflow issues. The tsx loader left cache files in the SQLite scratch directory, and teardown during early cancellation tried to scan before discovery existed. The worker disables the loader cache, and early teardown checks its own resources and safety state without calling market-dependent diagnostics. The focused regression, typecheck, and build ran after these changes. [Engine results](../tmp/ops-02-operator-20261218-181219/engine.log) [Dashboard results](../tmp/ops-02-operator-20261218-181219/dashboard.log) [Cancellation regression](../tmp/ops-02-operator-20261218-181219/cancel-regression.log)
 
 The [Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run) observed a live detached PID from another shell, rejected a competing launch, and retrieved final reports. The initial runner reached 19/19 fresh polls over 20.006 s, with the cache artifact causing its wrapper report to fail. After both fixes, the short worker completed automatically in 63.777 s with a valid failed report for the Binance startup deadline. A separate early stop produced a cancelled report after 1.619 s. Both final runs reported clean shutdown, zero sockets and listeners, and empty scratch roots. Both PIDs and the workspace launch guard were released. [Initial runner receipt](../tmp/ops-02-operator-20261218-181219/background-short-report.json) [Duplicate attempt](../tmp/ops-02-operator-20261218-181219/background-duplicate.log) [Automatic completion receipt](../tmp/ops-02-operator-20261218-181219/background-final-short-report.json) [Cancellation receipt](../tmp/ops-02-operator-20261218-181219/background-final-cancel-report.json)
+
+## OPS-02 operator run preparation
+
+Verified on Windows with Node 24.11.0 and pnpm 12.28.0 on the working tree based on `505ef96`. The background presets now target Binance's public market-data-only WebSocket, which the saved diagnostic showed synchronizing and advancing depth with this adapter. The dedicated Vite proxy routes browser reads to the current isolated worker. Operator-network repeatability, sustained real-market freshness, resource trends and dashboard observations remain pending. The completed financial audit and long public runs were outside this verification.
+
+| Command or check | Result |
+| --- | --- |
+| `pnpm typecheck` | Passed across the workspace. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/ops/public-feed-soak.test.ts src/ops/public-feed-outage.test.ts --maxWorkers=2` | Three passed. The initial sandboxed run had one child startup failure from `uv_os_get_passwd`. All three passed with normal Windows process permissions. |
+| `node tmp/ops02-offline-verify/verify.mjs` | Passed with fixture REST responses and intercepted WebSockets. Verified the arguments for all four presets, Binance port and depth path, Bybit and OKX destinations, clean cancellation with empty scratch, and a real Vite loopback proxy with its own cache. The first fixture assertion assumed one socket per venue and was corrected to compare the distinct venue hosts. |
+| PowerShell parser on the operator runbook | All four command blocks parsed. |
+| `git -c safe.directory=D:/Dream/arbix-ai-starter/arbix-ai diff --check` | Passed. |
+
+Public acceptance restarts with three consecutive 20-second preflights on the operator's network. Review and approve the 30-minute, 2-hour and 24-hour stages in sequence. [Exact commands and thresholds](OPS_02_PUBLIC_SOAK.md)
 
 ## MKT-01 market-rule refresh acceptance
 

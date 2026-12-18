@@ -13,10 +13,12 @@ const workspace = resolve(engine, "../..");
 const outputRoot = join(workspace, "tmp", "ops-02-background");
 const lockPath = join(outputRoot, "active.lock");
 const presets = {
-  short: ["--duration-s", "20", "--sample-ms", "1000", "--warmup-s", "2", "--scenarios", "none"],
-  btc30: ["--duration-s", "1800", "--sample-ms", "10000", "--warmup-s", "60", "--scenarios",
-    "stale,socket-drop,graceful,emergency", "--view-s", "20"],
+  short: { duration: "20", symbols: "BTC" },
+  btc30: { duration: "1800", symbols: "BTC" },
+  btceth2h: { duration: "7200", symbols: "BTC,ETH" },
+  btcethsol24h: { duration: "86400", symbols: "BTC,ETH,SOL" },
 };
+const stageList = Object.keys(presets).join("|");
 type Stage = keyof typeof presets;
 type RunRequest = { stage: Stage; requestedAt: string };
 type RunOwner = RunRequest & { runId: string; pid: number; startedAt: string };
@@ -59,8 +61,8 @@ function pidStatus(pid: number) {
 }
 
 function stageFrom(value: string | undefined): Stage {
-  assert(value === "short" || value === "btc30", "Choose stage short or btc30.");
-  return value;
+  assert(value && Object.hasOwn(presets, value), `Choose stage ${stageList}.`);
+  return value as Stage;
 }
 
 async function start(stage: Stage) {
@@ -120,7 +122,13 @@ async function worker(runId: string) {
   const owner: RunOwner = { ...request, runId, pid: process.pid, startedAt: new Date().toISOString() };
   writeFileSync(join(directory, "worker.json"), JSON.stringify(owner) + "\n", { flag: "wx" });
   const scratch = join(directory, "scratch");
-  const runnerArgs = [...presets[stage], "--symbols", "BTC", "--poll-ms", "1000", "--port", "0",
+  const { duration, symbols } = presets[stage];
+  const preflight = stage === "short";
+  const checks = preflight
+    ? ["--sample-ms", "1000", "--warmup-s", "2", "--scenarios", "none"]
+    : ["--sample-ms", "10000", "--warmup-s", "60", "--scenarios", "stale,socket-drop,graceful,emergency", "--view-s", "20"];
+  const runnerArgs = ["--duration-s", duration, "--symbols", symbols, ...checks,
+    "--binance-market-data", "--poll-ms", "1000", "--port", "0",
     "--out", join(directory, "events.jsonl"), "--cancel-file", join(directory, "cancel.request")];
   let ownsLock = false;
   let error: string | undefined;
@@ -160,7 +168,7 @@ async function worker(runId: string) {
         result, firstFresh: log.find(({ kind }) => kind === "first-fresh"), drills: log.filter(({ kind }) => kind === "drill-pass"),
         teardown: log.find(({ kind }) => kind === "teardown"), unexpectedErrors: log.filter(({ kind }) => kind === "unhandled-error"),
         resourceComparison: log.find(({ kind }) => kind === "resource-comparison"),
-        dashboardEvidence: stage === "btc30" ? "requires separate review" : undefined,
+        dashboardEvidence: preflight ? undefined : "requires separate review",
       });
       process.exitCode = passed ? 0 : 1;
     } finally {
@@ -215,5 +223,5 @@ switch (operation) {
     break;
   }
   default:
-    throw new Error("Usage: public-feed-background.ts start short|btc30, or status|report|stop RUN_ID");
+    throw new Error(`Usage: public-feed-background.ts start ${stageList}, or status|report|stop RUN_ID`);
 }

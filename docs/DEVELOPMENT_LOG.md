@@ -124,3 +124,9 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added opt-in Gate.io discovery, market rules, one shared depth connection with sequence and freshness checks, and scanner and dashboard diagnostics. Gate.io stays outside paper execution and capital allocation.
 - A bounded public BTC/USDT probe confirmed snapshot and delta handling. Full acceptance passed 542 engine and 69 dashboard tests, workspace typecheck, production build and Git diff check. OPS-02 extended validation remains pending. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance)
+
+## 2026-12-19 | OPS-02 operator run preparation
+
+- Reviewed the saved 30-minute failures and repeatability receipts. A shared feed stall ended the first run after 24m 09.6s at 94.68% freshness. The repeat had zero measured time after Binance failed to synchronize. The subsequent startup gate passed two of three preflights.
+- Pinned the background soak presets to Binance's market-data-only WebSocket based on the saved advancing-depth probe. Added 2-hour and 24-hour presets to the existing runner and a dedicated dashboard proxy setting for its isolated loopback API. The runbook now includes the three-preflight command, all stage launches and timed dashboard and API evidence collection.
+- Workspace typecheck, three focused engine tests, offline preset and proxy checks, four PowerShell command block parses, and Git diff check passed on the worktree based on `505ef96`. OPS-02 remains TESTED pending operator-network preflights and full staged evidence. [Verification and omissions](TESTING_AND_ACCEPTANCE.md#ops-02-operator-run-preparation) [Runbook](OPS_02_PUBLIC_SOAK.md)

@@ -138,6 +138,7 @@ A file-backed emergency latch or a previous armed run without a confirmed stop b
 | `ARBIX_CAPITAL_ALLOCATIONS` | Explicit JSON global and complete per-exchange allocations. Saved settings prevail and explicit settings must match on restart. |
 | `MAX_SAFETY_CAPITAL_LIMIT` | Protected startup ceiling between zero and USD 50, with zero excluded |
 | `VITE_API_BASE_URL` | Dashboard client base URL, defaults to `/api` |
+| `ARBIX_SOAK_API_PORT` | Optional Vite proxy port for the isolated OPS-02 loopback API. Vite uses a distinct cache for that port. |
 | `LOG_LEVEL` | Present in the example environment file. The current logger uses its constructor argument with an `info` default. No runtime read of this variable was found. |
 
 The OPS-02 harness runs deterministic financial scenarios across short-lived child processes. The separate public-feed runner measures the production adapters through the local API, with controlled socket and lifecycle drills. [Operator procedure](OPS_02_PUBLIC_SOAK.md)

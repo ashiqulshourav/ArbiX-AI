@@ -25,7 +25,7 @@ Published phase labels come from Git or the implementation handoff. The roadmap 
 
 ## Current gate and near-term sequence
 
-1. **OPS-02 · Extended paper operation.** Local startup and restart recovery passed. The latest Binance repeatability check passed two of three preflights. Restore repeatable startup on the operator's network before launching the approved 30-minute workload through the Windows background runner. Review feed stability, memory growth, teardown, operator-state consistency and the deterministic financial evidence before increasing duration or marking this gate VERIFIED. [Operator procedure](OPS_02_PUBLIC_SOAK.md) [Repeatability evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow)
+1. **OPS-02 · Extended paper operation.** Local startup and restart recovery passed. The previous Binance route passed two of three preflights. Run three consecutive checks on the intended network using the market-data-only route in the background presets, then run the approved 30-minute, 2-hour and 24-hour stages in order. Review feed stability, memory growth, teardown, dashboard and API evidence, and the completed deterministic financial evidence at each stage. Mark OPS-02 VERIFIED after all required stages pass. [Operator procedure](OPS_02_PUBLIC_SOAK.md) [Repeatability evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow)
 
 ## Future development
 
