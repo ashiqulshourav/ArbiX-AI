@@ -21,10 +21,32 @@ import { DATABASE_PATH_ENV, EngineDatabase, ENGINE_DATABASE_MIGRATIONS, runMigra
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { onboardLegacyWalletBaseline } from "../persistence/legacy-wallet-baseline-onboarding.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
 import { TRADING_FEES, type PaperFeeAsset } from "../config/trading-fees.js";
 
 import { createMarket, createOpportunity, createRecoveryRequest, refreshOpportunity, SYMBOL } from "./paper-execution-fixture.js";
+
+const { FixtureAdapter } = vi.hoisted(() => ({
+  FixtureAdapter: class {
+    start() {}
+    async stop() {}
+  },
+}));
+vi.mock("../adapters/binance/binance-orderbook-client.js", () => ({ BinanceOrderBookClient: FixtureAdapter }));
+vi.mock("../adapters/bybit/bybit-orderbook-client.js", () => ({ BybitOrderBookClient: FixtureAdapter }));
+vi.mock("../adapters/okx/okx-orderbook-client.js", () => ({ OkxOrderBookClient: FixtureAdapter }));
+
+async function startFixtureRuntime(runtime: MarketEngineRuntime) {
+  const fetch = globalThis.fetch;
+  globalThis.fetch = fetchSpotFixture;
+  try {
+    await runtime.start();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+}
+
 const RESTART_INITIAL_BALANCES = {
   binance: { USDT: "1000" },
   bybit: { BTC: "2" },
@@ -167,7 +189,7 @@ function readResolution(database: EngineDatabase) {
 }
 
 describe("ACC-01 durable capital boundaries", () => {
-  it("requires a repository-bound manager and keeps runtime accounting behind the executor", () => {
+  it("requires a repository-bound manager and keeps runtime accounting behind the executor", async () => {
     const database = new EngineDatabase({ path: ":memory:" });
     try {
       const repository = new ExecutionPersistenceRepository(database);
@@ -178,9 +200,8 @@ describe("ACC-01 durable capital boundaries", () => {
       expect(() => new PaperTradeExecutor(wallet, undefined, new CapitalAllocationManager(RESTART_CAPITAL), undefined, repository))
         .toThrow(/bound to the same repository/);
       expect(database.connection.serialize()).toEqual(before);
-      const runtime = new MarketEngineRuntime({ initialBalances: RESTART_INITIAL_BALANCES, executionPersistence: repository });
-      runtime.executionTracker.setStarting();
-      runtime.executionTracker.setRunning();
+      const runtime = new MarketEngineRuntime({ symbols: [], initialBalances: RESTART_INITIAL_BALANCES, executionPersistence: repository });
+      await startFixtureRuntime(runtime);
       expect(runtime.wallet).not.toHaveProperty("executeBatch");
       expect(runtime.riskManager).not.toHaveProperty("recordExecution");
       const configured = database.connection.serialize();
@@ -189,6 +210,7 @@ describe("ACC-01 durable capital boundaries", () => {
         success: false, reason: expect.stringContaining("allocation is missing"),
       });
       expect(database.connection.serialize()).toEqual(configured);
+      await runtime.stop();
     } finally {
       database.close();
     }
@@ -251,13 +273,13 @@ describe("ACC-01 durable capital boundaries", () => {
       const database = new EngineDatabase({ path: ":memory:" });
       const report = vi.spyOn(console, "error").mockImplementation(() => {});
       const runtime = new MarketEngineRuntime({
+        symbols: [],
         initialBalances: RESTART_INITIAL_BALANCES, capital: RESTART_CAPITAL,
         executionPersistence: new ExecutionPersistenceRepository(database),
       });
       const app = buildApiApp(runtime);
       try {
-        runtime.executionTracker.setStarting();
-        runtime.executionTracker.setRunning();
+        await startFixtureRuntime(runtime);
         const market = createMarket();
         const opportunity = createOpportunity(market, "0.1");
         const riskBefore = runtime.getRiskStatus();
@@ -350,13 +372,13 @@ describe("ACC-01 durable capital boundaries", () => {
       const path = join(directory, "state.sqlite");
       let database = new EngineDatabase({ path });
       const runtime = new MarketEngineRuntime({
+        symbols: [],
         initialBalances: RESTART_INITIAL_BALANCES, capital: RESTART_CAPITAL, gracefulShutdownTimeoutMs: 20,
         executionPersistence: new ExecutionPersistenceRepository(database),
       });
       const app = buildApiApp(runtime);
       try {
-        runtime.executionTracker.setStarting();
-        runtime.executionTracker.setRunning();
+        await startFixtureRuntime(runtime);
         const market = createMarket();
         const opportunity = createOpportunity(market, "0.1");
         const buy = status === "partial" ? { status, filledQuantity: "0.04" } as const : { status };
@@ -2529,7 +2551,7 @@ describe("PaperTradeExecutor", () => {
     }
   });
 
-  it("restores an API-seeded wallet whose first fill rounded a high-precision baseline balance", () => {
+  it("restores an API-seeded wallet whose first fill rounded a high-precision baseline balance", async () => {
     const directory = mkdtempSync(join(tmpdir(), "arbix-precise-api-wallet-"));
     const path = join(directory, "state.sqlite");
     let database: EngineDatabase | undefined;
@@ -2546,10 +2568,10 @@ describe("PaperTradeExecutor", () => {
       const { runtime } = startup;
       expect(runtime.wallet.getBalance("binance", "USDT")).toBe("1000.12345678901234567890123");
       runtime.updateCapitalConfig(RESTART_CAPITAL);
-      runtime.executionTracker.setStarting();
-      runtime.executionTracker.setRunning();
+      await startFixtureRuntime(runtime);
       expect(runtime.paperExecutor.execute(createOpportunity(market, "0.1"), market).success).toBe(true);
       expect(runtime.wallet.getBalance("binance", "USDT")).toBe("990.21355678901234568");
+      await runtime.stop();
       database?.close();
 
       const restart = createApiRuntime({ [DATABASE_PATH_ENV]: path });
@@ -2608,12 +2630,12 @@ describe("PaperTradeExecutor", () => {
     let database = new EngineDatabase({ path });
     try {
       const runtime = new MarketEngineRuntime({
+        symbols: [],
         initialBalances: RESTART_INITIAL_BALANCES,
         capital: { globalMaxCapitalAllocation: "40", exchangeAllocations: { binance: "25", bybit: "15" } },
         executionPersistence: new ExecutionPersistenceRepository(database),
       });
-      runtime.executionTracker.setStarting();
-      runtime.executionTracker.setRunning();
+      await startFixtureRuntime(runtime);
       const pending = runtime.paperExecutor.execute(createOpportunity(market, "0.1"), market, {
         buy: { status: "pending" }, sell: { status: "pending" },
       });
@@ -2635,7 +2657,8 @@ describe("PaperTradeExecutor", () => {
       expect(restarted.startupHydrationError).toBeNull();
       expect(restarted.getCapitalStatus()).toEqual(updated);
       expect(restarted.executionTracker.getStatus().unresolvedExecutionCount).toBe(1);
-      await expect(restarted.start()).rejects.toThrow(/restart is blocked pending reconciliation/);
+      expect(restarted.getStatus().emergencyStop).toMatchObject({ trigger: "interrupted", persisted: true });
+      await expect(restarted.start()).rejects.toThrow(/Reset the paper emergency stop before starting/);
       expect(() => restarted.updateCapitalConfig({ exchangeAllocations: { bybit: "17" } }))
         .toThrow(/cannot be reduced while executions are active or unresolved/);
       expect(database.connection.prepare("SELECT active_global_capital_limit, bybit_allocation FROM capital_configuration").get())

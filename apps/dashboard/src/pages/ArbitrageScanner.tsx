@@ -72,6 +72,16 @@ const DIAGNOSTICS: Array<{
     description: "Directions rejected because a book was outside the scanner age limit.",
   },
   {
+    key: "staleMarketMetadata",
+    label: "Expired market rules",
+    description: "Directions rejected after the last successful venue rule update expired.",
+  },
+  {
+    key: "unavailableMarketMetadata",
+    label: "Unavailable market rules",
+    description: "Directions with missing or invalid venue metadata.",
+  },
+  {
     key: "depthCalculationFailed",
     label: "Depth calculation failed",
     description: "Directions without a complete depth-based fill calculation.",
@@ -648,14 +658,14 @@ export function ArbitrageScanner() {
         {scan ? (
           <>
             <div className="scanner-diagnostics-grid">
-              {DIAGNOSTICS.map(({ key, label, description }) => (
+              {DIAGNOSTICS.filter(({ key }) => scan.diagnostics[key] !== undefined).map(({ key, label, description }) => (
                 <article className="scanner-diagnostic" key={key}>
                   <div className="scanner-diagnostic__top">
                     <strong>{label}</strong>
-                    <span className={scan.diagnostics[key] > 0
+                    <span className={(scan.diagnostics[key] ?? 0) > 0
                       ? "scanner-diagnostic__count scanner-diagnostic__count--active"
                       : "scanner-diagnostic__count"}>
-                      {scan.diagnostics[key].toLocaleString()}
+                      {(scan.diagnostics[key] ?? 0).toLocaleString()}
                     </span>
                   </div>
                   <p>{description}</p>

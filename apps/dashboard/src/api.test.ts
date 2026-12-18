@@ -63,6 +63,9 @@ describe("dashboard API client", () => {
       orderBookManager.register("binance", "BTC/USDT", book);
       const degraded = await loadOverview();
       expect(degraded.status.data?.masterState).toBe("RUNNING");
+      expect(degraded.status.data?.markets?.metadata?.venues.binance).toMatchObject({
+        state: "fresh", lastSuccessfulAt: expect.any(String), unavailableSelectedMarkets: 0,
+      });
       expect(degraded.orderbooks.data?.orderBooks).toMatchObject([{ valid: false, ageMs: null }]);
 
       book.loadSnapshot({ updateId: 1, bids: [{ price: "98", quantity: "1" }], asks: [{ price: "99", quantity: "1" }] });
@@ -89,6 +92,16 @@ describe("dashboard API client", () => {
       vi.unstubAllGlobals();
     }
   }, 15_000);
+
+  it("preserves market metadata rejections as separate scanner diagnostics", () => {
+    const diagnostics = { ...scannerPayloadFixture.diagnostics, staleMarketMetadata: 4, unavailableMarketMetadata: 2 };
+    expect(decodeArbitrage({ ...scannerPayloadFixture, diagnostics }).diagnostics).toMatchObject({
+      staleMarketMetadata: 4, unavailableMarketMetadata: 2,
+    });
+    expect(decodeArbitrage(scannerPayloadFixture).diagnostics).toMatchObject({
+      staleMarketMetadata: undefined, unavailableMarketMetadata: undefined,
+    });
+  });
 
   it("decodes the complete arbitrage result without converting financial strings", () => {
     const result = decodeArbitrage(scannerPayloadFixture);

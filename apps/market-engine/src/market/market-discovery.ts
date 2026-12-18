@@ -240,11 +240,16 @@ export interface MarketDiscoveryResult {
   failedExchanges: ExchangeId[];
 }
 
-export async function discoverMarkets(signal?: AbortSignal): Promise<MarketDiscoveryResult> {
+export async function discoverMarkets(
+  signal?: AbortSignal,
+  { logSummary = true }: { logSummary?: boolean } = {},
+): Promise<MarketDiscoveryResult> {
   signal?.throwIfAborted();
-  console.log("\n========================================");
-  console.log("    ARBIX AI MULTI-EXCHANGE DISCOVERY");
-  console.log("========================================");
+  if (logSummary) {
+    console.log("\n========================================");
+    console.log("    ARBIX AI MULTI-EXCHANGE DISCOVERY");
+    console.log("========================================");
+  }
 
   const exchanges = [
     {
@@ -291,14 +296,14 @@ export async function discoverMarkets(signal?: AbortSignal): Promise<MarketDisco
 
       exchangeCounts[exchange.name] = usdtMarkets.length;
 
-      console.log(
+      if (logSummary) console.log(
         `[OK] ${exchange.name.toUpperCase()}:`,
         usdtMarkets.length,
         "active USDT spot markets",
       );
     } else {
       failedExchanges.push(exchange.name);
-      console.error(`[ERROR] ${exchange.name.toUpperCase()}:`, result.reason);
+      if (logSummary) console.error(`[ERROR] ${exchange.name.toUpperCase()}:`, result.reason);
     }
   }
 
@@ -321,6 +326,8 @@ export async function discoverMarkets(signal?: AbortSignal): Promise<MarketDisco
       ([, exchangeMarkets]) => exchangeMarkets.length >= 2,
     ),
   );
+
+  if (!logSummary) return { markets, matchedMarkets: sharedMarkets, exchangeCounts, failedExchanges };
 
   const allThreeMarkets = [...matchedMarkets.entries()].filter(
     ([, exchangeMarkets]) => exchangeMarkets.length === 3,

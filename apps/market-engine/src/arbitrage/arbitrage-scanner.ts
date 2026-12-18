@@ -2,6 +2,7 @@ import { Decimal } from "decimal.js";
 import { getTakerFeeInfo } from "../config/trading-fees.js";
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
+import type { MarketMetadataIssue } from "../market/market-rule-metadata.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
 import {
   MultiCoinOrderBookManager,
@@ -50,6 +51,8 @@ export interface ScannerDiagnostics {
   invalidOrderBook: number;
   invalidTimestamp: number;
   staleOrderBook: number;
+  staleMarketMetadata: number;
+  unavailableMarketMetadata: number;
   depthCalculationFailed: number;
   tradingRulesIncomplete: number;
   tradingRulesRejected: number;
@@ -84,6 +87,7 @@ export interface ArbitrageScannerConfig {
   manager?: MultiCoinOrderBookManager;
   maxBookAgeMs?: number;
   now?: number;
+  marketMetadataIssue?: (exchange: ExchangeId, symbol: string) => MarketMetadataIssue | undefined;
 }
 
 export function scanArbitrage(
@@ -112,6 +116,8 @@ export function scanArbitrage(
     invalidOrderBook: 0,
     invalidTimestamp: 0,
     staleOrderBook: 0,
+    staleMarketMetadata: 0,
+    unavailableMarketMetadata: 0,
     depthCalculationFailed: 0,
     tradingRulesIncomplete: 0,
     tradingRulesRejected: 0,
@@ -155,6 +161,13 @@ export function scanArbitrage(
     for (const buyExchange of availableExchanges) {
       for (const sellExchange of availableExchanges) {
         if (buyExchange === sellExchange) continue;
+
+        const metadataIssue = config.marketMetadataIssue?.(buyExchange, market.symbol) ??
+          config.marketMetadataIssue?.(sellExchange, market.symbol);
+        if (metadataIssue) {
+          reject(metadataIssue);
+          continue;
+        }
 
         const buyBook = manager.get(buyExchange, market.symbol);
         const sellBook = manager.get(sellExchange, market.symbol);

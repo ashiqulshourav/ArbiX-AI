@@ -29,10 +29,10 @@ export function buildApiApp(
     return runtime.getStatus();
   });
 
-  app.get("/markets", async () => ({
-    total: runtime?.getMarkets().length ?? 0,
-    markets: runtime?.getMarkets() ?? [],
-  }));
+  app.get("/markets", async () => {
+    const markets = runtime?.getMarkets() ?? [];
+    return { total: markets.length, markets };
+  });
 
   app.get("/orderbooks", async () => ({
     orderBooks: runtime?.getOrderBooks() ?? [],

@@ -238,3 +238,19 @@ Bybit and OKX synchronized on the third attempt. Binance reached two 20-second h
 The full suites ran once on the `69cdbc2` worktree with the background workflow. The short validation then exposed two workflow issues. The tsx loader left cache files in the SQLite scratch directory, and teardown during early cancellation tried to scan before discovery existed. The worker disables the loader cache, and early teardown checks its own resources and safety state without calling market-dependent diagnostics. The focused regression, typecheck, and build ran after these changes. [Engine results](../tmp/ops-02-operator-20261218-181219/engine.log) [Dashboard results](../tmp/ops-02-operator-20261218-181219/dashboard.log) [Cancellation regression](../tmp/ops-02-operator-20261218-181219/cancel-regression.log)
 
 The [Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run) observed a live detached PID from another shell, rejected a competing launch, and retrieved final reports. The initial runner reached 19/19 fresh polls over 20.006 s, with the cache artifact causing its wrapper report to fail. After both fixes, the short worker completed automatically in 63.777 s with a valid failed report for the Binance startup deadline. A separate early stop produced a cancelled report after 1.619 s. Both final runs reported clean shutdown, zero sockets and listeners, and empty scratch roots. Both PIDs and the workspace launch guard were released. [Initial runner receipt](../tmp/ops-02-operator-20261218-181219/background-short-report.json) [Duplicate attempt](../tmp/ops-02-operator-20261218-181219/background-duplicate.log) [Automatic completion receipt](../tmp/ops-02-operator-20261218-181219/background-final-short-report.json) [Cancellation receipt](../tmp/ops-02-operator-20261218-181219/background-final-cancel-report.json)
+
+## MKT-01 market-rule refresh acceptance
+
+MKT-01 ran on the Windows worktree based on `fb65e0c` with public REST fixtures and temporary or in-memory SQLite stores. The registered prerequisites MD-01 and MD-02 were TESTED. OPS-02 remains TESTED with extended public soak pending.
+
+| Check | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/portfolio/paper-trade-executor.test.ts src/market/market-discovery.test.ts src/arbitrage/arbitrage-scanner.test.ts --maxWorkers=2` | 166 passed in 4 files |
+| `pnpm --filter @arbix/market-engine exec vitest run --maxWorkers=2` | 537 passed in 34 files |
+| `pnpm --filter @arbix/dashboard test --maxWorkers=2` | 68 passed in 10 files |
+| `pnpm typecheck` and `pnpm build` | Passed |
+| `git diff --check` | Passed |
+
+Controlled clocks covered expiry precisely at five minutes, a wall-clock rollback, independent progress during partial discovery, valid rule changes, quarantine and restoration of venue eligibility, and cancellation during both Stop and emergency stop. The paper executor rejected an old copy of relaxed rules before reservation. In the durable test, expiry left SQLite byte-identical and the active hold intact. Reconciliation settled once and released the hold. The feed lifecycle suite measured one metadata timer alongside the two existing feed timers and zero timers after each of four teardown cycles.
+
+Initial checks exposed a fixture assertion for the old two-timer baseline, an incomplete TypeScript result guard, and rendering of new diagnostic counters for older API responses. The final checks include those corrections. Public preflights and soak retries were outside this acceptance. [Engine suite](../tmp/mkt-01-acceptance-20261218-183137/engine-final.log) [Dashboard suite](../tmp/mkt-01-acceptance-20261218-183137/dashboard.log) [Typecheck](../tmp/mkt-01-acceptance-20261218-183137/typecheck-final.log) [Build](../tmp/mkt-01-acceptance-20261218-183137/build-final.log)

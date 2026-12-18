@@ -42,6 +42,13 @@ export interface RuntimeMarketStatus {
   symbols: string[];
   exchangeCounts: Record<ExchangeId, number>;
   failedExchanges: ExchangeId[];
+  metadata?: {
+    venues: Record<ExchangeId, {
+      state: "fresh" | "retained" | "stale" | "unavailable";
+      lastSuccessfulAt: string | null;
+      unavailableSelectedMarkets: number;
+    }>;
+  };
 }
 
 export interface SpotMarketMetadata {
@@ -178,6 +185,8 @@ export interface ScannerDiagnostics {
   invalidOrderBook: number;
   invalidTimestamp: number;
   staleOrderBook: number;
+  staleMarketMetadata?: number;
+  unavailableMarketMetadata?: number;
   depthCalculationFailed: number;
   tradingRulesIncomplete: number;
   tradingRulesRejected: number;
@@ -403,6 +412,24 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
   if (symbols.length !== selected || new Set(symbols).size !== symbols.length) {
     throw new Error("Runtime selected market symbols do not match the selected count.");
   }
+  let metadata: RuntimeMarketStatus["metadata"];
+  if (markets.metadata !== undefined) {
+    const venues = requireRecord(requireRecord(markets.metadata, "runtime market metadata").venues, "metadata venues");
+    const decodeVenue = (exchange: ExchangeId) => {
+      const venue = requireRecord(venues[exchange], `${exchange} market metadata status`);
+      const { state, lastSuccessfulAt } = venue;
+      if (state !== "fresh" && state !== "retained" && state !== "stale" && state !== "unavailable") {
+        throw new Error(`Invalid ${exchange} market metadata state.`);
+      }
+      if (lastSuccessfulAt !== null && (typeof lastSuccessfulAt !== "string" || !Number.isFinite(Date.parse(lastSuccessfulAt)))) {
+        throw new Error(`Invalid ${exchange} market metadata timestamp.`);
+      }
+      return { state, lastSuccessfulAt, unavailableSelectedMarkets: requireCount(
+        venue.unavailableSelectedMarkets, `${exchange} unavailable market metadata count`,
+      ) } satisfies NonNullable<RuntimeMarketStatus["metadata"]>["venues"][ExchangeId];
+    };
+    metadata = { venues: { binance: decodeVenue("binance"), bybit: decodeVenue("bybit"), okx: decodeVenue("okx") } };
+  }
   return {
     discovered: requireCount(markets.discovered, "discovered market count"),
     mapped: requireCount(markets.mapped, "mapped market count"),
@@ -410,6 +437,7 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
     symbols,
     exchangeCounts,
     failedExchanges: markets.failedExchanges.map(requireExchange),
+    ...(metadata && { metadata }),
   };
 }
 
@@ -726,6 +754,10 @@ function decodeScannerDiagnostics(value: unknown): ScannerDiagnostics {
     ),
     invalidTimestamp: requireCount(diagnostics.invalidTimestamp, "invalid timestamp count"),
     staleOrderBook: requireCount(diagnostics.staleOrderBook, "stale order-book count"),
+    staleMarketMetadata: diagnostics.staleMarketMetadata === undefined ? undefined
+      : requireCount(diagnostics.staleMarketMetadata, "stale market metadata count"),
+    unavailableMarketMetadata: diagnostics.unavailableMarketMetadata === undefined ? undefined
+      : requireCount(diagnostics.unavailableMarketMetadata, "unavailable market metadata count"),
     depthCalculationFailed: requireCount(
       diagnostics.depthCalculationFailed,
       "depth calculation failure count",

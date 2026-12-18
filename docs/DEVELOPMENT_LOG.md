@@ -112,3 +112,10 @@ This initial history was reconstructed from first-parent Git history and source 
 - Two of three preflights passed. Binance's third preflight exhausted the 60-second startup budget. Each preflight closed the isolated database and sockets. The 30-minute stage remains pending.
 - Added a detached Windows launcher with a workspace launch guard, tracked worker PID, incremental JSONL, cooperative stop and a final JSON report. Validation exposed a tsx cache artifact in scratch and an early-cancellation scanner call before market discovery. Fixed both and added isolated cancellation regression coverage. [Workflow and acceptance evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow)
 - The final short worker wrote its startup-failure report and a second worker shut down on request. Both released their PIDs and isolated stores. The full suites passed 530 engine and 67 dashboard tests. The focused cancellation regression, typecheck, build and Git diff check passed on the final worktree.
+
+## 2026-12-19 | MKT-01 market-rule refresh
+
+- MD-01 and MD-02 satisfied the recorded prerequisites. A running engine refreshes each public venue catalogue after 60 seconds and expires retained metadata after five minutes. Confirmed missing instruments and invalid rule changes immediately block those pairs. Explicit Start still determines feed enrollment.
+- Scanner diagnostics and the Markets page show rule availability. New runtime-owned cycles revalidate current rules before reserving capital. A file-backed restart remains governed by the durable lifecycle marker, and reconciliation of existing holds stays available under its existing guards.
+- Automated acceptance passed 166 focused engine tests, 537 full engine tests and 68 dashboard tests. Workspace typecheck, production build and Git diff check passed.
+- OPS-02 remains TESTED with extended public acceptance pending. [MKT-01 acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-01-market-rule-refresh-acceptance)

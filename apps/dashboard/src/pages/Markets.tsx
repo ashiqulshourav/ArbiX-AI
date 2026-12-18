@@ -86,6 +86,18 @@ export function Markets() {
   );
   const orderBookStatusUnavailable = orderBooks === null;
   const failedExchanges = runtimeMarkets?.failedExchanges ?? [];
+  const metadataWarnings = EXCHANGE_IDS.flatMap((exchange) => {
+    const metadata = runtimeMarkets?.metadata?.venues[exchange];
+    if (!metadata) return [];
+    const label = EXCHANGE_LABELS[exchange];
+    const warnings: string[] = [];
+    if (metadata.state === "retained") warnings.push(`${label} is using its last successful rule update.`);
+    if (metadata.state === "stale") warnings.push(`${label} rule metadata expired. New paper cycles are blocked for this venue.`);
+    if (metadata.unavailableSelectedMarkets > 0) {
+      warnings.push(`${label} has ${metadata.unavailableSelectedMarkets} selected markets with unavailable rules.`);
+    }
+    return warnings;
+  });
 
   const displayCount = (value: number | null): string =>
     marketSourceAvailable && value !== null
@@ -130,6 +142,13 @@ export function Markets() {
             {failedExchanges.map((exchange) => EXCHANGE_LABELS[exchange]).join(", ")}.
             Listed market data reflects only the successful API response.
           </span>
+        </div>
+      ) : null}
+
+      {metadataWarnings.length > 0 ? (
+        <div className="markets-warning" role="status">
+          <strong>Market rule refresh</strong>
+          {metadataWarnings.map((warning) => <span key={warning}>{warning}</span>)}
         </div>
       ) : null}
 

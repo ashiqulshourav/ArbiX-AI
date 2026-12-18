@@ -30,6 +30,8 @@ const DIAGNOSTICS: Array<{ key: keyof ScannerDiagnostics; label: string }> = [
   { key: "invalidOrderBook", label: "Invalid order book" },
   { key: "invalidTimestamp", label: "Invalid timestamp" },
   { key: "staleOrderBook", label: "Stale order book" },
+  { key: "staleMarketMetadata", label: "Expired market rules" },
+  { key: "unavailableMarketMetadata", label: "Unavailable market rules" },
   { key: "depthCalculationFailed", label: "Depth calculation failed" },
   { key: "tradingRulesIncomplete", label: "Trading rules incomplete" },
   { key: "tradingRulesRejected", label: "Trading rules rejected" },
@@ -415,10 +417,10 @@ export function SystemMonitor() {
             </div>
             <h3 className="system-monitor-subheading">Scanner diagnostics</h3>
             <div className="system-monitor-diagnostics">
-              {DIAGNOSTICS.map(({ key, label }) => (
+              {DIAGNOSTICS.filter(({ key }) => scan.diagnostics[key] !== undefined).map(({ key, label }) => (
                 <div className="system-monitor-diagnostic" key={key}>
                   <span>{label}</span>
-                  <strong>{scan.diagnostics[key].toLocaleString()}</strong>
+                  <strong>{(scan.diagnostics[key] ?? 0).toLocaleString()}</strong>
                 </div>
               ))}
             </div>

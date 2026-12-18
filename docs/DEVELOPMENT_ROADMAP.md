@@ -18,13 +18,13 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 | ACC-01, capital safety and persistence integration | Accepted on the working tree based on `41e5876` | Audited all eleven questions and hardened direct calls, writes, startup, and reservation valuation. Full automated acceptance passed. [Audit dispositions](SAFETY_INVARIANTS.md#independent-capital-acceptance) |
 | OPS-01, shutdown and emergency control | Accepted on the working tree based on `7074698` | Added the durable paper emergency latch, timeout escalation, restart and reset gates, and operator controls. Verified with isolated restart, financial and dashboard cases. [Regression evidence](TESTING_AND_ACCEPTANCE.md#ops-01-regression-evidence) |
 | OPS-02, extended paper operation and restart | Automated acceptance on the worktree based on `0f81166` | Added the deterministic workload, actual process interruption, lifecycle and feed fault drills, and operator-run public soak CLI. A short public-feed probe passed. Extended public stages remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence) |
+| MKT-01, safe metadata refresh | Worktree based on `fb65e0c` | Refreshes selected market rules through the public catalogue and expires venue metadata after five minutes. MD-01 and MD-02 are the implementation prerequisites. [Evidence](TESTING_AND_ACCEPTANCE.md#mkt-01-market-rule-refresh-acceptance) |
 
 Published phase labels come from Git or the implementation handoff. The roadmap leaves other historical and future phase numbers unspecified.
 
 ## Current gate and near-term sequence
 
 1. **OPS-02 · Extended paper operation.** Local startup and restart recovery passed. The latest Binance repeatability check passed two of three preflights. Restore repeatable startup on the operator's network before launching the approved 30-minute workload through the Windows background runner. Review feed stability, memory growth, teardown, operator-state consistency and the deterministic financial evidence before increasing duration or marking this gate VERIFIED. [Operator procedure](OPS_02_PUBLIC_SOAK.md) [Repeatability evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow)
-2. **MKT-01 · Safe metadata refresh.** Define venue refresh intervals and behavior for partial or stale data. Test last-known-good metadata, invalid rule changes, and freshness cutoffs before enabling automatic refresh.
 
 ## Future development
 

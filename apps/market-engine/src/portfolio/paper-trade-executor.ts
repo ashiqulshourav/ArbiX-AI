@@ -398,6 +398,7 @@ export class PaperTradeExecutor {
     private readonly executionPersistence?: ExecutionPersistenceRepository,
     hydratedState?: PersistedRuntimeState,
     private readonly startupHydrationError?: string,
+    private readonly resolveMarket?: (opportunity: ArbitrageOpportunity, market: MappedMarket) => MappedMarket,
   ) {
     if (this.startupHydrationError !== undefined) return;
 
@@ -617,6 +618,7 @@ export class PaperTradeExecutor {
     const opportunityKey = this.createOpportunityKey(opportunity);
     let validated: ValidatedOpportunity;
     try {
+      if (this.resolveMarket) market = this.resolveMarket(opportunity, market);
       validated = this.validateOpportunity(opportunity, market);
     } catch (error) {
       return { success: false, reason: this.errorMessage(error) };

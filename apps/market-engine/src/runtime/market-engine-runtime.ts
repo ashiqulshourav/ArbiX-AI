@@ -1,4 +1,3 @@
-import { Decimal } from "decimal.js";
 import {
   discoverMarkets,
   type ExchangeId,
@@ -11,6 +10,13 @@ import {
   type MappedMarket,
   type MarketMappingResult,
 } from "../market/market-mapper.js";
+import {
+  canReplaceMarketRules,
+  MARKET_METADATA_MAX_AGE_MS,
+  MARKET_METADATA_REFRESH_MS,
+  MARKET_VENUES,
+  MarketRuleMetadata,
+} from "../market/market-rule-metadata.js";
 
 import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
 import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.js";
@@ -131,6 +137,10 @@ export class MarketEngineRuntime {
   private discovery: MarketDiscoveryResult | null = null;
   private mapping: MarketMappingResult | null = null;
   private selectedMarkets: MappedMarket[] = [];
+  private metadata = new MarketRuleMetadata();
+  private metadataTimer: ReturnType<typeof setTimeout> | null = null;
+  private metadataController: AbortController | null = null;
+  private metadataTask: Promise<void> | null = null;
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
@@ -309,6 +319,8 @@ export class MarketEngineRuntime {
         this.executionTracker,
         config.executionPersistence,
         state,
+        undefined,
+        (opportunity, market) => this.resolveExecutionMarket(opportunity, market),
       );
       let paperExecutor = createPaperExecutor(loadedState);
       const reconciled = config.executionPersistence?.reconcileResolvedReservations(
@@ -435,10 +447,13 @@ export class MarketEngineRuntime {
           `Market metadata refresh failed for ${[...failedExchanges].join(", ")}; retaining the previous complete metadata snapshot.`,
         );
       }
-      const mapping = mapMarkets(discovery.markets);
+      const metadata = new MarketRuleMetadata();
+      metadata.accept(discovery);
+      const mapping = mapMarkets(discovery.markets.filter(({ exchange, symbol }) => !metadata.issue(exchange, symbol)));
 
       this.discovery = discovery;
       this.mapping = mapping;
+      this.metadata = metadata;
 
       const allowedSymbols = new Set(this.config.symbols ?? DEFAULT_SYMBOLS);
 
@@ -499,6 +514,7 @@ export class MarketEngineRuntime {
       this.executionTracker.setRunning();
       this.started = true;
       this.startedAt = new Date().toISOString();
+      this.scheduleMetadataRefresh();
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       this.startupError =
@@ -596,6 +612,9 @@ export class MarketEngineRuntime {
     this.startupController?.abort(new Error("Runtime startup was cancelled by a stop request."));
     this.started = false;
     this.startedAt = null;
+    if (this.metadataTimer !== null) clearTimeout(this.metadataTimer);
+    this.metadataTimer = null;
+    this.metadataController?.abort();
     const stopStatus = this.executionTracker.requestStop({
       deferCompletion: true,
       onTimeout: () => this.latchEmergencyStop("drain-timeout"),
@@ -608,6 +627,7 @@ export class MarketEngineRuntime {
     if (this.startupTask) {
       await this.startupTask.catch(() => undefined);
     }
+    if (this.metadataTask) await this.metadataTask;
 
     const shutdownFailures = await this.stopAdapters();
     this.adapterShutdownFailures = shutdownFailures;
@@ -699,14 +719,57 @@ export class MarketEngineRuntime {
     );
     const failed = new Set<ExchangeId>();
     for (const previous of previousMarkets) {
-      if (!hasCompleteMarketRules(previous)) continue;
       const refreshed = refreshedByNativeSymbol.get(
         `${previous.exchange}:${previous.exchangeSymbol}`,
       );
-      if (refreshed && !hasCompleteMarketRules(refreshed))
+      const lastKnown = this.metadata.lastKnown(previous.exchange, previous.symbol);
+      if (refreshed && lastKnown && !canReplaceMarketRules(lastKnown, refreshed)) {
         failed.add(previous.exchange);
+      }
     }
     return [...failed];
+  }
+
+  private scheduleMetadataRefresh(): void {
+    if (!this.started || this.selectedMarkets.length === 0 || this.metadataTimer !== null) return;
+    this.metadataTimer = setTimeout(() => {
+      this.metadataTimer = null;
+      const controller = new AbortController();
+      this.metadataController = controller;
+      this.metadataTask = this.refreshMetadata(controller.signal).finally(() => {
+        this.metadataController = null;
+        this.metadataTask = null;
+        this.scheduleMetadataRefresh();
+      });
+    }, MARKET_METADATA_REFRESH_MS).unref();
+  }
+
+  private async refreshMetadata(signal: AbortSignal): Promise<void> {
+    try {
+      const discovery = await discoverMarkets(signal, { logSummary: false });
+      if (!signal.aborted) this.metadata.accept(discovery);
+    } catch (error) {
+      if (!signal.aborted) this.metadata.failed(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private resolveExecutionMarket(
+    { buyExchange, sellExchange, symbol }: { buyExchange: ExchangeId; sellExchange: ExchangeId; symbol: string },
+    requested: MappedMarket,
+  ): MappedMarket {
+    const exchanges: MappedMarket["exchanges"] = {};
+    for (const exchange of [buyExchange, sellExchange]) {
+      const issue = this.metadata.issue(exchange, symbol);
+      if (issue) {
+        throw new Error(`Market metadata is ${issue === "staleMarketMetadata" ? "stale" : "unavailable"} for ${exchange} ${symbol}.`);
+      }
+      const current = this.metadata.lastKnown(exchange, symbol);
+      if (!current || requested.exchanges[exchange]?.exchangeSymbol !== current.exchangeSymbol) {
+        throw new Error(`Exchange market metadata mismatch for ${exchange} ${symbol}.`);
+      }
+      exchanges[exchange] = current;
+    }
+    return { ...requested, exchanges };
   }
 
   getStatus() {
@@ -749,6 +812,15 @@ export class MarketEngineRuntime {
         symbols: this.selectedMarkets.map((market) => market.symbol),
         exchangeCounts,
         failedExchanges: this.discovery?.failedExchanges ?? [],
+        metadata: {
+          refreshIntervalMs: MARKET_METADATA_REFRESH_MS,
+          maxAgeMs: MARKET_METADATA_MAX_AGE_MS,
+          venues: Object.fromEntries(MARKET_VENUES.map((exchange) => [exchange, {
+            ...this.metadata.status(exchange),
+            unavailableSelectedMarkets: this.selectedMarkets.filter((market) =>
+              market.exchanges[exchange] && this.metadata.issue(exchange, market.symbol) === "unavailableMarketMetadata").length,
+          }])),
+        },
       },
       adapters: {
         configured: this.adapters.length,
@@ -764,7 +836,13 @@ export class MarketEngineRuntime {
   }
 
   getMarkets(): MappedMarket[] {
-    return this.selectedMarkets;
+    return this.selectedMarkets.map((market) => ({
+      ...market,
+      exchanges: Object.fromEntries(MARKET_VENUES.flatMap((exchange) => {
+        const current = market.exchanges[exchange] && this.metadata.lastKnown(exchange, market.symbol);
+        return current ? [[exchange, current]] : [];
+      })),
+    }));
   }
 
   getOrderBooks() {
@@ -797,52 +875,10 @@ export class MarketEngineRuntime {
     }
 
     return scanArbitrage({
-      markets: this.selectedMarkets,
+      markets: this.getMarkets(),
       quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities },
       manager: orderBookManager,
+      marketMetadataIssue: (exchange, symbol) => this.metadata.issue(exchange, symbol),
     });
   }
-}
-
-function hasCompleteMarketRules(market: SpotMarket): boolean {
-  const parsePositive = (value: string | undefined): Decimal | null => {
-    if (value === undefined || value.trim() === "") return null;
-    try {
-      const parsed = new Decimal(value);
-      return parsed.isFinite() && parsed.gt(0) ? parsed : null;
-    } catch {
-      return null;
-    }
-  };
-  const tickSize = parsePositive(market.priceTickSize);
-  const quantityStep = parsePositive(market.quantityStepSize);
-  const minQuantity = parsePositive(market.minQuantity);
-  const minNotional = parsePositive(market.minNotional);
-  if (!tickSize || !quantityStep || !minQuantity || !minNotional) return false;
-
-  const minPrice = parsePositive(market.minPrice);
-  const maxPrice = parsePositive(market.maxPrice);
-  const maxQuantity = parsePositive(market.maxQuantity);
-  const maxNotional = parsePositive(market.maxNotional);
-  const marketQuantityStep = parsePositive(market.marketQuantityStepSize);
-  const marketMinQuantity = parsePositive(market.marketMinQuantity);
-  const marketMaxQuantity = parsePositive(market.marketMaxQuantity);
-  if (
-    (market.minPrice !== undefined && !minPrice) ||
-    (market.maxPrice !== undefined && !maxPrice) ||
-    (market.maxQuantity !== undefined && !maxQuantity) ||
-    (market.maxNotional !== undefined && !maxNotional) ||
-    (market.marketQuantityStepSize !== undefined && !marketQuantityStep) ||
-    (market.marketMinQuantity !== undefined && !marketMinQuantity) ||
-    (market.marketMaxQuantity !== undefined && !marketMaxQuantity)
-  )
-    return false;
-
-  return (
-    (!minPrice || !maxPrice || minPrice.lte(maxPrice)) &&
-    (!maxQuantity || minQuantity.lte(maxQuantity)) &&
-    (!maxNotional || minNotional.lte(maxNotional)) &&
-    (!marketMaxQuantity ||
-      (marketMinQuantity ?? minQuantity).lte(marketMaxQuantity))
-  );
 }

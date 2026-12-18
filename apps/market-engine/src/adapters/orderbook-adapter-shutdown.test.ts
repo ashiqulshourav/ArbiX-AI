@@ -464,7 +464,8 @@ describe("order book adapter asynchronous shutdown", () => {
         expect(runtime.getTrades()).toEqual([]);
         FakeWebSocket.instances.splice(0);
       }
-      expect(runningTimers).toEqual([2, 2, 2, 2]);
+      // The running runtime owns one metadata refresh timer alongside the existing feed timers.
+      expect(runningTimers).toEqual([3, 3, 3, 3]);
       expect(new Set(runningListeners).size).toBe(1);
       console.info(JSON.stringify({ suite: "ops-02-feeds", runs: 4, staleAfterMs: 2_001,
         simulatedMs: 16_004, runningTimers, runningListeners, teardownTimers: 0 }));

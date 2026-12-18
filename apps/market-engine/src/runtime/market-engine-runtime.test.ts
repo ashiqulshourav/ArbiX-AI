@@ -6,7 +6,8 @@ import { buildApiApp } from "../api/app.js";
 import { discoverMarkets } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
-import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import { MultiCoinOrderBookManager, orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import { MARKET_METADATA_MAX_AGE_MS, MARKET_METADATA_REFRESH_MS } from "../market/market-rule-metadata.js";
 import { OrderBook } from "../orderbook/order-book.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
@@ -111,6 +112,17 @@ function opportunityFor(market: MappedMarket) {
   return opportunity;
 }
 
+function loadFreshBooks() {
+  const symbol = "BTC/USDT";
+  for (const [exchange, bid, ask] of [["binance", "98", "99"], ["bybit", "102", "103"], ["okx", "104", "105"]] as const) {
+    orderBookManager.remove(exchange, symbol);
+    const book = new OrderBook();
+    book.loadSnapshot({ updateId: 1, bids: [{ quantity: "1", price: bid }], asks: [{ quantity: "1", price: ask }] });
+    orderBookManager.register(exchange, symbol, book);
+    orderBookManager.setConnectionState(exchange, symbol, "connected");
+  }
+}
+
 describe("MarketEngineRuntime lifecycle", () => {
   afterEach(() => {
     vi.mocked(discoverMarkets).mockReset();
@@ -121,6 +133,8 @@ describe("MarketEngineRuntime lifecycle", () => {
     adapterStarts.bybit.mockReset();
     adapterStarts.okx.mockReset();
     vi.restoreAllMocks();
+    vi.useRealTimers();
+    orderBookManager.clear();
   });
 
   it("cancels startup safely when stop races with asynchronous discovery", async () => {
@@ -186,6 +200,182 @@ describe("MarketEngineRuntime lifecycle", () => {
     expect(runtime.getStatus().masterState).toBe("ERROR");
   });
 
+  it("applies valid rule changes to diagnostics and revalidates a caller's older metadata before reservation", async () => {
+    vi.useFakeTimers();
+    const discovery = vi.mocked(discoverMarkets);
+    discovery.mockResolvedValue(sharedMarketDiscovery());
+    const runtime = new MarketEngineRuntime({
+      symbols: ["BTC"], quantities: { "BTC/USDT": "0.1" }, capital: paperCapital, initialBalances: paperBalances,
+    });
+    await runtime.start();
+    const oldMarket = runtime.getMarkets()[0]!;
+    loadFreshBooks();
+    expect(runtime.scan().opportunities.find(({ buyExchange, sellExchange }) =>
+      buyExchange === "binance" && sellExchange === "bybit")).toBeDefined();
+    discovery.mockResolvedValue({
+      ...sharedMarketDiscovery(),
+      markets: sharedMarketDiscovery().markets.map((market) =>
+        market.exchange === "bybit" ? { ...market, minNotional: "20" } : market),
+    });
+    await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+    loadFreshBooks();
+
+    expect(runtime.getMarkets()[0]?.exchanges.bybit?.minNotional).toBe("20");
+    expect(oldMarket.exchanges.bybit?.minNotional).toBe("5");
+    expect(runtime.scan().ruleFailures).toEqual(expect.arrayContaining([
+      expect.objectContaining({ buyExchange: "binance", sellExchange: "bybit", sellMinNotional: "20" }),
+    ]));
+    expect(runtime.paperExecutor.execute(opportunityFor(oldMarket), oldMarket)).toMatchObject({
+      success: false, reason: "Trading rules validation failed.",
+    });
+    expect(runtime.wallet.getTransactions()).toEqual([]);
+    expect(runtime.getCapitalStatus().reservations).toEqual([]);
+    expect(adapterStarts.bybit).toHaveBeenCalledOnce();
+    await runtime.stop();
+  });
+
+  it("retains partial venue metadata until its own monotonic cutoff, then recovers on a valid refresh", async () => {
+    vi.useFakeTimers();
+    const discovery = vi.mocked(discoverMarkets);
+    discovery.mockResolvedValue(sharedMarketDiscovery());
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"], quantities: { "BTC/USDT": "0.1" } });
+    const app = buildApiApp(runtime);
+    try {
+      await runtime.start();
+      discovery.mockResolvedValue({
+        ...sharedMarketDiscovery(), failedExchanges: ["bybit"],
+        markets: sharedMarketDiscovery().markets.filter(({ exchange }) => exchange !== "bybit"),
+      });
+      await vi.advanceTimersByTimeAsync(MARKET_METADATA_MAX_AGE_MS - 1);
+      loadFreshBooks();
+      expect(runtime.getStatus().markets.metadata.venues.bybit.state).toBe("retained");
+      expect(runtime.scan().opportunities.some(({ sellExchange }) => sellExchange === "bybit")).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.setSystemTime(Date.now() - 60_000);
+      loadFreshBooks();
+      expect((await app.inject("/status")).json()).toMatchObject({
+        masterState: "RUNNING", executionReady: false,
+        markets: { metadata: { venues: { bybit: { state: "stale" }, binance: { state: "fresh" } } } },
+      });
+      const scan = runtime.scan();
+      expect(scan.diagnostics.staleMarketMetadata).toBe(4);
+      expect(scan.opportunities.map(({ sellExchange }) => sellExchange)).toEqual(["okx"]);
+      const market = runtime.getMarkets()[0]!;
+      expect(runtime.paperExecutor.execute(opportunityFor(market), market)).toMatchObject({
+        success: false, reason: "Market metadata is stale for bybit BTC/USDT.",
+      });
+      expect(runtime.getCapitalStatus().reservations).toEqual([]);
+
+      discovery.mockResolvedValue(sharedMarketDiscovery());
+      await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+      loadFreshBooks();
+      expect(runtime.getStatus().markets.metadata.venues.bybit.state).toBe("fresh");
+      expect(runtime.scan().opportunities.some(({ sellExchange }) => sellExchange === "bybit")).toBe(true);
+    } finally {
+      await runtime.stop();
+      await app.close();
+    }
+  });
+
+  it("blocks missing, renamed and weakened market rules while preserving last-known values and subscriptions", async () => {
+    vi.useFakeTimers();
+    const discovery = vi.mocked(discoverMarkets);
+    const baseline = sharedMarketDiscovery();
+    const bybit = baseline.markets.find(({ exchange }) => exchange === "bybit")!;
+    const okx = baseline.markets.find(({ exchange }) => exchange === "okx")!;
+    const binance = baseline.markets.find(({ exchange }) => exchange === "binance")!;
+    discovery.mockResolvedValue(baseline);
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"], quantities: { "BTC/USDT": "0.1" } });
+    await runtime.start();
+    discovery.mockResolvedValue({
+      ...baseline,
+      markets: [
+        { ...binance, minQuantity: "2", maxQuantity: "1" },
+        { ...bybit, exchangeSymbol: "BTCUSDTNEW" },
+        { ...okx, symbol: "ETH/USDT", baseAsset: "ETH", exchangeSymbol: "ETH-USDT" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+    loadFreshBooks();
+    expect(runtime.getMarkets()).toEqual([
+      expect.objectContaining({ exchanges: { binance, bybit, okx } }),
+    ]);
+    for (const { unavailableSelectedMarkets } of Object.values(runtime.getStatus().markets.metadata.venues)) {
+      expect(unavailableSelectedMarkets).toBe(1);
+    }
+    expect(runtime.scan()).toMatchObject({ opportunities: [], diagnostics: { unavailableMarketMetadata: 6 } });
+    expect(adapterStarts.binance).toHaveBeenCalledOnce();
+    expect(adapterStops.binance).not.toHaveBeenCalled();
+
+    discovery.mockResolvedValue({ ...baseline, markets: [binance, { ...bybit, minNotional: undefined }, okx] });
+    await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+    loadFreshBooks();
+    expect(runtime.getMarkets()[0]?.exchanges.bybit?.minNotional).toBe("5");
+    expect(runtime.scan().diagnostics.unavailableMarketMetadata).toBe(4);
+    await runtime.stop();
+  });
+
+  it.each(["stop", "emergencyStop"] as const)("aborts an in-flight metadata refresh on %s and discards its result", async (operation) => {
+    vi.useFakeTimers();
+    const discovery = vi.mocked(discoverMarkets);
+    discovery.mockResolvedValue(sharedMarketDiscovery());
+    const runtime = new MarketEngineRuntime({ symbols: ["BTC"] });
+    await runtime.start();
+    const pending = deferred<Awaited<ReturnType<typeof discoverMarkets>>>();
+    discovery.mockReturnValue(pending.promise);
+    await vi.advanceTimersByTimeAsync(2 * MARKET_METADATA_REFRESH_MS);
+    expect(discovery).toHaveBeenCalledTimes(2);
+    const signal = discovery.mock.calls[1]?.[0];
+    const stopped = runtime[operation]();
+    expect(signal?.aborted).toBe(true);
+    pending.resolve({
+      ...sharedMarketDiscovery(),
+      markets: sharedMarketDiscovery().markets.map((market) => ({ ...market, minNotional: "20" })),
+    });
+    await stopped;
+    expect(runtime.getMarkets()[0]?.exchanges.binance?.minNotional).toBe("5");
+    await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+    expect(discovery).toHaveBeenCalledTimes(2);
+    expect(runtime.getStatus().masterState).toBe(operation === "stop" ? "STOPPED" : "ERROR");
+  });
+
+  it("retains a durable hold through metadata expiry and allows its existing cycle to reconcile once", async () => {
+    vi.useFakeTimers();
+    const database = new EngineDatabase({ path: ":memory:" });
+    const repository = new ExecutionPersistenceRepository(database);
+    const runtime = new MarketEngineRuntime({
+      symbols: ["BTC"], executionPersistence: repository, capital: paperCapital, initialBalances: paperBalances,
+    });
+    try {
+      const discovery = vi.mocked(discoverMarkets);
+      discovery.mockResolvedValue(sharedMarketDiscovery());
+      await runtime.start();
+      const market = runtime.getMarkets()[0]!;
+      const opened = runtime.paperExecutor.execute(opportunityFor(market), market, { sell: { status: "pending" } });
+      if (opened.success || !("unresolved" in opened)) throw new Error("Expected unresolved execution.");
+      const before = database.connection.serialize();
+      discovery.mockRejectedValue(new Error("Fixture discovery outage"));
+      await vi.advanceTimersByTimeAsync(MARKET_METADATA_MAX_AGE_MS);
+      expect(runtime.getStatus().markets.metadata.venues.bybit.state).toBe("stale");
+      expect(database.connection.serialize()).toEqual(before);
+      expect(runtime.getCapitalStatus().reservations).toEqual([expect.objectContaining({ status: "ACTIVE" })]);
+
+      const opportunity = opportunityFor(market);
+      expect(runtime.paperExecutor.reconcileExecution(opened.cycleId, opportunity, market, { sell: { status: "filled" } }))
+        .toMatchObject({ success: true });
+      const after = database.connection.serialize();
+      expect(runtime.paperExecutor.reconcileExecution(opened.cycleId, opportunity, market, { sell: { status: "filled" } }))
+        .toMatchObject({ success: true });
+      expect(database.connection.serialize()).toEqual(after);
+      expect(runtime.getCapitalStatus().activeGlobalExposure).toBe("0");
+    } finally {
+      const stopped = runtime.stop();
+      await vi.advanceTimersByTimeAsync(30_001);
+      await stopped;
+      database.close();
+    }
+  });
+
   it("stops every adapter if one adapter fails during startup", async () => {
     vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
     adapterStarts.binance.mockImplementation(() => {
@@ -234,7 +424,7 @@ describe("MarketEngineRuntime lifecycle", () => {
     expect(runtime.getStatus().activeExecutions).toEqual([]);
   });
 
-  it("includes per-leg paper residual exposure in runtime status", () => {
+  it("includes per-leg paper residual exposure in runtime status", async () => {
     const market: MappedMarket = {
       symbol: "BTC/USDT",
       baseAsset: "BTC",
@@ -270,11 +460,12 @@ describe("MarketEngineRuntime lifecycle", () => {
     if (!opportunity) throw new Error("Expected a test opportunity.");
 
     const runtime = new MarketEngineRuntime({
+      symbols: [],
       initialBalances: { binance: { USDT: "1000" }, bybit: { BTC: "2" }, okx: {} },
       capital: { globalMaxCapitalAllocation: "50", exchangeAllocations: { binance: "39", bybit: "11" } },
     });
-    runtime.executionTracker.setStarting();
-    runtime.executionTracker.setRunning();
+    vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+    await runtime.start();
     runtime.paperExecutor.execute(opportunity, market, {
       buy: { status: "partial", filledQuantity: "0.04" },
       sell: { status: "filled" },

@@ -6,13 +6,14 @@
 | Checkout at startup acceptance | OPS-02 startup follow-up on `6797e3c` · Add OPS-02 paper soak and restart coverage |
 | Startup incident | The application lock named absent PID 2264. The old API held no database connection. A scratch copy showed no durable operator latch or execution rows. |
 | Recovery and regression | Recovered the stale application marker with matching SQLite, WAL and SHM checksums. Verified Windows hot reload, Ctrl+C, repeated starts, durable emergency reset and lock release. |
-| Latest automated acceptance | 530 engine and 67 dashboard tests passed on the worktree based on `69cdbc2`. The final changes passed the focused cancellation regression, workspace typecheck, production build and Git diff check. |
+| Latest automated acceptance | 537 engine and 68 dashboard tests passed on the MKT-01 worktree based on `fb65e0c`. Workspace typecheck, production build and Git diff check passed. |
 | Public development check | Binance, Bybit and OKX connected after explicit Start. The short development snapshot had 42 registered books and 34 fresh across the venues. |
 | 30-minute BTC attempt on `8cdc817` | **FAIL.** The soak stopped after 24m 09.6s measured. A shared feed stall exceeded 60 seconds and freshness was 94.68%. All four planned drills passed and the isolated store closed cleanly. |
 | 30-minute BTC repeat on `f950b02` | **FAIL during startup.** Binance port 9443 reset and never synchronized inside 60 s. Bybit and OKX synchronized, but the measured window remained at 0 s. The isolated writer and sockets closed cleanly. |
 | Binance connectivity follow-up | Direct probes reached TCP and intermittently stalled at TLS on both `stream.binance.com` ports. The Binance adapter now ends a stalled handshake after 20 s. The post-fix preflight recovered on the third attempt in 47.532 s and passed 19/19 polls over 20.007 s. |
 | Repeatability gate | **FAIL, 2/3.** The third preflight exceeded the 60-second feed recovery budget after two Binance handshake deadlines. Bybit and OKX synchronized. Cleanup passed and the 30-minute stage did not launch. |
 | Windows background workflow | Verified detached PID monitoring, duplicate prevention, automatic failure reporting at the startup deadline, cooperative cancellation, and clean teardown. |
+| MKT-01 | IMPLEMENTED / TESTED. Public market rules refresh after 60 seconds and expire per venue after five minutes. Invalid or withdrawn rules block affected pairs before reservation. Explicit Start enrolls feed identities. |
 | Next gate | Restore repeatable Binance startup on the operator's network and pass three consecutive preflights before using the 30-minute preset. OPS-02 remains IMPLEMENTED / TESTED. |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
@@ -23,7 +24,7 @@ Both 30-minute attempts used an isolated loopback API and a temporary SQLite sto
 
 Compare with an operator-approved connection and give the network operator the failure timestamps for outbound TLS to `stream.binance.com:9443`. Repeat the three fresh-process checks on the intended network. After passing them and confirming approval for that attempt, use the unattended Windows command and retrieve its final report. Review the dashboard and API evidence before accepting the stage.
 
-[Short preflight command](OPS_02_PUBLIC_SOAK.md#short-connectivity-preflight) [Repeatability and background evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow) [Unattended Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run)
+[Short preflight command](OPS_02_PUBLIC_SOAK.md#short-connectivity-preflight) [Repeatability and background evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow) [Unattended Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run) [MKT-01 acceptance](TESTING_AND_ACCEPTANCE.md#mkt-01-market-rule-refresh-acceptance)
 
 ## Operational decisions and limits
 
