@@ -11,22 +11,24 @@
 | 30-minute BTC attempt on `8cdc817` | **FAIL.** The soak stopped after 24m 09.6s measured. A shared feed stall exceeded 60 seconds and freshness was 94.68%. All four planned drills passed and the isolated store closed cleanly. |
 | 30-minute BTC repeat on `f950b02` | **FAIL during startup.** Binance port 9443 reset and never synchronized inside 60 s. Bybit and OKX synchronized, but the measured window remained at 0 s. The isolated writer and sockets closed cleanly. |
 | Binance connectivity follow-up | Direct probes reached TCP and intermittently stalled at TLS on both `stream.binance.com` ports. The Binance adapter now ends a stalled handshake after 20 s. The post-fix preflight recovered on the third attempt in 47.532 s and passed 19/19 polls over 20.007 s. |
-| Repeatability gate | **FAIL, 2/3.** The third preflight exceeded the 60-second feed recovery budget after two Binance handshake deadlines. Bybit and OKX synchronized. Cleanup passed and the 30-minute stage did not launch. |
+| Repeatability gate | **PASS, 3/3** on the Binance market-data-only route on clean `7f26a97`. All three short runs had 100% fresh regular polls and clean teardown. The previous route passed two of three. |
+| 30-minute BTC on `7f26a97` | **FAIL, RSS.** Completed 1,800.002 s at 99.81% fresh polls with all four drills and clean teardown. Median RSS grew 116.25 MiB against 64 MiB. Heap grew 1.50 MiB. [Saved evidence and analysis](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) |
+| RSS follow-up | Reduced order-book and scanner allocation churn and added memory, WebSocket queue and SQLite telemetry. On the isolated depth fixture, sampled peak RSS fell from 202.69 to 103.23 MiB. Fifty focused tests passed on the worktree based on `7f26a97`. |
 | Windows background workflow | Verified detached PID monitoring, duplicate prevention, automatic failure reporting at the startup deadline, cooperative cancellation, and clean teardown. The operator runbook now covers all three durations and a dedicated dashboard proxy for each worker. |
 | MKT-01 | IMPLEMENTED / TESTED. Public market rules refresh after 60 seconds and expire per venue after five minutes. Invalid or withdrawn rules block affected pairs before reservation. Explicit Start enrolls feed identities. |
 | MKT-02 | IMPLEMENTED / TESTED for Gate.io public spot. Set `ARBIX_ENABLE_GATE_PUBLIC_SPOT=1` before starting the API, then use Start to enroll Gate.io markets for diagnostics. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance) |
-| Next gate | On the intended network, pass three consecutive 20-second preflights using the Binance market-data-only route. Then accept 30 minutes BTC, 2 hours BTC/ETH and 24 hours BTC/ETH/SOL in order. OPS-02 remains IMPLEMENTED / TESTED. |
+| Next gate | Check the new telemetry in a short run, then repeat 30 minutes BTC with the same growth gate and matched dashboard evidence. Follow with 2 hours BTC/ETH and 24 hours BTC/ETH/SOL after each stage passes. OPS-02 remains IMPLEMENTED / TESTED. |
 | Next engineering task | MKT-03 awaits OPS-02 extended soak acceptance. Additional exchange adapters require a separately agreed scope. [Roadmap](DEVELOPMENT_ROADMAP.md#future-development) |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
 
-Both 30-minute attempts used an isolated loopback API and a temporary SQLite store. The repeat released the API listener, sockets and writer lock. The application database and sidecars matched their preflight hashes. The preflight found no competing API or active writer.
+The 30-minute attempts used isolated loopback APIs and temporary SQLite stores. The startup-failure repeat confirmed release of the API listener, sockets and writer lock and recorded matching preflight hashes for the application database and sidecars. The RSS-failure run reported verified teardown and empty scratch.
 
 ## Next operator session
 
-Run the three fresh-process checks on the intended connection. The background presets use `data-stream.binance.vision:443`, which delivered advancing depth in the saved Binance diagnostic. Repeatability and duration on the operator's network remain open. If a preflight stalls, share its UTC timestamps and destination with the network operator. After three passes, launch the 30-minute preset when approved and capture matched dashboard and API evidence. Review the report before approving each longer stage. The first attempt also recorded a shared three-venue stall, so Binance startup alone cannot establish sustained feed stability.
+Use the previously validated connection for the short telemetry check and approved `btc30` repeat. Compare the complete memory series and preserve both reports. Capture matched dashboard and API evidence during the drills. If the connection changes or the short check fails, reestablish three consecutive short passes. Only advance to the longer stages once the fresh 30-minute run satisfies the feed, growth, teardown and dashboard criteria.
 
-[Short preflight command](OPS_02_PUBLIC_SOAK.md#short-connectivity-preflight) [Repeatability and background evidence](TESTING_AND_ACCEPTANCE.md#ops-02-repeatability-and-windows-background-workflow) [Unattended Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run) [MKT-01 acceptance](TESTING_AND_ACCEPTANCE.md#mkt-01-market-rule-refresh-acceptance)
+[RSS follow-up commands](OPS_02_PUBLIC_SOAK.md#rss-follow-up) [Unattended Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run)
 
 ## Operational decisions and limits
 

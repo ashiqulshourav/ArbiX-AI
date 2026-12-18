@@ -24,8 +24,20 @@ it("closes the isolated store when cancelled before discovery", () => {
     });
     expect(run.error).toBeUndefined();
     expect(run.status, run.stderr).toBe(1);
+    expect(readdirSync(directory), run.stderr).toContain("events.jsonl");
     const events = readFileSync(output, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
     expect(events.map(({ kind }) => kind)).toEqual(["start", "cancel-requested", "teardown-start", "teardown", "result"]);
+    expect(events[0]).toMatchObject({
+      version: 2, initialResources: {
+        rss: expect.any(Number), rssBeforeGc: expect.any(Number), heapTotal: expect.any(Number),
+        external: expect.any(Number), arrayBuffers: expect.any(Number), v8PhysicalHeapBytes: expect.any(Number),
+        websocket: [], sqlite: { open: true, walBytes: expect.any(Number), shmBytes: expect.any(Number), writerLockPresent: true },
+      },
+    });
+    expect(events[3]).toMatchObject({
+      kind: "teardown", sockets: 0, listeners: 0, websocket: [],
+      sqlite: { open: false, walBytes: null, shmBytes: null, writerLockPresent: false },
+    });
     expect(events.at(-1)).toMatchObject({
       passed: false, cancelled: true, teardownVerified: true, failure: "Operator interrupted the soak", measuredMs: 0,
     });

@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import WebSocket from "ws";
 import { buildApiApp } from "../api/app.js";
@@ -12,6 +12,7 @@ import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { trackFeedOutage, type FeedOutage } from "./public-feed-outage.js";
+import { samplePublicFeedResources } from "./public-feed-resources.js";
 
 const args = parseArgs({ options: {
   help: { type: "boolean" },
@@ -74,7 +75,7 @@ async function run() {
   const directory = mkdtempSync(join(tmpdir(), "arbix-ops02-public-"));
   const database = new EngineDatabase({ path: join(directory, "paper.sqlite") });
   const repo = new ExecutionPersistenceRepository(database);
-  const sockets = new Set<WebSocket>();
+  const sockets = new Map<WebSocket, string>();
   const runtime = new MarketEngineRuntime({
     symbols,
     capital: { maximumSafetyCapitalLimit: "30" },
@@ -88,7 +89,7 @@ async function run() {
       const { host } = endpoint;
       emit("socket-attempt", { host });
       const socket = openWebSocket(endpoint.href, options);
-      sockets.add(socket);
+      sockets.set(socket, host);
       socket.once("open", () => emit("socket-open", { host }));
       socket.once("close", (code) => {
         sockets.delete(socket);
@@ -119,7 +120,7 @@ async function run() {
   const expectedSockets = symbols.length * 2 + 1;
   const limits = { freshAfterMs, recoveryBudgetMs, minimumFreshPollFraction: 0.99, heapGrowthFloorBytes: 32 * mib,
     heapGrowthFraction: 0.10, rssGrowthFloorBytes: 64 * mib, rssGrowthFraction: 0.15 };
-  type Sample = ReturnType<typeof sample>;
+  type Sample = ReturnType<typeof samplePublicFeedResources>;
   const firstWindow: Sample[] = [];
   const lastWindow: Sample[] = [];
   let healthy = 0;
@@ -132,14 +133,6 @@ async function run() {
   let checksComplete = false;
   let teardownVerified = false;
   let startedRuntime = false;
-
-  function sample() {
-    global.gc?.();
-    const { heapUsed, rss } = process.memoryUsage();
-    const listeners = [...sockets].reduce((sum, socket) =>
-      sum + socket.eventNames().reduce((count, event) => count + socket.listenerCount(event), 0), 0);
-    return { heapUsed, rss, listeners, sockets: sockets.size, resources: process.getActiveResourcesInfo().sort() };
-  }
 
   async function poll(expectedState = "RUNNING", latch: string | null = null) {
     const checkMarketData = expectedState === "RUNNING" || startedRuntime;
@@ -193,6 +186,7 @@ async function run() {
       ),
       scan,
       orderBooks: books.orderBooks,
+      metadata: status.markets.metadata.venues,
     };
   }
 
@@ -215,8 +209,9 @@ async function run() {
   }
 
   try {
-    emit("start", { version: 1, node: process.version, platform: process.platform, symbols, resourceBaseline,
-      durationMs, pollMs, warmupMs, sampleMs, viewMs, port, scenarios, limits, gc: Boolean(global.gc) });
+    emit("start", { version: 2, node: process.version, platform: process.platform, symbols, resourceBaseline,
+      durationMs, pollMs, warmupMs, sampleMs, viewMs, port, scenarios, limits, gc: Boolean(global.gc),
+      initialResources: samplePublicFeedResources(database, sockets, false) });
     checkCancellation();
     abort.signal.throwIfAborted();
     if (port !== undefined) {
@@ -229,19 +224,20 @@ async function run() {
     measurementStartedAt = from;
     const end = from + durationMs;
     let nextSample = from + warmupMs;
+    let nextWarmupSample = from;
     const firstDrillAt = from + warmupMs + sampleMs * 5;
     const drillIntervalMs = scenarios.length === 0 ? 0
       : Math.floor((durationMs - warmupMs - sampleMs * 10) / scenarios.length);
     while (elapsed() < end) {
       abort.signal.throwIfAborted();
-      if (outage.sinceMs === null && completedDrills < scenarios.length &&
+      if (outage.sinceMs === null && completedDrills < scenarios.length && firstWindow.length === 5 &&
           elapsed() >= firstDrillAt + completedDrills * drillIntervalMs) {
         const scenario = scenarios[completedDrills]!;
         const drillStart = elapsed();
         emit("drill-start", { scenario });
         console.info(`OPS-02 drill started · ${scenario}`);
         if (scenario === "stale") {
-          const paused = [...sockets];
+          const paused = [...sockets.keys()];
           assert.equal(paused.length, expectedSockets);
           paused.forEach((socket) => socket.pause());
           try {
@@ -250,12 +246,13 @@ async function run() {
             assert(scan && !ready && scan.opportunities.length === 0 && scan.diagnostics.staleOrderBook > 0);
             emit("stale-rejected", { rejectedDirections: scan.diagnostics.staleOrderBook });
             await pause(viewMs);
+            emit("stale-before-resume", samplePublicFeedResources(database, sockets, false));
           } finally {
             paused.forEach((socket) => socket.resume());
           }
         } else if (scenario === "socket-drop") {
           assert.equal(sockets.size, expectedSockets);
-          [...sockets].forEach((socket) => socket.terminate());
+          [...sockets.keys()].forEach((socket) => socket.terminate());
           await pause(100);
           assert(!(await poll()).ready);
         } else {
@@ -280,7 +277,7 @@ async function run() {
         continue;
       }
 
-      const { ready, orderBooks } = await poll();
+      const { ready, orderBooks, metadata } = await poll();
       const wasDegraded = outage.sinceMs !== null;
       outage = trackFeedOutage(outage, ready, elapsed());
       polls++;
@@ -294,15 +291,21 @@ async function run() {
           throw new Error("Unplanned feed degradation persisted beyond 60 seconds");
         }
       }
-      if (elapsed() >= nextSample) {
-        const current = sample();
-        emit("sample", { ready, polls, healthy, completedDrills, maxOutageMs: outage.maxOutageMs, ...current });
+      const sampleAt = elapsed();
+      if (sampleAt >= nextSample) {
+        // Let the API injection callbacks finish before measuring retained process resources.
+        await nextTurn();
+        const current = samplePublicFeedResources(database, sockets, true);
+        emit("sample", { ready, polls, healthy, completedDrills, maxOutageMs: outage.maxOutageMs, metadata, ...current });
         if (ready) {
           if (firstWindow.length < 5) firstWindow.push(current);
           lastWindow.push(current);
           if (lastWindow.length > 5) lastWindow.shift();
         }
         nextSample = elapsed() + sampleMs;
+      } else if (sampleAt < from + warmupMs && sampleAt >= nextWarmupSample) {
+        emit("warmup-sample", { ready, metadata, ...samplePublicFeedResources(database, sockets, false) });
+        nextWarmupSample = sampleAt + sampleMs;
       }
       await pause(Math.max(0, Math.min(pollMs, end - elapsed())));
     }
@@ -346,7 +349,7 @@ async function run() {
       database.close();
       // Allow close callbacks and IPC/HTTP handle destruction one turn before the final sample.
       await sleep(1_000);
-      const teardown = sample();
+      const teardown = samplePublicFeedResources(database, sockets, true);
       emit("teardown", teardown);
       for (const type of new Set(teardown.resources)) {
         // These are the network and timer handles that can keep this runner alive.

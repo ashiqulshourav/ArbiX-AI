@@ -11,9 +11,12 @@ export interface OrderBookSnapshot {
   updateId: number;
 }
 
+type BookLevel = PriceLevel & { priceValue: Decimal };
+type LevelChange = { price: string; level: BookLevel | null };
+
 export class OrderBook {
-  private bids = new Map<string, string>();
-  private asks = new Map<string, string>();
+  private bids = new Map<string, BookLevel>();
+  private asks = new Map<string, BookLevel>();
 
   private lastUpdateId = 0;
   private lastUpdatedAt = 0;
@@ -24,11 +27,11 @@ export class OrderBook {
   loadSnapshot(snapshot: OrderBookSnapshot, observedAt = Date.now()): void {
     this.validateUpdateId(snapshot.updateId);
 
-    const nextBids = new Map<string, string>();
-    const nextAsks = new Map<string, string>();
+    const nextBids = new Map<string, BookLevel>();
+    const nextAsks = new Map<string, BookLevel>();
 
-    this.applyLevels(nextBids, snapshot.bids);
-    this.applyLevels(nextAsks, snapshot.asks);
+    this.applyLevels(nextBids, this.parseLevels(snapshot.bids));
+    this.applyLevels(nextAsks, this.parseLevels(snapshot.asks));
     this.trimDepth(nextBids, nextAsks);
 
     this.bids = nextBids;
@@ -46,26 +49,22 @@ export class OrderBook {
 
     this.validateUpdateId(updateId);
 
-    const nextBids = new Map(this.bids);
-    const nextAsks = new Map(this.asks);
-
-    this.applyLevels(nextBids, bids);
-    this.applyLevels(nextAsks, asks);
-    this.trimDepth(nextBids, nextAsks);
-
-    this.bids = nextBids;
-    this.asks = nextAsks;
+    // Validate both sides before mutating either side of the published book.
+    const bidChanges = this.parseLevels(bids);
+    const askChanges = this.parseLevels(asks);
+    this.applyLevels(this.bids, bidChanges);
+    this.applyLevels(this.asks, askChanges);
+    this.trimDepth(this.bids, this.asks);
 
     this.lastUpdateId = updateId;
     this.lastUpdatedAt = observedAt;
   }
 
-  private trimDepth(bids: Map<string, string>, asks: Map<string, string>): void {
+  private trimDepth(bids: Map<string, BookLevel>, asks: Map<string, BookLevel>): void {
     if (this.depthLimit === undefined) return;
     for (const [levels, order] of [[bids, -1], [asks, 1]] as const) {
       if (levels.size <= this.depthLimit) continue;
-      const prices = [...levels.keys()].sort((a, b) => order * new Decimal(a).cmp(b));
-      for (const price of prices.slice(this.depthLimit)) levels.delete(price);
+      for (const { price } of this.sortedLevels(levels, order).slice(this.depthLimit)) levels.delete(price);
     }
   }
 
@@ -75,11 +74,12 @@ export class OrderBook {
     }
   }
 
-  private applyLevels(side: Map<string, string>, levels: PriceLevel[]): void {
+  private parseLevels(levels: PriceLevel[]): LevelChange[] {
     if (!Array.isArray(levels)) {
       throw new Error("Invalid order book levels");
     }
 
+    const changes: LevelChange[] = [];
     for (const level of levels) {
       if (
         !level ||
@@ -108,26 +108,31 @@ export class OrderBook {
         throw new Error("Invalid order book price or quantity");
       }
 
-      if (quantity.isZero()) {
-        side.delete(level.price);
-      } else {
-        side.set(level.price, level.quantity);
-      }
+      changes.push({
+        price: level.price,
+        level: quantity.isZero() ? null : { price: level.price, quantity: level.quantity, priceValue: price },
+      });
+    }
+    return changes;
+  }
+
+  private applyLevels(side: Map<string, BookLevel>, changes: LevelChange[]): void {
+    for (const { price, level } of changes) {
+      if (level === null) side.delete(price);
+      else side.set(price, level);
     }
   }
 
+  private sortedLevels(side: Map<string, BookLevel>, order: 1 | -1): BookLevel[] {
+    return [...side.values()].sort((a, b) => order * a.priceValue.comparedTo(b.priceValue));
+  }
+
   getBids(limit = 10): PriceLevel[] {
-    return [...this.bids.entries()]
-      .map(([price, quantity]) => ({ price, quantity }))
-      .sort((a, b) => new Decimal(b.price).comparedTo(new Decimal(a.price)))
-      .slice(0, limit);
+    return this.sortedLevels(this.bids, -1).slice(0, limit).map(({ price, quantity }) => ({ price, quantity }));
   }
 
   getAsks(limit = 10): PriceLevel[] {
-    return [...this.asks.entries()]
-      .map(([price, quantity]) => ({ price, quantity }))
-      .sort((a, b) => new Decimal(a.price).comparedTo(new Decimal(b.price)))
-      .slice(0, limit);
+    return this.sortedLevels(this.asks, 1).slice(0, limit).map(({ price, quantity }) => ({ price, quantity }));
   }
 
   getBestBid(): PriceLevel | undefined {

@@ -231,9 +231,11 @@ export function scanArbitrage(
 
         evaluatedDirections++;
 
+        const buyAsks = buyBook.getAsks();
+        const sellBids = sellBook.getBids();
         const result = calculateDepthProfit({
-          buyAsks: buyBook.getAsks(),
-          sellBids: sellBook.getBids(),
+          buyAsks,
+          sellBids,
           quantity,
           buyFeeRate: String(buyFee.taker),
           sellFeeRate: String(sellFee.taker),
@@ -262,14 +264,14 @@ export function scanArbitrage(
           buyMarket,
           quantity,
           result.buyCost,
-          buyBook.getAsks().map(({ price }) => price),
+          buyAsks.map(({ price }) => price),
         );
 
         const sellRules = validateMarketOrderRules(
           sellMarket,
           quantity,
           result.sellRevenue,
-          sellBook.getBids().map(({ price }) => price),
+          sellBids.map(({ price }) => price),
         );
 
         const tradingRulesComplete = buyRules.complete && sellRules.complete;
@@ -333,7 +335,7 @@ export function scanArbitrage(
               observedAt: buyUpdatedAt,
               valid: buyBook.isValid(),
               connected: buyConnection === "connected",
-              asks: buyBook.getAsks(),
+              asks: buyAsks,
               bids: buyBook.getBids(),
             }),
             sell: freezeExecutionBookSnapshot({
@@ -343,7 +345,7 @@ export function scanArbitrage(
               valid: sellBook.isValid(),
               connected: sellConnection === "connected",
               asks: sellBook.getAsks(),
-              bids: sellBook.getBids(),
+              bids: sellBids,
             }),
             maxAgeMs: maxBookAgeMs,
           },

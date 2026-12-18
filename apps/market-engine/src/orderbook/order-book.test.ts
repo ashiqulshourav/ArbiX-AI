@@ -174,17 +174,47 @@ it("preserves the existing book after an invalid update", () => {
   book.loadSnapshot({
     updateId: 1,
     bids: [{ price: "100", quantity: "2" }],
+    asks: [{ price: "101", quantity: "3" }],
+  }, 1000);
+
+  assert.throws(() =>
+    book.applyUpdate(
+      [{ price: "100", quantity: "0" }, { price: "99", quantity: "6" }],
+      [{ price: "101", quantity: "4" }, { price: "102", quantity: "-5" }],
+      2,
+      2000,
+    ),
+  );
+
+  assert.deepEqual(book.getSnapshot(), {
+    updateId: 1,
+    bids: [{ price: "100", quantity: "2" }],
+    asks: [{ price: "101", quantity: "3" }],
+  });
+  assert.equal(book.getLastUpdatedAt(), 1000);
+  assert.equal(book.isValid(), true);
+});
+
+it("keeps exact price ordering, depth limits and detached reads after updates", () => {
+  const book = new OrderBook(2);
+  const lower = "100.000000000000000001";
+  const middle = "100.000000000000000002";
+  const higher = "100.000000000000000003";
+  book.loadSnapshot({
+    updateId: 1,
+    bids: [{ price: lower, quantity: "1" }, { price: middle, quantity: "2" }],
     asks: [],
   });
 
-  assert.throws(() =>
-    book.applyUpdate([{ price: "101", quantity: "-5" }], [], 2),
-  );
-
-  assert.equal(book.getBestBid()?.price, "100");
-  assert.equal(book.getBestBid()?.quantity, "2");
-  assert.equal(book.getUpdateId(), 1);
-  assert.equal(book.isValid(), true);
+  book.applyUpdate([
+    { price: middle, quantity: "0" },
+    { price: higher, quantity: "1" },
+    { price: middle, quantity: "3" },
+  ], [], 2);
+  const bids = book.getBids();
+  assert.deepEqual(bids, [{ price: higher, quantity: "1" }, { price: middle, quantity: "3" }]);
+  bids[0]!.quantity = "999";
+  assert.equal(book.getBestBid()?.quantity, "1");
 });
 
 it("rejects invalid update IDs", () => {

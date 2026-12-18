@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../orderbook/order-book.js";
@@ -146,6 +146,19 @@ describe("scanArbitrage", () => {
 
     expect(result.evaluatedDirections).toBe(2);
     expect(result.opportunities).toHaveLength(1);
+  });
+
+  it("reuses sorted depth across pricing, rules and the opportunity snapshot", () => {
+    const manager = createManager();
+    const buyAsks = vi.spyOn(manager.get("binance", SYMBOL)!, "getAsks");
+    const sellBids = vi.spyOn(manager.get("bybit", SYMBOL)!, "getBids");
+
+    const result = scanArbitrage(createConfig(manager, now));
+
+    expect(buyAsks).toHaveBeenCalledTimes(1);
+    expect(sellBids).toHaveBeenCalledTimes(1);
+    expect(result.opportunities[0]?.orderBooks.buy.asks).toEqual([{ price: "99", quantity: "2" }]);
+    expect(result.opportunities[0]?.orderBooks.sell.bids).toEqual([{ price: "102", quantity: "2" }]);
   });
 
   it("labels opportunities with estimated fees", () => {

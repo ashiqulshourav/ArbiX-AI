@@ -35,6 +35,47 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
 
 If preflight fails, review `events.jsonl`, `stderr.log` and `report.json`. Give the network operator the UTC failure times and affected endpoint. Start a new set of three on an operator-approved connection once public feed access is stable.
 
+## RSS follow-up
+
+The market-data-only route passed three consecutive short preflights before the saved 30-minute RSS failure. On the same intended connection, use one short run to check the current telemetry. Repeat the three-preflight sequence if the connection changes or the short check fails. [Saved preflights and RSS evidence](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up)
+
+```powershell
+function Invoke-Ops02 {
+    pnpm --filter @arbix/market-engine exec node --import tsx src/ops/public-feed-background.ts @args
+}
+
+$smoke = Invoke-Ops02 start short | Out-String | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$smoke.runId) { throw 'Short run failed to launch' }
+Invoke-Ops02 status $smoke.runId
+# When status is final
+Invoke-Ops02 report $smoke.runId
+Get-Content -LiteralPath (Join-Path $smoke.directory 'events.jsonl') -TotalCount 1
+```
+
+Confirm a passed report, every regular poll fresh, clean teardown and `version: 2` in the start record. Then use the `btc30` command below with the same 60-second warm-up, polling load and four drills. Capture dashboard observations. Review the entire new series and the first/last memory comparison before starting 2 hours or 24 hours. Keep the failed run and its original verdict alongside the new evidence.
+
+To compare Windows private bytes with the runner's RSS and V8 counters, start this read-only monitor in a separate PowerShell terminal during the 30-minute run. It creates a new file beside the runner logs.
+
+```powershell
+$soakRunId = Read-Host 'Soak run ID'
+$soakDir = Join-Path 'tmp/ops-02-background' $soakRunId
+$soakRun = Get-Content -LiteralPath (Join-Path $soakDir 'run.json') -Raw | ConvertFrom-Json
+$soakOutput = Join-Path $soakDir ('process-memory-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '.jsonl')
+New-Item -ItemType File -Path $soakOutput -ErrorAction Stop | Out-Null
+while (!(Test-Path -LiteralPath (Join-Path $soakDir 'report.json'))) {
+    $soakProcess = Get-Process -Id $soakRun.pid -ErrorAction SilentlyContinue
+    if (!$soakProcess) { break }
+    [pscustomobject]@{
+        at = [DateTime]::UtcNow.ToString('o')
+        pid = $soakRun.pid
+        workingSetBytes = $soakProcess.WorkingSet64
+        privateBytes = $soakProcess.PrivateMemorySize64
+        handles = $soakProcess.HandleCount
+    } | ConvertTo-Json -Compress | Add-Content -LiteralPath $soakOutput -Encoding utf8
+    Start-Sleep -Seconds 10
+}
+```
+
 ## Unattended Windows run
 
 Use the same PowerShell session with `Invoke-Ops02` defined. Start one approved stage at a time, review its full evidence, then approve the next duration and market load. Each worker binds an ephemeral loopback API port and runs independently of the launching terminal. Measured time starts after all selected books synchronize. Allow extra wall time for discovery, synchronization and teardown.
@@ -58,7 +99,7 @@ Invoke-Ops02 report $run.runId
 
 Use the corresponding start command for each later stage. The worker writes `run.json` (including Git SHA, working tree, Node and OS versions and exact runner arguments), `events.jsonl`, `stdout.log`, `stderr.log` and the final `report.json` under `tmp/ops-02-background/<runId>/`. To resume monitoring from another terminal, define `Invoke-Ops02` there and pass the saved run ID to `status` or `report`.
 
-The runner polls eight local API resources once per second and samples memory and active resources every ten seconds. It pauses incoming sockets to make books stale, terminates the sockets and waits for reconnects, gracefully stops and starts, and performs an emergency stop with a denied Start, reset and separate Start. The drills start at approximately the following offsets from `first-fresh`, in order. Delays are possible when the runner waits for recovery from an unplanned outage. Use the `drill-start` events as the record of actual timing.
+The runner polls eight local API resources once per second and samples memory and active resources every ten seconds. It pauses incoming sockets to make books stale, terminates the sockets and waits for reconnects, gracefully stops and starts, and performs an emergency stop with a denied Start, reset and separate Start. The drills start at approximately the following offsets from `first-fresh`, in order. The first drill waits for five fresh baseline samples, and ongoing unplanned outages delay drills until recovery. Use the `drill-start` events as the record of actual timing.
 
 | Stage | Stale | Socket drop | Graceful stop | Emergency stop |
 | --- | --- | --- | --- | --- |
@@ -112,4 +153,6 @@ $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
 | Operator view | Matched dashboard and API evidence for the observed states and healthy recovery. The scanner and engine retain `executionReady: false`. Dashboard book health uses a three-second display threshold, while scanner eligibility uses two seconds. |
 | Accounting and capital | Reuse deterministic evidence of zero unexplained balance, ledger or P&L drift, cap violations, duplicate effects, latch admissions, or lost or prematurely released holds. The public run has zero financial writes and zero active exposure under the USD 30 startup ceiling. |
 
-Review `first-fresh`, all `drill-pass` events, any `feed-recovery-timeout`, `resource-comparison`, `teardown` and `result` together with the dashboard evidence. A missing final report, incomplete duration or missing dashboard evidence leaves the stage pending. Record the verdict and deviations in the [development log](DEVELOPMENT_LOG.md) and update OPS-02 in the registry and handoff as evidence changes. Mark OPS-02 VERIFIED after all required stages pass.
+Review `first-fresh`, all `drill-pass` events, any `feed-recovery-timeout`, `resource-comparison`, `teardown` and `result` together with the dashboard evidence. For memory analysis, compare the raw `warmup-sample` and `stale-before-resume` records with the post-GC regular samples. Compare RSS, physical V8 heap, external and ArrayBuffer bytes, WebSocket queues and SQLite sidecars across phases. Use the sampled venue metadata timestamps to see when catalogues refreshed. ArrayBuffer bytes are included in external memory. Treat unavailable receive counters as unknown. Use only the first and last five fresh regular samples for the growth verdict.
+
+A missing final report, incomplete duration or missing dashboard evidence leaves the stage pending. Record the verdict and deviations in the [development log](DEVELOPMENT_LOG.md) and update OPS-02 in the registry and handoff as evidence changes. Mark OPS-02 VERIFIED after all required stages pass.

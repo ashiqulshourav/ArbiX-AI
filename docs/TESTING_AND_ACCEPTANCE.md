@@ -253,6 +253,37 @@ Verified on Windows with Node 24.11.0 and pnpm 12.28.0 on the working tree based
 
 Public acceptance restarts with three consecutive 20-second preflights on the operator's network. Review and approve the 30-minute, 2-hour and 24-hour stages in sequence. [Exact commands and thresholds](OPS_02_PUBLIC_SOAK.md)
 
+## OPS-02 RSS failure and follow-up
+
+On clean `7f26a97`, three 20-second BTC preflights on the market-data-only route passed at 20/20, 20/20 and 19/19 fresh polls. Startup recoveries were 2.171 s, 1.156 s and 1.148 s with clean teardown. The following BTC stage measured 1,800.002 s at 1,559/1,562 fresh regular polls (99.81%). All four drills passed and the longest unplanned outage was 1.120 s. It **failed** with exit 1 because median RSS rose 116.25 MiB against a 64 MiB allowance. Median post-GC heap rose 1.50 MiB against 32 MiB. The report records clean teardown, zero tracked sockets and listeners, no unexpected errors and empty scratch. The saved directory has no paired dashboard observations. [Preflight 1](../tmp/ops-02-background/2e7e9fef-7304-4fbc-a4b0-6a837a719423/report.json) [Preflight 2](../tmp/ops-02-background/c81b74de-952c-49fd-8381-cca7a936a4cf/report.json) [Preflight 3](../tmp/ops-02-background/7346f480-d47a-4b89-82cf-2a45f7fcc98e/report.json) [Failed report](../tmp/ops-02-background/23c1e27a-70a6-446b-b8a4-32150369045c/report.json)
+
+All 158 samples were fresh. The phase ranges below use each sample exactly once. Times are relative to first freshness. Values are min / median / max in MiB.
+
+| Phase | Samples | RSS | Post-GC heap |
+| --- | ---: | --- | --- |
+| Before stale drill (60–103 s sampled) | 5 | 108.40 / 125.84 / 292.20 | 19.23 / 19.33 / 19.51 |
+| After stale drill | 37 | 199.07 / 212.53 / 251.44 | 19.64 / 19.91 / 20.19 |
+| After socket drop | 39 | 192.88 / 239.27 / 244.11 | 19.97 / 20.20 / 20.33 |
+| After graceful restart | 37 | 196.11 / 236.84 / 283.23 | 20.36 / 20.63 / 20.75 |
+| After emergency reset and restart | 40 | 198.89 / 202.17 / 242.55 | 20.39 / 20.80 / 20.94 |
+
+- **Warm-up and trend.** The old runner began recording at 60 s, near the first scheduled metadata refresh. Its first five RSS values were 292.20, 108.40, 125.84, 120.38 and 150.06 MiB. Their median sampled a low band before the stale/resume drill. RSS later fell and recovered in steps, with 35 consecutive samples at 198.89–204.13 MiB before a late shift to 241.18–242.55 MiB. The final window median was 242.09 MiB and teardown was 242.73 MiB. Even the late low band was above the original 189.84 MiB ceiling. This series is consistent with changing working-set residency and retained allocator capacity. It cannot establish a sustained leak or identify a native owner. [Raw sample series](../tmp/ops-02-background/23c1e27a-70a6-446b-b8a4-32150369045c/events.jsonl)
+- **WebSocket and measurement evidence.** All 158 samples had three sockets, 16 WebSocket event listeners and two ref'ed Timeout resources. Twelve opens matched twelve closes. Four post-drill samples had 16 Immediates instead of eight, consistent with an extra round of injected API calls before the event loop serviced `light-my-request` callbacks. One sample had an extra TCP handle that cleared by the next sample. The three production adapters disable per-message compression. The stale drill paused and resumed transport reads, which can produce a catch-up burst. The saved run has no queue depths, V8 committed heap, Buffer/ArrayBuffer or external counters, and cannot attribute the RSS steps to a receive backlog, native TLS or allocator retention.
+- **SQLite evidence.** Source inspection found one file-backed writer for the run. The running polls read engine diagnostics. The planned lifecycle controls write a small durable marker, and the runner verifies empty financial tables at the end. It closes SQLite before its teardown sample and removes scratch afterwards. The receipt shows empty scratch and teardown verified. File sizes describe WAL/sidecar behavior and writer release. Attribution to SQLite's native page cache would require allocator statistics.
+- **Confirmed code changes.** Depth deltas validate both sides before mutating the book, avoiding full map copies. Sorted reads reuse parsed Decimal keys, and each scanner direction reuses the exact depth it priced for rules and returned snapshots. The pre-drill baseline requires five eligible samples. Regular resource samples wait for queued API completions before collection. New telemetry records raw warm-up and pre-resume samples, pre-GC RSS, V8 and external/ArrayBuffer counters, best-effort WebSocket receive queues, and isolated SQLite file, sidecar and writer state. The same first/last five fresh post-warm-up medians and limits govern the verdict.
+
+Verification used Node 24.11.0 and pnpm 12.28.0 on Windows in the dirty worktree based on `7f26a97`. The failed JSONL and report matched their original SHA-256 hashes. The preflight receipts were preserved. Verification scope covered the saved evidence and local fixtures.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/orderbook/order-book.test.ts src/arbitrage/arbitrage-scanner.test.ts src/adapters/binance/binance-sequence.test.ts src/adapters/orderbook-adapter-shutdown.test.ts src/ops/public-feed-resources.test.ts src/ops/public-feed-soak.test.ts src/ops/public-feed-outage.test.ts --maxWorkers=2` | 50 passed in seven files with normal Windows process permissions. Covers cross-side atomicity, exact price ordering and depth limits, scanner reuse, actual loopback WebSocket counters and isolated SQLite closure. |
+| `pnpm --filter @arbix/market-engine typecheck` | Passed. |
+| `node --expose-gc tmp/ops02-rss-follow-up/book-allocation.cjs before` and `node --expose-gc tmp/ops02-rss-follow-up/book-allocation.cjs after` | Same fixture checksum across 6,000 depth updates with periodic sorted reads. Sampled peak RSS was 202.69 MiB before and 103.23 MiB after. Post-GC heap was 23.28 MiB and 23.73 MiB, with identical external and ArrayBuffer values. This short isolated workload confirms reduced allocation pressure. Live RSS acceptance remains pending. |
+| PowerShell parser on the operator runbook | All six command blocks parsed. |
+| `git -c safe.directory=D:/Dream/arbix-ai-starter/arbix-ai diff --check` | Passed. |
+
+Repeat the same 30-minute BTC workload with current telemetry and matched dashboard evidence before the longer stages. [Next validation commands](OPS_02_PUBLIC_SOAK.md#rss-follow-up)
+
 ## MKT-01 market-rule refresh acceptance
 
 MKT-01 ran on the Windows worktree based on `fb65e0c` with public REST fixtures and temporary or in-memory SQLite stores. The registered prerequisites MD-01 and MD-02 were TESTED. OPS-02 remains TESTED with extended public soak pending.
