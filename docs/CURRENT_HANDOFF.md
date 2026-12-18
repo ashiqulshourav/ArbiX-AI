@@ -15,6 +15,7 @@
 | Windows background workflow | Verified detached PID monitoring, duplicate prevention, automatic failure reporting at the startup deadline, cooperative cancellation, and clean teardown. |
 | MKT-01 | IMPLEMENTED / TESTED. Public market rules refresh after 60 seconds and expire per venue after five minutes. Invalid or withdrawn rules block affected pairs before reservation. Explicit Start enrolls feed identities. |
 | Next gate | Restore repeatable Binance startup on the operator's network and pass three consecutive preflights before using the 30-minute preset. OPS-02 remains IMPLEMENTED / TESTED. |
+| Next engineering task | MKT-03 awaits OPS-02 extended soak acceptance. MKT-02 can proceed once the operator selects a venue and approves its public spot adapter scope. [Roadmap](DEVELOPMENT_ROADMAP.md#future-development) |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
 
