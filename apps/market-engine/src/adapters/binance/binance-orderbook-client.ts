@@ -4,6 +4,8 @@ import { OrderBook } from "../../orderbook/order-book.js";
 import { replayBinanceDepthEvents } from "./binance-sequence.js";
 import { closeWebSockets, openWebSocket, type OpenWebSocket } from "../websocket-shutdown.js";
 
+const HANDSHAKE_TIMEOUT_MS = 20_000;
+
 export interface BinanceOrderBookConfig {
   symbol: string;
   exchangeSymbol: string;
@@ -32,6 +34,7 @@ interface SymbolState {
   socket: WebSocket | null;
   buffer: BinanceDepthEvent[];
   syncing: boolean;
+  handshakeTimer: ReturnType<typeof setTimeout> | null;
   snapshotTimer: ReturnType<typeof setTimeout> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   snapshotRequestId: number;
@@ -67,6 +70,7 @@ export class BinanceOrderBookClient {
         socket: null,
         buffer: [],
         syncing: false,
+        handshakeTimer: null,
         snapshotTimer: null,
         reconnectTimer: null,
         snapshotRequestId: 0,
@@ -154,6 +158,7 @@ export class BinanceOrderBookClient {
 
       state.connectionGeneration++;
       state.snapshotRequestId++;
+      this.clearHandshakeTimer(state);
 
       if (state.reconnectTimer) {
         clearTimeout(state.reconnectTimer);
@@ -217,17 +222,27 @@ export class BinanceOrderBookClient {
     console.log(`[BINANCE MULTI BOOK] Connecting ${state.config.symbol}...`);
 
     const socket = this.connectSocket(`${this.wsUrl}${nativeSymbol}@depth@100ms`, {
-      handshakeTimeout: 20000,
       perMessageDeflate: false,
     });
 
     state.socket = socket;
+    // The ws request timeout can leave an in-progress TLS handshake waiting.
+    state.handshakeTimer = setTimeout(() => {
+      state.handshakeTimer = null;
+      if (this.stopped || generation !== state.connectionGeneration || socket.readyState !== WebSocket.CONNECTING) {
+        return;
+      }
+
+      console.warn(`[BINANCE MULTI BOOK] ${state.config.symbol} WebSocket handshake timed out after ${HANDSHAKE_TIMEOUT_MS} ms.`);
+      socket.terminate();
+    }, HANDSHAKE_TIMEOUT_MS);
 
     socket.on("open", () => {
       if (generation !== state.connectionGeneration || this.stopped) {
         return;
       }
 
+      this.clearHandshakeTimer(state);
       state.reconnectAttempts = 0;
 
       console.log(`[BINANCE MULTI BOOK] ${state.config.symbol} connected.`);
@@ -285,6 +300,7 @@ export class BinanceOrderBookClient {
     socket.on("close", () => {
       if (generation !== state.connectionGeneration) return;
 
+      this.clearHandshakeTimer(state);
       console.warn(`[BINANCE MULTI BOOK] ${state.config.symbol} disconnected.`);
 
       state.socket = null;
@@ -302,6 +318,13 @@ export class BinanceOrderBookClient {
 
       this.scheduleReconnect(state, generation);
     });
+  }
+
+  private clearHandshakeTimer(state: SymbolState): void {
+    if (state.handshakeTimer) {
+      clearTimeout(state.handshakeTimer);
+      state.handshakeTimer = null;
+    }
   }
 
   private handleEvent(

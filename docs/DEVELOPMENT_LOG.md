@@ -95,3 +95,14 @@ This initial history was reconstructed from first-parent Git history and source 
 - Approved BTC/USDT, one API poll per second on Binance, Bybit and OKX. Ran clean `8cdc817` with an isolated SQLite database, API port 31867 and dedicated browser observation. The early argument-validation retry made no exchange or database connection.
 - **FAIL.** All four drills passed. Unplanned shared feed degradation exceeded 60 s after 24m 09.6s of measured operation, with 1,157 of 1,222 regular polls fresh. Windows connectivity changes coincided with the terminal failure. Cleanup closed all sockets and released the database and lock. The application SQLite file and sidecars stayed byte-identical.
 - Fixed soak reporting to include terminal outages in the maximum and record the measured window and affected books. Two focused tests, workspace typecheck, and Git diff check passed. Repeat the 30-minute stage on stable connectivity before requesting longer-stage approval. [Full attempt evidence](TESTING_AND_ACCEPTANCE.md#ops-02-30-minute-btc-attempt)
+
+## 2026-12-18 | OPS-02 BTC repeat stopped at initialization
+
+- Ran the authorized repeat on clean `f950b02`. The isolated three-venue preflight passed 19/19 after a Binance handshake retry. The previous writer was gone and no competing API was present at launch.
+- **FAIL.** Binance port 9443 reset and never synchronized before the 60-second deadline. The runner exited 1 after 64.522 s overall with 0 s measured. Bybit and OKX synchronized. No financial writes, runtime crashes or unhandled errors occurred. Sockets, SQLite and the soak lock were released. The application files matched their preflight hashes.
+- Post-failure Binance probes received depth on one of two 9443 connections and zero of two 443 connections. Public REST depth responded. Restore stable 9443 delivery, run the short preflight and repeat the 30-minute stage once before considering a longer run. [Repeat evidence](TESTING_AND_ACCEPTANCE.md#ops-02-30-minute-btc-repeat)
+
+## 2026-12-19 | OPS-02 Binance connectivity and handshake deadline
+
+- Standalone Binance probes reproduced intermittent TLS stalls after TCP connected on both ports. On successful handshakes, the existing adapter synchronized and advanced BTC/USDT. The market-data-only hostname passed its short probes. The network or venue component responsible for the stalls remains unidentified.
+- Added a 20-second wall-clock handshake deadline for Binance with timer cleanup on open, close and stop. Two live stalls triggered retries at 2 and 4 seconds. The third connection synchronized, and the isolated three-venue preflight passed 19/19 polls over 20.007 seconds with clean teardown. Repeatable connectivity on the intended operator network is still the gate for another approved 30-minute run. [Diagnostic and focused test evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic)

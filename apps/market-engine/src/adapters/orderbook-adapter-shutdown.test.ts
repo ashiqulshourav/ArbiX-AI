@@ -165,6 +165,45 @@ describe("order book adapter asynchronous shutdown", () => {
     await vi.advanceTimersByTimeAsync(2_000);
 
     expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds a stalled Binance handshake and reconnects with backoff", async () => {
+    vi.useFakeTimers();
+    const fetchSnapshot = vi.fn().mockResolvedValue(Response.json({
+      lastUpdateId: 100,
+      bids: [["100", "1"]],
+      asks: [["101", "1"]],
+    }));
+    vi.stubGlobal("fetch", fetchSnapshot);
+    const client = new BinanceOrderBookClient([
+      { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },
+    ]);
+    clients.push(client);
+    client.start();
+    const firstSocket = FakeWebSocket.instances[0]!;
+
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(firstSocket.terminateCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(firstSocket.terminateCalls).toBe(1);
+    expect(orderBookManager.getConnectionState("binance", "BTC/USDT")).toBe("disconnected");
+    expect(client.getBook("BTC/USDT")).toBeNull();
+    expect(fetchSnapshot).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const secondSocket = FakeWebSocket.instances[1]!;
+    openSocket(secondSocket);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(secondSocket.terminateCalls).toBe(0);
+    expect(fetchSnapshot).toHaveBeenCalledOnce();
+    expect(client.getBook("BTC/USDT")?.updateId).toBe(100);
+    expect(orderBookManager.getConnectionState("binance", "BTC/USDT")).toBe("connected");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("ignores late Bybit events after stop and restart", async () => {

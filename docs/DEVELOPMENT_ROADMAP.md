@@ -23,7 +23,7 @@ Published phase labels come from Git or the implementation handoff. The roadmap 
 
 ## Current gate and near-term sequence
 
-1. **OPS-02 · Extended paper operation.** Local startup and restart recovery passed. The first 30-minute BTC attempt failed the feed gate. Complete a fresh 30-minute run on stable connectivity before requesting approval for the 2-hour or 24-hour stages. Review feed stability, memory growth, teardown, operator-state consistency and the associated deterministic financial evidence before marking this gate VERIFIED. [Operator procedure](OPS_02_PUBLIC_SOAK.md)
+1. **OPS-02 · Extended paper operation.** Local startup and restart recovery passed. The first 30-minute BTC attempt failed the feed gate and the repeat stopped at Binance startup. Binance now retries stalls that previously exceeded its handshake timeout. Confirm repeatable startup on the operator's network and complete an approved 30-minute run before requesting approval for the 2-hour or 24-hour stages. Review feed stability, memory growth, teardown, operator-state consistency and the associated deterministic financial evidence before marking this gate VERIFIED. [Operator procedure](OPS_02_PUBLIC_SOAK.md) [Connectivity evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic)
 2. **MKT-01 · Safe metadata refresh.** Define venue refresh intervals and behavior for partial or stale data. Test last-known-good metadata, invalid rule changes, and freshness cutoffs before enabling automatic refresh.
 
 ## Future development

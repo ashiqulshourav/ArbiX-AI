@@ -61,3 +61,14 @@ The drills pause incoming public sockets to make books stale, terminate the sock
 Keep the JSONL file, console logs, exit code, exact command, Git SHA and dirty state, Node and OS versions, workload parameters, UTC timestamps and dashboard observations. Review the `first-fresh`, `drill-pass`, `feed-recovery-timeout` if present, `resource-comparison`, `teardown` and `result` records together. Record any deviation and append the decision to the [development log](DEVELOPMENT_LOG.md). Once every agreed stage passes, update the registry and handoff for MKT-01. [Current acceptance evidence](TESTING_AND_ACCEPTANCE.md)
 
 The first approved 30-minute attempt ended on a shared connectivity stall. Review its [evidence and repeat gate](TESTING_AND_ACCEPTANCE.md#ops-02-30-minute-btc-attempt) before increasing duration.
+
+## Short connectivity preflight
+
+The 30-minute repeat failed at Binance startup. The bounded follow-up reproduced intermittent TLS stalls on `stream.binance.com` on both supported ports. When the WebSocket opened, the adapter synchronized and applied advancing depth updates. The Binance adapter now terminates a stalled handshake after 20 seconds so its existing reconnect can run. [Repeat evidence](TESTING_AND_ACCEPTANCE.md#ops-02-30-minute-btc-repeat) [Connectivity evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic)
+
+Run this foreground command on the operator-approved network intended for the soak. It uses API injection and a fresh temporary SQLite store. Repeat from a fresh process and output file to verify reproducible startup. Check the logs for Binance synchronization, `first-fresh` within 60 seconds, `result` with all polls healthy, and clean `teardown`. Any repeated TLS stall warrants a check of outbound TCP/TLS to `stream.binance.com:9443` on that connection before another measured attempt. Share the UTC timestamps, destination IPs and TLS stage with the network operator to compare against egress or inspection logs.
+
+```powershell
+$preflightOut = Join-Path ([IO.Path]::GetTempPath()) ('arbix-btc-preflight-' + [guid]::NewGuid() + '.jsonl')
+pnpm --filter @arbix/market-engine exec node --unhandled-rejections=strict --expose-gc --import tsx src/ops/public-feed-soak.ts --duration-s 20 --symbols BTC --poll-ms 1000 --sample-ms 1000 --warmup-s 2 --scenarios none --out $preflightOut
+```
