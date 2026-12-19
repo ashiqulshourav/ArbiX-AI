@@ -37,7 +37,9 @@ If preflight fails, review `events.jsonl`, `stderr.log` and `report.json`. Give 
 
 ## RSS follow-up
 
-The market-data-only route passed three consecutive short preflights. The latest 30-minute repeat failed at 73.68 MiB RSS growth. On the same intended connection, use one short run to check the compact Binance catalogue and loopback polling. Repeat the three-preflight sequence if the connection changes or the short check fails. [Saved preflights](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) [Repeat and profile](TESTING_AND_ACCEPTANCE.md#ops-02-rss-repeat-and-v8-allocation-profile)
+The market-data-only route passed three consecutive short preflights. The latest 30-minute BTC runner passed at 44.68 MiB RSS growth. The 2-hour stage awaits acceptance of matching dashboard and paired API evidence from that 30-minute run. [Saved preflights](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) [Latest review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review)
+
+For a future telemetry check on the same intended connection, use the short preset. Repeat the three-preflight sequence if the connection changes or the short check fails.
 
 ```powershell
 function Invoke-Ops02 {
@@ -52,7 +54,7 @@ Invoke-Ops02 report $smoke.runId
 Get-Content -LiteralPath (Join-Path $smoke.directory 'events.jsonl') -TotalCount 1
 ```
 
-Confirm a passed report, every regular poll fresh, clean teardown and `version: 3` with `apiTransport: "loopback-http"` in the start record. Then use the `btc30` command below with the same 60-second warm-up, polling load and four drills. Capture dashboard observations. Review the entire new series and the first/last memory comparison before starting 2 hours or 24 hours. Keep both failed runs and their original verdicts alongside the new evidence.
+Confirm a passed report, every regular poll fresh, clean teardown and `version: 3` with `apiTransport: "loopback-http"` in the start record. For each approved measured stage, capture dashboard observations and review the entire series and first/last memory comparison. Keep the failed receipts alongside the accepted evidence.
 
 To compare Windows private bytes with the runner's RSS and V8 counters, start this read-only monitor in a separate PowerShell terminal during the 30-minute run. It creates a new file beside the runner logs.
 
@@ -155,4 +157,4 @@ $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
 
 Review `first-fresh`, all `drill-pass` events, any `feed-recovery-timeout`, `resource-comparison`, `teardown` and `result` together with the dashboard evidence. For memory analysis, compare the raw `warmup-sample` and `stale-before-resume` records with the post-GC regular samples. Compare RSS, physical V8 heap, external and ArrayBuffer bytes, WebSocket queues and SQLite sidecars across phases. Use the sampled venue metadata timestamps to see when catalogues refreshed. ArrayBuffer bytes are included in external memory. Treat unavailable receive counters as unknown. Use only the first and last five fresh regular samples for the growth verdict.
 
-A missing final report, incomplete duration or missing dashboard evidence leaves the stage pending. Record the verdict and deviations in the [development log](DEVELOPMENT_LOG.md) and update OPS-02 in the registry and handoff as evidence changes. Mark OPS-02 VERIFIED after all required stages pass.
+A missing final report, incomplete duration or missing dashboard evidence leaves the stage pending. The review needs browser captures and matching direct and proxied API responses from the same measured stage. Record the verdict and deviations in the [development log](DEVELOPMENT_LOG.md) and update OPS-02 in the registry and handoff as evidence changes. Mark OPS-02 VERIFIED after all required stages pass.

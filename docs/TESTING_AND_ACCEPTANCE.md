@@ -339,6 +339,21 @@ For before measurements, copy the local profiler to the same relative path in a 
 | `pnpm --filter @arbix/market-engine typecheck` | Passed. |
 | `git -c safe.directory=D:/Dream/arbix-ai-starter/arbix-ai diff --check` | Passed. |
 
+## OPS-02 btc30 runner pass and acceptance review
+
+**Runner PASS. Operator acceptance PENDING.** On 2026-12-19 UTC, run `a6cc1584-3c03-435c-83e4-b2eabc1cc27f` used clean `fce4177`, Node 24.11.0 on Windows, and the version 3 loopback HTTP runner. The same checkout's preceding short check delivered 20/20 fresh polls in 20.002 s with clean teardown. The full run measured 1,800.005 s with exit 0 and `result.passed: true`. [Short check](../tmp/ops-02-background/a8d5d7b7-dd99-4ec3-acbe-7742a6353ab9/report.json) [BTC receipt](../tmp/ops-02-background/a6cc1584-3c03-435c-83e4-b2eabc1cc27f/report.json) [Raw telemetry](../tmp/ops-02-background/a6cc1584-3c03-435c-83e4-b2eabc1cc27f/events.jsonl)
+
+| Criterion | Reviewed evidence |
+| --- | --- |
+| Feed and drills | 1,688/1,690 fresh regular polls (99.88%). Initial synchronization took 1.038 s. Stale, socket drop, graceful stop and emergency recovery took 0.052, 4.046, 2.013 and 2.025 s. Stale pause rejected six directions and the runner asserted zero candidates. At 00:30:50 and 00:35:06 UTC all three otherwise valid books crossed the two-second age limit, without a recorded socket close. Both recovered by the next poll, after 1.007 and 1.020 s. The cause of the brief simultaneous age excursions is undetermined. |
+| Growth | Reviewed all 165 regular samples, of which 164 were fresh, and recomputed the first and last five fresh medians. RSS went from 105.54 to 150.21 MiB, **+44.68 MiB of 64 MiB** allowed. Post-GC live heap went from 19.84 to 22.45 MiB, **+2.61 MiB of 32 MiB**. Physical V8 heap capacity grew 52.50 MiB and external memory 0.15 MiB. RSS peaked at 200.61 MiB before the emergency drill, then dropped and leveled near 150 MiB in the last window. |
+| Resources and financial checks | All 165 regular samples showed three venue sockets, 16 WebSocket listeners and two referenced timers. Twelve opens matched twelve closes. The final record matched the process resource baseline with zero tracked sockets and listeners, SQLite closed, no sidecars or writer marker, empty scratch, and no unhandled errors. The runner checked the $30 ceiling, paper-only mode, `executionReady: false`, empty wallet and financial tables, zero exposure, durable emergency latch, rejected Start while latched and reset before Start. [Deterministic financial evidence](#ops-02-regression-evidence) |
+| Operator view | **Pending.** The runner's direct HTTP assertions used the isolated API at `127.0.0.1:61702`. The report marks dashboard evidence as requiring separate review. The run directory and workspace search had no matching screen captures or paired direct/proxy API observations. Browser artifacts from the older December 17 attempt belong to that run. |
+
+Read-only verification parsed 228 JSONL records with Node, compared the embedded final and resource records to the report, and recomputed window medians. PowerShell `Get-ChildItem` and `rg` checked the evidence paths, run ID and API address. `Get-FileHash -LiteralPath` confirmed that the report and JSONL stayed byte-identical throughout the review. `git diff --check` passed. The review used saved records and the runner source at `fce4177`.
+
+Hold `btceth2h` until the operator-view evidence from this run is available and accepted. OPS-02 remains TESTED. [Operator evidence checklist](OPS_02_PUBLIC_SOAK.md#dashboard-and-api-evidence)
+
 ## MKT-01 market-rule refresh acceptance
 
 MKT-01 ran on the Windows worktree based on `fb65e0c` with public REST fixtures and temporary or in-memory SQLite stores. The registered prerequisites MD-01 and MD-02 were TESTED. OPS-02 remains TESTED with extended public soak pending.

@@ -15,10 +15,11 @@
 | 30-minute BTC on `7f26a97` | **FAIL, RSS.** Completed 1,800.002 s at 99.81% fresh polls with all four drills and clean teardown. Median RSS grew 116.25 MiB against 64 MiB. Heap grew 1.50 MiB. [Saved evidence and analysis](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) |
 | 30-minute BTC on `8893517` | **FAIL, RSS.** Completed 1,800.005 s at 99.88% freshness with four drills and clean teardown. Median RSS grew 73.68 MiB against 64 MiB. Physical V8 heap capacity grew 117.50 MiB while live post-GC heap grew 2.69 MiB. [Repeat and profile](TESTING_AND_ACCEPTANCE.md#ops-02-rss-repeat-and-v8-allocation-profile) |
 | RSS follow-up | Reduced Binance catalogue parsing and Decimal sort copies. The measured worker now polls its isolated API using real loopback HTTP. The fixture scanner output matched and the eight-request loopback benchmark retained 54.09 MiB V8 capacity after GC versus 158.09 MiB with injection. Ninety-six focused tests passed. |
+| 30-minute BTC on `fce4177` | **Runner PASS. Operator acceptance PENDING.** Measured 1,800.005 s at 99.88% freshness, passed all four drills and tore down cleanly. RSS grew 44.68 MiB against 64 MiB. Post-GC heap grew 2.61 MiB against 32 MiB. The review found direct API assertions and no same-run dashboard or paired API captures. [Acceptance review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review) |
 | Windows background workflow | Verified detached PID monitoring, duplicate prevention, automatic failure reporting at the startup deadline, cooperative cancellation, and clean teardown. The operator runbook now covers all three durations and a dedicated dashboard proxy for each worker. |
 | MKT-01 | IMPLEMENTED / TESTED. Public market rules refresh after 60 seconds and expire per venue after five minutes. Invalid or withdrawn rules block affected pairs before reservation. Explicit Start enrolls feed identities. |
 | MKT-02 | IMPLEMENTED / TESTED for Gate.io public spot. Set `ARBIX_ENABLE_GATE_PUBLIC_SPOT=1` before starting the API, then use Start to enroll Gate.io markets for diagnostics. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance) |
-| Next gate | Pass a short check with version 3 loopback telemetry, then repeat 30 minutes BTC under the same growth gate with matched dashboard evidence. Follow with 2 hours BTC/ETH and 24 hours BTC/ETH/SOL after each stage passes. OPS-02 remains IMPLEMENTED / TESTED. |
+| Next gate | Review the matching dashboard and direct/proxied API evidence for run `a6cc1584-3c03-435c-83e4-b2eabc1cc27f`. Hold `btceth2h` until the 30-minute stage is accepted and the next stage is approved. OPS-02 remains IMPLEMENTED / TESTED. |
 | Next engineering task | MKT-03 awaits OPS-02 extended soak acceptance. Additional exchange adapters require a separately agreed scope. [Roadmap](DEVELOPMENT_ROADMAP.md#future-development) |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
@@ -27,9 +28,9 @@ The 30-minute attempts used isolated loopback APIs and temporary SQLite stores. 
 
 ## Next operator session
 
-Use the previously validated connection for the short telemetry check and approved `btc30` repeat. Confirm `apiTransport: "loopback-http"` in the start record. Compare the complete memory series and retain the failed receipts. Capture matched dashboard and API evidence during the drills. If the connection changes or the short check fails, reestablish three consecutive short passes. Advance to longer stages once the fresh 30-minute run satisfies the feed, growth, teardown and dashboard criteria.
+Locate the saved dashboard captures and paired API observations for the passing BTC worker at `127.0.0.1:61702`. Review running and fresh, stale, graceful stop, emergency latch and reset, and recovered feeds against the recorded drill times. Keep the passing runner receipt and earlier failed receipts. The 2-hour stage follows operator acceptance of this 30-minute run.
 
-[RSS follow-up commands](OPS_02_PUBLIC_SOAK.md#rss-follow-up) [Unattended Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run)
+[Latest review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review) [Dashboard and API evidence](OPS_02_PUBLIC_SOAK.md#dashboard-and-api-evidence)
 
 ## Operational decisions and limits
 
