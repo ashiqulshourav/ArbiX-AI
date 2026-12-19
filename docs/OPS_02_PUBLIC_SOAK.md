@@ -38,9 +38,9 @@ If preflight fails, review `events.jsonl`, `stderr.log` and `report.json`. Give 
 
 ## RSS follow-up
 
-The market-data-only route passed three consecutive short preflights. The saved 30-minute BTC runner passed at 44.68 MiB RSS growth and remains pending operator acceptance for missing same-run dashboard evidence. The automated observer collects evidence on new launches. The 2-hour stage still requires a fully evidenced 30-minute pass. [Saved preflights](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) [Latest live review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review)
+The market-data-only route passed three consecutive short preflights. The earlier BTC runner passed at 44.68 MiB RSS growth and has no same-run dashboard evidence. The latest BTC run passed all ten dashboard checkpoints and failed at 74.78 MiB RSS growth against its 64 MiB limit. The observer now reuses upstream loopback connections. A 30-minute repeat must pass both gates before starting the 2-hour stage. [Saved preflights](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) [Latest run and profile](TESTING_AND_ACCEPTANCE.md#ops-02-observer-rss-follow-up)
 
-For a future telemetry check on the same intended connection, use the short preset. Repeat the three-preflight sequence if the connection changes or the short check fails.
+Run the short preset first on the intended connection. Repeat the three-preflight sequence if the connection changes or the short check fails. After a passing short and operator approval, launch the 30-minute repeat using the commands under [Unattended Windows run](#unattended-windows-run).
 
 ```powershell
 function Invoke-Ops02 {
@@ -57,24 +57,37 @@ Get-Content -LiteralPath (Join-Path $smoke.directory 'events.jsonl') -TotalCount
 
 Confirm a passed report, `dashboardEvidence.status: "passed"`, every regular poll fresh and clean teardown. The start record shows `apiTransport: "loopback-http"`. Review the dashboard artifacts, entire resource series and first/last memory comparison for each approved measured stage. Keep the failed receipts alongside the accepted evidence.
 
-To compare Windows private bytes with the runner's RSS and V8 counters, start this read-only monitor in a separate PowerShell terminal during the 30-minute run. It creates a new file beside the runner logs.
+To compare Windows working sets and private bytes with the runner's RSS and V8 counters, start this read-only monitor in a separate PowerShell terminal during the 30-minute run. It creates a separate file beside the runner logs. `browserRoot` identifies the launched Chromium process. Browser renderers use additional processes. The engine samples in `events.jsonl` determine the growth verdict.
 
 ```powershell
 $soakRunId = Read-Host 'Soak run ID'
 $soakDir = Join-Path 'tmp/ops-02-background' $soakRunId
 $soakRun = Get-Content -LiteralPath (Join-Path $soakDir 'run.json') -Raw | ConvertFrom-Json
 $soakOutput = Join-Path $soakDir ('process-memory-' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '.jsonl')
+$soakObservations = Join-Path $soakDir 'dashboard/observations.jsonl'
+$soakPids = @{ engine = $soakRun.pid }
 New-Item -ItemType File -Path $soakOutput -ErrorAction Stop | Out-Null
 while (!(Test-Path -LiteralPath (Join-Path $soakDir 'report.json'))) {
-    $soakProcess = Get-Process -Id $soakRun.pid -ErrorAction SilentlyContinue
-    if (!$soakProcess) { break }
-    [pscustomobject]@{
-        at = [DateTime]::UtcNow.ToString('o')
-        pid = $soakRun.pid
-        workingSetBytes = $soakProcess.WorkingSet64
-        privateBytes = $soakProcess.PrivateMemorySize64
-        handles = $soakProcess.HandleCount
-    } | ConvertTo-Json -Compress | Add-Content -LiteralPath $soakOutput -Encoding utf8
+    if (!(Get-Process -Id $soakRun.pid -ErrorAction SilentlyContinue)) { break }
+    if (!$soakPids.observer -and (Test-Path -LiteralPath $soakObservations)) {
+        $soakReady = Get-Content -LiteralPath $soakObservations -TotalCount 1 | ConvertFrom-Json -ErrorAction SilentlyContinue
+        if ($soakReady.kind -eq 'observer-ready' -and $soakReady.observerPid) {
+            $soakPids.observer = $soakReady.observerPid
+            $soakPids.browserRoot = $soakReady.browserPid
+        }
+    }
+    foreach ($soakRole in $soakPids.Keys) {
+        $soakProcess = Get-Process -Id $soakPids[$soakRole] -ErrorAction SilentlyContinue
+        if (!$soakProcess) { continue }
+        [pscustomobject]@{
+            at = [DateTime]::UtcNow.ToString('o')
+            role = $soakRole
+            pid = $soakProcess.Id
+            workingSetBytes = $soakProcess.WorkingSet64
+            privateBytes = $soakProcess.PrivateMemorySize64
+            handles = $soakProcess.HandleCount
+        } | ConvertTo-Json -Compress | Add-Content -LiteralPath $soakOutput -Encoding utf8
+    }
     Start-Sleep -Seconds 10
 }
 ```
@@ -114,11 +127,11 @@ The runner polls eight local API resources once per second and samples memory an
 
 ### Dashboard and API evidence
 
-Every background preset starts a separate Vite proxy on an ephemeral loopback port and a headless browser with a fresh profile. The observer opens Order Books and uses its ordinary refresh control. The runner owns lifecycle controls. The short preset captures running and final stopped states. Each extended preset also captures stale books, each drill recovery, graceful stop with unavailable books, emergency latch and reset eligibility, and reset while stopped.
+Every background preset starts a separate Vite proxy on an ephemeral loopback port and a headless browser with a fresh profile. The read-only proxy pools up to eight upstream API connections. The observer opens Order Books and uses its ordinary refresh control. The runner owns lifecycle controls. The short preset captures running and final stopped states. Each extended preset also captures stale books, each drill recovery, graceful stop with unavailable books, emergency latch and reset eligibility, and reset while stopped.
 
 Review the files under `tmp/ops-02-background/<runId>/dashboard/`.
 
-- `observations.jsonl` records the checkpoint request and capture times in UTC, paired direct and proxied `/status`, `/orderbooks` and `/arbitrage` responses, rendered engine and book states, and validation results.
+- `observations.jsonl` records the checkpoint request and capture times in UTC, paired direct and proxied `/status`, `/orderbooks` and `/arbitrage` responses, rendered engine and book states, and validation results. The ready record includes the observer and browser PIDs. The ready and capture records include Node observer memory separately from the worker's samples.
 - Checkpoint PNGs show the rendered state. A failed checkpoint may include a diagnostic PNG and its last observed response and view.
 - `observer.log` and `teardown.json` record startup diagnostics and browser, proxy and scratch cleanup. `status` shows the latest dashboard checkpoint. The final report records `runnerStatus`, `dashboardEvidence` and the overall verdict. A capture failure or unconfirmed teardown makes the overall run fail even when the measured harness passes. Keep failed records.
 

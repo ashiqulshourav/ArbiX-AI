@@ -1,5 +1,58 @@
-import { expect, it } from "vitest";
-import { validateCapture } from "./soak-observer.mjs";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { expect, it, vi } from "vitest";
+import { createEvidenceProxy, validateCapture } from "./soak-observer.mjs";
+
+it("reuses upstream sockets without skipping requests and destroys them at observer close", async () => {
+  const cache = mkdtempSync(join(tmpdir(), "arbix-proxy-pool-"));
+  const requests = [];
+  const sockets = new Set();
+  const backend = createServer({ keepAliveTimeout: 60_000 }, (request, response) => {
+    requests.push(request.url);
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ path: request.url, executionReady: false }));
+  });
+  let connections = 0;
+  backend.on("connection", (socket) => {
+    connections++;
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const proxy = createEvidenceProxy(`http://127.0.0.1:${backend.address().port}`, cache);
+  try {
+    try {
+      const origin = await proxy.listen();
+      const paths = Array.from({ length: 12 }, (_, index) => `/status?fixture=${index}`);
+      for (const path of paths) {
+        const response = await fetch(`${origin}/api${path}`);
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ path, executionReady: false });
+      }
+      const denied = await fetch(`${origin}/api/control/start`, { method: "POST" });
+      expect(denied.status).toBe(405);
+      await denied.text();
+      expect(requests).toEqual(paths);
+      // A socket becoming free can overlap the arrival of the following request.
+      expect(connections).toBeLessThanOrEqual(2);
+      expect(sockets.size).toBeGreaterThan(0);
+    } finally {
+      await proxy.close();
+    }
+    await vi.waitFor(() => expect(sockets.size).toBe(0));
+  } finally {
+    const closing = once(backend, "close");
+    backend.close();
+    backend.closeAllConnections();
+    await closing;
+    expect(dirname(resolve(cache))).toBe(resolve(tmpdir()));
+    rmSync(cache, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 10_000);
 
 function fixture(checkpoint) {
   const latched = checkpoint === "emergency-latched";

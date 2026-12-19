@@ -373,6 +373,57 @@ For the detached check, the local `worker-fixture.mjs` preload was passed in `NO
 
 Verification used offline feeds. The earlier live BTC run still lacks matching operator evidence and `btceth2h` remains gated. [Runbook](OPS_02_PUBLIC_SOAK.md#dashboard-and-api-evidence)
 
+## OPS-02 observer RSS follow-up
+
+**BTC stage FAIL. Dashboard PASS, 10/10.** Run `6b3aa8b3-ad6d-497a-9668-7e63a0fd6e83` on clean `956ed9e` completed 1,800.001 s with 1,689/1,690 fresh polls, all four drills and clean teardown. Initial synchronization took 2.043 s and the longest unplanned outage was 1.006 s. All ten timestamped PNGs and paired API observations passed. The worker exited 1 on the RSS gate. The earlier `a6cc1584-3c03-435c-83e4-b2eabc1cc27f` passed the measured gates and lacked matching dashboard evidence. OPS-02 remains TESTED pending a single run that passes both gates. [Failed receipt](../tmp/ops-02-background/6b3aa8b3-ad6d-497a-9668-7e63a0fd6e83/report.json) [Raw telemetry](../tmp/ops-02-background/6b3aa8b3-ad6d-497a-9668-7e63a0fd6e83/events.jsonl) [Dashboard evidence](../tmp/ops-02-background/6b3aa8b3-ad6d-497a-9668-7e63a0fd6e83/dashboard/observations.jsonl) [Previous runner pass](#ops-02-btc30-runner-pass-and-acceptance-review)
+
+Read all 228 earlier records and 247 later records in Node. Each contains six warm-up and 165 regular resource samples. The earlier run supplied 164 fresh samples and the later run 165. Recomputing the first and last five fresh samples reproduced both reports. All values below are in MiB.
+
+| Engine metric | Previous runner pass | Latest failed run |
+| --- | ---: | ---: |
+| RSS, first to last fresh window | 105.54 → 150.21 (+44.68) | 130.09 → 204.87 (+74.78) |
+| Post-GC live heap | 19.84 → 22.45 (+2.61) | 19.99 → 23.82 (+3.82) |
+| Physical V8 heap capacity | 40.99 → 93.49 (+52.50) | 56.99 → 159.44 (+102.45) |
+| Node external memory | 4.55 → 4.70 (+0.15) | 4.53 → 5.29 (+0.76) |
+| ArrayBuffers, included in external | 0.18 → 0.25 (+0.07) | 0.16 → 0.78 (+0.62) |
+| Warm-up RSS min / median / max | 106.36 / 111.60 / 137.48 | 100.68 / 107.64 / 135.11 |
+| Regular RSS min / median / max | 103.99 / 136.86 / 200.61 | 118.84 / 193.04 / 216.93 |
+| Teardown RSS / physical V8 | 149.27 / 92.49 | 204.49 / 157.96 |
+
+For regular samples grouped by zero through four completed drills, median RSS was 105.54 / 114.85 / 132.38 / 149.25 / 150.38 MiB earlier and 130.09 / 135.99 / 156.37 / 199.31 / 204.93 MiB later. Physical V8 heap capacity rose from 90.74 to 154.99 MiB around measured minute 9:47 in the later run, roughly 67 s after the socket-drop drill began, without a checkpoint or a catalogue timestamp change at that sample. It contracted during part of the emergency recovery and expanded again. The median immediate RSS change across forced GC was +0.09 MiB earlier and +0.05 MiB later. Both final engine resource lists contained only `Immediate` after teardown, with the later engine still at 204.49 MiB RSS. The series supports temporary allocation pressure and retained V8 capacity. It gives no evidence of a sustained live JavaScript heap or socket leak. The later run carried a child process handle and intermittently more TCP handles. The worker RSS samples measure the engine PID only. Neither historical run recorded separate OS memory samples for the dashboard processes.
+
+Regular WebSocket transport and send queues were empty at sample time. An earlier receiver sample held 8,188 bytes, and both stale drills intentionally queued about 16 KiB per paused socket before resume. Both runs had the same 4,096-byte SQLite main file, 32,768-byte SHM, 222,512–243,112-byte WAL range and clean writer closure. V8 native malloc accounting peaked at 2.51 MiB in both. Transient external and ArrayBuffer peaks receded. These observations support the V8 capacity explanation for most of the RSS increase.
+
+The ordinary dashboard overview sends eight API reads every 15 seconds and on refresh. Each observer checkpoint also reads three endpoints directly and through the proxy, with retries for state convergence. Installed Vite's HTTP proxy defaults to `agent: false` without an explicit agent. A 600-iteration offline replay used the Fastify API, updated fixture books and the real scanner. The baseline and pooled variants each served 4,800 harness requests, 520 dashboard/evidence requests, 4,889,680 serialized body bytes and 690 scans. The final scanner hash matched. Connection pooling reduced additional engine socket opens from 466 to six across both independent replays. Post-GC engine `heapTotal` fell from 88.84–89.59 MiB to 56.34–57.09 MiB across those replays, and V8 new-space capacity halved from 64 to 32 MiB. The saved uninstrumented replay shows RSS growth of 40.50 MiB with the default proxy and 2.82 MiB with the pool. The separate Vite child gained about 9 MiB in either mode.
+
+Allocation sampling with collected objects included showed temporary Decimal operations, book sorting, validation and HTTP handling in both variants. The request and byte counts were identical. The uninstrumented replay recorded 38 minor and four major collections with the default proxy, and 41 minor and three major collections with the pool. The engine-only control finished near 54 MiB of `heapTotal`. A pooled control with fewer evidence calls finished near 60 MiB and showed no additional capacity benefit. Those controls informed the diagnosis. The shipped fix changes only observer transport, with a dedicated eight-socket pool destroyed at Vite teardown. It retains routine dashboard polling, paired reads and retries, every checkpoint, the engine workload and all acceptance gates. The accelerated replay isolates a reproducible cause of extra capacity and cannot attribute an exact share of the historical RSS failure or establish a live pass. [Replay source](../tmp/ops02-observer-profile/profile.mjs) [Proxy fixture](../tmp/ops02-observer-profile/vite-fixture.mjs) [Benchmark and profiles](../tmp/ops02-observer-profile/replay-32822bc5-fae0-4d80-ae2d-11ceff338f91.log)
+
+Reproduce the replay from the repository root with the fixture scripts above.
+
+```powershell
+$env:TSX_DISABLE_CACHE = '1'
+$profile = '../../tmp/ops02-observer-profile/profile.mjs'
+foreach ($mode in 'engine', 'old', 'pooled', 'wire') {
+    pnpm --filter @arbix/market-engine exec node --expose-gc --import tsx $profile $mode
+}
+foreach ($mode in 'old', 'pooled') {
+    pnpm --filter @arbix/market-engine exec node --expose-gc --import tsx $profile $mode --sample-allocations
+}
+```
+
+Verified on Windows, Node 24.11.0 and pnpm 12.28.0, on the worktree based on `956ed9e`.
+
+| Command or exercise | Result |
+| --- | --- |
+| `pnpm --filter @arbix/dashboard exec vitest run scripts/soak-observer.test.mjs --maxWorkers=2` | 15 passed, including actual proxy connection reuse and closure, request/body preservation and rejection of writes before upstream. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/ops/public-feed-dashboard.test.ts src/ops/public-feed-soak.test.ts src/ops/public-feed-api.test.ts src/ops/public-feed-outage.test.ts src/ops/public-feed-resources.test.ts --maxWorkers=2` | Seven passed with regular Windows process permissions. The first sandboxed run had a `tsx` child fail at `uv_os_get_passwd`. |
+| `pnpm typecheck` and `node --check` for the observer and its test | Passed. |
+| `pnpm --filter @arbix/market-engine exec node --unhandled-rejections=strict --import tsx --import <feed-fixture-file-URL> ../../tmp/ops02-dashboard-validation/exercise.mjs <new-output-directory>` | All ten actual browser captures passed with paired responses, with clean browser, proxy and scratch teardown. [Offline captures](../tmp/ops02-observer-profile/checkpoints-d36cf51a-c14c-452d-9a5a-022ec618e19a/dashboard/observations.jsonl) [Teardown](../tmp/ops02-observer-profile/checkpoints-d36cf51a-c14c-452d-9a5a-022ec618e19a/dashboard/teardown.json) |
+| `& ./tmp/ops02-observer-profile/detached-fixture.ps1` | The detached short preset passed 20/20 fixture polls over 20.003 s with both dashboard captures and clean teardown. Separate Windows working sets were 110.88–129.01 MiB for the worker, 107.60–133.43 MiB for the observer and 128.69–139.15 MiB for the Chromium root process. [Offline marker](../tmp/ops-02-background/0c95d620-baac-44d0-800d-f62862a40031/offline-fixture.json) [Report](../tmp/ops-02-background/0c95d620-baac-44d0-800d-f62862a40031/report.json) [Process samples](../tmp/ops-02-background/0c95d620-baac-44d0-800d-f62862a40031/process-memory-fixture.jsonl) |
+| `git diff --check` and `Get-FileHash -LiteralPath` | Passed. Both historical receipts, both raw telemetry series and the failed run's observer observations retained their original hashes. |
+
+Verification used intercepted public-feed fixtures. Run the public short check and approved `btc30` repeat on the operator network. Require the full duration, all four drills, all ten dashboard captures, clean teardown and passing freshness, resource and growth gates. Hold `btceth2h` until the repeat is accepted. [Exact operator commands](OPS_02_PUBLIC_SOAK.md#rss-follow-up)
+
 ## MKT-01 market-rule refresh acceptance
 
 MKT-01 ran on the Windows worktree based on `fb65e0c` with public REST fixtures and temporary or in-memory SQLite stores. The registered prerequisites MD-01 and MD-02 were TESTED. OPS-02 remains TESTED with extended public soak pending.

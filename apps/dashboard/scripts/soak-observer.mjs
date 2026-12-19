@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Agent } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -186,6 +187,43 @@ async function readApi(base, signal) {
   })));
 }
 
+export function createEvidenceProxy(api, cacheDir) {
+  const url = new URL(api);
+  assert(url.protocol === "http:" && url.hostname === "127.0.0.1" && url.origin === api && url.port,
+    "Dashboard evidence requires the isolated loopback API");
+  // Vite's proxy defaults to opening an upstream connection for each request.
+  const upstream = new Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 8 });
+  let vite;
+  return {
+    async listen() {
+      vite = await createServer({
+        root: dashboard, cacheDir, clearScreen: false,
+        server: {
+          host: "127.0.0.1", port: 0, strictPort: true, watch: null, hmr: false,
+          proxy: { "/api": { target: api, agent: upstream } },
+        },
+        plugins: [{
+          name: "ops02-read-only",
+          configureServer(server) {
+            server.middlewares.use((request, response, next) => {
+              if (request.url?.startsWith("/api/") && request.method !== "GET") {
+                response.statusCode = 405;
+                response.end();
+              } else next();
+            });
+          },
+        }],
+      });
+      await vite.listen();
+      return `http://127.0.0.1:${vite.httpServer.address().port}`;
+    },
+    async close() {
+      upstream.destroy();
+      await vite?.close();
+    },
+  };
+}
+
 async function main() {
   const [directory, api, selection] = process.argv.slice(2);
   const symbols = JSON.parse(selection);
@@ -201,7 +239,7 @@ async function main() {
   process.once("disconnect", () => abort.abort());
   const reply = (message) => { if (process.connected) process.send(message, () => {}); };
   const workspace = mkdtempSync(join(directory, "observer-"));
-  let vite;
+  let evidenceProxy;
   let browser;
   let cdp;
   let browserFailed;
@@ -211,23 +249,8 @@ async function main() {
   try {
     process.env.ARBIX_SOAK_API_PORT = url.port;
     process.env.VITE_API_BASE_URL = "/api";
-    vite = await createServer({
-      root: dashboard, cacheDir: join(workspace, "vite-cache"), clearScreen: false,
-      server: { host: "127.0.0.1", port: 0, strictPort: true, watch: null, hmr: false },
-      plugins: [{
-        name: "ops02-read-only",
-        configureServer(server) {
-          server.middlewares.use((request, response, next) => {
-            if (request.url?.startsWith("/api/") && request.method !== "GET") {
-              response.statusCode = 405;
-              response.end();
-            } else next();
-          });
-        },
-      }],
-    });
-    await vite.listen();
-    const proxy = `http://127.0.0.1:${vite.httpServer.address().port}`;
+    evidenceProxy = createEvidenceProxy(api, join(workspace, "vite-cache"));
+    const proxy = await evidenceProxy.listen();
     const profile = join(workspace, "browser");
     browser = spawn(browserExecutable(), [
       "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
@@ -260,7 +283,7 @@ async function main() {
     while (!await cdp.evaluate(`Boolean(document.querySelector(${JSON.stringify(refreshButton)}))`)) {
       await sleep(100, undefined, { signal: setupSignal });
     }
-    record("observer-ready", { api, proxy, browserPid: browser.pid });
+    record("observer-ready", { api, proxy, observerPid: process.pid, browserPid: browser.pid, observerMemory: process.memoryUsage() });
     reply({ id: "ready" });
 
     async function capture({ id, requestedAt }) {
@@ -292,7 +315,9 @@ async function main() {
             validateCapture(id, symbols, direct, proxied, await cdp.evaluate(readView));
             const screenshot = `${id}.png`;
             writeFileSync(join(directory, screenshot), image, { flag: "wx" });
-            record("capture", { checkpoint: id, requestedAt, passed: true, screenshotAt, screenshot, ...latest });
+            record("capture", {
+              checkpoint: id, requestedAt, passed: true, screenshotAt, screenshot, observerMemory: process.memoryUsage(), ...latest,
+            });
             reply({ id, screenshot, observation: "observations.jsonl" });
             return;
           } catch (error) {
@@ -311,7 +336,7 @@ async function main() {
           writeFileSync(join(directory, latest.screenshot), image, { flag: "wx" });
         }
       }
-      record("capture", { checkpoint: id, requestedAt, passed: false, error: reason, ...latest });
+      record("capture", { checkpoint: id, requestedAt, passed: false, error: reason, observerMemory: process.memoryUsage(), ...latest });
       reply({ id, error: reason });
     }
     await new Promise(done => {
@@ -347,7 +372,7 @@ async function main() {
     }
     let proxyClosed = false;
     try {
-      await vite?.close();
+      await evidenceProxy?.close();
       proxyClosed = true;
       if (browserClosed) {
         assert.equal(dirname(workspace), resolve(directory), "Observer scratch must stay within the evidence directory");

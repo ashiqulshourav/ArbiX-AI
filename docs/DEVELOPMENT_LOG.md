@@ -152,3 +152,9 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added a separate local Vite and headless Chromium observer to every background preset. Each checkpoint saves a screenshot, UTC timestamps, rendered state and validated direct/proxy API responses. The final report preserves the measured runner verdict and records capture and teardown outcomes.
 - Twenty-one focused tests, engine typecheck, the ten-checkpoint offline exercise and a detached 20-second fixture passed on the worktree based on `27cc58e`. The first offline capture failure and the earlier live receipts were preserved. OPS-02 stays TESTED and the old BTC runner pass still awaits operator evidence. [Verification](TESTING_AND_ACCEPTANCE.md#ops-02-unattended-dashboard-evidence)
+
+## 2026-12-19 | OPS-02 observer proxy RSS follow-up
+
+- The clean `956ed9e` run passed all ten dashboard checkpoints, four drills, 99.94% freshness and clean teardown. It failed at 74.78 MiB RSS growth against 64 MiB. The previous runner passed at 44.68 MiB with missing dashboard evidence. The full series showed 102.45 MiB physical V8 capacity growth with 3.82 MiB live heap growth in the latest run.
+- Bounded A/B replay held the scanner workload, serialized bytes and output constant. Upstream keep-alive cut new connections from 466 to six and lowered post-GC V8 heap capacity. The observer now pools at most eight connections and records its own memory separately. Checkpoints and worker gates still apply in full.
+- Twenty-two focused tests, workspace typecheck, the ten-checkpoint browser fixture and the detached 20-second fixture passed on the worktree based on `956ed9e`. The historical receipts and telemetry were preserved. OPS-02 remains TESTED pending an approved, fully evidenced `btc30` pass. [Run comparison and profile](TESTING_AND_ACCEPTANCE.md#ops-02-observer-rss-follow-up) [Operator commands](OPS_02_PUBLIC_SOAK.md#rss-follow-up)
