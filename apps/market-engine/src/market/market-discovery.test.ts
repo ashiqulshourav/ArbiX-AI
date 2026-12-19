@@ -20,6 +20,28 @@ afterEach(() => {
 });
 
 describe("exchange market metadata discovery", () => {
+  it("requests the compact Binance catalogue and still validates returned trading and spot flags", async () => {
+    const row = {
+      symbol: "BTCUSDT", status: "TRADING", isSpotTradingAllowed: true,
+      baseAsset: "BTC", quoteAsset: "USDT", permissionSets: [],
+    };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ symbols: [
+      row,
+      { ...row, symbol: "ETHUSDT", baseAsset: "ETH", status: "HALT" },
+      { ...row, symbol: "SOLUSDT", baseAsset: "SOL", isSpotTradingAllowed: false },
+    ] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const markets = await fetchBinanceMarkets();
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.pathname).toBe("/api/v3/exchangeInfo");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      symbolStatus: "TRADING", showPermissionSets: "false",
+    });
+    expect(markets.map(({ exchangeSymbol }) => exchangeSymbol)).toEqual(["BTCUSDT"]);
+  });
+
   it("maps Binance market-order filters and market notional applicability", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
       symbols: [{

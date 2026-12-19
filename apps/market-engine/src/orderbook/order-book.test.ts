@@ -1,4 +1,5 @@
-import { assert, describe, it } from "vitest";
+import { Decimal } from "decimal.js";
+import { assert, describe, expect, it, vi } from "vitest";
 
 import { OrderBook, type OrderBookSnapshot } from "./order-book.js";
 
@@ -215,6 +216,28 @@ it("keeps exact price ordering, depth limits and detached reads after updates", 
   assert.deepEqual(bids, [{ price: higher, quantity: "1" }, { price: middle, quantity: "3" }]);
   bids[0]!.quantity = "999";
   assert.equal(book.getBestBid()?.quantity, "1");
+});
+
+it("matches Decimal ordering without cloning sort operands", () => {
+  const prices = [
+    "1.23000000000000000001", "1e44", "0.00001", "0x1a.2", "1.23",
+    "1.230e0", "1e-44", "0.12300000000000000001", "0.123", "9999999.0000001",
+    "10000000", "0.99999999999999999999", "1", "9e44", "12345678901234567890.12345678901234567",
+  ];
+  const levels = prices.map((price, index) => ({ price, quantity: String(index + 1) }));
+  const ascending = [...levels].sort((a, b) => new Decimal(a.price).comparedTo(b.price));
+  const descending = [...levels].sort((a, b) => new Decimal(b.price).comparedTo(a.price));
+  const book = new OrderBook();
+  book.loadSnapshot({ updateId: 1, asks: levels, bids: levels });
+
+  const compare = vi.spyOn(Decimal.prototype, "comparedTo");
+  try {
+    assert.deepEqual(book.getAsks(100), ascending);
+    assert.deepEqual(book.getBids(100), descending);
+    expect(compare).not.toHaveBeenCalled();
+  } finally {
+    compare.mockRestore();
+  }
 });
 
 it("rejects invalid update IDs", () => {

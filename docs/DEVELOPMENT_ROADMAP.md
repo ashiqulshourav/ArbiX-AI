@@ -25,7 +25,7 @@ Published phase labels come from Git or the implementation handoff. The roadmap 
 
 ## Current gate and near-term sequence
 
-1. **OPS-02 · Extended paper operation.** Three preflights passed on the market-data-only route. The full BTC stage completed the duration and drills but failed the RSS threshold. Repeat the 30-minute stage with the allocation fixes and resource telemetry. Review feed stability, memory growth, teardown, dashboard and API evidence, and the completed deterministic financial evidence before the 2-hour and 24-hour stages. Mark OPS-02 VERIFIED after all required stages pass. [Next validation](OPS_02_PUBLIC_SOAK.md#rss-follow-up) [RSS evidence](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up)
+1. **OPS-02 · Extended paper operation.** Three preflights passed on the market-data-only route. The latest 30-minute BTC stage failed at 73.68 MiB RSS growth. After a short telemetry check, repeat 30 minutes with the allocation fixes and loopback polling. Review feed stability, memory growth, teardown, dashboard and API evidence, and the completed deterministic financial evidence before the 2-hour and 24-hour stages. Mark OPS-02 VERIFIED after all required stages pass. [Next validation](OPS_02_PUBLIC_SOAK.md#rss-follow-up) [Repeat and profile](TESTING_AND_ACCEPTANCE.md#ops-02-rss-repeat-and-v8-allocation-profile)
 
 ## Future development
 

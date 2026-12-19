@@ -13,11 +13,12 @@
 | Binance connectivity follow-up | Direct probes reached TCP and intermittently stalled at TLS on both `stream.binance.com` ports. The Binance adapter now ends a stalled handshake after 20 s. The post-fix preflight recovered on the third attempt in 47.532 s and passed 19/19 polls over 20.007 s. |
 | Repeatability gate | **PASS, 3/3** on the Binance market-data-only route on clean `7f26a97`. All three short runs had 100% fresh regular polls and clean teardown. The previous route passed two of three. |
 | 30-minute BTC on `7f26a97` | **FAIL, RSS.** Completed 1,800.002 s at 99.81% fresh polls with all four drills and clean teardown. Median RSS grew 116.25 MiB against 64 MiB. Heap grew 1.50 MiB. [Saved evidence and analysis](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) |
-| RSS follow-up | Reduced order-book and scanner allocation churn and added memory, WebSocket queue and SQLite telemetry. On the isolated depth fixture, sampled peak RSS fell from 202.69 to 103.23 MiB. Fifty focused tests passed on the worktree based on `7f26a97`. |
+| 30-minute BTC on `8893517` | **FAIL, RSS.** Completed 1,800.005 s at 99.88% freshness with four drills and clean teardown. Median RSS grew 73.68 MiB against 64 MiB. Physical V8 heap capacity grew 117.50 MiB while live post-GC heap grew 2.69 MiB. [Repeat and profile](TESTING_AND_ACCEPTANCE.md#ops-02-rss-repeat-and-v8-allocation-profile) |
+| RSS follow-up | Reduced Binance catalogue parsing and Decimal sort copies. The measured worker now polls its isolated API using real loopback HTTP. The fixture scanner output matched and the eight-request loopback benchmark retained 54.09 MiB V8 capacity after GC versus 158.09 MiB with injection. Ninety-six focused tests passed. |
 | Windows background workflow | Verified detached PID monitoring, duplicate prevention, automatic failure reporting at the startup deadline, cooperative cancellation, and clean teardown. The operator runbook now covers all three durations and a dedicated dashboard proxy for each worker. |
 | MKT-01 | IMPLEMENTED / TESTED. Public market rules refresh after 60 seconds and expire per venue after five minutes. Invalid or withdrawn rules block affected pairs before reservation. Explicit Start enrolls feed identities. |
 | MKT-02 | IMPLEMENTED / TESTED for Gate.io public spot. Set `ARBIX_ENABLE_GATE_PUBLIC_SPOT=1` before starting the API, then use Start to enroll Gate.io markets for diagnostics. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance) |
-| Next gate | Check the new telemetry in a short run, then repeat 30 minutes BTC with the same growth gate and matched dashboard evidence. Follow with 2 hours BTC/ETH and 24 hours BTC/ETH/SOL after each stage passes. OPS-02 remains IMPLEMENTED / TESTED. |
+| Next gate | Pass a short check with version 3 loopback telemetry, then repeat 30 minutes BTC under the same growth gate with matched dashboard evidence. Follow with 2 hours BTC/ETH and 24 hours BTC/ETH/SOL after each stage passes. OPS-02 remains IMPLEMENTED / TESTED. |
 | Next engineering task | MKT-03 awaits OPS-02 extended soak acceptance. Additional exchange adapters require a separately agreed scope. [Roadmap](DEVELOPMENT_ROADMAP.md#future-development) |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
@@ -26,7 +27,7 @@ The 30-minute attempts used isolated loopback APIs and temporary SQLite stores. 
 
 ## Next operator session
 
-Use the previously validated connection for the short telemetry check and approved `btc30` repeat. Compare the complete memory series and preserve both reports. Capture matched dashboard and API evidence during the drills. If the connection changes or the short check fails, reestablish three consecutive short passes. Only advance to the longer stages once the fresh 30-minute run satisfies the feed, growth, teardown and dashboard criteria.
+Use the previously validated connection for the short telemetry check and approved `btc30` repeat. Confirm `apiTransport: "loopback-http"` in the start record. Compare the complete memory series and retain the failed receipts. Capture matched dashboard and API evidence during the drills. If the connection changes or the short check fails, reestablish three consecutive short passes. Advance to longer stages once the fresh 30-minute run satisfies the feed, growth, teardown and dashboard criteria.
 
 [RSS follow-up commands](OPS_02_PUBLIC_SOAK.md#rss-follow-up) [Unattended Windows commands](OPS_02_PUBLIC_SOAK.md#unattended-windows-run)
 

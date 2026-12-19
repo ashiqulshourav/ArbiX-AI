@@ -284,6 +284,61 @@ Verification used Node 24.11.0 and pnpm 12.28.0 on Windows in the dirty worktree
 
 Repeat the same 30-minute BTC workload with current telemetry and matched dashboard evidence before the longer stages. [Next validation commands](OPS_02_PUBLIC_SOAK.md#rss-follow-up)
 
+## OPS-02 RSS repeat and V8 allocation profile
+
+On clean `8893517`, run `c2876306-2244-4068-a291-6bd725d98faa` measured 1,800.005 s with 1,683/1,685 fresh polls (99.88%), all four drills, a 1.011 s maximum outage and clean teardown. It **failed** exit 1 at **73.68 MiB RSS growth versus 64 MiB**. The first and last five fresh sample medians were 115.28 and 188.96 MiB RSS. Physical V8 heap capacity grew from 39.24 to 156.74 MiB (+117.50 MiB), while live post-GC heap grew from 20.20 to 22.89 MiB (+2.69 MiB). Median external bytes grew 0.01 MiB and ArrayBuffers grew 0.02 MiB. The directory contains the failed receipt and no paired dashboard observations. [Failed report](../tmp/ops-02-background/c2876306-2244-4068-a291-6bd725d98faa/report.json) [Complete telemetry](../tmp/ops-02-background/c2876306-2244-4068-a291-6bd725d98faa/events.jsonl)
+
+The phase table accounts for all 165 regular samples. All were sampled during fresh polls. Values are min / median / max in MiB. Six additional warm-up samples had 25.24–104.74 MiB physical heap and 112.16–191.03 MiB RSS.
+
+| Phase | Samples | RSS | Physical V8 heap | Post-GC live heap |
+| --- | ---: | --- | --- | --- |
+| Before stale drill | 5 | 105.41 / 115.28 / 189.70 | 26.24 / 39.24 / 179.99 | 20.06 / 20.20 / 20.25 |
+| After stale drill | 39 | 173.79 / 210.40 / 238.89 | 86.99 / 152.74 / 190.24 | 20.42 / 20.97 / 21.28 |
+| After socket drop | 40 | 158.85 / 199.56 / 235.79 | 152.99 / 154.74 / 188.99 | 21.09 / 21.28 / 21.50 |
+| After graceful restart | 39 | 179.86 / 197.02 / 234.25 | 90.24 / 156.74 / 188.99 | 22.32 / 22.66 / 22.86 |
+| After emergency restart | 42 | 184.45 / 196.77 / 225.53 | 90.49 / 156.62 / 192.74 | 22.42 / 22.79 / 23.00 |
+
+- **GC and capacity.** Median immediate RSS change across forced GC was 0.00 MiB. The 60.8 s refresh sample fell 65.93 MiB after GC, then capacity dropped to 26.24 MiB at 70.9 s. After the stale drill and subsequent refresh, capacity reached 190.24 MiB before settling near 153 MiB. Restarts briefly returned capacity near 90 MiB and the next refresh expanded it again. Teardown retained 156.49 MiB capacity with 21.79 MiB live heap. This supports adaptive heap capacity and working-set retention as the mechanism behind most of the observed growth. The saved run provides no live allocation stacks for a per-source byte attribution.
+- **Metadata and native resources.** Every regular sample with external memory at or above 8 MiB coincided with newly refreshed or rediscovered metadata. The largest transient ArrayBuffer sample was 38.09 MiB. The paused stale sample had 52,815 bytes across TCP readable queues and 35.05 MiB ArrayBuffers, with a venue catalogue refresh during the pause. All regular samples reported zero queued WebSocket bytes. Twelve opens matched twelve closes. SQLite WAL rose from 222,512 to 243,112 bytes across lifecycle writes and released its sidecars and writer at teardown. These observations support temporary body buffering and parsing as contributors. Socket retention and SQLite file growth show no matching trend.
+- **Confirmed allocation sources.** Binance discovery consumed the full catalogue and discarded inactive symbols and permission arrays. Request `symbolStatus=TRADING&showPermissionSets=false` and continue local status, eligibility, rule and identity validation. Successful identical rules re-use previously validated metadata. Book sorting called Decimal's comparison method, which copies one operand and its digit array per comparison. The sorter compares the normalized positive finite Decimal keys directly, and each eligible side is read at most once per scan. The scanner retains detached frozen snapshots. [Binance endpoint parameters](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/general)
+- **Harness overhead.** The repeat recorded eight queued Immediates in 162 samples and 16 in three after drills. Fixtures separated direct scans, eight JSON round trips, and eight injected Fastify responses. The injection profiles showed extra response allocations from `light-my-request`. Using its stream mode reduced copying but still expanded the young generation. Background runs now keep the same eight JSON requests and assertions in the measured process through the existing isolated loopback listener with a reusable HTTP agent. The agent closes before API and SQLite teardown. The 60-second warm-up, one poll per second, GC sampling schedule, first/last five windows and limits govern the new run. Direct runs without a listener still support API injection.
+
+### Bounded verification
+
+Windows, Node 24.11.0, pnpm 12.28.0. Before measurements used clean `8893517`. After measurements and focused tests used the worktree based on that commit. The failed JSONL and report retained their SHA-256 hashes.
+
+| Fixture workload | Before / control | After |
+| --- | --- | --- |
+| 16 catalogue refreshes, 3,200 synthetic Binance rows and 540 active | 49,287,568 Binance JSON bytes, 25.37 MiB sampled peak ArrayBuffers, 84.09 MiB post-GC capacity | 5,509,008 bytes, 7.31 MiB ArrayBuffers, 51.84 MiB capacity. Identical normalized output signature. |
+| 1,200 BTC scans, identical three venue books of 1,000/200/400 levels per side | 14,400 depth reads, 5.134 s, 483 minor GCs, 83.59 MiB post-GC capacity | 7,200 reads, 1.102 s, 85 minor GCs, 31.59 MiB capacity. Identical full scan output signature. Inspector estimated Decimal-constructor allocations fell from 3,741 to 65 MiB. |
+| 1,200 bursts of eight actual API requests after scanner fixes | Injection retained 158.09 MiB capacity after GC, with 128 MiB young-space capacity | Same-process HTTP retained 54.09 MiB, with 32 MiB young-space capacity. The serialized scanner signature matched. |
+| 300 bursts of eight API requests, separated by 10 ms | Injection retained 85.09 MiB capacity after GC and RSS rose 45.80 MiB | HTTP retained 53.84 MiB and RSS rose 10.36 MiB. The serialized scanner signature matched. |
+| 12-second CLI run with locally simulated venue feeds | — | 46/46 fresh polls and verified socket, HTTP and SQLite teardown. [Fixture JSONL](../tmp/ops02-capacity-profile/offline-short-e3ad03b3-aa4e-4024-b68c-b3baee1033d6.jsonl) |
+
+The benchmark measures isolated workloads with accelerated request cadence. The fixture sizes, elapsed times and sampled peaks describe the local runs. A full real-market repeat is still required for acceptance. [Fixture and profiler](../tmp/ops02-capacity-profile/profile.mjs)
+
+```powershell
+$env:TSX_DISABLE_CACHE = '1'
+$profileScript = '../../tmp/ops02-capacity-profile/profile.mjs'
+foreach ($mode in 'catalogue','scan','json','api','http') {
+    pnpm --filter @arbix/market-engine exec node --expose-gc --import tsx $profileScript $mode
+}
+foreach ($mode in 'catalogue','scan','api') {
+    pnpm --filter @arbix/market-engine exec node --expose-gc --import tsx $profileScript $mode --sample-allocations
+}
+foreach ($mode in 'api','stream','http') {
+    pnpm --filter @arbix/market-engine exec node --expose-gc --import tsx $profileScript $mode --paced
+}
+```
+
+For before measurements, copy the local profiler to the same relative path in a checkout of `8893517` and run the catalogue, scan, JSON and injection modes. The offline end-to-end run used `--import <file URL of feed-fixture.mjs>` after `--import tsx` with `src/ops/public-feed-soak.ts --duration-s 12 --warmup-s 1 --sample-ms 1000 --poll-ms 250 --scenarios none --port 0 --binance-market-data --out <new JSONL>`. [Feed fixture](../tmp/ops02-capacity-profile/feed-fixture.mjs)
+
+| Focused verification command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/market/market-discovery.test.ts src/market/trading-rules.test.ts src/runtime/market-engine-runtime.test.ts src/orderbook/order-book.test.ts src/arbitrage/arbitrage-scanner.test.ts src/adapters/binance/binance-sequence.test.ts src/adapters/orderbook-adapter-shutdown.test.ts src/ops/public-feed-api.test.ts src/ops/public-feed-resources.test.ts src/ops/public-feed-soak.test.ts src/ops/public-feed-outage.test.ts --maxWorkers=2` | 96 passed in 11 files. Covers compact discovery eligibility, rule withdrawal and restoration, precise order including equal numeric prices, scan-local reuse, API parity and failure status, and resource teardown. |
+| `pnpm --filter @arbix/market-engine typecheck` | Passed. |
+| `git -c safe.directory=D:/Dream/arbix-ai-starter/arbix-ai diff --check` | Passed. |
+
 ## MKT-01 market-rule refresh acceptance
 
 MKT-01 ran on the Windows worktree based on `fb65e0c` with public REST fixtures and temporary or in-memory SQLite stores. The registered prerequisites MD-01 and MD-02 were TESTED. OPS-02 remains TESTED with extended public soak pending.

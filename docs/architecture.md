@@ -141,6 +141,6 @@ A file-backed emergency latch or a previous armed run without a confirmed stop b
 | `ARBIX_SOAK_API_PORT` | Optional Vite proxy port for the isolated OPS-02 loopback API. Vite uses a distinct cache for that port. |
 | `LOG_LEVEL` | Present in the example environment file. The current logger uses its constructor argument with an `info` default. No runtime read of this variable was found. |
 
-The OPS-02 harness runs deterministic financial scenarios across short-lived child processes. The separate public-feed runner measures the production adapters through the local API, with controlled socket and lifecycle drills. [Operator procedure](OPS_02_PUBLIC_SOAK.md)
+The OPS-02 harness runs deterministic financial scenarios across short-lived child processes. The separate public-feed runner measures production adapters and eight serialized API reads through the local listener. The worker owns both ends of the loopback HTTP requests and runs the socket and lifecycle drills. [Operator procedure](OPS_02_PUBLIC_SOAK.md)
 
 This architecture has no production deployment runbook, native exchange account reconciler, transfer subsystem, scheduled paper execution loop, or live-order implementation. The separate [roadmap](DEVELOPMENT_ROADMAP.md) tracks those decisions and approval gates. The [initial architecture note](architecture-initial.md) is retained as historical context.

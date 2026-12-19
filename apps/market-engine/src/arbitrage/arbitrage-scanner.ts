@@ -8,7 +8,7 @@ import {
   MultiCoinOrderBookManager,
   orderBookManager,
 } from "../orderbook/multi-coin-orderbook-manager.js";
-import type { PriceLevel } from "../orderbook/order-book.js";
+import type { OrderBook, PriceLevel } from "../orderbook/order-book.js";
 import { calculateDepthProfit } from "./depth-profit-calculator.js";
 
 const GATE_SPOT_FEE_ESTIMATE: ExchangeFee = {
@@ -136,6 +136,16 @@ export function scanArbitrage(
   let rejectedDirections = 0;
   let skippedMarkets = 0;
 
+  const sortedDepth = new Map<OrderBook, { asks?: PriceLevel[]; bids?: PriceLevel[] }>();
+  function readDepth(book: OrderBook, side: "asks" | "bids"): PriceLevel[] {
+    let depth = sortedDepth.get(book);
+    if (!depth) {
+      depth = {};
+      sortedDepth.set(book, depth);
+    }
+    return depth[side] ??= side === "asks" ? book.getAsks() : book.getBids();
+  }
+
   const reject = (reason: keyof ScannerDiagnostics) => {
     diagnostics[reason]++;
     rejectedDirections++;
@@ -231,8 +241,8 @@ export function scanArbitrage(
 
         evaluatedDirections++;
 
-        const buyAsks = buyBook.getAsks();
-        const sellBids = sellBook.getBids();
+        const buyAsks = readDepth(buyBook, "asks");
+        const sellBids = readDepth(sellBook, "bids");
         const result = calculateDepthProfit({
           buyAsks,
           sellBids,
@@ -336,7 +346,7 @@ export function scanArbitrage(
               valid: buyBook.isValid(),
               connected: buyConnection === "connected",
               asks: buyAsks,
-              bids: buyBook.getBids(),
+              bids: readDepth(buyBook, "bids"),
             }),
             sell: freezeExecutionBookSnapshot({
               exchange: sellExchange,
@@ -344,7 +354,7 @@ export function scanArbitrage(
               observedAt: sellUpdatedAt,
               valid: sellBook.isValid(),
               connected: sellConnection === "connected",
-              asks: sellBook.getAsks(),
+              asks: readDepth(sellBook, "asks"),
               bids: sellBids,
             }),
             maxAgeMs: maxBookAgeMs,

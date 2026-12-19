@@ -148,17 +148,27 @@ describe("scanArbitrage", () => {
     expect(result.opportunities).toHaveLength(1);
   });
 
-  it("reuses sorted depth across pricing, rules and the opportunity snapshot", () => {
+  it("reads each eligible book side once per scan and uses updated depth on the next scan", () => {
     const manager = createManager();
-    const buyAsks = vi.spyOn(manager.get("binance", SYMBOL)!, "getAsks");
-    const sellBids = vi.spyOn(manager.get("bybit", SYMBOL)!, "getBids");
+    manager.register("okx", SYMBOL, createBook("105", "106"));
+    manager.setConnectionState("okx", SYMBOL, "connected");
+    const config = createConfig(manager, now);
+    const { exchanges } = config.markets[0]!;
+    exchanges.okx = { ...exchanges.bybit!, exchange: "okx", exchangeSymbol: "BTC-USDT" };
+    const reads = manager.getAll().flatMap(({ book }) => [vi.spyOn(book, "getAsks"), vi.spyOn(book, "getBids")]);
 
-    const result = scanArbitrage(createConfig(manager, now));
+    const result = scanArbitrage(config);
 
-    expect(buyAsks).toHaveBeenCalledTimes(1);
-    expect(sellBids).toHaveBeenCalledTimes(1);
-    expect(result.opportunities[0]?.orderBooks.buy.asks).toEqual([{ price: "99", quantity: "2" }]);
-    expect(result.opportunities[0]?.orderBooks.sell.bids).toEqual([{ price: "102", quantity: "2" }]);
+    for (const read of reads) expect(read).toHaveBeenCalledTimes(1);
+    expect(result.opportunities).toHaveLength(3);
+    const best = result.opportunities[0]!;
+    expect(best.orderBooks.buy.asks).toEqual([{ price: "99", quantity: "2" }]);
+    expect(best.orderBooks.sell.bids).toEqual([{ price: "105", quantity: "2" }]);
+    expect(Object.isFrozen(best.orderBooks.sell.bids[0])).toBe(true);
+
+    manager.get("okx", SYMBOL)!.applyUpdate([{ price: "105", quantity: "3" }], [], 2, now);
+    expect(scanArbitrage(config).opportunities[0]?.orderBooks.sell.bids).toEqual([{ price: "105", quantity: "3" }]);
+    expect(best.orderBooks.sell.bids[0]?.quantity).toBe("2");
   });
 
   it("labels opportunities with estimated fees", () => {

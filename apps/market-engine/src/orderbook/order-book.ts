@@ -14,6 +14,18 @@ export interface OrderBookSnapshot {
 type BookLevel = PriceLevel & { priceValue: Decimal };
 type LevelChange = { price: string; level: BookLevel | null };
 
+// Book prices are positive and finite. Compare Decimal's normalized representation
+// directly because comparedTo copies the right-hand Decimal and its digits.
+function compareBookPrices(left: Decimal, right: Decimal): number {
+  if (left.e !== right.e) return left.e - right.e;
+  const length = Math.min(left.d.length, right.d.length);
+  for (let index = 0; index < length; index++) {
+    const difference = left.d[index]! - right.d[index]!;
+    if (difference !== 0) return difference;
+  }
+  return left.d.length - right.d.length;
+}
+
 export class OrderBook {
   private bids = new Map<string, BookLevel>();
   private asks = new Map<string, BookLevel>();
@@ -124,7 +136,7 @@ export class OrderBook {
   }
 
   private sortedLevels(side: Map<string, BookLevel>, order: 1 | -1): BookLevel[] {
-    return [...side.values()].sort((a, b) => order * a.priceValue.comparedTo(b.priceValue));
+    return [...side.values()].sort((a, b) => order * compareBookPrices(a.priceValue, b.priceValue));
   }
 
   getBids(limit = 10): PriceLevel[] {

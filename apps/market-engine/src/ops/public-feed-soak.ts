@@ -11,6 +11,7 @@ import { openWebSocket } from "../adapters/websocket-shutdown.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { createPublicFeedApiClient } from "./public-feed-api.js";
 import { trackFeedOutage, type FeedOutage } from "./public-feed-outage.js";
 import { samplePublicFeedResources } from "./public-feed-resources.js";
 
@@ -99,6 +100,7 @@ async function run() {
     },
   });
   const app = buildApiApp(runtime);
+  const apiClient = createPublicFeedApiClient(app);
   const resourceBaseline = process.getActiveResourcesInfo().sort();
   const abort = new AbortController();
   let shuttingDown = false;
@@ -136,14 +138,9 @@ async function run() {
 
   async function poll(expectedState = "RUNNING", latch: string | null = null) {
     const checkMarketData = expectedState === "RUNNING" || startedRuntime;
-    const request = async (url: string) => {
-      const response = await app.inject(url);
-      assert.equal(response.statusCode, 200, `${url} HTTP ${response.statusCode}`);
-      return response.json();
-    };
     const [status, books, health, portfolio, risk, capital, markets, scan] = await Promise.all(
-      [...["/status", "/orderbooks", "/health", "/portfolio", "/risk", "/capital"].map(request),
-        checkMarketData ? request("/markets") : undefined, checkMarketData ? request("/arbitrage") : undefined],
+      [...["/status", "/orderbooks", "/health", "/portfolio", "/risk", "/capital"].map((url) => apiClient.json(url)),
+        checkMarketData ? apiClient.json("/markets") : undefined, checkMarketData ? apiClient.json("/arbitrage") : undefined],
     ) as [
       ReturnType<typeof runtime.getStatus>, { orderBooks: ReturnType<typeof runtime.getOrderBooks> },
       { mode: string; executionReady: boolean },
@@ -209,13 +206,16 @@ async function run() {
   }
 
   try {
-    emit("start", { version: 2, node: process.version, platform: process.platform, symbols, resourceBaseline,
+    emit("start", { version: 3, node: process.version, platform: process.platform, symbols, resourceBaseline,
+      apiTransport: port === undefined ? "injection" : "loopback-http",
       durationMs, pollMs, warmupMs, sampleMs, viewMs, port, scenarios, limits, gc: Boolean(global.gc),
       initialResources: samplePublicFeedResources(database, sockets, false) });
     checkCancellation();
     abort.signal.throwIfAborted();
     if (port !== undefined) {
-      emit("api-listening", { address: await app.listen({ host: "127.0.0.1", port }) });
+      const address = await app.listen({ host: "127.0.0.1", port });
+      apiClient.useLoopback(address);
+      emit("api-listening", { address });
     }
     await runtime.start();
     startedRuntime = true;
@@ -263,8 +263,7 @@ async function run() {
           await poll(emergency ? "ERROR" : "STOPPED", emergency ? "operator" : null);
           await pause(viewMs);
           if (emergency) {
-            const denied = await app.inject({ method: "POST", url: "/control/start" });
-            assert.equal(denied.statusCode, 409);
+            await apiClient.json("/control/start", 409, "POST");
             runtime.resetEmergencyStop();
             await poll("STOPPED");
             await pause(viewMs);
@@ -293,7 +292,7 @@ async function run() {
       }
       const sampleAt = elapsed();
       if (sampleAt >= nextSample) {
-        // Let the API injection callbacks finish before measuring retained process resources.
+        // Let queued API and transport callbacks finish before sampling.
         await nextTurn();
         const current = samplePublicFeedResources(database, sockets, true);
         emit("sample", { ready, polls, healthy, completedDrills, maxOutageMs: outage.maxOutageMs, metadata, ...current });
@@ -345,6 +344,7 @@ async function run() {
       const durable = new ExecutionPersistenceRepository(database).initializeSession();
       assert(Object.values(durable).every((rows) => rows.length === 0), "Public feeds produced a financial write");
       assert.equal(repo.loadPaperControlState()?.kind, retainedLatch ? "operator" : "stopped");
+      apiClient.close();
       await app.close();
       database.close();
       // Allow close callbacks and IPC/HTTP handle destruction one turn before the final sample.
@@ -365,6 +365,7 @@ async function run() {
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
       process.off("uncaughtExceptionMonitor", onUnhandledError);
+      apiClient.close();
       await app.close();
       database.close();
       rmSync(directory, { recursive: true, force: true });

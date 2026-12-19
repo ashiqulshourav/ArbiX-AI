@@ -312,6 +312,12 @@ describe("MarketEngineRuntime lifecycle", () => {
     loadFreshBooks();
     expect(runtime.getMarkets()[0]?.exchanges.bybit?.minNotional).toBe("5");
     expect(runtime.scan().diagnostics.unavailableMarketMetadata).toBe(4);
+
+    discovery.mockResolvedValue(baseline);
+    await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+    loadFreshBooks();
+    expect(runtime.scan().diagnostics.unavailableMarketMetadata).toBe(0);
+    expect(runtime.getMarkets()[0]?.exchanges).toEqual({ binance, bybit, okx });
     await runtime.stop();
   });
 

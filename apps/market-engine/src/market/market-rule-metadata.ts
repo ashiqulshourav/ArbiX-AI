@@ -91,8 +91,16 @@ export class MarketRuleMetadata {
         seen.add(symbol);
         if (!baseAsset || !exchangeSymbol || duplicateNativeSymbols.has(exchangeSymbol) ||
             quoteAsset !== "USDT" || symbol !== `${baseAsset}/${quoteAsset}` ||
-            (previous ? previous.exchangeSymbol !== exchangeSymbol || !canReplaceMarketRules(previous, market)
-              : !hasValidRules(market))) {
+            (previous && previous.exchangeSymbol !== exchangeSymbol)) {
+          unavailable.add(symbol);
+          continue;
+        }
+        // A retained row has already passed validation. Keep it when its rules match.
+        if (previous && ruleFields.every((field) => previous[field] === market[field])) {
+          unavailable.delete(symbol);
+          continue;
+        }
+        if (!(previous ? canReplaceMarketRules(previous, market) : hasValidRules(market))) {
           unavailable.add(symbol);
           continue;
         }

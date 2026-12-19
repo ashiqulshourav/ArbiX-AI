@@ -37,7 +37,7 @@ If preflight fails, review `events.jsonl`, `stderr.log` and `report.json`. Give 
 
 ## RSS follow-up
 
-The market-data-only route passed three consecutive short preflights before the saved 30-minute RSS failure. On the same intended connection, use one short run to check the current telemetry. Repeat the three-preflight sequence if the connection changes or the short check fails. [Saved preflights and RSS evidence](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up)
+The market-data-only route passed three consecutive short preflights. The latest 30-minute repeat failed at 73.68 MiB RSS growth. On the same intended connection, use one short run to check the compact Binance catalogue and loopback polling. Repeat the three-preflight sequence if the connection changes or the short check fails. [Saved preflights](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) [Repeat and profile](TESTING_AND_ACCEPTANCE.md#ops-02-rss-repeat-and-v8-allocation-profile)
 
 ```powershell
 function Invoke-Ops02 {
@@ -52,7 +52,7 @@ Invoke-Ops02 report $smoke.runId
 Get-Content -LiteralPath (Join-Path $smoke.directory 'events.jsonl') -TotalCount 1
 ```
 
-Confirm a passed report, every regular poll fresh, clean teardown and `version: 2` in the start record. Then use the `btc30` command below with the same 60-second warm-up, polling load and four drills. Capture dashboard observations. Review the entire new series and the first/last memory comparison before starting 2 hours or 24 hours. Keep the failed run and its original verdict alongside the new evidence.
+Confirm a passed report, every regular poll fresh, clean teardown and `version: 3` with `apiTransport: "loopback-http"` in the start record. Then use the `btc30` command below with the same 60-second warm-up, polling load and four drills. Capture dashboard observations. Review the entire new series and the first/last memory comparison before starting 2 hours or 24 hours. Keep both failed runs and their original verdicts alongside the new evidence.
 
 To compare Windows private bytes with the runner's RSS and V8 counters, start this read-only monitor in a separate PowerShell terminal during the 30-minute run. It creates a new file beside the runner logs.
 
@@ -99,7 +99,7 @@ Invoke-Ops02 report $run.runId
 
 Use the corresponding start command for each later stage. The worker writes `run.json` (including Git SHA, working tree, Node and OS versions and exact runner arguments), `events.jsonl`, `stdout.log`, `stderr.log` and the final `report.json` under `tmp/ops-02-background/<runId>/`. To resume monitoring from another terminal, define `Invoke-Ops02` there and pass the saved run ID to `status` or `report`.
 
-The runner polls eight local API resources once per second and samples memory and active resources every ten seconds. It pauses incoming sockets to make books stale, terminates the sockets and waits for reconnects, gracefully stops and starts, and performs an emergency stop with a denied Start, reset and separate Start. The drills start at approximately the following offsets from `first-fresh`, in order. The first drill waits for five fresh baseline samples, and ongoing unplanned outages delay drills until recovery. Use the `drill-start` events as the record of actual timing.
+The runner polls eight local API resources once per second and samples memory and active resources every ten seconds. With a listener it sends and parses the same JSON over real loopback HTTP, with the client and server inside the measured process. It pauses incoming sockets to make books stale, terminates the sockets and waits for reconnects, gracefully stops and starts, and performs an emergency stop with a denied Start, reset and separate Start. The drills start at approximately the following offsets from `first-fresh`, in order. The first drill waits for five fresh baseline samples, and ongoing unplanned outages delay drills until recovery. Use the `drill-start` events as the record of actual timing.
 
 | Stage | Stale | Socket drop | Graceful stop | Emergency stop |
 | --- | --- | --- | --- | --- |

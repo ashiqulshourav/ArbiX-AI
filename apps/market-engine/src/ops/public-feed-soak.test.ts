@@ -28,7 +28,7 @@ it("closes the isolated store when cancelled before discovery", () => {
     const events = readFileSync(output, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
     expect(events.map(({ kind }) => kind)).toEqual(["start", "cancel-requested", "teardown-start", "teardown", "result"]);
     expect(events[0]).toMatchObject({
-      version: 2, initialResources: {
+      version: 3, apiTransport: "loopback-http", initialResources: {
         rss: expect.any(Number), rssBeforeGc: expect.any(Number), heapTotal: expect.any(Number),
         external: expect.any(Number), arrayBuffers: expect.any(Number), v8PhysicalHeapBytes: expect.any(Number),
         websocket: [], sqlite: { open: true, walBytes: expect.any(Number), shmBytes: expect.any(Number), writerLockPresent: true },
