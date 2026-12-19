@@ -129,7 +129,8 @@ async function worker(runId: string) {
     : ["--sample-ms", "10000", "--warmup-s", "60", "--scenarios", "stale,socket-drop,graceful,emergency", "--view-s", "20"];
   const runnerArgs = ["--duration-s", duration, "--symbols", symbols, ...checks,
     "--binance-market-data", "--poll-ms", "1000", "--port", "0",
-    "--out", join(directory, "events.jsonl"), "--cancel-file", join(directory, "cancel.request")];
+    "--out", join(directory, "events.jsonl"), "--cancel-file", join(directory, "cancel.request"),
+    "--dashboard-evidence", join(directory, "dashboard")];
   let ownsLock = false;
   let error: string | undefined;
   try {
@@ -156,19 +157,25 @@ async function worker(runId: string) {
     try {
       const log = events(directory);
       const result = log.find(({ kind }) => kind === "result");
+      const dashboardEvidence = log.find(({ kind }) => kind === "dashboard-result") ?? {
+        status: "failed", errors: ["Dashboard evidence result is missing"], cleanShutdown: false,
+      };
       const scratchEntries = readdirSync(scratch);
-      const cleanShutdown = result?.teardownVerified === true && scratchEntries.length === 0;
-      const exitCode = Number(process.exitCode ?? 0);
-      const passed = exitCode === 0 && !error && cleanShutdown && result?.passed === true;
+      const cleanShutdown = result?.teardownVerified === true && scratchEntries.length === 0 &&
+        dashboardEvidence.cleanShutdown === true;
+      const runnerPassed = !error && result?.passed === true;
+      const passed = runnerPassed && cleanShutdown && dashboardEvidence.status === "passed";
       const cancelled = !error && cleanShutdown && result?.cancelled === true;
       const reportPath = join(directory, "report.json");
       writeJson(reportPath, {
         ...owner, endedAt: new Date().toISOString(), status: passed ? "passed" : cancelled ? "cancelled" : "failed",
-        exitCode: passed ? 0 : 1, error: error ?? result?.failure ?? null, cleanShutdown, scratchEntries,
+        exitCode: passed ? 0 : 1,
+        error: error ?? result?.failure ?? (dashboardEvidence.status === "passed" ? null : "Dashboard evidence failed"),
+        cleanShutdown, scratchEntries, runnerStatus: runnerPassed ? "passed" : result?.cancelled ? "cancelled" : "failed",
         result, firstFresh: log.find(({ kind }) => kind === "first-fresh"), drills: log.filter(({ kind }) => kind === "drill-pass"),
         teardown: log.find(({ kind }) => kind === "teardown"), unexpectedErrors: log.filter(({ kind }) => kind === "unhandled-error"),
         resourceComparison: log.find(({ kind }) => kind === "resource-comparison"),
-        dashboardEvidence: preflight ? undefined : "requires separate review",
+        dashboardEvidence,
       });
       process.exitCode = passed ? 0 : 1;
     } finally {
@@ -190,6 +197,8 @@ function status(directory: string) {
     ...owner, pidStatus: pid, status: pid === "absent" ? "missing final report" : "in progress",
     cancellationRequested: existsSync(join(directory, "cancel.request")),
     api: log.find(({ kind }) => kind === "api-listening")?.address,
+    dashboard: log.find(({ kind }) => kind === "dashboard-result") ??
+      log.filter(({ kind }) => kind === "dashboard-capture" || kind === "dashboard-checkpoint").at(-1),
     firstFresh: log.find(({ kind }) => kind === "first-fresh"),
     latest: log.at(-1), latestSample: log.filter(({ kind }) => kind === "sample").at(-1),
   });

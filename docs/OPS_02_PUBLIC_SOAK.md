@@ -24,7 +24,8 @@ for ($attempt = 1; $attempt -le 3; $attempt++) {
         if ((Get-Date) -ge $deadline) { throw "Check or stop preflight $($run.runId) before retrying" }
     } while ($report.status -eq 'in progress')
     if ($report.status -ne 'passed' -or $report.exitCode -ne 0 -or
-        !$report.cleanShutdown -or !$report.firstFresh -or $report.firstFresh.recoveryMs -gt 60000 -or
+        !$report.cleanShutdown -or $report.dashboardEvidence.status -ne 'passed' -or
+        !$report.firstFresh -or $report.firstFresh.recoveryMs -gt 60000 -or
         !$report.result.passed -or $report.result.measuredMs -lt 20000 -or $report.result.polls -lt 1 -or
         $report.result.healthy -ne $report.result.polls -or $report.unexpectedErrors.Count -ne 0) {
         throw "Preflight $attempt failed. Review tmp/ops-02-background/$($run.runId)"
@@ -37,7 +38,7 @@ If preflight fails, review `events.jsonl`, `stderr.log` and `report.json`. Give 
 
 ## RSS follow-up
 
-The market-data-only route passed three consecutive short preflights. The latest 30-minute BTC runner passed at 44.68 MiB RSS growth. The 2-hour stage awaits acceptance of matching dashboard and paired API evidence from that 30-minute run. [Saved preflights](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) [Latest review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review)
+The market-data-only route passed three consecutive short preflights. The saved 30-minute BTC runner passed at 44.68 MiB RSS growth and remains pending operator acceptance for missing same-run dashboard evidence. The automated observer collects evidence on new launches. The 2-hour stage still requires a fully evidenced 30-minute pass. [Saved preflights](TESTING_AND_ACCEPTANCE.md#ops-02-rss-failure-and-follow-up) [Latest live review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review)
 
 For a future telemetry check on the same intended connection, use the short preset. Repeat the three-preflight sequence if the connection changes or the short check fails.
 
@@ -54,7 +55,7 @@ Invoke-Ops02 report $smoke.runId
 Get-Content -LiteralPath (Join-Path $smoke.directory 'events.jsonl') -TotalCount 1
 ```
 
-Confirm a passed report, every regular poll fresh, clean teardown and `version: 3` with `apiTransport: "loopback-http"` in the start record. For each approved measured stage, capture dashboard observations and review the entire series and first/last memory comparison. Keep the failed receipts alongside the accepted evidence.
+Confirm a passed report, `dashboardEvidence.status: "passed"`, every regular poll fresh and clean teardown. The start record shows `apiTransport: "loopback-http"`. Review the dashboard artifacts, entire resource series and first/last memory comparison for each approved measured stage. Keep the failed receipts alongside the accepted evidence.
 
 To compare Windows private bytes with the runner's RSS and V8 counters, start this read-only monitor in a separate PowerShell terminal during the 30-minute run. It creates a new file beside the runner logs.
 
@@ -80,7 +81,7 @@ while (!(Test-Path -LiteralPath (Join-Path $soakDir 'report.json'))) {
 
 ## Unattended Windows run
 
-Use the same PowerShell session with `Invoke-Ops02` defined. Start one approved stage at a time, review its full evidence, then approve the next duration and market load. Each worker binds an ephemeral loopback API port and runs independently of the launching terminal. Measured time starts after all selected books synchronize. Allow extra wall time for discovery, synchronization and teardown.
+Use the same PowerShell session with `Invoke-Ops02` defined. Start one approved stage at a time, review its full evidence, then approve the next duration and market load. Each worker binds an ephemeral loopback API port and runs independently of the launching terminal. Install a local Chrome, Edge or Chromium browser. The launcher finds a browser in standard install locations, or you can set `$env:ARBIX_SOAK_BROWSER` to the executable's absolute path before launch. Measured time starts after dashboard setup and feed synchronization. Allow extra wall time for setup and teardown.
 
 | Stage | Start command | USDT base assets | Expected sockets |
 | --- | --- | --- | ---: |
@@ -113,36 +114,15 @@ The runner polls eight local API resources once per second and samples memory an
 
 ### Dashboard and API evidence
 
-While the stage is running, open a second terminal at the repository root. Use the recorded run ID to route the dedicated dashboard to the isolated API. If the API address has yet to appear, rerun the status lookup. Open `http://127.0.0.1:31868` after Vite starts. Close that Vite session after the stage and use the next run's address for the next observation.
+Every background preset starts a separate Vite proxy on an ephemeral loopback port and a headless browser with a fresh profile. The observer opens Order Books and uses its ordinary refresh control. The runner owns lifecycle controls. The short preset captures running and final stopped states. Each extended preset also captures stale books, each drill recovery, graceful stop with unavailable books, emergency latch and reset eligibility, and reset while stopped.
 
-```powershell
-$runId = Read-Host 'Soak run ID'
-$state = pnpm --filter @arbix/market-engine exec node --import tsx src/ops/public-feed-background.ts status $runId |
-    Out-String | ConvertFrom-Json
-if ($state.status -ne 'in progress' -or $state.api -notmatch '^http://127\.0\.0\.1:\d+$') {
-    throw 'The isolated API address is unavailable. Check status again.'
-}
-$env:ARBIX_SOAK_API_PORT = ([uri]$state.api).Port.ToString()
-$env:VITE_API_BASE_URL = '/api'
-pnpm --filter @arbix/dashboard exec vite --host 127.0.0.1 --port 31868 --strictPort
-```
+Review the files under `tmp/ops-02-background/<runId>/dashboard/`.
 
-Observe the dashboard while the runner operates controls. Capture matching UTC timestamps, screenshots and API responses for running and fresh, stale, stopped and unavailable, emergency latched with reset eligibility, reset and stopped, and recovered and fresh. The runner holds the stale, stopped, latched and reset views long enough for one normal dashboard poll. In another shell, save paired direct and proxied reads during each observed state. Save the screenshots in the run directory.
+- `observations.jsonl` records the checkpoint request and capture times in UTC, paired direct and proxied `/status`, `/orderbooks` and `/arbitrage` responses, rendered engine and book states, and validation results.
+- Checkpoint PNGs show the rendered state. A failed checkpoint may include a diagnostic PNG and its last observed response and view.
+- `observer.log` and `teardown.json` record startup diagnostics and browser, proxy and scratch cleanup. `status` shows the latest dashboard checkpoint. The final report records `runnerStatus`, `dashboardEvidence` and the overall verdict. A capture failure or unconfirmed teardown makes the overall run fail even when the measured harness passes. Keep failed records.
 
-```powershell
-$runId = Read-Host 'Soak run ID'
-$state = pnpm --filter @arbix/market-engine exec node --import tsx src/ops/public-feed-background.ts status $runId |
-    Out-String | ConvertFrom-Json
-if ($state.status -ne 'in progress' -or $state.api -notmatch '^http://127\.0\.0\.1:\d+$') {
-    throw 'The isolated API address is unavailable. Check status again.'
-}
-$stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
-@{
-    utc = [DateTime]::UtcNow.ToString('o')
-    api = Invoke-RestMethod "$($state.api)/status"
-    dashboardProxy = Invoke-RestMethod 'http://127.0.0.1:31868/api/status'
-} | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 "tmp/ops-02-background/$runId/observation-$stamp.json"
-```
+Review the actual rendered states and paired responses alongside the independent feed and resource verdict. For a direct CLI run, pass `--port 0 --dashboard-evidence <new-directory>` to collect the same evidence. Use the existing 20-second observation windows when running the four drills.
 
 ## Acceptance for each stage
 

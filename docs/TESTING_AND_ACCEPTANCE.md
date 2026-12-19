@@ -354,6 +354,25 @@ Read-only verification parsed 228 JSONL records with Node, compared the embedded
 
 Hold `btceth2h` until the operator-view evidence from this run is available and accepted. OPS-02 remains TESTED. [Operator evidence checklist](OPS_02_PUBLIC_SOAK.md#dashboard-and-api-evidence)
 
+## OPS-02 unattended dashboard evidence
+
+Verified on Windows with Node 24.11.0 and pnpm 12.28.0 on the worktree based on `27cc58e`. The observer reuses the existing Vite proxy and an installed Chromium browser in a separate process. It captures a refreshed dashboard, pairs direct and proxied reads, checks paper-only status, latch and control eligibility, venue coverage and book health, and saves UTC timestamps with each capture. The worker keeps the existing runner verdict and marks the overall run failed when required dashboard evidence or clean observer shutdown is missing. Stage durations, view windows and growth, freshness and recovery gates remain in force.
+
+| Verification | Result |
+| --- | --- |
+| `pnpm --filter @arbix/dashboard exec vitest run scripts/soak-observer.test.mjs --maxWorkers=2` | 14 passed. Covers all checkpoint types, two- and three-symbol coverage, the three-second dashboard stale threshold, wrong proxy identity, and missing or inconsistent views. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/ops/public-feed-dashboard.test.ts src/ops/public-feed-soak.test.ts src/ops/public-feed-api.test.ts src/ops/public-feed-outage.test.ts src/ops/public-feed-resources.test.ts --maxWorkers=2` | Seven passed, including explicit missing-browser failure with clean proxy teardown and isolated SQLite cancellation. |
+| `pnpm --filter @arbix/market-engine typecheck` and `node --check apps/dashboard/scripts/soak-observer.mjs` | Passed. |
+| Detached fixture `start short` | Passed at 20.010 s with 20/20 fresh fixture polls. Running and stopped evidence passed, and the browser, proxy, SQLite writer and launch lock closed. [Offline marker](../tmp/ops-02-background/85fb80b0-5dd6-48b2-9cb7-8ef29058845a/offline-fixture.json) [Report](../tmp/ops-02-background/85fb80b0-5dd6-48b2-9cb7-8ef29058845a/report.json) |
+| Bounded offline checkpoint exercise | Passed all ten real-dashboard captures with intercepted public feeds, isolated SQLite and actual lifecycle transitions. Each capture has a timestamped PNG and paired responses. Visually checked the emergency screenshot against the capture record. [Observations](../tmp/ops02-dashboard-validation/checkpoints-eec31a53-ec3d-4e3f-b4ee-14396ef8be1d/dashboard/observations.jsonl) [Emergency screenshot](../tmp/ops02-dashboard-validation/checkpoints-eec31a53-ec3d-4e3f-b4ee-14396ef8be1d/dashboard/emergency-latched.png) [Teardown](../tmp/ops02-dashboard-validation/checkpoints-eec31a53-ec3d-4e3f-b4ee-14396ef8be1d/dashboard/teardown.json) |
+| `git diff --check` and evidence hashes | Passed. The prior live BTC receipt and JSONL matched their recorded hashes. |
+
+The first 12-second offline fixture demonstrated the failure path. The runner passed 46/46 polls and the overall process exited 1 when the observer read CSS-transformed badge text as a mismatch. The observer now reads the badge's underlying text. The failed fixture is retained. [Failure JSONL](../tmp/ops02-dashboard-fixture-cb07da37-4839-4fb9-965d-b8c85b6e79ca/events.jsonl)
+
+For the detached check, the local `worker-fixture.mjs` preload was passed in `NODE_OPTIONS` before running `pnpm --filter @arbix/market-engine exec node --import tsx src/ops/public-feed-background.ts start short` and retrieving `report` for the returned run ID. For the ten-state exercise, `pnpm --filter @arbix/market-engine exec node --unhandled-rejections=strict --import tsx --import <file-URL-of-feed-fixture.mjs> ../../tmp/ops02-dashboard-validation/exercise.mjs <new-output-directory>` drives the same API and observer on fixtures. [Worker fixture](../tmp/ops02-dashboard-validation/worker-fixture.mjs) [WebSocket and REST fixture](../tmp/ops02-capacity-profile/feed-fixture.mjs) [Checkpoint exercise](../tmp/ops02-dashboard-validation/exercise.mjs)
+
+Verification used offline feeds. The earlier live BTC run still lacks matching operator evidence and `btceth2h` remains gated. [Runbook](OPS_02_PUBLIC_SOAK.md#dashboard-and-api-evidence)
+
 ## MKT-01 market-rule refresh acceptance
 
 MKT-01 ran on the Windows worktree based on `fb65e0c` with public REST fixtures and temporary or in-memory SQLite stores. The registered prerequisites MD-01 and MD-02 were TESTED. OPS-02 remains TESTED with extended public soak pending.

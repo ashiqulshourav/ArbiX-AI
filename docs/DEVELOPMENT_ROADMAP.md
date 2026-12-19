@@ -25,7 +25,7 @@ Published phase labels come from Git or the implementation handoff. The roadmap 
 
 ## Current gate and near-term sequence
 
-1. **OPS-02 · Extended paper operation.** The latest 30-minute BTC runner passed duration, feed, drills, resource growth and teardown. Operator acceptance awaits matching dashboard and API evidence for that run. Hold the 2-hour BTC/ETH stage until the 30-minute stage is accepted. The 24-hour stage follows a passing 2-hour stage. Mark OPS-02 VERIFIED after all required stages pass. [Latest review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review)
+1. **OPS-02 · Extended paper operation.** The latest 30-minute BTC runner passed its measured gates and still lacks same-run operator evidence. New presets capture dashboard and API evidence automatically. The 2-hour BTC/ETH stage requires operator acceptance of a fully evidenced 30-minute run. The 24-hour stage follows a passing 2-hour stage. Mark OPS-02 VERIFIED after all required stages pass. [Latest live review](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review) [Observer validation](TESTING_AND_ACCEPTANCE.md#ops-02-unattended-dashboard-evidence)
 
 ## Future development
 

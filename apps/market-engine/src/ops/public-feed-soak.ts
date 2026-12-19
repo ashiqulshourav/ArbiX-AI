@@ -12,6 +12,7 @@ import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { createPublicFeedApiClient } from "./public-feed-api.js";
+import { dashboardCheckpoints, launchDashboardEvidence } from "./public-feed-dashboard.js";
 import { trackFeedOutage, type FeedOutage } from "./public-feed-outage.js";
 import { samplePublicFeedResources } from "./public-feed-resources.js";
 
@@ -27,6 +28,7 @@ const args = parseArgs({ options: {
   "binance-market-data": { type: "boolean" },
   port: { type: "string" },
   "cancel-file": { type: "string" },
+  "dashboard-evidence": { type: "string" },
   out: { type: "string" },
 } }).values;
 
@@ -43,7 +45,7 @@ const recoveryBudgetMs = 60_000;
 
 if (args.help) {
   console.log("Required: --duration-s SECONDS --out NEW_JSONL_FILE");
-  console.log("Options: --symbols BTC,ETH --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios stale,socket-drop,graceful,emergency --port 3001 --view-s 20 --cancel-file PATH --binance-market-data");
+  console.log("Options: --symbols BTC,ETH --poll-ms 1000 --sample-ms 10000 --warmup-s 60 --scenarios stale,socket-drop,graceful,emergency --port 3001 --view-s 20 --cancel-file PATH --binance-market-data --dashboard-evidence NEW_DIRECTORY");
 } else {
   await run();
 }
@@ -64,6 +66,9 @@ async function run() {
   assert(durationMs >= warmupMs + 10 * sampleMs + scenarios.length * (recoveryBudgetMs + 2 * viewMs),
     "Duration must cover warm-up, two five-sample windows and the selected drills");
   assert(args.out, "--out requires a new JSONL output path");
+  const dashboardDirectory = args["dashboard-evidence"];
+  assert(dashboardDirectory === undefined || port !== undefined, "Dashboard capture requires a loopback API port");
+  const dashboardViews = dashboardCheckpoints(scenarios);
 
   // Open the destination before discovery. Exclusive create preserves evidence from earlier runs.
   const outputPath = resolve(args.out);
@@ -135,6 +140,27 @@ async function run() {
   let checksComplete = false;
   let teardownVerified = false;
   let startedRuntime = false;
+  let dashboard: ReturnType<typeof launchDashboardEvidence> | undefined;
+  let dashboardPassed = dashboardDirectory === undefined;
+  let dashboardReported = false;
+
+  async function observe(checkpoint: string) {
+    if (!dashboard) return;
+    emit("dashboard-checkpoint", { checkpoint });
+    const capture = await dashboard.capture(checkpoint);
+    if (capture && !dashboardReported) emit("dashboard-capture", capture);
+  }
+
+  async function closeDashboard() {
+    if (dashboardDirectory === undefined || dashboardReported) return;
+    dashboardReported = true;
+    const evidence = dashboard ? await dashboard.close() : {
+      status: "failed", cleanShutdown: true, expected: dashboardViews, captures: [], missing: dashboardViews,
+      errors: [failure ?? "Dashboard observer did not start"], directory: dashboardDirectory,
+    };
+    dashboardPassed = evidence.status === "passed";
+    emit("dashboard-result", evidence);
+  }
 
   async function poll(expectedState = "RUNNING", latch: string | null = null) {
     const checkMarketData = expectedState === "RUNNING" || startedRuntime;
@@ -216,12 +242,18 @@ async function run() {
       const address = await app.listen({ host: "127.0.0.1", port });
       apiClient.useLoopback(address);
       emit("api-listening", { address });
+      if (dashboardDirectory !== undefined) {
+        dashboard = launchDashboardEvidence(resolve(dashboardDirectory), address, symbols, dashboardViews);
+        assert(await dashboard.ready, "Dashboard observer failed to start. Review dashboard evidence logs.");
+        abort.signal.throwIfAborted();
+      }
     }
     await runtime.start();
     startedRuntime = true;
     emit("first-fresh", { recoveryMs: await waitForFeed() });
     const from = elapsed();
     measurementStartedAt = from;
+    void observe("running");
     const end = from + durationMs;
     let nextSample = from + warmupMs;
     let nextWarmupSample = from;
@@ -245,6 +277,7 @@ async function run() {
             const { ready, scan } = await poll();
             assert(scan && !ready && scan.opportunities.length === 0 && scan.diagnostics.staleOrderBook > 0);
             emit("stale-rejected", { rejectedDirections: scan.diagnostics.staleOrderBook });
+            void observe("stale");
             await pause(viewMs);
             emit("stale-before-resume", samplePublicFeedResources(database, sockets, false));
           } finally {
@@ -261,16 +294,19 @@ async function run() {
           else assert.equal((await runtime.stop()).state, "STOPPED");
           verifyTeardown();
           await poll(emergency ? "ERROR" : "STOPPED", emergency ? "operator" : null);
+          void observe(emergency ? "emergency-latched" : "graceful-stopped");
           await pause(viewMs);
           if (emergency) {
             await apiClient.json("/control/start", 409, "POST");
             runtime.resetEmergencyStop();
             await poll("STOPPED");
+            void observe("emergency-reset");
             await pause(viewMs);
           }
           await runtime.start();
         }
         emit("drill-pass", { scenario, recoveryMs: await waitForFeed(), durationMs: elapsed() - drillStart });
+        void observe(`${scenario}-recovered`);
         console.info(`OPS-02 drill passed · ${scenario}`);
         completedDrills++;
         continue;
@@ -344,6 +380,8 @@ async function run() {
       const durable = new ExecutionPersistenceRepository(database).initializeSession();
       assert(Object.values(durable).every((rows) => rows.length === 0), "Public feeds produced a financial write");
       assert.equal(repo.loadPaperControlState()?.kind, retainedLatch ? "operator" : "stopped");
+      if (startedRuntime && !abort.signal.aborted) await observe("stopped");
+      await closeDashboard();
       apiClient.close();
       await app.close();
       database.close();
@@ -362,6 +400,7 @@ async function run() {
     } catch (error) {
       failure = [failure, String(error)].filter(Boolean).join(" | ");
     } finally {
+      await closeDashboard();
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
       process.off("uncaughtExceptionMonitor", onUnhandledError);
@@ -377,5 +416,5 @@ async function run() {
     }
   }
   console.log(`OPS-02 public feed result: ${outputPath}`);
-  if (failure || !checksComplete) process.exitCode = 1;
+  if (failure || !checksComplete || !dashboardPassed) process.exitCode = 1;
 }

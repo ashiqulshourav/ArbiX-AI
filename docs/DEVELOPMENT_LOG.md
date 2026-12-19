@@ -147,3 +147,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Reviewed run `a6cc1584-3c03-435c-83e4-b2eabc1cc27f` on clean `fce4177`. The runner passed 1,800.005 s with 99.88% fresh polls, all four drills and clean teardown. Recomputed growth from the 165 regular samples. RSS grew 44.68 MiB against 64 MiB, and post-GC heap grew 2.61 MiB against 32 MiB. [Review and evidence](TESTING_AND_ACCEPTANCE.md#ops-02-btc30-runner-pass-and-acceptance-review)
 - Operator acceptance remains pending. The runner's direct API assertions passed. Matching dashboard captures and paired direct/proxy observations were absent from the saved evidence. Hold `btceth2h` and keep OPS-02 at TESTED until the operator evidence is accepted.
+
+## 2026-12-19 | OPS-02 unattended dashboard evidence
+
+- Added a separate local Vite and headless Chromium observer to every background preset. Each checkpoint saves a screenshot, UTC timestamps, rendered state and validated direct/proxy API responses. The final report preserves the measured runner verdict and records capture and teardown outcomes.
+- Twenty-one focused tests, engine typecheck, the ten-checkpoint offline exercise and a detached 20-second fixture passed on the worktree based on `27cc58e`. The first offline capture failure and the earlier live receipts were preserved. OPS-02 stays TESTED and the old BTC runner pass still awaits operator evidence. [Verification](TESTING_AND_ACCEPTANCE.md#ops-02-unattended-dashboard-evidence)
