@@ -86,6 +86,16 @@ function sendMessage(socket: InstanceType<typeof FakeWebSocket>, message: unknow
   socket.emit("message", { toString: () => JSON.stringify(message) });
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 afterEach(async () => {
   for (const socket of FakeWebSocket.instances) {
     if (socket.readyState !== FakeWebSocket.CLOSED) socket.emit("close");
@@ -95,6 +105,7 @@ afterEach(async () => {
   orderBookManager.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("order book adapter asynchronous shutdown", () => {
@@ -204,6 +215,84 @@ describe("order book adapter asynchronous shutdown", () => {
     expect(client.getBook("BTC/USDT")?.updateId).toBe(100);
     expect(orderBookManager.getConnectionState("binance", "BTC/USDT")).toBe("connected");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts Binance snapshot fetch and waits for cancellation cleanup during stop", async () => {
+    vi.useFakeTimers();
+    const pending = deferred<Response>();
+    const fetchSnapshot = vi.fn<typeof fetch>().mockReturnValue(pending.promise);
+    vi.stubGlobal("fetch", fetchSnapshot);
+    const errors = vi.spyOn(console, "error");
+    const client = new BinanceOrderBookClient([{ symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" }]);
+    clients.push(client);
+    client.start();
+    const socket = FakeWebSocket.instances[0]!;
+    openSocket(socket);
+
+    const signal = fetchSnapshot.mock.calls[0]?.[1]?.signal;
+    const stop = client.stop();
+    let finished = false;
+    void stop.then(() => { finished = true; });
+    socket.emit("close");
+
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signal?.aborted).toBe(true);
+      expect(finished).toBe(false);
+      expect(() => client.start()).toThrow("shutdown is pending");
+    } finally {
+      pending.reject(signal?.reason ?? new Error("Fixture released"));
+      await stop;
+    }
+
+    expect(finished).toBe(true);
+    expect(errors).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(client.getBook("BTC/USDT")).toBeNull();
+  });
+
+  it("discards Binance snapshot bodies that finish after stop and allows a fresh restart", async () => {
+    vi.useFakeTimers();
+    const snapshot = { lastUpdateId: 100, bids: [["100", "1"]], asks: [["101", "1"]] };
+    const body = deferred<typeof snapshot>();
+    const response = Response.json(snapshot);
+    const readBody = vi.spyOn(response, "json").mockReturnValue(body.promise);
+    const fetchSnapshot = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(Response.json({ ...snapshot, lastUpdateId: 200 }));
+    vi.stubGlobal("fetch", fetchSnapshot);
+    const client = new BinanceOrderBookClient([{ symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" }]);
+    clients.push(client);
+    const book = orderBookManager.get("binance", "BTC/USDT")!;
+    const load = vi.spyOn(book, "loadSnapshot");
+    client.start();
+    const socket = FakeWebSocket.instances[0]!;
+    openSocket(socket);
+    await Promise.resolve();
+
+    const stop = client.stop();
+    let finished = false;
+    void stop.then(() => { finished = true; });
+    socket.emit("close");
+
+    try {
+      expect(readBody).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished).toBe(false);
+    } finally {
+      body.resolve(snapshot);
+      await stop;
+    }
+
+    expect(load).not.toHaveBeenCalled();
+    expect(book.isValid()).toBe(false);
+    expect(orderBookManager.get("binance", "BTC/USDT")).toBeUndefined();
+
+    client.start();
+    openSocket(FakeWebSocket.instances[1]!);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getBook("BTC/USDT")?.updateId).toBe(200);
+    expect(load).toHaveBeenCalledOnce();
   });
 
   it("ignores late Bybit events after stop and restart", async () => {
@@ -335,7 +424,7 @@ describe("order book adapter asynchronous shutdown", () => {
     expect(diagnostic).toHaveBeenCalled();
   });
 
-  it("ignores a delayed Binance snapshot after shutdown", async () => {
+  it("ignores delayed Binance snapshot headers after stop begins", async () => {
     let resolveSnapshot!: (response: Response) => void;
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
       resolveSnapshot = resolve;
@@ -352,15 +441,16 @@ describe("order book adapter asynchronous shutdown", () => {
 
     const stop = client.stop();
     socket.emit("close");
-    await stop;
-    resolveSnapshot(new Response(JSON.stringify({
+    const response = Response.json({
       lastUpdateId: 10,
       bids: [["100", "1"]],
       asks: [["101", "1"]],
-    }), { status: 200 }));
-    await Promise.resolve();
-    await Promise.resolve();
+    });
+    const readBody = vi.spyOn(response, "json");
+    resolveSnapshot(response);
+    await stop;
 
+    expect(readBody).not.toHaveBeenCalled();
     expect(client.getBook("BTC/USDT")).toBeNull();
   });
 

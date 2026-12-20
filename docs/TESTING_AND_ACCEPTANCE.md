@@ -617,3 +617,16 @@ Fixtures checked that reading the monitor leaves the scanner idle, exposes a pen
 | `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, `git diff --check`, and PowerShell parser check of the runbook | Passed. The initial engine typecheck flagged an unreachable state comparison. An explicit return after pausing an unresolved execution resolved it. |
 
 No public REST or WebSocket requests, live market evidence, automated operator Start, long soaks, stress tests or full-suite reruns were part of this batch. Complete the [operator runbook](PAPER_03_OPERATOR_RUN.md) to add real-market evidence. A no-candidate outcome can verify feed and lifecycle operation. Genuine rechecks, settled P&L and real interruption/recovery remain conditional on the events observed. Leave OPS-02 pending.
+
+## PAPER-03 resource-safety corrections
+
+**Ready for manual preflight after operator approval.** Verified the worktree based on `1c592fd` on Windows. The prebuild fixtures used a mocked Vite subprocess and isolated checkout directories. They covered reuse on launch and reopen, missing and stale inputs, copied or altered artifacts, failed preparation preserving a verified build, and the ordinary build path outside PAPER-03. The Binance fixtures used mocked fetch and sockets. Stop aborts the snapshot, waits for request cleanup and socket closure, ignores late headers and bodies, and permits normal synchronization on an explicit restart. The runbook reads allocations from the existing scoped status response.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/api/local-dashboard.test.ts src/adapters/orderbook-adapter-shutdown.test.ts --testNamePattern 'local PAPER-03 dashboard artifacts\|Binance\|shares one pending shutdown operation' --pool=threads --maxWorkers=1 --no-file-parallelism` | 10 passed, 7 outside the filter. The initial run exposed a fixture waiting for Stop before releasing its mocked response. The fixture now releases the response during Stop and checks that the body is ignored. |
+| `pnpm --filter @arbix/market-engine typecheck` | Passed after replacing the test-only promise helper with an ES2022-compatible deferred promise. |
+| `pnpm --filter @arbix/dashboard typecheck` | Passed. |
+| PowerShell `Parser.ParseInput` on the six operator runbook blocks and `git diff --check` | Passed without executing the runbook commands. |
+
+Real Vite preparation, combined launch and reopen, socket cancellation on the public network, PC resource headroom and market outcomes remain unverified for this batch. No API, dashboard, public feeds, automation or paper trades were started. No resource measurements were taken. OPS-02 remains pending. [Operator runbook](PAPER_03_OPERATOR_RUN.md)

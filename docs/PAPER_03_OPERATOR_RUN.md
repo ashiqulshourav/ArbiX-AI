@@ -4,9 +4,20 @@ Use one supervised BTC/USDT session on Binance and Bybit. The existing PAPER-01 
 
 The profile uses at most a 40 USDT paired limit, split evenly between the venues, and honors a lower protected startup ceiling. With the default trial settings, the paper wallet starts with 20 USDT at Binance and up to 18 USDT worth of BTC at Bybit using the captured reference mark. There is no pre-positioned inventory for the reverse route. PAPER-01 still requires separate explicit automation opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
 
-## Prepare and launch
+## Prepare the dashboard separately
 
-Run in a fresh PowerShell terminal from the repository root after stopping any other ArbiX session. The first request is a deliberate public Binance REST price lookup for the paper baseline. It does not connect the WebSocket feeds or prove an executable quote. If it fails, stop setup and retry only when the PC and internet are available.
+From the repository root, close any other ArbiX session and prepare the dashboard once when the PC has capacity. With the existing dependencies installed, this foreground command only builds and records the lightweight dashboard under checkout scratch. It holds the same checkout lock as the launcher. It starts no API or feeds and makes no exchange requests.
+
+```powershell
+pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts
+if ($LASTEXITCODE -ne 0) { throw 'PAPER-03 dashboard preparation failed.' }
+```
+
+Trial launch and reopen require this verified prebuild from the same checkout. Both refuse missing, stale or mismatched artifacts before opening the paper database or listening. If refused, close other ArbiX sessions, allow the PC to settle, and run the preparation command separately. The PAPER-03 launcher never runs Vite. An ordinary launch without the PAPER-03 mark retains its normal build workflow.
+
+## Launch and check STOPPED after operator approval
+
+Use a fresh PowerShell terminal in the repository root. The deliberate public Binance REST price lookup below supplies the paper baseline. It leaves the WebSocket feeds off and provides no evidence of executable prices. If it fails, stop setup and retry only when the PC and internet are available.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -23,7 +34,16 @@ Write-Host "PAPER-03 evidence directory $trial"
 .\scripts\Start-Arbix.ps1
 ```
 
-Open [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution). Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the **PAPER-03 trial** panel, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. Inspect [Risk Management](http://127.0.0.1:5173/risk) if you need to confirm the venue allocations. When ready, click **Start** in Engine Control. Use one Start for this trial.
+Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the **PAPER-03 trial** panel, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. In a second PowerShell terminal, make a single read of the scoped status endpoint while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
+
+```powershell
+$preflight = Invoke-RestMethod 'http://127.0.0.1:5173/api/status?view=paper-execution' -TimeoutSec 5
+$capital = $preflight.paperMonitor.capital
+$capital | Select-Object activeGlobalCapitalLimit, activeGlobalExposure
+$capital.exchangeAllocations | Select-Object binance, bybit
+```
+
+Confirm `paperMonitor.capital.exchangeAllocations` reports 20 USDT on Binance and 20 USDT on Bybit at the default 40 USDT trial ceiling, or half the intended lower protected ceiling on each venue. The active global limit must match the intended trial ceiling and active exposure must be zero. Leave the engine STOPPED if any field is missing or differs. When the operator approves continuation, click **Start** once in Engine Control.
 
 ## Observe, stop and capture
 
@@ -48,7 +68,7 @@ Invoke-RestMethod "$api/capital" | ConvertTo-Json -Depth 12 | Set-Content -Liter
 
 ## Verify durable reopen
 
-Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, mark and ceiling, and automation explicitly off. Keep the dashboard STOPPED.
+Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, mark and ceiling, and automation explicitly off. Keep the mark set so reopen uses the same verified dashboard prebuild. Keep the dashboard STOPPED.
 
 ```powershell
 $env:ARBIX_ENABLE_PAPER_AUTOMATION = '0'

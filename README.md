@@ -294,6 +294,8 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 
 Use the [PAPER-03 operator procedure](docs/PAPER_03_OPERATOR_RUN.md) for one supervised Binance/Bybit BTC/USDT session. It creates an isolated paper ledger, applies a trial ceiling of at most 40 USDT, and sizes from compatible venue rules at the operator's reference mark. The launcher opens **STOPPED**. Explicit automation opt-in and dashboard **Start** are required. The trial permits one guarded submission and requests **Stop** after 90 seconds, including discovery time. The operator can stop sooner using the existing controls.
 
+Prepare the lightweight dashboard separately from the repository root with `pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts`. PAPER-03 launch and reopen require the verified prebuild from this checkout and refuse stale or missing artifacts without running Vite. Before Start, verify Binance and Bybit allocations with one read of `paperMonitor.capital.exchangeAllocations` from `GET /api/status?view=paper-execution`. [Preparation and status checks](docs/PAPER_03_OPERATOR_RUN.md)
+
 The monitor's trial panel shows the configured reference, selected BTC size and Stop deadline. Save the actual P&L and leg/hold evidence after Stop and verify it on reopen with automation off. A fresh run with no eligible candidate contributes lifecycle evidence. Settlement and recovery remain unobserved until they occur. [Preflight evidence](docs/TESTING_AND_ACCEPTANCE.md#paper-03-public-market-trial-preflight)
 
 ## Development Setup

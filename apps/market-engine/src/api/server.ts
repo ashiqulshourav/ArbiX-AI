@@ -1,7 +1,7 @@
 import { createInterface, type Interface } from "node:readline";
 import { resolveDatabasePath } from "../persistence/database.js";
 import { buildApiApp } from "./app.js";
-import { buildLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
+import { loadLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
 import { resolveApiHost } from "./server-config.js";
@@ -22,7 +22,7 @@ let session: ReturnType<typeof acquireLocalSession> | undefined;
 let runtime: ReturnType<typeof createApiRuntime>["runtime"] | undefined;
 let engineDatabase: ReturnType<typeof createApiRuntime>["engineDatabase"];
 let app: ReturnType<typeof buildApiApp> | undefined;
-let preparation: ReturnType<typeof buildLocalDashboard> | undefined;
+let preparation: ReturnType<typeof loadLocalDashboard> | undefined;
 let terminal: Interface | undefined;
 let shutdownTask: Promise<void> | undefined;
 
@@ -71,7 +71,7 @@ if (process.send) {
 try {
   if (!shutdownTask) {
     session = acquireLocalSession();
-    if (local) preparation = buildLocalDashboard();
+    if (local) preparation = loadLocalDashboard();
   }
   const dashboardDirectory = await preparation;
   if (shutdownTask) {

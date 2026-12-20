@@ -220,3 +220,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added an isolated Binance/Bybit BTC/USDT profile for the existing launcher, coordinator and monitor. It uses at most 40 USDT in paired allocations, a funded shared quantity, one guarded submission and a 90-second Stop deadline from explicit Start. [Operator runbook](PAPER_03_OPERATOR_RUN.md)
 - Fixed startup sizing with Binance-style price bounds. Quantity and notional are checked before feeds open. Executable price bounds and ticks are checked on book levels. On the worktree based on `b2df24d`, 25 focused engine and two dashboard cases passed serially, with both package typechecks. Public feeds remained idle. Real eligibility, settlement and recovery evidence await the supervised operator trial. OPS-02 remains pending. [Preflight](TESTING_AND_ACCEPTANCE.md#paper-03-public-market-trial-preflight)
+
+## 2026-12-21 | PAPER-03 resource-safety corrections
+
+- Added separate dashboard preparation under the checkout lock. PAPER-03 launch and reopen verify the checkout, dashboard inputs and generated assets before opening the paper ledger. The Binance adapter cancels and awaits outstanding REST snapshots during Stop and discards late responses. The runbook uses one scoped status read for authoritative Binance and Bybit allocations.
+- On the worktree based on `1c592fd`, ten focused serial tests and both package typechecks passed. Actual dashboard preparation and launch, host resource use and real-market outcomes await manual verification. No ArbiX runtime or exchange connections were started. OPS-02 remains pending. [Verification](TESTING_AND_ACCEPTANCE.md#paper-03-resource-safety-corrections)

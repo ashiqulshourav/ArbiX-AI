@@ -38,6 +38,7 @@ interface SymbolState {
   snapshotTimer: ReturnType<typeof setTimeout> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   snapshotRequestId: number;
+  snapshotController: AbortController | null;
   connectionGeneration: number;
   connectionTimer: ReturnType<typeof setTimeout> | null;
   reconnectAttempts: number;
@@ -48,6 +49,7 @@ export class BinanceOrderBookClient {
   private readonly restUrl = "https://api.binance.com/api/v3/depth";
 
   private states = new Map<string, SymbolState>();
+  private readonly snapshotTasks = new Set<Promise<void>>();
   private stopped = true;
   private registered = true;
   private stopTask: Promise<void> | null = null;
@@ -74,6 +76,7 @@ export class BinanceOrderBookClient {
         snapshotTimer: null,
         reconnectTimer: null,
         snapshotRequestId: 0,
+        snapshotController: null,
         connectionGeneration: 0,
         connectionTimer: null,
         reconnectAttempts: 0,
@@ -158,6 +161,7 @@ export class BinanceOrderBookClient {
 
       state.connectionGeneration++;
       state.snapshotRequestId++;
+      state.snapshotController?.abort();
       this.clearHandshakeTimer(state);
 
       if (state.reconnectTimer) {
@@ -192,12 +196,16 @@ export class BinanceOrderBookClient {
       this.registered = false;
     }
 
-    this.stopTask = closeWebSockets(
+    const socketClose = closeWebSockets(
       sockets.map(({ state, socket }) => ({
         socket,
         label: `Binance ${state.config.symbol}`,
       })),
-    ).then(() => {
+    );
+    this.stopTask = Promise.allSettled([socketClose, ...this.snapshotTasks]).then((results) => {
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
+
       for (const { state, socket } of sockets) {
         if (state.socket === socket) state.socket = null;
       }
@@ -249,7 +257,7 @@ export class BinanceOrderBookClient {
 
       this.updateConnectionState(state, "synchronizing");
 
-      void this.synchronizeSnapshot(state, generation);
+      this.synchronizeSnapshot(state, generation);
     });
 
     socket.on("message", (rawData) => {
@@ -278,7 +286,7 @@ export class BinanceOrderBookClient {
         state.buffer = [];
         state.syncing = false;
         this.updateConnectionState(state, "synchronizing");
-        void this.synchronizeSnapshot(state, generation);
+        this.synchronizeSnapshot(state, generation);
       }
     });
 
@@ -308,6 +316,7 @@ export class BinanceOrderBookClient {
       state.buffer = [];
       state.syncing = false;
       state.snapshotRequestId++;
+      state.snapshotController?.abort();
 
       this.updateConnectionState(state, "disconnected");
 
@@ -340,7 +349,7 @@ export class BinanceOrderBookClient {
         state.book.invalidate();
 
         this.updateConnectionState(state, "synchronizing");
-        void this.synchronizeSnapshot(state, generation);
+        this.synchronizeSnapshot(state, generation);
       }
 
       return;
@@ -354,7 +363,7 @@ export class BinanceOrderBookClient {
       state.book.invalidate();
       this.updateConnectionState(state, "synchronizing");
 
-      void this.synchronizeSnapshot(state, generation);
+      this.synchronizeSnapshot(state, generation);
     }
   }
 
@@ -382,10 +391,10 @@ export class BinanceOrderBookClient {
     return true;
   }
 
-  private async synchronizeSnapshot(
+  private synchronizeSnapshot(
     state: SymbolState,
     generation: number,
-  ): Promise<void> {
+  ): void {
     if (
       this.stopped ||
       generation !== state.connectionGeneration ||
@@ -401,22 +410,41 @@ export class BinanceOrderBookClient {
     this.updateConnectionState(state, "synchronizing");
 
     const requestId = ++state.snapshotRequestId;
+    state.snapshotController?.abort();
+    const controller = new AbortController();
+    state.snapshotController = controller;
 
+    const task = this.loadSnapshot(state, generation, requestId, controller.signal);
+    this.snapshotTasks.add(task);
+    const forgetTask = () => {
+      this.snapshotTasks.delete(task);
+      if (state.snapshotController === controller) state.snapshotController = null;
+    };
+    void task.then(forgetTask, forgetTask);
+  }
+
+  private async loadSnapshot(
+    state: SymbolState,
+    generation: number,
+    requestId: number,
+    cancellation: AbortSignal,
+  ): Promise<void> {
     try {
       const params = new URLSearchParams({
         symbol: state.config.exchangeSymbol,
         limit: String(state.config.snapshotLimit ?? 1000),
       });
 
-      const response = await fetch(`${this.restUrl}?${params}`, {
-        signal: AbortSignal.timeout(15_000),
-      });
+      const signal = AbortSignal.any([cancellation, AbortSignal.timeout(15_000)]);
+      const response = await fetch(`${this.restUrl}?${params}`, { signal });
+      signal.throwIfAborted();
 
       if (!response.ok) {
         throw new Error(`Snapshot HTTP error: ${response.status}`);
       }
 
       const snapshot = (await response.json()) as BinanceSnapshot;
+      signal.throwIfAborted();
 
       if (
         this.stopped ||
@@ -458,6 +486,7 @@ export class BinanceOrderBookClient {
       console.log(`[BINANCE MULTI BOOK] ${state.config.symbol} synchronized.`);
     } catch (error) {
       if (
+        cancellation.aborted ||
         this.stopped ||
         generation !== state.connectionGeneration ||
         requestId !== state.snapshotRequestId
@@ -495,7 +524,7 @@ export class BinanceOrderBookClient {
         return;
       }
 
-      void this.synchronizeSnapshot(state, generation);
+      this.synchronizeSnapshot(state, generation);
     }, 2000);
   }
 
