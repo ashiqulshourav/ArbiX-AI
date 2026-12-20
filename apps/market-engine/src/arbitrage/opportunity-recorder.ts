@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
 import type { MarketExchangeId } from "../market/market-discovery.js";
 import type { EngineDatabase } from "../persistence/database.js";
+import { readPaperCycleCursor, readSettledSessionPnl } from "../persistence/session-paper-pnl.js";
 import { emptyArbitrageScan, type ArbitrageScanResult, type ScannerDiagnostics } from "./arbitrage-scanner.js";
 
 const HOUR_MS = 3_600_000;
 const RETENTION_HOURS = 168;
+const RETAINED_SESSIONS = 12;
 const FLUSH_INTERVAL_MS = 60_000;
 const MAX_SAMPLE_GAP_MS = 30_000;
 const diagnosticKeys = Object.keys(emptyArbitrageScan().diagnostics) as Array<keyof ScannerDiagnostics>;
@@ -19,10 +22,25 @@ interface OpportunityHour {
   diagnostics: Partial<ScannerDiagnostics>;
 }
 
-type ScannerSample = Pick<ArbitrageScanResult<MarketExchangeId>, "diagnostics"> & {
+type ScannerSample = Pick<ArbitrageScanResult<MarketExchangeId>, "diagnostics" | "evaluatedDirections"> & {
   opportunities: readonly (Pick<ArbitrageScanResult<MarketExchangeId>["opportunities"][number],
     "symbol" | "buyExchange" | "sellExchange" | "quantity"> & { result: { netProfit: string } })[];
 };
+
+interface OpportunitySession {
+  id: string;
+  startedAt: number;
+  endedAt: number | null;
+  runningMs: number;
+  observedMs: number;
+  scans: number;
+  freshScans: number;
+  distinctOpportunities: number;
+  estimatedNetProfit: string;
+  stopConfirmed: boolean | null;
+  settledPaper: ReturnType<typeof readSettledSessionPnl> | null;
+  settlementError: string | null;
+}
 
 function utcHour(now: number): number {
   return Math.floor(now / HOUR_MS) * HOUR_MS;
@@ -35,6 +53,13 @@ function oldestHour(hour: number): number {
 export class OpportunityRecorder {
   private readonly hours = new Map<number, OpportunityHour>();
   private readonly dirty = new Set<number>();
+  private readonly recentSessions: Array<{ report: OpportunitySession; dirty: boolean }> = [];
+  private session: {
+    report: OpportunitySession;
+    startedMonotonic: number;
+    previousObservation: number | null;
+    cursor: bigint | null;
+  } | null = null;
   private activeRoutes = new Set<string>();
   private sampleRoutes = new Set<string>();
   private previousScanAt: number | null = null;
@@ -53,14 +78,45 @@ export class OpportunityRecorder {
         const hour = JSON.parse(row) as OpportunityHour;
         this.hours.set(hour.hourStart, hour);
       }
+      const sessions = database.connection.prepare(`
+        SELECT statistics_json FROM scanner_session_statistics ORDER BY rowid DESC LIMIT ?
+      `).pluck().all(RETAINED_SESSIONS) as string[];
+      for (const row of sessions) {
+        this.recentSessions.push({ report: JSON.parse(row) as OpportunitySession, dirty: false });
+      }
       this.restored = true;
     } catch (error) {
       this.hours.clear();
+      this.recentSessions.length = 0;
       this.persistenceError = `Could not load opportunity history: ${String(error)}`;
     }
   }
 
+  beginSession(now = Date.now()): void {
+    const startedMonotonic = performance.now();
+    const report: OpportunitySession = { id: randomUUID(), startedAt: now, endedAt: null,
+      runningMs: 0, observedMs: 0, scans: 0, freshScans: 0, distinctOpportunities: 0,
+      estimatedNetProfit: "0", stopConfirmed: null, settledPaper: null, settlementError: null };
+    let cursor: bigint | null = null;
+    try {
+      cursor = readPaperCycleCursor(this.database.connection);
+    } catch (error) {
+      report.settlementError = `Could not establish the paper ledger start: ${String(error)}`;
+    }
+    this.session = { report, startedMonotonic, previousObservation: null, cursor };
+  }
+
   record(scan: ScannerSample, now: number): void {
+    const elapsed = performance.now();
+    const session = this.session;
+    if (session) {
+      session.report.scans++;
+      if (scan.evaluatedDirections > 0) session.report.freshScans++;
+      if (session.previousObservation !== null && elapsed - session.previousObservation <= MAX_SAMPLE_GAP_MS) {
+        session.report.observedMs += elapsed - session.previousObservation;
+      }
+      session.previousObservation = elapsed;
+    }
     const hour = utcHour(now);
     if (hour !== this.currentHour) {
       const cutoff = oldestHour(hour);
@@ -94,6 +150,10 @@ export class OpportunityRecorder {
       } else {
         bucket.distinctOpportunities++;
         bucket.estimatedNetProfit = net.plus(bucket.estimatedNetProfit).toString();
+        if (session) {
+          session.report.distinctOpportunities++;
+          session.report.estimatedNetProfit = net.plus(session.report.estimatedNetProfit).toString();
+        }
       }
     }
     this.activeRoutes.clear();
@@ -102,24 +162,51 @@ export class OpportunityRecorder {
     this.sampleRoutes = previousRoutes;
     this.previousScanAt = now;
 
-    const elapsed = performance.now();
     this.nextFlushAt ??= elapsed + FLUSH_INTERVAL_MS;
     if (elapsed >= this.nextFlushAt) this.flush();
   }
 
-  endSession(): void {
+  finishObserving(now = Date.now()): void {
+    if (this.session && this.session.report.endedAt === null) {
+      this.session.report.endedAt = now;
+      this.session.report.runningMs = performance.now() - this.session.startedMonotonic;
+    }
+  }
+
+  endSession(stopConfirmed = false): void {
     this.activeRoutes.clear();
     this.previousScanAt = null;
+    if (this.session) {
+      this.finishObserving();
+      const { report, cursor } = this.session;
+      report.stopConfirmed = stopConfirmed;
+      if (cursor !== null) {
+        try {
+          report.settledPaper = readSettledSessionPnl(this.database.connection, cursor);
+        } catch (error) {
+          report.settlementError = `Could not read settled paper P&L: ${String(error)}`;
+        }
+      }
+      this.recentSessions.unshift({ report, dirty: true });
+      this.recentSessions.length = Math.min(this.recentSessions.length, RETAINED_SESSIONS);
+      this.session = null;
+    }
     this.flush();
   }
 
   getSummary(recording: boolean, now = Date.now()) {
     const hour = utcHour(now);
     const cutoff = oldestHour(hour);
+    const sessions = this.recentSessions.map(({ report }) => report);
+    if (this.session) {
+      const { report, startedMonotonic } = this.session;
+      sessions.unshift(report.endedAt === null ? { ...report, runningMs: performance.now() - startedMonotonic } : report);
+    }
     return {
       recording,
       retentionHours: RETENTION_HOURS,
       persistenceError: this.persistenceError,
+      sessions,
       hours: [...this.hours.values()].filter(({ hourStart }) => hourStart >= cutoff && hourStart <= hour)
         .sort((a, b) => b.hourStart - a.hourStart),
     };
@@ -138,18 +225,38 @@ export class OpportunityRecorder {
 
   private flush(): void {
     this.nextFlushAt = performance.now() + FLUSH_INTERVAL_MS;
-    if (!this.restored || this.dirty.size === 0) return;
+    const sessionsDirty = this.recentSessions.some(({ dirty }) => dirty);
+    if (!this.restored || (this.dirty.size === 0 && !sessionsDirty)) return;
     try {
       this.database.transaction((connection) => {
-        const save = connection.prepare(`
-          INSERT INTO scanner_hourly_statistics (hour_start, statistics_json) VALUES (?, ?)
-          ON CONFLICT (hour_start) DO UPDATE SET statistics_json = excluded.statistics_json
-        `);
-        for (const hour of this.dirty) save.run(hour, JSON.stringify(this.hours.get(hour)));
-        connection.prepare("DELETE FROM scanner_hourly_statistics WHERE hour_start NOT BETWEEN ? AND ?")
-          .run(oldestHour(this.currentHour), this.currentHour);
+        if (this.dirty.size > 0) {
+          const save = connection.prepare(`
+            INSERT INTO scanner_hourly_statistics (hour_start, statistics_json) VALUES (?, ?)
+            ON CONFLICT (hour_start) DO UPDATE SET statistics_json = excluded.statistics_json
+          `);
+          for (const hour of this.dirty) save.run(hour, JSON.stringify(this.hours.get(hour)));
+          connection.prepare("DELETE FROM scanner_hourly_statistics WHERE hour_start NOT BETWEEN ? AND ?")
+            .run(oldestHour(this.currentHour), this.currentHour);
+        }
+        if (sessionsDirty) {
+          const saveSession = connection.prepare(`
+            INSERT INTO scanner_session_statistics (id, statistics_json) VALUES (?, ?)
+            ON CONFLICT (id) DO NOTHING
+          `);
+          // Older reports get lower rowids when several queued writes are retried together.
+          for (let index = this.recentSessions.length - 1; index >= 0; index--) {
+            const { report, dirty } = this.recentSessions[index]!;
+            if (dirty) saveSession.run(report.id, JSON.stringify(report));
+          }
+          connection.prepare(`
+            DELETE FROM scanner_session_statistics WHERE rowid IN (
+              SELECT rowid FROM scanner_session_statistics ORDER BY rowid DESC LIMIT -1 OFFSET ?
+            )
+          `).run(RETAINED_SESSIONS);
+        }
       });
       this.dirty.clear();
+      for (const session of this.recentSessions) session.dirty = false;
       this.persistenceError = null;
     } catch (error) {
       this.persistenceError = `Could not save opportunity history: ${String(error)}`;

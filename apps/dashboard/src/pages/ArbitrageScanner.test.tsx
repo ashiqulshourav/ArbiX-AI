@@ -99,11 +99,21 @@ describe("ArbitrageScanner", () => {
       recording: false, persistenceError: null, retentionHours: 168,
       hours: [{ hourStart, scans: 8, distinctOpportunities: 2, estimatedNetProfit: "0.42",
         peakEstimatedNetProfit: "0.31", observedDurationMs: 4_500, diagnostics: { nonProfitable: 7 } }],
+      sessions: [{ id: "test-session", startedAt: hourStart + 10_000, endedAt: hourStart + 71_000, stopConfirmed: true,
+        runningMs: 61_000, observedMs: 14_000, scans: 4, freshScans: 3, distinctOpportunities: 2,
+        estimatedNetProfit: "0.42", settledPaper: { cycles: 2, netProfit: "-0.045" }, settlementError: null }],
     } });
     renderScanner(makeSnapshot({ data, error: null }));
     expect(screen.getByRole("heading", { name: "Opportunity history" })).toBeTruthy();
     expect(screen.getByText("Paused")).toBeTruthy();
-    const row = screen.getByRole("row", { name: /2026-12-20 12:00/ });
+    const session = within(screen.getByRole("region", { name: "Session profitability research" }));
+    expect(session.getByText("3/4")).toBeTruthy();
+    expect(session.getByText("61")).toBeTruthy();
+    expect(session.getByText("14")).toBeTruthy();
+    expect(session.getByText("0.42")).toBeTruthy();
+    expect(session.getByText("-0.045 (2 cycles)")).toBeTruthy();
+    const row = within(screen.getByRole("region", { name: "Hourly opportunity history" }))
+      .getByRole("row", { name: /2026-12-20 12:00/ });
     expect(within(row).getByText("0.42")).toBeTruthy();
     expect(within(row).getByText("4.5")).toBeTruthy();
     await userEvent.setup().click(within(row).getByText("1 category"));

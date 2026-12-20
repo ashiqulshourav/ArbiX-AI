@@ -229,6 +229,7 @@ export interface OpportunitySummary {
   recording: boolean;
   retentionHours: number;
   persistenceError: string | null;
+  sessions: OpportunitySession[];
   hours: Array<{
     hourStart: number;
     scans: number;
@@ -238,6 +239,21 @@ export interface OpportunitySummary {
     observedDurationMs: number;
     diagnostics: Partial<ScannerDiagnostics>;
   }>;
+}
+
+export interface OpportunitySession {
+  id: string;
+  startedAt: number;
+  endedAt: number | null;
+  runningMs: number;
+  observedMs: number;
+  scans: number;
+  freshScans: number;
+  distinctOpportunities: number;
+  estimatedNetProfit: string;
+  stopConfirmed: boolean | null;
+  settledPaper: { cycles: number; netProfit: string } | null;
+  settlementError: string | null;
 }
 
 export interface OverviewSnapshot {
@@ -801,17 +817,45 @@ function decodeScannerDiagnostics(value: unknown): ScannerDiagnostics {
   };
 }
 
+function decodeOpportunitySession(value: unknown): OpportunitySession {
+  const session = requireRecord(value, "opportunity session");
+  const settled = session.settledPaper === null ? null : requireRecord(session.settledPaper, "settled paper P&L");
+  const scans = requireCount(session.scans, "session scans");
+  const freshScans = requireCount(session.freshScans, "session fresh scans");
+  if (freshScans > scans) throw new Error("Unexpected session fresh coverage.");
+  return {
+    id: requireNonEmptyString(session.id, "opportunity session ID"),
+    startedAt: requireTimestamp(session.startedAt, "session start"),
+    endedAt: session.endedAt === null ? null : requireTimestamp(session.endedAt, "session end"),
+    runningMs: requireAge(session.runningMs, "running duration"),
+    observedMs: requireAge(session.observedMs, "observed duration"),
+    scans,
+    freshScans,
+    distinctOpportunities: requireCount(session.distinctOpportunities, "session distinct opportunities"),
+    estimatedNetProfit: requireNonNegativeNumericString(session.estimatedNetProfit, "session estimated net"),
+    stopConfirmed: session.stopConfirmed === null ? null : requireBoolean(session.stopConfirmed, "session stop confirmation"),
+    settledPaper: settled === null ? null : {
+      cycles: requireCount(settled.cycles, "settled paper cycles"),
+      netProfit: requireNumericString(settled.netProfit, "settled paper net"),
+    },
+    settlementError: session.settlementError === null ? null : requireString(session.settlementError, "session settlement error"),
+  };
+}
+
 function decodeOpportunitySummary(value: unknown): OpportunitySummary {
   const summary = requireRecord(value, "opportunity summary");
   const retentionHours = requireCount(summary.retentionHours, "opportunity retention hours");
   if (!Array.isArray(summary.hours) || summary.hours.length > retentionHours) {
     throw new Error("Unexpected opportunity history response shape.");
   }
+  const sessions = summary.sessions ?? [];
+  if (!Array.isArray(sessions)) throw new Error("Unexpected opportunity sessions response shape.");
   return {
     recording: requireBoolean(summary.recording, "opportunity recording status"),
     persistenceError: summary.persistenceError === null ? null
       : requireNonEmptyString(summary.persistenceError, "opportunity storage error"),
     retentionHours,
+    sessions: sessions.map(decodeOpportunitySession),
     hours: summary.hours.map((entry: unknown) => {
       const hour = requireRecord(entry, "opportunity hour");
       const diagnostics = requireRecord(hour.diagnostics, "hourly scanner diagnostics");

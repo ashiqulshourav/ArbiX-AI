@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import type {
   ArbitrageOpportunitySummary,
   MarketExchangeId,
+  OpportunitySession,
   OpportunitySummary,
   ScannerDiagnostics,
   TradingRuleCheck,
@@ -374,6 +375,49 @@ function OpportunityRow({
   );
 }
 
+function SessionResearch({ sessions }: { sessions: OpportunitySession[] }) {
+  if (sessions.length === 0) return null;
+  return (
+    <SectionCard title="Session research" className="scanner-section"
+      subtitle="Sampled time counts nearby scans. Fresh coverage is the share of scans with at least one fresh paired direction.">
+      <div className="scanner-table-scroll scanner-history-scroll" role="region" tabIndex={0} aria-label="Session profitability research">
+        <table className="data-table">
+          <thead><tr>
+            <th scope="col">Started (UTC)</th>
+            <th scope="col">State</th>
+            <th scope="col">Running (s)</th>
+            <th scope="col">Sampled (s)</th>
+            <th scope="col">Fresh scans</th>
+            <th scope="col">Distinct</th>
+            <th scope="col">Estimated net (USDT)</th>
+            <th scope="col">Settled paper P&amp;L (USDT)</th>
+          </tr></thead>
+          <tbody>
+            {sessions.map((session) => {
+              const started = new Date(session.startedAt).toISOString();
+              const state = session.stopConfirmed === null ? (session.endedAt === null ? "Running" : "Stopping")
+                : session.stopConfirmed ? "Stopped" : "Stop unconfirmed";
+              return (
+                <tr key={session.id}>
+                  <th scope="row"><time dateTime={started}>{started.slice(0, 19).replace("T", " ")}</time></th>
+                  <td>{state}</td>
+                  <td>{(session.runningMs / 1_000).toLocaleString(undefined, { maximumFractionDigits: 1 })}</td>
+                  <td>{(session.observedMs / 1_000).toLocaleString(undefined, { maximumFractionDigits: 1 })}</td>
+                  <td>{session.scans ? `${session.freshScans}/${session.scans}` : "No samples"}</td>
+                  <td>{session.distinctOpportunities.toLocaleString()}</td>
+                  <td>{session.estimatedNetProfit}</td>
+                  <td>{session.settledPaper ? `${session.settledPaper.netProfit} (${session.settledPaper.cycles} cycles)`
+                    : session.settlementError ? <span title={session.settlementError}>Unavailable</span> : "After Stop"}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </SectionCard>
+  );
+}
+
 function OpportunityHistory({ summary }: { summary: OpportunitySummary | null }) {
   return (
     <SectionCard
@@ -711,6 +755,7 @@ export function ArbitrageScanner() {
         ) : null}
       </SectionCard>
 
+      {scan?.opportunitySummary?.sessions && <SessionResearch sessions={scan.opportunitySummary.sessions} />}
       {scan?.opportunitySummary !== undefined && <OpportunityHistory summary={scan.opportunitySummary} />}
 
       <SectionCard

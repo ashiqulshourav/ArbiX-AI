@@ -191,3 +191,9 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added interactive RUNNING scan recording and read-only Scanner history from the existing response. Distinct route episodes, first and peak estimated net, sampled duration, and scanner reason counts aggregate by UTC hour. SQLite v3 uses the existing writer for batches and retains up to 168 hours. [Operator guide](../README.md#opportunity-history)
 - On the worktree based on `da53e0f`, 21 distinct engine cases and 37 dashboard cases passed across focused serial runs. The two child-process writer-lock checks passed with normal permissions after the sandboxed tsx user lookup failed. Both package typechecks passed. All evidence came from fixtures, with OPS-02 extended acceptance pending. [Commands and evidence](TESTING_AND_ACCEPTANCE.md#on-demand-opportunity-history)
+
+## 2026-12-20 | Operator-session profitability research
+
+- Recorded the operator's decision to run whenever the PC and connection are available. PROF-02 remains an optional controlled comparison. Documented the remaining opt-in coordinator, bounded rechecks, guarded execution integration, and acceptance work. [Roadmap](DEVELOPMENT_ROADMAP.md#remaining-integration-for-automated-paper-execution)
+- Added PROF-03 to ARB-05. Existing scans provide sampled time, fresh coverage, and distinct estimates. The Stop path freezes elapsed RUNNING time, reads settled USDT P&L from the durable ledger, and keeps up to 12 finalized reports. [Operator guide](../README.md#session-profitability-research)
+- On the worktree based on `952b04a`, 11 focused engine and seven dashboard cases passed serially. Five engine cases passed again after extending the loss and write-retry checks. Both package typechecks passed. Profitability on real books and OPS-02 acceptance remain pending. [Commands and evidence](TESTING_AND_ACCEPTANCE.md#operator-session-profitability-research)

@@ -535,3 +535,17 @@ Tested the working tree based on `da53e0f` with Node 24.11.0 and pnpm 12.28.0 on
 | `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, and `git diff --check` | Passed after the final edits. |
 
 Fixtures covered the existing scan path, idle and stopped requests, ordered-route deduplication, a UTC hour rollover, sparse diagnostic counts, bounded retention, durable reload, and atomic failure and retry. Fixtures used temporary SQLite stores and synthetic observations. Public market capture, production resource measurements, stress tests, full suites and soaks were outside this batch. PROF-02 retains its separate research ledger and workflow. OPS-02 extended acceptance remains pending. [Operator guide](../README.md#opportunity-history)
+
+## Operator-session profitability research
+
+Tested the worktree based on `952b04a` with Windows, Node 24.11.0 and pnpm 12.28.0. Each Vitest command used `--pool=threads --maxWorkers=1 --no-file-parallelism`.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/arbitrage/opportunity-recorder.test.ts src/api/local-operation.test.ts src/persistence/database.test.ts src/portfolio/paper-trade-executor.test.ts src/runtime/market-engine-runtime.test.ts --testNamePattern 'arbitrary session coverage\|deduplicates ordered routes\|batches writes\|retains a failed batch\|serves the local dashboard\|blocks an interrupted ledger\|creates and reopens\|opens a v3 store\|reviews and onboards populated\|runtime shutdown times out'` | 11 passed. Covered lifecycle, v3 upgrade, older wallet onboarding, and the existing timeout gate. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/pages/ArbitrageScanner.test.tsx` | Seven passed. The session fixture displays observed time, fresh scans, positive estimates and negative settled P&L separately. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/arbitrage/opportunity-recorder.test.ts src/api/local-operation.test.ts src/runtime/market-engine-runtime.test.ts --testNamePattern 'arbitrary session coverage\|batches writes\|retains a failed batch\|serves the local dashboard\|runtime shutdown times out'` | Five passed after extending coverage for a settled paired loss absent from the success trade list, and for atomic session report retry. |
+| `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed. Engine typecheck passed again after the final logic edits. |
+| `git diff --check` | Passed. |
+
+The isolated fixtures separated pre-session cycles, unresolved and reserved cycles, zero fills, paired wins and losses, and a recovery settled during simulated drain. They verified that gaps over 30 seconds and drain time contribute no sampled duration, and that the report retention limit survives a SQLite reopen. Independent operational acceptance and real market profitability evidence remain open. The PROF-02 workflow remains optional. OPS-02 extended acceptance remains pending. [Session research](../README.md#session-profitability-research)

@@ -234,6 +234,8 @@ Install the workspace dependencies once with `pnpm install`. Then run this from 
 
 Open [the local dashboard](http://127.0.0.1:5173). A healthy session starts in **STOPPED**. Select **Start** when you want to connect the public feeds and scan. The launcher serves the built dashboard and API from one loopback process. It uses a file-backed paper database and defaults to BTC and lightweight dashboard polling. An explicit `ARBIX_MARKET_SYMBOLS` or `VITE_LIGHTWEIGHT_POLLING` setting takes precedence. Existing paper capital and database settings still apply. The launcher has no startup registration or automatic restart.
 
+Start and stop whenever the PC and internet are available. Research can use those ordinary local sessions. Fixed UTC windows and peak-hour comparisons are optional.
+
 1. Select **Stop** and confirm. The runtime blocks new cycles, gives in-flight work time to settle through the existing paper reconciliation path, and closes the public feeds. Check for **STOPPED** and zero active or unresolved executions. The dashboard and database stay available for review.
 2. Press **Enter** in the launcher terminal to end the local session. **Ctrl+C** also requests graceful shutdown. You can request exit while the engine is running and the same drain applies. Wait for `ArbiX API and paper database closed.` before closing the terminal or shutting down Windows.
 3. If Stop reports **ERROR** or requires emergency attention, review the pending executions and reservations. **Emergency stop** blocks admission immediately and retains unresolved holds. Reset becomes available after the existing reconciliation and teardown checks pass. A reset leaves the engine **STOPPED** and a new **Start** is required.
@@ -248,7 +250,15 @@ Open **Arbitrage Scanner → Opportunity history** during a local session. The i
 
 Each UTC hour shows the scan count, distinct positive opportunities, summed first net estimates, peak net estimate, sampled duration, and the scanner's diagnostic counts. A distinct opportunity begins when a symbol, ordered venue pair, and configured quantity first return a positive estimate. A missing positive result, more than 30 seconds between samples, or a session stop ends continuity. Duration sums the time between qualifying observations per route and splits it at UTC hour boundaries. An isolated observation has zero duration. Scanner reason counts can overlap and depend on how often the scanner is requested.
 
-SQLite retains up to 168 UTC hourly aggregates. The API batches dirty hours at most once per minute when scans arrive, and flushes pending hours on Stop or graceful exit. An interrupted process can lose the unsaved batch. The history represents diagnostic estimates at the configured scan sizes. Use the separate PROF-02 study for delayed, inventory-aware paper fill evidence. [Verification](docs/TESTING_AND_ACCEPTANCE.md#on-demand-opportunity-history)
+SQLite retains up to 168 UTC hourly aggregates. The API batches dirty hours at most once per minute when scans arrive, and flushes pending hours on Stop or graceful exit. An interrupted process can lose the unsaved batch. The history represents diagnostic estimates at the configured scan sizes. [Verification](docs/TESTING_AND_ACCEPTANCE.md#on-demand-opportunity-history)
+
+### Session profitability research
+
+Open **Arbitrage Scanner → Session research** after Start. **Running** measures elapsed time from RUNNING until admission closes. **Sampled** adds the time between existing scans no more than 30 seconds apart. It excludes idle gaps, startup, and shutdown drain. **Fresh scans** shows how many sampled scans reached depth evaluation for at least one fresh paired direction, out of all scans in the session. A session with no requests has zero sampled time and no fresh samples. These numbers describe scan coverage and leave unobserved feed time unverified.
+
+**Estimated net** sums the first positive estimate per distinct episode. **Settled paper P&L** is read after Stop from completed USDT paper cycles admitted in that session, including paired losses and completed recoveries. It excludes zero fills and cycles with unreleased holds. `0 (0 cycles)` means the ledger shows no qualifying settlements. An unconfirmed stop keeps its own status and the reported P&L covers only settlements recorded at that stop. The dashboard scanner remains diagnostic-only.
+
+SQLite keeps the latest 12 finalized reports. The API adds one staged report on Stop or graceful exit using the existing writer. A force-closed session may leave hourly evidence from earlier batches and no finalized report. The optional bounded capture supplies delayed, inventory-aware paper execution evidence. [Capture workflow](#validate-btcusdt-with-a-short-paper-capture) · [Verification](docs/TESTING_AND_ACCEPTANCE.md#operator-session-profitability-research)
 
 ## Development Setup
 
@@ -319,6 +329,8 @@ pnpm --filter @arbix/market-engine --silent paper:validate --seconds 30 --out-di
 The directory contains `capture.jsonl` for `paper:screen`, `report.json` with opportunity counts, fees and slippage measurements, and a separate `paper.sqlite` store. The runner closes and reloads the ledger before reporting settled trades, retained holds and wallet movements. Quote estimates remain available when there are zero fills. Realized slippage is unavailable for those windows. Keep scratch files local. [Latest evidence and limitations](docs/TESTING_AND_ACCEPTANCE.md#bounded-btcusdt-paper-validation)
 
 ### PROF-02 multi-window BTC/USDT research
+
+This optional comparison has its own preselected UTC timetable. Ordinary local research and development can proceed using operator-chosen sessions.
 
 Create one local study before its first slot. The plan fixes four five-minute UTC start slots on that date, labelled Asia at 02:00, Europe at 08:00, US at 14:00 and quiet comparison at 22:00. These are sampling labels. Allow time for startup and the full capture inside each slot.
 
@@ -396,7 +408,7 @@ pnpm --filter @arbix/market-engine dev:api
 ### Onboard a populated legacy paper database
 
 Stop the API and close all SQLite clients using the database. Onboarding accepts
-an existing ArbiX schema v1, v2 or v3 file without SQLite journal sidecars. It respects
+an existing ArbiX schema v1 through v4 file without SQLite journal sidecars. It respects
 the engine's writer lock. Prepare a JSON file in the baseline array format above
 from the original simulated inventory. Include every ledger-touched exchange
 and asset, including explicit `"0"` amounts for assets first funded by a paper

@@ -537,6 +537,7 @@ export class MarketEngineRuntime {
       this.executionTracker.setRunning();
       this.started = true;
       this.startedAt = new Date().toISOString();
+      this.config.opportunityRecorder?.beginSession();
       this.scheduleMetadataRefresh();
     } catch (error) {
       if (signal.aborted) throw signal.reason;
@@ -645,6 +646,7 @@ export class MarketEngineRuntime {
       deferCompletion: true,
       onTimeout: () => this.latchEmergencyStop("drain-timeout"),
     });
+    this.config.opportunityRecorder?.finishObserving();
 
     if (stopStatus.state === "STOPPING") {
       await this.executionTracker.waitForExecutions();
@@ -674,8 +676,10 @@ export class MarketEngineRuntime {
         }
       }
     }
-    this.config.opportunityRecorder?.endSession();
-    return this.executionTracker.getStatus();
+    const status = this.executionTracker.getStatus();
+    this.config.opportunityRecorder?.endSession(status.state === "STOPPED" && !this.emergencyStopState &&
+      status.activeExecutionCount === 0 && status.unresolvedExecutionCount === 0);
+    return status;
   }
 
   private stopAdapters(): Promise<AdapterShutdownFailure[]> {

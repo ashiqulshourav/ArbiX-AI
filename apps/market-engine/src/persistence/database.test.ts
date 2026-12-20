@@ -82,7 +82,7 @@ describe("SQLite persistence foundation", () => {
     `).run();
     runMigrations(store.connection);
     expect(store.connection.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get())
-      .toEqual({ count: 3 });
+      .toEqual({ count: 4 });
     store.close();
     openStores.pop();
 
@@ -96,14 +96,29 @@ describe("SQLite persistence foundation", () => {
     });
     expect(reopened.connection.prepare(
       "SELECT COUNT(*) AS count FROM schema_migrations",
-    ).get()).toEqual({ count: 3 });
+    ).get()).toEqual({ count: 4 });
     expect(reopened.connection.prepare(
       "SELECT name FROM schema_migrations ORDER BY version",
     ).all()).toEqual([
       { name: "initial_paper_state_schema" },
       { name: "wallet_initial_baseline" },
       { name: "scanner_hourly_statistics" },
+      { name: "scanner_session_statistics" },
     ]);
+  });
+
+  it("opens a v3 store and preserves hourly scanner history when adding session reports", () => {
+    const path = join(makeTempDirectory(), "v3.sqlite");
+    const legacy = new Database(path);
+    try {
+      runMigrations(legacy, ENGINE_DATABASE_MIGRATIONS.slice(0, 3));
+      legacy.prepare("INSERT INTO scanner_hourly_statistics VALUES (?, ?)").run(3_600_000, '{"scans":2}');
+    } finally {
+      legacy.close();
+    }
+    const upgraded = createStore(path);
+    expect(upgraded.connection.prepare("SELECT statistics_json FROM scanner_hourly_statistics").pluck().get()).toBe('{"scans":2}');
+    expect(upgraded.connection.prepare("SELECT COUNT(*) FROM scanner_session_statistics").pluck().get()).toBe(0);
   });
 
   it("rolls back a failed migration, including migration bookkeeping", () => {
@@ -376,6 +391,7 @@ describe("SQLite persistence foundation", () => {
       { version: 1, name: "initial_paper_state_schema" },
       { version: 2, name: "wallet_initial_baseline" },
       { version: 3, name: "scanner_hourly_statistics" },
+      { version: 4, name: "scanner_session_statistics" },
     ]);
     expect(upgraded.connection.prepare("PRAGMA table_info(wallet_balances)").all())
       .toEqual(walletBalanceColumns);

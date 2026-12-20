@@ -41,7 +41,7 @@ it("serves the local dashboard and keeps market work idle until explicit Start",
       mode: "paper-only", orderBooks: { registered: 0 } });
     expect((await app.inject("/api/arbitrage")).json()).toMatchObject({ evaluatedDirections: 0, opportunities: [] });
     expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
-      .toMatchObject({ recording: false, hours: [] });
+      .toMatchObject({ recording: false, hours: [], sessions: [] });
     expect(fetcher).not.toHaveBeenCalled();
     expect(getMarkets).not.toHaveBeenCalled();
 
@@ -49,11 +49,12 @@ it("serves the local dashboard and keeps market work idle until explicit Start",
     expect(fetcher).toHaveBeenCalledTimes(3);
     await app.inject("/api/arbitrage");
     expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
-      .toMatchObject({ recording: true, hours: [{ scans: 2 }] });
+      .toMatchObject({ recording: true, hours: [{ scans: 2 }], sessions: [{ scans: 2, freshScans: 0, settledPaper: null }] });
     expect(getMarkets).toHaveBeenCalledTimes(2);
     expect((await app.inject({ method: "POST", url: "/api/control/stop" })).json().masterState).toBe("STOPPED");
     expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
-      .toMatchObject({ recording: false, hours: [{ scans: 2 }] });
+      .toMatchObject({ recording: false, hours: [{ scans: 2 }], sessions: [{ scans: 2, stopConfirmed: true,
+        settledPaper: { cycles: 0, netProfit: "0" } }] });
     expect(getMarkets).toHaveBeenCalledTimes(2);
     expect(database.connection.prepare("SELECT COUNT(*) FROM scanner_hourly_statistics").pluck().get()).toBe(1);
   } finally {

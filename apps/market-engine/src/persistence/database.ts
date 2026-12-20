@@ -253,6 +253,18 @@ export const ENGINE_DATABASE_MIGRATIONS: readonly SchemaMigration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: "scanner_session_statistics",
+    up(database) {
+      database.exec(`
+        CREATE TABLE scanner_session_statistics (
+          id TEXT PRIMARY KEY,
+          statistics_json TEXT NOT NULL CHECK (json_type(statistics_json) = 'object')
+        ) STRICT;
+      `);
+    },
+  },
 ];
 
 export function resolveDatabasePath(path?: string): string {
