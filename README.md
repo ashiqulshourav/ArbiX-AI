@@ -262,7 +262,7 @@ SQLite keeps the latest 12 finalized reports. The API adds one staged report on 
 
 ### PAPER-01 automated paper execution
 
-PAPER-01 defaults to **Disabled**. For isolated paper acceptance, set `ARBIX_ENABLE_PAPER_AUTOMATION=1` in the launcher shell. Use a separate file-backed `ARBIX_DATABASE_PATH` with a verified paper inventory baseline and allocations within the existing USD 50 hard maximum. The API still opens **STOPPED**. Confirm **Paper automation · Enabled for this launch** in Engine Control, then explicitly select **Start**. Clear the opt-in for ordinary sessions while acceptance is pending.
+PAPER-01 defaults to **Disabled**. For an isolated automated paper session, set `ARBIX_ENABLE_PAPER_AUTOMATION=1` in the launcher shell. Use a separate file-backed `ARBIX_DATABASE_PATH` with a verified paper inventory baseline and allocations within the existing USD 50 hard maximum. The API still opens **STOPPED**. Confirm **Paper automation · Enabled for this launch** in Engine Control, then explicitly select **Start**. PAPER-02 passed bounded Windows acceptance with controlled books. Public-feed admission and extended operation require separate evidence.
 
 ```powershell
 $env:ARBIX_ENABLE_PAPER_AUTOMATION = '1'
@@ -273,6 +273,12 @@ finally { Remove-Item Env:ARBIX_ENABLE_PAPER_AUTOMATION }
 Public book changes enqueue a market once. PAPER-01 examines at most one changed market per second and holds at most one candidate for a 250 ms recheck with a one-second deadline. A qualifying recheck requires fresh paired books and at least one newer observation. The existing executor applies trading rules, risk, venue-local inventory, and both capital holds before admission. The default paper fill model uses rechecked executable depth. Scanner refreshes remain diagnostic. Engine Control shows the latest candidate estimate, and **Session research** shows durably settled paper P&L after Stop.
 
 Stop, Emergency stop and graceful exit cancel pending rechecks. An unresolved or uncertain outcome pauses automation and preserves committed legs and reservations. Review the engine status and resolve exposure through the existing in-process paper reconciliation and recovery path before restarting. An interrupted ledger keeps its existing recovery and reset requirements. [Safety invariants](docs/SAFETY_INVARIANTS.md) · [PAPER-01 verification](docs/TESTING_AND_ACCEPTANCE.md#paper-01-automated-paper-execution)
+
+#### PAPER-02 operator check
+
+1. Choose an isolated file-backed paper ledger with a reviewed baseline and allocations. Launch `.\scripts\Start-Arbix.ps1` with the opt-in cleared. Confirm **STOPPED** and **Paper automation · Disabled**. Select **Start** and check that `paperAutomation.submissions` in `/api/status` stays zero. Select **Stop**, then press Enter and wait for `ArbiX API and paper database closed.`
+2. Relaunch with the documented opt-in. Confirm the engine still opens **STOPPED**. Select **Start** and observe Engine Control. Use **Stop** to finish. If a candidate settles, compare **Last estimate** with **Settled paper P&L** in **Arbitrage Scanner → Session research**. Record a session with no qualifying candidate as such.
+3. Reopen the same paper ledger. Confirm settled history survives and exposure agrees with the prior Stop result. When the runtime reports an unresolved cycle, keep its reservation intact and follow the existing reconciliation, reset and writer-lock recovery procedures. Use the isolated fixtures for deliberate write failures and process interruptions. [Acceptance matrix and serial test commands](docs/TESTING_AND_ACCEPTANCE.md#paper-02-independent-windows-operating-acceptance)
 
 ## Development Setup
 
