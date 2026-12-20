@@ -296,7 +296,7 @@ Use the [PAPER-03 operator procedure](docs/PAPER_03_OPERATOR_RUN.md) for one sup
 
 Prepare the lightweight dashboard separately from the repository root with `pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts`. PAPER-03 launch and reopen require the verified prebuild from this checkout and refuse stale or missing artifacts without running Vite. Before Start, verify Binance and Bybit allocations with one read of `paperMonitor.capital.exchangeAllocations` from `GET /api/status?view=paper-execution`. [Preparation and status checks](docs/PAPER_03_OPERATOR_RUN.md)
 
-The monitor's trial panel shows the configured reference, selected BTC size and Stop deadline. Save the actual P&L and leg/hold evidence after Stop and verify it on reopen with automation off. A fresh run with no eligible candidate contributes lifecycle evidence. Settlement and recovery remain unobserved until they occur. [Preflight evidence](docs/TESTING_AND_ACCEPTANCE.md#paper-03-public-market-trial-preflight)
+The monitor's trial panel shows the configured reference, selected BTC size and Stop deadline. Save the actual P&L and leg/hold evidence after Stop and verify it on reopen with automation off. The second public trial verified the 90-second timed Stop and clean reopen with zero eligible candidates. Market-driven settlement remains open. [Trial evidence](docs/TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial)
 
 ## Development Setup
 
