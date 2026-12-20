@@ -49,7 +49,7 @@ Confirm `paperMonitor.capital.exchangeAllocations` reports 20 USDT on Binance an
 
 1. Check both BTC/USDT rows for **connected** and **fresh**, and note the selected BTC quantity and Stop deadline. If the catalogue cannot select a funded common size, either feed cannot synchronize during the trial, or the runtime reports a storage or control error, record the observed reason. Stop early if needed using the existing controls.
 2. Watch **Candidate and recheck** for detection time, delayed recheck, estimated net and fees, and the actual rejection or executor result. A recheck must see newer fresh evidence and the existing executor must approve venue-local inventory, risk, rules, and paired capital. Use the displayed outcome. Never widen allocations or bypass a guard to obtain a fill.
-3. If a submission occurs, inspect both legs, their fee amounts, any active hold and the residual exposure. Click **Stop** after recording the result, or let the deadline request Stop. If the runtime stops cleanly, confirm **STOPPED** with zero active and unresolved cycles and review the finalized session result. If status is **ERROR** or exposure remains unresolved, record it as such and keep the ledger and its reservations intact.
+3. If a submission occurs, inspect both legs, their fee amounts, any active hold and the residual exposure. Let the 90-second deadline request Stop while conditions remain safe. Use **Stop → Confirm stop** if the session needs to end early. Use **Emergency stop** when immediate admission blocking is necessary. Record the UTC time and reason for any manual control action. If the runtime stops cleanly, confirm **STOPPED** with zero active and unresolved cycles and review the finalized session result. If status is **ERROR** or exposure remains unresolved, record it as such and keep the ledger and its reservations intact.
 4. Save one monitor snapshot during RUNNING if both books are fresh. After Stop, save the final evidence before pressing Enter. Use a second PowerShell terminal and set `$trial` to the absolute evidence directory printed at launch. These reads reuse existing APIs and leave the scanner and controls alone.
 
 ```powershell
@@ -68,7 +68,7 @@ Invoke-RestMethod "$api/capital" | ConvertTo-Json -Depth 12 | Set-Content -Liter
 
 ## Verify durable reopen
 
-Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, mark and ceiling, and automation explicitly off. Keep the mark set so reopen uses the same verified dashboard prebuild. Keep the dashboard STOPPED.
+Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` The dashboard Emergency stop control also latches an already STOPPED engine. With a latch active, Enter still runs cleanup and the launcher returns code 1. Record the latch separately from any listener or SQLite close failure. After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, mark and ceiling, and automation explicitly off. Keep the mark set so reopen uses the same verified dashboard prebuild. Use the reopen for read-only comparison and retain any reported latch. [Post-trial findings](TESTING_AND_ACCEPTANCE.md#paper-03-post-trial-investigation)
 
 ```powershell
 $env:ARBIX_ENABLE_PAPER_AUTOMATION = '0'
