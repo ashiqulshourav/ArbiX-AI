@@ -181,3 +181,8 @@ This initial history was reconstructed from first-parent Git history and source 
 - Added a foreground PowerShell launcher that serves the built dashboard and loopback API from one process. The integrated API waits for operator Start in both local and manual modes, and idle requests return an empty scan. The local defaults are BTC and page-scoped dashboard polling. [Operator runbook](../README.md#on-demand-local-operation-on-windows)
 - A checkout guard prevents simultaneous interactive API, scanner and bounded capture sessions. The launcher calls the existing guarded shutdown coordinator on operator exit. Writer ownership and interrupted-run recovery still use the existing durable store controls. A user-controlled reset and separate Start remain required after an interrupted run. [Safety invariants](SAFETY_INVARIANTS.md)
 - On the worktree based on `95f544c`, 75 distinct focused engine and 30 dashboard cases passed serially. Package typechecks, PowerShell parsing, a real dashboard bundle and loopback smoke, and a forced-exit check with an isolated paper store passed. OPS-02 remains pending. [Commands and evidence](TESTING_AND_ACCEPTANCE.md#on-demand-windows-local-operation)
+
+## 2026-12-20 | On-demand Windows operator verification
+
+- The operator recovered the verified stale SQLite writer lock for absent PID `11068`. The dashboard started successfully, and engine **Start** and **Stop** completed with zero active and zero unresolved executions.
+- Pressing **Enter** in the launcher produced `ArbiX API and paper database closed.` This confirms the reported local operator workflow. OPS-02 extended acceptance remains pending. [Current handoff](CURRENT_HANDOFF.md) · [Operator runbook](../README.md#on-demand-local-operation-on-windows)
