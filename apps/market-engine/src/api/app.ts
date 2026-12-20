@@ -20,7 +20,7 @@ export function buildApiApp(
     executionReady: false,
   }));
 
-  app.get(`${prefix}/status`, async () => {
+  app.get<{ Querystring: { view?: string } }>(`${prefix}/status`, async (request) => {
     if (!runtime) {
       return {
         status: "not-initialized",
@@ -29,7 +29,7 @@ export function buildApiApp(
       };
     }
 
-    return runtime.getStatus();
+    return request.query.view === "paper-execution" ? runtime.getPaperExecutionMonitor() : runtime.getStatus();
   });
 
   app.get(`${prefix}/markets`, async () => {

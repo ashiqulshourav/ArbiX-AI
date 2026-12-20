@@ -451,6 +451,13 @@ export class CapitalAllocationManager {
     );
   }
 
+  hasActiveReservations(): boolean {
+    for (const reservation of this.reservations.values()) {
+      if (reservation.status === "ACTIVE") return true;
+    }
+    return false;
+  }
+
   restoreReservations(records: readonly CapitalReservationRecord[]): void {
     this.assertMutationAllowed();
     if (this.committingConfiguration) throw new Error("Cannot restore reservations during a capital configuration update.");
@@ -496,7 +503,7 @@ export class CapitalAllocationManager {
     this.reservationsRestored = true;
   }
 
-  getStatus(): CapitalAllocationStatus {
+  getStatus(activeReservationLimit?: number): CapitalAllocationStatus {
     const { globalMaxCapitalAllocation, exchangeAllocations } = this.getConfiguration();
     const exposures = this.getActiveExposureSnapshot();
     const activeExchangeExposure: Partial<Record<ExchangeId, string>> = {};
@@ -510,10 +517,19 @@ export class CapitalAllocationManager {
       exchangeAllocations,
       activeGlobalExposure: exposures.global.toString(),
       activeExchangeExposure,
-      reservations: this.getReservations(),
+      reservations: activeReservationLimit === undefined ? this.getReservations() : this.getActiveReservations(activeReservationLimit),
       mode: "paper-only",
       executionReady: false,
     };
+  }
+
+  private getActiveReservations(limit: number): CapitalReservationRecord[] {
+    const active: CapitalReservationRecord[] = [];
+    for (const reservation of this.reservations.values()) {
+      if (active.length >= limit) break;
+      if (reservation.status === "ACTIVE") active.push(this.freezeReservation(reservation));
+    }
+    return active;
   }
 
   getConfiguration(): CapitalConfigurationSnapshot {

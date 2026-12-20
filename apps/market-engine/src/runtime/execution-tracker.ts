@@ -551,6 +551,23 @@ export class ExecutionTracker {
     };
   }
 
+  getOpenCycleSummary(limit = 0) {
+    let activeExecutionCount = 0;
+    let unresolvedExecutionCount = 0;
+    const activeIds: string[] = [];
+    const unresolvedIds: string[] = [];
+    for (const { id, status } of this.cycles.values()) {
+      if (status === "active") {
+        activeExecutionCount++;
+        if (activeIds.length < limit) activeIds.push(id);
+      } else if (status === "unresolved") {
+        unresolvedExecutionCount++;
+        if (unresolvedIds.length < limit) unresolvedIds.push(id);
+      }
+    }
+    return { state: this.state, reason: this.reason, activeExecutionCount, unresolvedExecutionCount, activeIds, unresolvedIds };
+  }
+
   canRestartSafely(): boolean {
     return !this.admissionBlocked() && this.state === "STOPPED" &&
       this.getUnresolvedCycles().length === 0 &&

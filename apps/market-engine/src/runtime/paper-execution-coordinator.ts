@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
+import { describeScannerObservation, type ArbitrageOpportunity, type ArbitrageScanResult } from "../arbitrage/arbitrage-scanner.js";
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import type { OrderBook } from "../orderbook/order-book.js";
@@ -23,6 +23,21 @@ interface PendingCandidate {
   buyObservedAt: number;
   sellObservedAt: number;
   queuedAt: number;
+  signalGross: string;
+}
+
+interface CandidateTelemetry {
+  symbol: string;
+  buyExchange: ExchangeId;
+  sellExchange: ExchangeId;
+  quantity: string;
+  detectedAt: number;
+  estimatedNetProfit: string;
+  estimatedFees: string;
+  recheckedAt: number | null;
+  recheckedNetProfit: string | null;
+  recheckedFees: string | null;
+  delayedSlippage: string | null;
 }
 
 export interface PaperAutomationStatus {
@@ -36,7 +51,7 @@ interface CoordinatorDependencies {
   minNetProfit: string;
   canObserve: () => boolean;
   canSubmit: () => boolean;
-  scan: (market: MappedMarket, venues: readonly ExchangeId[]) => readonly ArbitrageOpportunity[];
+  scan: (market: MappedMarket, venues: readonly ExchangeId[]) => ArbitrageScanResult;
   execute: (candidate: ArbitrageOpportunity, market: MappedMarket) => PaperTradeExecutionResult;
 }
 
@@ -52,6 +67,8 @@ export class PaperExecutionCoordinator {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pending: PendingCandidate | undefined;
   private nextDiscoveryAt = 0;
+  private lastObservation: (ReturnType<typeof describeScannerObservation> & { stage: "discovery" | "recheck" }) | null = null;
+  private lastCandidate: CandidateTelemetry | null = null;
   private status: PaperAutomationStatus = {
     state: "idle", submissions: 0, lastEstimatedNetProfit: null, lastOutcome: null,
   };
@@ -63,6 +80,8 @@ export class PaperExecutionCoordinator {
   start(watches: readonly PaperMarketWatch[]): void {
     this.stop();
     this.status = { state: "watching", submissions: 0, lastEstimatedNetProfit: null, lastOutcome: null };
+    this.lastObservation = null;
+    this.lastCandidate = null;
     if (watches.length === 0) {
       this.pause("No enrolled USDT market has a scan size and two approved paper venues.");
       return;
@@ -81,6 +100,7 @@ export class PaperExecutionCoordinator {
   stop(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
+    if (this.pending) this.status.lastOutcome = "Candidate canceled before the delayed recheck.";
     this.pending = undefined;
     this.dirty.clear();
     this.consumed.clear();
@@ -90,6 +110,10 @@ export class PaperExecutionCoordinator {
 
   getStatus(): PaperAutomationStatus {
     return { ...this.status };
+  }
+
+  getTelemetry() {
+    return { lastObservation: this.lastObservation, lastCandidate: this.lastCandidate };
   }
 
   private schedule(): void {
@@ -122,7 +146,8 @@ export class PaperExecutionCoordinator {
   private discover(watch: PaperMarketWatch, now: number): void {
     this.dirty.delete(watch);
     this.nextDiscoveryAt = now + DISCOVERY_INTERVAL_MS;
-    const candidates = this.dependencies.scan(watch.market, watch.venues).filter((candidate) => this.eligible(candidate));
+    const scan = this.scan(watch.market, watch.venues, "discovery");
+    const candidates = scan.opportunities.filter((candidate) => this.eligible(candidate));
     let used = this.consumed.get(watch);
     if (used) {
       for (const route of used) {
@@ -138,9 +163,14 @@ export class PaperExecutionCoordinator {
     used.add(routeKey(candidate));
     this.status.state = "rechecking";
     this.status.lastEstimatedNetProfit = candidate.result.netProfit;
+    this.status.lastOutcome = null;
+    this.lastCandidate = { symbol: candidate.symbol, buyExchange: candidate.buyExchange, sellExchange: candidate.sellExchange,
+      quantity: candidate.quantity, detectedAt: candidate.detectedAt, estimatedNetProfit: candidate.result.netProfit,
+      estimatedFees: candidate.result.totalFees, recheckedAt: null, recheckedNetProfit: null, recheckedFees: null,
+      delayedSlippage: null };
     this.pending = { watch, buyExchange: candidate.buyExchange, sellExchange: candidate.sellExchange,
       quantity: candidate.quantity, buyObservedAt: candidate.orderBooks.buy.observedAt,
-      sellObservedAt: candidate.orderBooks.sell.observedAt, queuedAt: performance.now() };
+      sellObservedAt: candidate.orderBooks.sell.observedAt, queuedAt: performance.now(), signalGross: candidate.result.grossProfit };
   }
 
   private recheck(pending: PendingCandidate, now: number): void {
@@ -151,7 +181,10 @@ export class PaperExecutionCoordinator {
       return;
     }
     const { watch, buyExchange, sellExchange, quantity } = pending;
-    const candidate = this.dependencies.scan(watch.market, [buyExchange, sellExchange]).find((item) =>
+    const scan = this.scan(watch.market, [buyExchange, sellExchange], "recheck");
+    const telemetry = this.lastCandidate;
+    if (telemetry) telemetry.recheckedAt = this.lastObservation?.observedAt ?? null;
+    const candidate = scan.opportunities.find((item) =>
       item.buyExchange === buyExchange && item.sellExchange === sellExchange && item.quantity === quantity);
     if (!candidate || !this.eligible(candidate)) {
       this.status.lastOutcome = "Candidate lost profitability, fresh depth, or valid rules on recheck.";
@@ -164,6 +197,11 @@ export class PaperExecutionCoordinator {
       return;
     }
     this.status.lastEstimatedNetProfit = candidate.result.netProfit;
+    if (telemetry) {
+      telemetry.recheckedNetProfit = candidate.result.netProfit;
+      telemetry.recheckedFees = candidate.result.totalFees;
+      telemetry.delayedSlippage = new Decimal(pending.signalGross).minus(candidate.result.grossProfit).toString();
+    }
     if (!this.dependencies.canSubmit()) {
       this.pause("Paper admission is blocked. Review the engine and any existing exposure.");
       return;
@@ -181,6 +219,13 @@ export class PaperExecutionCoordinator {
     } else {
       this.status.lastOutcome = result.reason;
     }
+  }
+
+  private scan(market: MappedMarket, venues: readonly ExchangeId[], stage: "discovery" | "recheck") {
+    const observedAt = Date.now();
+    const result = this.dependencies.scan(market, venues);
+    this.lastObservation = { ...describeScannerObservation(result, observedAt, market.symbol), stage };
+    return result;
   }
 
   private eligible(candidate: ArbitrageOpportunity): boolean {

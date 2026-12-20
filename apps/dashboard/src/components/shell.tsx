@@ -18,6 +18,7 @@ const navigation: Array<{ label: string; path: string; icon: IconName }> = [
   { label: "Arbitrage Scanner", path: "/scanner", icon: "scanner" },
   { label: "Order Books", path: "/order-books", icon: "books" },
   { label: "Paper Trading", path: "/paper-trading", icon: "paper" },
+  { label: "Paper Execution Monitor", path: "/paper-execution", icon: "activity" },
   { label: "Risk Management", path: "/risk", icon: "risk" },
   { label: "System Monitor", path: "/system", icon: "system" },
 ];
@@ -312,7 +313,7 @@ function EngineControl({
 export function DashboardShell() {
   const location = useLocation();
   const path = location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
-  const route = import.meta.env.VITE_LIGHTWEIGHT_POLLING === "1" ? path : undefined;
+  const route = path === "/paper-execution" || import.meta.env.VITE_LIGHTWEIGHT_POLLING === "1" ? path : undefined;
   const { snapshot, refreshing, lastUpdated, refresh } = useOverviewSnapshot(route, path === "/scanner");
   const [mobileOpen, setMobileOpen] = useState(false);
 

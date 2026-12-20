@@ -280,6 +280,16 @@ Stop, Emergency stop and graceful exit cancel pending rechecks. An unresolved or
 2. Relaunch with the documented opt-in. Confirm the engine still opens **STOPPED**. Select **Start** and observe Engine Control. Use **Stop** to finish. If a candidate settles, compare **Last estimate** with **Settled paper P&L** in **Arbitrage Scanner → Session research**. Record a session with no qualifying candidate as such.
 3. Reopen the same paper ledger. Confirm settled history survives and exposure agrees with the prior Stop result. When the runtime reports an unresolved cycle, keep its reservation intact and follow the existing reconciliation, reset and writer-lock recovery procedures. Use the isolated fixtures for deliberate write failures and process interruptions. [Acceptance matrix and serial test commands](docs/TESTING_AND_ACCEPTANCE.md#paper-02-independent-windows-operating-acceptance)
 
+### Paper Execution Monitor
+
+Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. It uses one scoped status read per dashboard refresh. The page is read-only. Use the shared Engine Control for Start, Stop, Emergency stop, and reset.
+
+- Follow Binance and Bybit BTC/USDT connection and book freshness, the latest scanner rejection counts, and PAPER-01 detection, recheck, and executor outcome. With automation off, the latest existing diagnostic scan can supply rejection counts. Opening the monitor itself does not run a scan.
+- Compare the candidate estimate with the last finalized session's settled paper P&L. Estimated delayed slippage is the signal gross estimate minus the gross estimate at a qualifying recheck. Fill slippage is unavailable for interactive sessions. Both legs show reported fills, fees and residual base exposure. The view prioritizes active and unresolved cycles and shows up to six cycles and six active capital holds.
+- Read cumulative process CPU time, current RSS, uptime and the reported SQLite availability or write-block reason. SQLite status reflects existing runtime checks.
+
+[Monitor verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-monitor)
+
 ## Development Setup
 
 Requirements:

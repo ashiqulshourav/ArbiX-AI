@@ -3,7 +3,7 @@ import { Decimal } from "decimal.js";
 import type { MarketExchangeId } from "../market/market-discovery.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import { readPaperCycleCursor, readSettledSessionPnl } from "../persistence/session-paper-pnl.js";
-import { emptyArbitrageScan, type ArbitrageScanResult, type ScannerDiagnostics } from "./arbitrage-scanner.js";
+import { describeScannerObservation, emptyArbitrageScan, type ArbitrageScanResult, type ScannerDiagnostics } from "./arbitrage-scanner.js";
 
 const HOUR_MS = 3_600_000;
 const RETENTION_HOURS = 168;
@@ -22,7 +22,7 @@ interface OpportunityHour {
   diagnostics: Partial<ScannerDiagnostics>;
 }
 
-type ScannerSample = Pick<ArbitrageScanResult<MarketExchangeId>, "diagnostics" | "evaluatedDirections"> & {
+type ScannerSample = Pick<ArbitrageScanResult<MarketExchangeId>, "diagnostics" | "evaluatedDirections" | "rejectedDirections" | "skippedMarkets"> & {
   opportunities: readonly (Pick<ArbitrageScanResult<MarketExchangeId>["opportunities"][number],
     "symbol" | "buyExchange" | "sellExchange" | "quantity"> & { result: { netProfit: string } })[];
 };
@@ -51,6 +51,7 @@ function oldestHour(hour: number): number {
 }
 
 export class OpportunityRecorder {
+  private lastObservation: ReturnType<typeof describeScannerObservation> | null = null;
   private readonly hours = new Map<number, OpportunityHour>();
   private readonly dirty = new Set<number>();
   private readonly recentSessions: Array<{ report: OpportunitySession; dirty: boolean }> = [];
@@ -93,6 +94,7 @@ export class OpportunityRecorder {
   }
 
   beginSession(now = Date.now()): void {
+    this.lastObservation = null;
     const startedMonotonic = performance.now();
     const report: OpportunitySession = { id: randomUUID(), startedAt: now, endedAt: null,
       runningMs: 0, observedMs: 0, scans: 0, freshScans: 0, distinctOpportunities: 0,
@@ -107,6 +109,7 @@ export class OpportunityRecorder {
   }
 
   record(scan: ScannerSample, now: number): void {
+    this.lastObservation = describeScannerObservation(scan, now, null);
     const elapsed = performance.now();
     const session = this.session;
     if (session) {
@@ -209,6 +212,22 @@ export class OpportunityRecorder {
       sessions,
       hours: [...this.hours.values()].filter(({ hourStart }) => hourStart >= cutoff && hourStart <= hour)
         .sort((a, b) => b.hourStart - a.hourStart),
+    };
+  }
+
+  getMonitorSummary() {
+    const lastReport = this.recentSessions[0]?.report;
+    const sample = this.session?.report ?? lastReport;
+    return {
+      lastObservation: this.lastObservation,
+      diagnosticEstimate: sample && sample.scans > 0 ? sample.estimatedNetProfit : null,
+      lastReport: lastReport ? {
+        endedAt: lastReport.endedAt,
+        stopConfirmed: lastReport.stopConfirmed,
+        settledPaper: lastReport.settledPaper,
+        settlementError: lastReport.settlementError,
+      } : null,
+      persistenceError: this.persistenceError,
     };
   }
 

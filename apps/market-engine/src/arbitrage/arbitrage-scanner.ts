@@ -16,6 +16,8 @@ const GATE_SPOT_FEE_ESTIMATE: ExchangeFee = {
   paperFeeAsset: { kind: "quote" },
 };
 
+export const DEFAULT_SCANNER_BOOK_AGE_MS = 2_000;
+
 export interface ArbitrageOpportunity<Venue extends MarketExchangeId = ExchangeId> {
   symbol: string;
   buyExchange: Venue;
@@ -82,6 +84,18 @@ export interface ArbitrageScanResult<Venue extends MarketExchangeId = ExchangeId
   skippedMarkets: number;
   diagnostics: ScannerDiagnostics;
   ruleFailures: TradingRuleFailure[];
+}
+
+type ScannerObservationInput = Pick<ArbitrageScanResult, "diagnostics" | "evaluatedDirections" | "rejectedDirections" | "skippedMarkets"> & {
+  opportunities: readonly unknown[];
+};
+
+export function describeScannerObservation(scan: ScannerObservationInput, observedAt: number, symbol: string | null) {
+  return {
+    observedAt, symbol, diagnostics: scan.diagnostics, evaluatedDirections: scan.evaluatedDirections,
+    rejectedDirections: scan.rejectedDirections, skippedMarkets: scan.skippedMarkets,
+    positiveCandidates: scan.opportunities.length,
+  };
 }
 
 export interface ArbitrageScannerConfig {
@@ -161,7 +175,7 @@ function scan<Venue extends MarketExchangeId>(
 ): ArbitrageScanResult<Venue> {
   const manager = config.manager ?? orderBookManager;
   const exchanges = config.exchanges;
-  const maxBookAgeMs = config.maxBookAgeMs ?? 2000;
+  const maxBookAgeMs = config.maxBookAgeMs ?? DEFAULT_SCANNER_BOOK_AGE_MS;
   const now = config.now ?? Date.now();
 
   if (!Number.isFinite(maxBookAgeMs) || maxBookAgeMs <= 0) {

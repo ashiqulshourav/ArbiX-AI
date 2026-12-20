@@ -1928,6 +1928,21 @@ a:focus-visible {
   max-height: 22rem;
 }
 
+.paper-monitor-lines {
+  display: grid;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+
+.paper-monitor-executions td {
+  min-width: 138px;
+  vertical-align: top;
+}
+
+.paper-monitor-reasons p {
+  margin-block: 9px;
+}
+
 .scanner-table {
   width: 100%;
   min-width: 1400px;

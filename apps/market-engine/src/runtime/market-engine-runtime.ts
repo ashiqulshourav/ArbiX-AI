@@ -24,7 +24,7 @@ import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.j
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
 import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
 import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
-import { emptyArbitrageScan, scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
+import { DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
@@ -43,7 +43,7 @@ import {
 import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
 import { VirtualWallet, type InitialWalletBalances } from "../portfolio/virtual-wallet.js";
 import { RiskManager } from "../risk/risk-manager.js";
-import { ExecutionTracker } from "./execution-tracker.js";
+import { ExecutionTracker, type ExecutionTrackerStatus } from "./execution-tracker.js";
 import { PaperExecutionCoordinator, type PaperAutomationStatus, type PaperMarketWatch } from "./paper-execution-coordinator.js";
 
 type Adapter = {
@@ -398,7 +398,7 @@ export class MarketEngineRuntime {
         scan: (market, venues) => scanArbitrage({
           markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
           quantities: this.scanQuantities, marketMetadataIssue: this.scannerMetadataIssue,
-        }).opportunities,
+        }),
         execute: (candidate, market) => this.paperExecutor.execute(candidate, market, undefined, "book-pair"),
       });
     }
@@ -452,11 +452,9 @@ export class MarketEngineRuntime {
   }
 
   private hasExposure(): boolean {
-    const { activeExecutionCount, unresolvedExecutionCount } = this.executionTracker.getStatus();
-    const paper = this.paperExecutor.getExecutionStatus();
+    const { activeExecutionCount, unresolvedExecutionCount } = this.executionTracker.getOpenCycleSummary();
     return activeExecutionCount > 0 || unresolvedExecutionCount > 0 ||
-      paper.activeExecutionCount > 0 || paper.unresolvedExecutionCount > 0 ||
-      this.capitalManager.getReservations().some(({ status }) => status === "ACTIVE");
+      this.paperExecutor.hasOpenExecutions() || this.capitalManager.hasActiveReservations();
   }
 
   private async startInternal(signal: AbortSignal): Promise<void> {
@@ -829,15 +827,7 @@ export class MarketEngineRuntime {
     return { ...requested, exchanges };
   }
 
-  getStatus() {
-    const exchangeCounts = this.discovery?.exchangeCounts ?? {
-      binance: 0,
-      bybit: 0,
-      okx: 0,
-      ...(this.config.enableGatePublicSpot && { gate: 0 }),
-    };
-
-    const trackerStatus = this.executionTracker.getStatus();
+  private getControlStatus(trackerStatus: Pick<ExecutionTrackerStatus, "state" | "reason" | "activeExecutionCount" | "unresolvedExecutionCount">) {
     const resetBlockReason = this.emergencyStopState ? this.getResetBlockReason() : null;
 
     return {
@@ -852,10 +842,7 @@ export class MarketEngineRuntime {
       canResetEmergencyStop: this.emergencyStopState !== null && resetBlockReason === null,
       emergencyResetBlockReason: resetBlockReason,
       activeExecutionCount: trackerStatus.activeExecutionCount,
-      activeExecutions: trackerStatus.activeExecutions,
       unresolvedExecutionCount: trackerStatus.unresolvedExecutionCount,
-      unresolvedExecutions: trackerStatus.unresolvedExecutions,
-      paperExecutions: this.paperExecutor.getExecutionStatus(),
       service: "arbix-market-engine",
       mode: "paper-only",
       executionReady: false,
@@ -863,6 +850,23 @@ export class MarketEngineRuntime {
       startedAt: this.startedAt,
       startupError: this.startupError,
       startupHydrationError: this.startupHydrationError,
+      adapters: { configured: this.adapters.length },
+    };
+  }
+
+  getStatus() {
+    const exchangeCounts = this.discovery?.exchangeCounts ?? {
+      binance: 0,
+      bybit: 0,
+      okx: 0,
+      ...(this.config.enableGatePublicSpot && { gate: 0 }),
+    };
+    const trackerStatus = this.executionTracker.getStatus();
+    return {
+      ...this.getControlStatus(trackerStatus),
+      activeExecutions: trackerStatus.activeExecutions,
+      unresolvedExecutions: trackerStatus.unresolvedExecutions,
+      paperExecutions: this.paperExecutor.getExecutionStatus(),
       startupReconciledReservations: [...this.startupReconciledReservations],
       markets: {
         discovered: this.discovery?.markets.length ?? 0,
@@ -881,15 +885,54 @@ export class MarketEngineRuntime {
           }])),
         },
       },
-      adapters: {
-        configured: this.adapters.length,
-      },
       adapterShutdownFailures: this.adapterShutdownFailures.map((failure) => ({
         ...failure,
       })),
       orderBooks: {
         registered: orderBookManager.getCount(),
         status: orderBookManager.getStatus(),
+      },
+    };
+  }
+
+  getPaperExecutionMonitor() {
+    const tracker = this.executionTracker.getOpenCycleSummary(6);
+    const priorityIds = [...tracker.unresolvedIds, ...tracker.activeIds];
+    const now = Date.now();
+    const symbol = "BTC/USDT";
+    const books = (["binance", "bybit"] as const).map((exchange) => {
+      const book = orderBookManager.get(exchange, symbol);
+      const connection = orderBookManager.getConnectionState(exchange, symbol) ?? null;
+      const updatedAt = book?.getLastUpdatedAt() || null;
+      const ageMs = updatedAt === null || updatedAt > now ? null : now - updatedAt;
+      const freshness = !book || connection !== "connected" ? "unavailable"
+        : !book.isValid() || ageMs === null ? "invalid"
+          : ageMs > DEFAULT_SCANNER_BOOK_AGE_MS ? "stale" : "fresh";
+      return { exchange, symbol, connection, updatedAt, ageMs, freshness };
+    });
+    const persistence = this.config.executionPersistence;
+    const storageError = this.config.persistenceStartupError ?? this.startupHydrationError ?? this.controlWriteError ??
+      persistence?.getWriteBlockReason() ?? null;
+    const storage = storageError ? "blocked" : !persistence ? "unavailable"
+      : persistence.hasDurableControlStorage() ? "file-backed" : "in-memory";
+    const research = this.config.opportunityRecorder?.getMonitorSummary();
+    return {
+      ...this.getControlStatus(tracker),
+      paperAutomation: this.getPaperAutomationStatus(),
+      paperMonitor: {
+        sampledAt: now,
+        books,
+        automation: this.paperAutomation?.getTelemetry() ?? null,
+        diagnosticObservation: research?.lastObservation ?? null,
+        diagnosticEstimate: research?.diagnosticEstimate ?? null,
+        executions: this.paperExecutor.getMonitorExecutions(priorityIds),
+        capital: this.startupHydrationError === null ? this.capitalManager.getStatus(6) : null,
+        lastReport: research?.lastReport ?? null,
+        reportError: research?.persistenceError ?? null,
+        system: {
+          cpuMicros: process.cpuUsage(), rssBytes: process.memoryUsage.rss(), uptimeSeconds: Math.floor(process.uptime()),
+          storage, storageError,
+        },
       },
     };
   }

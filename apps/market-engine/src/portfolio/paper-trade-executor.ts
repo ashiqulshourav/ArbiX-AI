@@ -221,6 +221,7 @@ interface PlannedLegUpdate {
 }
 
 const DEFAULT_MAX_BOOK_AGE_MS = 2_000;
+const EXECUTION_MONITOR_LIMIT = 6;
 
 function persistedRecord(value: unknown, label: string): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -386,6 +387,7 @@ export class PaperTradeExecutor {
   private readonly trades: PaperTrade[] = [];
   private readonly executedOpportunityKeys = new Set<string>();
   private readonly executions = new Map<string, ExecutionContext>();
+  private readonly recentCycleIds: string[] = [];
   private readonly maxRememberedOpportunities = 1_000;
   private nextTradeId = 1;
   private nextLocalCycleId = 1;
@@ -446,6 +448,31 @@ export class PaperTradeExecutor {
 
   getTrades(): PaperTrade[] {
     return this.trades.map((trade) => ({ ...trade }));
+  }
+
+  hasOpenExecutions(): boolean {
+    for (const { status } of this.executions.values()) {
+      if (status === "active" || status === "unresolved") return true;
+    }
+    return false;
+  }
+
+  getMonitorExecutions(priorityIds: readonly string[]) {
+    const ids = new Set([...priorityIds, ...this.recentCycleIds]);
+    const rows = [];
+    for (const id of ids) {
+      const context = this.executions.get(id);
+      if (!context) continue;
+      rows.push({ ...this.describeExecution(context), baseAsset: context.baseAsset, quoteAsset: context.quoteAsset });
+      if (rows.length === EXECUTION_MONITOR_LIMIT) break;
+    }
+    return rows;
+  }
+
+  private rememberExecution(context: ExecutionContext): void {
+    this.executions.set(context.cycleId, context);
+    this.recentCycleIds.unshift(context.cycleId);
+    if (this.recentCycleIds.length > EXECUTION_MONITOR_LIMIT) this.recentCycleIds.pop();
   }
 
   getExecutionStatus(): PaperExecutionStatus {
@@ -592,7 +619,7 @@ export class PaperTradeExecutor {
           saved.reservationReleased !== true && saved.reservationReleased !== false) {
         throw new Error(`Persisted execution flags are invalid for ${cycleId}.`);
       }
-      this.executions.set(cycleId, context);
+      this.rememberExecution(context);
       this.executedOpportunityKeys.add(opportunityKey);
       if (trade) {
         this.trades.push(trade);
@@ -815,7 +842,7 @@ export class PaperTradeExecutor {
         if (this.rollbackNewExecution(cycleId, reservationId)) {
           this.blockAfterPersistenceFailure(error);
         } else {
-          this.executions.set(cycleId, context);
+          this.rememberExecution(context);
           this.failClosedPersistence(context, error, "Uncertain durable execution creation");
         }
         return {
@@ -824,7 +851,7 @@ export class PaperTradeExecutor {
         };
       }
     }
-    this.executions.set(cycleId, context);
+    this.rememberExecution(context);
 
     if (!this.applyLegPlans(context, buyPlan, sellPlan)) return this.unresolvedPersistenceResult(context);
     this.updateTracker(context);
@@ -2432,6 +2459,10 @@ export class PaperTradeExecutor {
   }
 
   private toDiagnostic(context: ExecutionContext): PaperExecutionDiagnostic {
+    return { ...this.describeExecution(context), recoveryTransactions: context.recoveryTransactions.map((item) => this.cloneRecovery(item)) };
+  }
+
+  private describeExecution(context: ExecutionContext): Omit<PaperExecutionDiagnostic, "recoveryTransactions"> {
     const createLeg = (leg: InternalLegState, exchange: ExchangeId, expectedQuote: string): PaperExecutionLegDiagnostic => ({
       exchange,
       status: leg.status,
@@ -2459,7 +2490,6 @@ export class PaperTradeExecutor {
       resolution: context.resolution,
       buyLeg: createLeg(context.buyLeg, context.buyExchange, context.expectedBuyCost),
       sellLeg: createLeg(context.sellLeg, context.sellExchange, context.expectedSellRevenue),
-      recoveryTransactions: context.recoveryTransactions.map((item) => this.cloneRecovery(item)),
     };
   }
 

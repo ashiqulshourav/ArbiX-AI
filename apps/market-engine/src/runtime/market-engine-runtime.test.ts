@@ -182,9 +182,9 @@ describe("MarketEngineRuntime lifecycle", () => {
       expect(runtime.getStatus().paperAutomation).toMatchObject({ state: "rechecking", submissions: 0 });
     }
 
-    async function refreshAndRecheck() {
+    async function refreshAndRecheck(bid?: string, ask?: string) {
       await vi.advanceTimersByTimeAsync(100);
-      setBybit(2);
+      setBybit(2, bid, ask);
       await vi.advanceTimersByTimeAsync(150);
     }
 
@@ -215,9 +215,21 @@ describe("MarketEngineRuntime lifecycle", () => {
       await startAndQueue();
       const diagnostic = runtime.scan();
       expect(diagnostic.opportunities).toHaveLength(1);
+      expect(runtime.getPaperExecutionMonitor()).toMatchObject({ paperAutomation: { state: "rechecking" }, paperMonitor: {
+        automation: { lastCandidate: { estimatedNetProfit: "0.2799", recheckedAt: null, delayedSlippage: null } },
+        executions: [], lastReport: null, books: [{ connection: "connected", freshness: "fresh" }, { connection: "connected", freshness: "fresh" }],
+      } });
       expect(execute).not.toHaveBeenCalled();
-      await refreshAndRecheck();
+      await refreshAndRecheck("103", "104");
       expect(execute).toHaveBeenCalledOnce();
+      expect(runtime.getPaperExecutionMonitor().paperMonitor).toMatchObject({
+        automation: { lastObservation: { stage: "recheck" },
+          lastCandidate: { recheckedNetProfit: "0.3798", recheckedFees: "0.0202", delayedSlippage: "-0.1" } },
+        executions: [{ status: "resolved", buyLeg: { status: "filled", feeAmount: "0.0099" },
+          sellLeg: { status: "filled", feeAmount: "0.0103" } }],
+        capital: { activeGlobalExposure: "0", reservations: [] },
+        lastReport: null,
+      });
       // Assert the durable executor's book-pair identity also rejects another scan timestamp.
       const [accepted, market] = execute.mock.calls[0]!;
       expect(runtime.paperExecutor.execute({ ...accepted, detectedAt: accepted.detectedAt + 1 }, market, undefined, "book-pair"))
@@ -233,8 +245,9 @@ describe("MarketEngineRuntime lifecycle", () => {
       expect((await runtime.stop()).state).toBe("STOPPED");
       expect(runtime.getStatus().paperAutomation).toMatchObject({ state: "idle", submissions: 1 });
       expect(runtime.getOpportunitySummary()?.sessions[0]).toMatchObject({
-        distinctOpportunities: expect.any(Number), settledPaper: { cycles: 1, netProfit: "0.2799" },
+        distinctOpportunities: expect.any(Number), settledPaper: { cycles: 1, netProfit: "0.3798" },
       });
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.lastReport?.settledPaper).toEqual({ cycles: 1, netProfit: "0.3798" });
       const path = database.path;
       database.close();
       database = new EngineDatabase({ path });
@@ -295,6 +308,11 @@ describe("MarketEngineRuntime lifecycle", () => {
       const status = runtime.getStatus();
       expect(status, status.paperAutomation?.lastOutcome ?? "Missing paper outcome")
         .toMatchObject({ unresolvedExecutionCount: 1, paperAutomation: { state: "paused", submissions: 1 } });
+      expect(runtime.getPaperExecutionMonitor().paperMonitor).toMatchObject({
+        executions: [{ status: "unresolved", buyLeg: { status: leg }, sellLeg: { status: "filled",
+          residualBaseExposure: leg === "partial" ? "0.04" : "0.1" } }],
+        capital: { reservations: [{ status: "ACTIVE" }] }, lastReport: null,
+      });
       expect(database.connection.prepare("SELECT status FROM capital_reservations").pluck().get()).toBe("ACTIVE");
       expect((await runtime.stop()).state).toBe("ERROR");
       const databasePath = database.path;

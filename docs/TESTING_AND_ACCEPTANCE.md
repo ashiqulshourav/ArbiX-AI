@@ -589,3 +589,16 @@ The coordinator fixtures used synthetic book updates, fake clocks and isolated p
 | `git diff --check` | Passed for the documentation updates. |
 
 The opted-in fault session sampled about 114 MiB RSS and 1.327 CPU seconds accumulated from process launch at the sample. This is one short process sample. Sustained resource behavior, real public-feed candidate admission and market-driven profitability remain unverified. PAPER-01 stays disabled by default. OPS-02 extended acceptance remains pending. [Operator procedure](../README.md#paper-02-operator-check) · [Local Windows receipt](../tmp/paper-02-20261221/receipt-1797790201694.json) · [Local fault receipt](../tmp/paper-02-20261221/receipt-1797790332877.json)
+
+## Paper Execution Monitor
+
+Tested the working tree based on `e5ae2a5` on Windows. Vitest commands used `--pool=threads --maxWorkers=1 --no-file-parallelism`.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/api/local-operation.test.ts src/arbitrage/opportunity-recorder.test.ts --testNamePattern 'PAPER-01\|serves the local dashboard\|arbitrary session coverage'` | 16 passed in the initial focused run. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/api/local-operation.test.ts src/arbitrage/opportunity-recorder.test.ts src/portfolio/capital-allocation-manager.test.ts --testNamePattern 'PAPER-01\|serves the local dashboard\|arbitrary session coverage\|exact USD 50 boundary\|rejects an active global limit above\|runtime shutdown times out'` | 19 passed after the final compact tracker read. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx src/components/shell.test.tsx src/api.test.ts --testNamePattern 'reads one scoped\|shows paper automation\|polls only statuses'` | Three passed in both focused runs. Verified that the monitor requests one scoped status URL even in the full dashboard profile, and the standard full refresh still uses eight reads. |
+| `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, and `git diff --check` | Passed. |
+
+Fixtures checked that reading the monitor leaves the scanner idle, exposes a pending recheck and its repriced result, and shows partial and failed leg details with an ACTIVE hold. The successful fixture showed the 0.2799 USDT signal estimate, a 0.3798 USDT recheck estimate, estimated gross slippage of −0.1 USDT, and 0.3798 USDT independently reported by the finalized paper session. The dashboard fixture exercised separate signs for an estimate and a settled result, unavailable book coverage, fee data and residual exposure. Process resource fields are point-in-time telemetry. Fill slippage, public market results and extended OPS-02 acceptance remain outside this evidence. [Operator guide](../README.md#paper-execution-monitor)

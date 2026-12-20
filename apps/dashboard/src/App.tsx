@@ -5,6 +5,7 @@ import { Markets } from "./pages/Markets";
 import { OrderBooks } from "./pages/OrderBooks";
 import { Overview } from "./pages/Overview";
 import { PaperTrading } from "./pages/PaperTrading";
+import { PaperExecutionMonitor } from "./pages/PaperExecutionMonitor";
 import { RiskManagement } from "./pages/RiskManagement";
 import { SystemMonitor } from "./pages/SystemMonitor";
 
@@ -18,6 +19,7 @@ export function App() {
           <Route path="scanner" element={<ArbitrageScanner />} />
           <Route path="order-books" element={<OrderBooks />} />
           <Route path="paper-trading" element={<PaperTrading />} />
+          <Route path="paper-execution" element={<PaperExecutionMonitor />} />
           <Route path="risk" element={<RiskManagement />} />
           <Route path="system" element={<SystemMonitor />} />
           <Route path="*" element={<Navigate to="/" replace />} />

@@ -34,6 +34,7 @@ it("serves the local dashboard and keeps market work idle until explicit Start",
   try {
     expect((await app.inject("/")).body).toContain('id="root"');
     expect((await app.inject("/order-books")).headers["content-type"]).toMatch(/^text\/html/);
+    expect((await app.inject("/paper-execution")).body).toContain('id="root"');
     expect((await app.inject("/assets/index-fixture.js")).body).toBe("export {};");
     expect((await app.inject("/assets/..%2Findex.html")).statusCode).toBe(404);
     expect((await app.inject("/api/unknown")).statusCode).toBe(404);
@@ -45,8 +46,16 @@ it("serves the local dashboard and keeps market work idle until explicit Start",
     expect(fetcher).not.toHaveBeenCalled();
     expect(getMarkets).not.toHaveBeenCalled();
 
+    const idleMonitor = (await app.inject("/api/status?view=paper-execution")).json();
+    expect(idleMonitor).toMatchObject({ masterState: "STOPPED", paperMonitor: {
+      executions: [], automation: null, lastReport: null, system: { storage: "unavailable" },
+    } });
+    expect(idleMonitor).not.toHaveProperty("paperExecutions");
+
     expect((await app.inject({ method: "POST", url: "/api/control/start" })).json().masterState).toBe("RUNNING");
     expect(fetcher).toHaveBeenCalledTimes(3);
+    await app.inject("/api/status?view=paper-execution");
+    expect(getMarkets).not.toHaveBeenCalled();
     await app.inject("/api/arbitrage");
     expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
       .toMatchObject({ recording: true, hours: [{ scans: 2 }], sessions: [{ scans: 2, freshScans: 0, settledPaper: null }] });

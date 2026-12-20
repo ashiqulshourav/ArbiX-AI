@@ -40,6 +40,7 @@ export interface EngineStatusPayload {
   emergencyResetBlockReason?: string | null;
   configuredAdapters: number | null;
   markets: RuntimeMarketStatus | null;
+  paperMonitor?: PaperMonitorPayload;
 }
 
 export interface RuntimeMarketStatus {
@@ -555,6 +556,7 @@ function decodeStatus(value: unknown): EngineStatusPayload {
     shutdownInProgress: typeof body.shutdownInProgress === "boolean" ? body.shutdownInProgress : undefined,
     emergencyStop,
     ...(paperAutomation && { paperAutomation }),
+    ...(body.paperMonitor !== undefined && { paperMonitor: decodePaperMonitor(body.paperMonitor) }),
     controlWriteError: typeof body.controlWriteError === "string" ? body.controlWriteError : null,
     canStart: typeof body.canStart === "boolean" ? body.canStart : undefined,
     canEmergencyStop: typeof body.canEmergencyStop === "boolean" ? body.canEmergencyStop : undefined,
@@ -568,6 +570,147 @@ function decodeStatus(value: unknown): EngineStatusPayload {
       : decodeRuntimeMarketStatus(body.markets),
   };
 }
+
+function allowNull<T>(value: unknown, decode: (value: unknown, label: string) => T, label: string): T | null {
+  return value === null ? null : decode(value, label);
+}
+
+function requireOneOf<T extends string>(value: unknown, options: readonly T[], label: string): T {
+  const match = options.find((option) => option === value);
+  if (match === undefined) throw new Error(`Unexpected ${label}.`);
+  return match;
+}
+
+function decodeMonitorObservation(value: unknown) {
+  const row = requireRecord(value, "scanner observation");
+  return {
+    observedAt: requireTimestamp(row.observedAt, "scan time"),
+    symbol: allowNull(row.symbol, requireString, "scan symbol"),
+    diagnostics: decodeScannerDiagnostics(row.diagnostics),
+    evaluatedDirections: requireCount(row.evaluatedDirections, "evaluated directions"),
+    rejectedDirections: requireCount(row.rejectedDirections, "rejected directions"),
+    skippedMarkets: requireCount(row.skippedMarkets, "skipped markets"),
+    positiveCandidates: requireCount(row.positiveCandidates, "positive candidates"),
+  };
+}
+
+function decodeMonitorCandidate(value: unknown) {
+  const row = requireRecord(value, "paper candidate");
+  return {
+    symbol: requireString(row.symbol, "candidate symbol"),
+    buyExchange: requireExchange(row.buyExchange),
+    sellExchange: requireExchange(row.sellExchange),
+    quantity: requirePositiveNumericString(row.quantity, "candidate quantity"),
+    detectedAt: requireTimestamp(row.detectedAt, "candidate detection time"),
+    estimatedNetProfit: requirePositiveNumericString(row.estimatedNetProfit, "candidate estimated net"),
+    estimatedFees: requireNonNegativeNumericString(row.estimatedFees, "candidate estimated fees"),
+    recheckedAt: allowNull(row.recheckedAt, requireTimestamp, "recheck time"),
+    recheckedNetProfit: allowNull(row.recheckedNetProfit, requirePositiveNumericString, "rechecked net"),
+    recheckedFees: allowNull(row.recheckedFees, requireNonNegativeNumericString, "rechecked fees"),
+    delayedSlippage: allowNull(row.delayedSlippage, requireNumericString, "estimated delayed slippage"),
+  };
+}
+
+function decodeMonitorLeg(value: unknown) {
+  const row = requireRecord(value, "paper leg");
+  return {
+    exchange: requireExchange(row.exchange),
+    status: requireOneOf(row.status, ["pending", "partial", "zero", "filled", "failed", "unknown"] as const, "leg status"),
+    filledAmount: requireNonNegativeNumericString(row.filledAmount, "leg filled amount"),
+    filledQuoteAmount: requireNonNegativeNumericString(row.filledQuoteAmount, "leg quote filled"),
+    residualBaseExposure: requireNonNegativeNumericString(row.residualBaseExposure, "leg residual exposure"),
+    feeAsset: allowNull(row.feeAsset, requireString, "leg fee asset"),
+    feeAmount: requireNonNegativeNumericString(row.feeAmount, "leg fee amount"),
+    feeQuoteValue: requireNonNegativeNumericString(row.feeQuoteValue, "leg fee quote value"),
+    reason: allowNull(row.reason, requireString, "leg reason"),
+  };
+}
+
+function decodePaperMonitor(value: unknown) {
+  const view = requireRecord(value, "paper execution monitor");
+  const automation = allowNull(view.automation, requireRecord, "coordinator telemetry");
+  const report = allowNull(view.lastReport, requireRecord, "last session report");
+  const settlement = report && allowNull(report.settledPaper, requireRecord, "session settlement");
+  const capital = allowNull(view.capital, requireRecord, "paper capital");
+  const system = requireRecord(view.system, "system telemetry");
+  const cpu = requireRecord(system.cpuMicros, "CPU time");
+  const observation = automation && allowNull(automation.lastObservation, requireRecord, "last coordinator scan");
+  if (!Array.isArray(view.books) || !Array.isArray(view.executions) || (capital && !Array.isArray(capital.reservations))) {
+    throw new Error("Unexpected paper execution monitor collections.");
+  }
+  return {
+    sampledAt: requireTimestamp(view.sampledAt, "monitor sampling time"),
+    books: view.books.map((value: unknown) => {
+      const book = requireRecord(value, "BTC book telemetry");
+      return {
+        exchange: requireExchange(book.exchange),
+        symbol: requireString(book.symbol, "book symbol"),
+        updatedAt: allowNull(book.updatedAt, requireTimestamp, "book time"),
+        ageMs: allowNull(book.ageMs, requireAge, "book age"),
+        connection: book.connection === null ? null : requireOneOf(book.connection,
+          ["connecting", "synchronizing", "connected", "disconnected"] as const, "book connection"),
+        freshness: requireOneOf(book.freshness, ["fresh", "stale", "invalid", "unavailable"] as const, "book freshness"),
+      };
+    }),
+    candidate: automation && allowNull(automation.lastCandidate, decodeMonitorCandidate, "latest candidate"),
+    automationObservation: observation && { ...decodeMonitorObservation(observation),
+      stage: requireOneOf(observation.stage, ["discovery", "recheck"] as const, "scan stage") },
+    diagnosticObservation: allowNull(view.diagnosticObservation, decodeMonitorObservation, "diagnostic observation"),
+    diagnosticEstimate: allowNull(view.diagnosticEstimate, requireNonNegativeNumericString, "diagnostic estimate"),
+    executions: view.executions.map((value: unknown) => {
+      const row = requireRecord(value, "paper execution");
+      return {
+        cycleId: requireString(row.cycleId, "cycle ID"),
+        symbol: requireString(row.symbol, "execution symbol"),
+        baseAsset: requireString(row.baseAsset, "execution base asset"),
+        quoteAsset: requireString(row.quoteAsset, "execution quote asset"),
+        expectedQuantity: requirePositiveNumericString(row.expectedQuantity, "requested quantity"),
+        status: requireOneOf(row.status, ["active", "resolved", "unresolved"] as const, "execution status"),
+        resolution: row.resolution === null ? null : requireOneOf(row.resolution,
+          ["paired-fill", "zero-fill", "recovered"] as const, "execution resolution"),
+        reason: allowNull(row.reason, requireString, "execution reason"),
+        buyLeg: decodeMonitorLeg(row.buyLeg),
+        sellLeg: decodeMonitorLeg(row.sellLeg),
+      };
+    }),
+    capital: capital && {
+      limit: requireNonNegativeNumericString(capital.activeGlobalCapitalLimit, "active capital limit"),
+      exposure: requireNonNegativeNumericString(capital.activeGlobalExposure, "active capital exposure"),
+      reservations: (capital.reservations as unknown[]).map((value) => {
+        const row = requireRecord(value, "active reservation");
+        return {
+          id: requireString(row.id, "reservation ID"),
+          executionId: allowNull(row.executionId, requireString, "reservation cycle"),
+          status: requireOneOf(row.status, ["ACTIVE"] as const, "reservation status"),
+          amount: requirePositiveNumericString(row.amount, "reservation amount"),
+          quoteAsset: requireString(row.quoteAsset, "reservation asset"),
+          buyExchange: requireExchange(row.buyExchange),
+          sellExchange: requireExchange(row.sellExchange),
+        };
+      }),
+    },
+    lastReport: report && {
+      endedAt: allowNull(report.endedAt, requireTimestamp, "finalized session end"),
+      stopConfirmed: allowNull(report.stopConfirmed, requireBoolean, "session stop confirmation"),
+      settlementError: allowNull(report.settlementError, requireString, "session settlement error"),
+      settledPaper: settlement && {
+        cycles: requireCount(settlement.cycles, "settled cycles"),
+        netProfit: requireNumericString(settlement.netProfit, "settled net"),
+      },
+    },
+    reportError: allowNull(view.reportError, requireString, "report persistence error"),
+    system: {
+      cpuUserMicros: requireCount(cpu.user, "user CPU time"),
+      cpuSystemMicros: requireCount(cpu.system, "system CPU time"),
+      rssBytes: requireCount(system.rssBytes, "RSS"),
+      uptimeSeconds: requireCount(system.uptimeSeconds, "uptime"),
+      storage: requireOneOf(system.storage, ["blocked", "unavailable", "file-backed", "in-memory"] as const, "SQLite status"),
+      storageError: allowNull(system.storageError, requireString, "SQLite error"),
+    },
+  };
+}
+
+export type PaperMonitorPayload = ReturnType<typeof decodePaperMonitor>;
 
 export function decodeMarkets(value: unknown): MarketsPayload {
   const body = requireRecord(value, "markets");
@@ -1070,9 +1213,10 @@ export async function loadOverview(
   route?: string,
   includeOpportunitySummary = route === "/scanner",
 ): Promise<OverviewSnapshot> {
+  const isPaperMonitor = route === "/paper-execution";
   const resources = route === undefined ? undefined : pageResources[route];
   const read = <T>(path: string, decoder: Decoder<T>): Promise<ApiResource<T>> => {
-    if (!resources || sharedResources.includes(path) || resources.includes(path)) {
+    if (!isPaperMonitor && (!resources || sharedResources.includes(path) || resources.includes(path))) {
       return loadResource(path, decoder, signal);
     }
     return Promise.resolve({ data: null, error: null });
@@ -1088,7 +1232,7 @@ export async function loadOverview(
     arbitrage,
   ] = await Promise.all([
     read("/health", decodeHealth),
-    read("/status", decodeStatus),
+    isPaperMonitor ? loadResource("/status?view=paper-execution", decodeStatus, signal) : read("/status", decodeStatus),
     read("/markets", decodeMarkets),
     read("/orderbooks", decodeOrderBooks),
     read("/risk", decodeRisk),

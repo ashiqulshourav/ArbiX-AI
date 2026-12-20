@@ -9,7 +9,7 @@ export const LOCAL_DASHBOARD_PORT = 5173;
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const dashboard = fileURLToPath(new URL("../../../dashboard/", import.meta.url));
-const pages = ["/", "/markets", "/scanner", "/order-books", "/paper-trading", "/risk", "/system"];
+const pages = ["/", "/markets", "/scanner", "/order-books", "/paper-trading", "/paper-execution", "/risk", "/system"];
 const assetTypes: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 
 export async function buildLocalDashboard(): Promise<string> {
