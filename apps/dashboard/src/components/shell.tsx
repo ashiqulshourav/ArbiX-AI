@@ -23,6 +23,9 @@ const navigation: Array<{ label: string; path: string; icon: IconName }> = [
 ];
 
 const exchanges: MarketExchangeId[] = ["binance", "bybit", "okx", "gate"];
+const paperAutomationLabels = {
+  disabled: "Disabled", idle: "Enabled for this launch", watching: "Watching books", rechecking: "Rechecking", paused: "Paused",
+};
 
 function useOverviewSnapshot(route: string | undefined, includeOpportunitySummary: boolean) {
   const [loaded, setLoaded] = useState<{
@@ -87,6 +90,7 @@ function EngineControl({
   const engineStatus = commandStatus ?? (statusResource?.error ? null : statusResource?.data ?? null);
   const masterState = engineStatus?.masterState ?? null;
   const emergencyStop = engineStatus?.emergencyStop;
+  const paperAutomation = engineStatus?.paperAutomation;
   const hydrationBlocked = Boolean(engineStatus?.startupHydrationError);
   const stateLabel = engineStatus ? masterState ?? "Not reported" : !snapshot
     ? "Loading"
@@ -189,6 +193,14 @@ function EngineControl({
           <div className="engine-control__shutdown">
             Shutdown reason: <span>{shutdownReason}</span>
           </div>
+          {paperAutomation && (
+            <div className="engine-control__shutdown">
+              <strong>Paper automation · {paperAutomationLabels[paperAutomation.state]}</strong>
+              {paperAutomation.state !== "disabled" && <span> · {paperAutomation.submissions} submitted</span>}
+              {paperAutomation.lastEstimatedNetProfit !== null && <span> · Last estimate {paperAutomation.lastEstimatedNetProfit} USDT</span>}
+              {paperAutomation.lastOutcome && <div>{paperAutomation.lastOutcome}</div>}
+            </div>
+          )}
           {emergencyStop ? (
             <div className="engine-control__shutdown" role="status">
               <strong>Emergency stop active</strong>

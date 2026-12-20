@@ -1,5 +1,6 @@
 export const DEFAULT_API_HOST = "127.0.0.1";
 export const MARKET_SYMBOLS_ENV = "ARBIX_MARKET_SYMBOLS";
+export const PAPER_AUTOMATION_ENV = "ARBIX_ENABLE_PAPER_AUTOMATION";
 
 export function resolveMarketSymbols(value: string | undefined): string[] | undefined {
   if (value === undefined) return undefined;

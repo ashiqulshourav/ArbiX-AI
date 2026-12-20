@@ -21,6 +21,12 @@ export interface EngineStatusPayload {
   mode: string;
   executionReady: false;
   activeExecutionCount: number | null;
+  paperAutomation?: {
+    state: "disabled" | "idle" | "watching" | "rechecking" | "paused";
+    submissions: number;
+    lastEstimatedNetProfit: string | null;
+    lastOutcome: string | null;
+  };
   unresolvedExecutionCount: number | null;
   startupError: string | null;
   startupHydrationError?: string | null;
@@ -505,6 +511,21 @@ function decodeStatus(value: unknown): EngineStatusPayload {
     throw new Error("API status response did not confirm paper-only mode with execution disabled.");
   }
   const adapters = isRecord(body.adapters) ? body.adapters : null;
+  let paperAutomation: EngineStatusPayload["paperAutomation"];
+  if (body.paperAutomation !== undefined) {
+    const automation = requireRecord(body.paperAutomation, "paper automation");
+    const { state } = automation;
+    if (state !== "disabled" && state !== "idle" && state !== "watching" && state !== "rechecking" && state !== "paused") {
+      throw new Error("Invalid paper automation state.");
+    }
+    paperAutomation = {
+      state,
+      submissions: requireCount(automation.submissions, "paper submissions"),
+      lastEstimatedNetProfit: automation.lastEstimatedNetProfit === null ? null
+        : requirePositiveNumericString(automation.lastEstimatedNetProfit, "last estimated paper net"),
+      lastOutcome: automation.lastOutcome === null ? null : requireString(automation.lastOutcome, "paper outcome"),
+    };
+  }
   const emergency = body.emergencyStop;
   let emergencyStop: EngineStatusPayload["emergencyStop"];
   if (emergency === null) emergencyStop = null;
@@ -533,6 +554,7 @@ function decodeStatus(value: unknown): EngineStatusPayload {
     shutdownReason: typeof body.shutdownReason === "string" ? body.shutdownReason : null,
     shutdownInProgress: typeof body.shutdownInProgress === "boolean" ? body.shutdownInProgress : undefined,
     emergencyStop,
+    ...(paperAutomation && { paperAutomation }),
     controlWriteError: typeof body.controlWriteError === "string" ? body.controlWriteError : null,
     canStart: typeof body.canStart === "boolean" ? body.canStart : undefined,
     canEmergencyStop: typeof body.canEmergencyStop === "boolean" ? body.canEmergencyStop : undefined,

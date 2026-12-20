@@ -33,6 +33,7 @@ export class OrderBook {
   private lastUpdateId = 0;
   private lastUpdatedAt = 0;
   private valid = false;
+  private updateListeners?: Set<() => void>;
 
   constructor(private readonly depthLimit?: number) {}
 
@@ -52,6 +53,7 @@ export class OrderBook {
     this.lastUpdateId = snapshot.updateId;
     this.lastUpdatedAt = observedAt;
     this.valid = true;
+    this.notifyUpdate();
   }
 
   applyUpdate(bids: PriceLevel[], asks: PriceLevel[], updateId: number, observedAt = Date.now()): void {
@@ -70,6 +72,21 @@ export class OrderBook {
 
     this.lastUpdateId = updateId;
     this.lastUpdatedAt = observedAt;
+    this.notifyUpdate();
+  }
+
+  onUpdate(listener: () => void): () => void {
+    const listeners = this.updateListeners ??= new Set();
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && this.updateListeners === listeners) this.updateListeners = undefined;
+    };
+  }
+
+  private notifyUpdate(): void {
+    if (!this.updateListeners) return;
+    for (const listener of this.updateListeners) listener();
   }
 
   private trimDepth(bids: Map<string, BookLevel>, asks: Map<string, BookLevel>): void {

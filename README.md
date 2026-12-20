@@ -260,6 +260,20 @@ Open **Arbitrage Scanner → Session research** after Start. **Running** measure
 
 SQLite keeps the latest 12 finalized reports. The API adds one staged report on Stop or graceful exit using the existing writer. A force-closed session may leave hourly evidence from earlier batches and no finalized report. The optional bounded capture supplies delayed, inventory-aware paper execution evidence. [Capture workflow](#validate-btcusdt-with-a-short-paper-capture) · [Verification](docs/TESTING_AND_ACCEPTANCE.md#operator-session-profitability-research)
 
+### PAPER-01 automated paper execution
+
+PAPER-01 defaults to **Disabled**. For isolated paper acceptance, set `ARBIX_ENABLE_PAPER_AUTOMATION=1` in the launcher shell. Use a separate file-backed `ARBIX_DATABASE_PATH` with a verified paper inventory baseline and allocations within the existing USD 50 hard maximum. The API still opens **STOPPED**. Confirm **Paper automation · Enabled for this launch** in Engine Control, then explicitly select **Start**. Clear the opt-in for ordinary sessions while acceptance is pending.
+
+```powershell
+$env:ARBIX_ENABLE_PAPER_AUTOMATION = '1'
+try { .\scripts\Start-Arbix.ps1 }
+finally { Remove-Item Env:ARBIX_ENABLE_PAPER_AUTOMATION }
+```
+
+Public book changes enqueue a market once. PAPER-01 examines at most one changed market per second and holds at most one candidate for a 250 ms recheck with a one-second deadline. A qualifying recheck requires fresh paired books and at least one newer observation. The existing executor applies trading rules, risk, venue-local inventory, and both capital holds before admission. The default paper fill model uses rechecked executable depth. Scanner refreshes remain diagnostic. Engine Control shows the latest candidate estimate, and **Session research** shows durably settled paper P&L after Stop.
+
+Stop, Emergency stop and graceful exit cancel pending rechecks. An unresolved or uncertain outcome pauses automation and preserves committed legs and reservations. Review the engine status and resolve exposure through the existing in-process paper reconciliation and recovery path before restarting. An interrupted ledger keeps its existing recovery and reset requirements. [Safety invariants](docs/SAFETY_INVARIANTS.md) · [PAPER-01 verification](docs/TESTING_AND_ACCEPTANCE.md#paper-01-automated-paper-execution)
+
 ## Development Setup
 
 Requirements:

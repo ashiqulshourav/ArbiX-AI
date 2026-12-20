@@ -1,0 +1,196 @@
+import { Decimal } from "decimal.js";
+import type { ArbitrageOpportunity } from "../arbitrage/arbitrage-scanner.js";
+import type { ExchangeId } from "../market/market-discovery.js";
+import type { MappedMarket } from "../market/market-mapper.js";
+import type { OrderBook } from "../orderbook/order-book.js";
+import type { PaperTradeExecutionResult } from "../portfolio/paper-trade-executor.js";
+
+const DISCOVERY_INTERVAL_MS = 1_000;
+const RECHECK_DELAY_MS = 250;
+const RECHECK_DEADLINE_MS = 1_000;
+
+export interface PaperMarketWatch {
+  market: MappedMarket;
+  venues: readonly ExchangeId[];
+  books: readonly OrderBook[];
+}
+
+interface PendingCandidate {
+  watch: PaperMarketWatch;
+  buyExchange: ExchangeId;
+  sellExchange: ExchangeId;
+  quantity: string;
+  buyObservedAt: number;
+  sellObservedAt: number;
+  queuedAt: number;
+}
+
+export interface PaperAutomationStatus {
+  state: "disabled" | "idle" | "watching" | "rechecking" | "paused";
+  submissions: number;
+  lastEstimatedNetProfit: string | null;
+  lastOutcome: string | null;
+}
+
+interface CoordinatorDependencies {
+  minNetProfit: string;
+  canObserve: () => boolean;
+  canSubmit: () => boolean;
+  scan: (market: MappedMarket, venues: readonly ExchangeId[]) => readonly ArbitrageOpportunity[];
+  execute: (candidate: ArbitrageOpportunity, market: MappedMarket) => PaperTradeExecutionResult;
+}
+
+function routeKey({ buyExchange, sellExchange, quantity }: ArbitrageOpportunity): string {
+  return `${buyExchange}:${sellExchange}:${quantity}`;
+}
+
+export class PaperExecutionCoordinator {
+  private readonly minimumNet: Decimal;
+  private readonly dirty = new Set<PaperMarketWatch>();
+  private readonly consumed = new Map<PaperMarketWatch, Set<string>>();
+  private readonly detach: Array<() => void> = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private pending: PendingCandidate | undefined;
+  private nextDiscoveryAt = 0;
+  private status: PaperAutomationStatus = {
+    state: "idle", submissions: 0, lastEstimatedNetProfit: null, lastOutcome: null,
+  };
+
+  constructor(private readonly dependencies: CoordinatorDependencies) {
+    this.minimumNet = new Decimal(dependencies.minNetProfit);
+  }
+
+  start(watches: readonly PaperMarketWatch[]): void {
+    this.stop();
+    this.status = { state: "watching", submissions: 0, lastEstimatedNetProfit: null, lastOutcome: null };
+    if (watches.length === 0) {
+      this.pause("No enrolled USDT market has a scan size and two approved paper venues.");
+      return;
+    }
+    this.nextDiscoveryAt = 0;
+    for (const watch of watches) {
+      const markDirty = () => {
+        this.dirty.add(watch);
+        this.schedule();
+      };
+      for (const book of watch.books) this.detach.push(book.onUpdate(markDirty));
+      if (watch.books.every((book) => book.isValid())) markDirty();
+    }
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending = undefined;
+    this.dirty.clear();
+    this.consumed.clear();
+    for (const detach of this.detach.splice(0)) detach();
+    this.status.state = "idle";
+  }
+
+  getStatus(): PaperAutomationStatus {
+    return { ...this.status };
+  }
+
+  private schedule(): void {
+    if (this.timer || (!this.pending && this.dirty.size === 0)) return;
+    const due = this.pending ? this.pending.queuedAt + RECHECK_DELAY_MS : this.nextDiscoveryAt;
+    this.timer = setTimeout(() => this.tick(), Math.max(0, Math.ceil(due - performance.now())));
+    this.timer.unref();
+  }
+
+  private tick(): void {
+    this.timer = undefined;
+    try {
+      if (!this.dependencies.canObserve()) {
+        this.pause("Paper admission is closed.");
+        return;
+      }
+      const now = performance.now();
+      if (this.pending) {
+        if (now - this.pending.queuedAt >= RECHECK_DELAY_MS) this.recheck(this.pending, now);
+      } else if (now >= this.nextDiscoveryAt) {
+        const watch = this.dirty.values().next().value;
+        if (watch) this.discover(watch, now);
+      }
+      this.schedule();
+    } catch (error) {
+      this.pause(`Paper coordinator failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private discover(watch: PaperMarketWatch, now: number): void {
+    this.dirty.delete(watch);
+    this.nextDiscoveryAt = now + DISCOVERY_INTERVAL_MS;
+    const candidates = this.dependencies.scan(watch.market, watch.venues).filter((candidate) => this.eligible(candidate));
+    let used = this.consumed.get(watch);
+    if (used) {
+      for (const route of used) {
+        if (!candidates.some((candidate) => routeKey(candidate) === route)) used.delete(route);
+      }
+    }
+    const candidate = candidates.find((item) => !used?.has(routeKey(item)));
+    if (!candidate) return;
+    if (!used) {
+      used = new Set();
+      this.consumed.set(watch, used);
+    }
+    used.add(routeKey(candidate));
+    this.status.state = "rechecking";
+    this.status.lastEstimatedNetProfit = candidate.result.netProfit;
+    this.pending = { watch, buyExchange: candidate.buyExchange, sellExchange: candidate.sellExchange,
+      quantity: candidate.quantity, buyObservedAt: candidate.orderBooks.buy.observedAt,
+      sellObservedAt: candidate.orderBooks.sell.observedAt, queuedAt: performance.now() };
+  }
+
+  private recheck(pending: PendingCandidate, now: number): void {
+    this.pending = undefined;
+    this.status.state = "watching";
+    if (now - pending.queuedAt > RECHECK_DEADLINE_MS) {
+      this.status.lastOutcome = "Candidate expired before the delayed recheck.";
+      return;
+    }
+    const { watch, buyExchange, sellExchange, quantity } = pending;
+    const candidate = this.dependencies.scan(watch.market, [buyExchange, sellExchange]).find((item) =>
+      item.buyExchange === buyExchange && item.sellExchange === sellExchange && item.quantity === quantity);
+    if (!candidate || !this.eligible(candidate)) {
+      this.status.lastOutcome = "Candidate lost profitability, fresh depth, or valid rules on recheck.";
+      return;
+    }
+    const { buy, sell } = candidate.orderBooks;
+    if (buy.observedAt < pending.buyObservedAt || sell.observedAt < pending.sellObservedAt ||
+        (buy.observedAt === pending.buyObservedAt && sell.observedAt === pending.sellObservedAt)) {
+      this.status.lastOutcome = "Recheck requires newer public book evidence.";
+      return;
+    }
+    this.status.lastEstimatedNetProfit = candidate.result.netProfit;
+    if (!this.dependencies.canSubmit()) {
+      this.pause("Paper admission is blocked. Review the engine and any existing exposure.");
+      return;
+    }
+    if (performance.now() - pending.queuedAt > RECHECK_DEADLINE_MS) {
+      this.status.lastOutcome = "Candidate expired before submission.";
+      return;
+    }
+    this.status.submissions++;
+    const result = this.dependencies.execute(candidate, watch.market);
+    if (result.success) {
+      this.status.lastOutcome = "Guarded executor completed a paired paper fill.";
+    } else if (!this.dependencies.canObserve() || ("unresolved" in result && result.unresolved)) {
+      this.pause(result.reason);
+    } else {
+      this.status.lastOutcome = result.reason;
+    }
+  }
+
+  private eligible(candidate: ArbitrageOpportunity): boolean {
+    return candidate.executionReady === false && candidate.tradingRulesComplete && candidate.result.profitable &&
+      new Decimal(candidate.result.netProfit).gte(this.minimumNet);
+  }
+
+  private pause(reason: string): void {
+    this.stop();
+    this.status.state = "paused";
+    this.status.lastOutcome = reason;
+  }
+}

@@ -94,6 +94,16 @@ beforeEach(() => {
 });
 
 describe("DashboardShell engine controls", () => {
+  it("shows paper automation and its latest estimate in the engine controls", async () => {
+    mockLoadOverview.mockResolvedValue(snapshot(engineStatus("RUNNING", {
+      paperAutomation: { state: "paused", submissions: 1, lastEstimatedNetProfit: "0.28", lastOutcome: "Paper leg unresolved." },
+    })));
+    renderShell();
+    expect(await screen.findByText("Paper automation · Paused")).toBeTruthy();
+    expect(screen.getByText(/Last estimate 0\.28 USDT/)).toBeTruthy();
+    expect(screen.getByText("Paper leg unresolved.")).toBeTruthy();
+  });
+
   it("aborts previous page polling and refreshes the active page in lightweight mode", async () => {
     vi.stubEnv("VITE_LIGHTWEIGHT_POLLING", "1");
     try {

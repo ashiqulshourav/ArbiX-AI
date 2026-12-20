@@ -35,7 +35,7 @@ flowchart LR
     REPO <-->|SQLite transactions| DB["EngineDatabase"]
 ```
 
-The runtime wires the simulator and scanner as separate capabilities. The route map currently exposes a scan and diagnostics, while paper execution and recovery remain in-process methods. [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [API](../apps/market-engine/src/api/app.ts)
+The runtime wires the simulator and scanner as separate capabilities. The route map exposes a scan and diagnostics. The optional PAPER-01 coordinator triggers the same scanner from local order-book updates and submits through the in-process executor. Paper execution and recovery remain in-process methods. [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [API](../apps/market-engine/src/api/app.ts)
 
 ## Market data and opportunity detection
 
@@ -49,6 +49,10 @@ The current fee table estimates a 0.1% taker fee for Binance, Bybit, and OKX. Cu
 The interactive API runtime attaches an opportunity recorder to completed on-request scans while admission is open in RUNNING. It consumes scalar results and diagnostic counters from that scan. It keeps the prior positive route set and bounded UTC-hour totals, with no retained books, independent scan timer, or extra feed. Recorded routes use symbol, ordered venue pair, and configured quantity. The API returns this history only on `GET /arbitrage?summary=1`, which the Scanner page uses within its existing refresh. PROF-02 and the OPS-02 harness construct their own runtimes without the recorder. [Recorder](../apps/market-engine/src/arbitrage/opportunity-recorder.ts) · [Operator guide](../README.md#opportunity-history)
 
 The same recorder starts a session counter at the runtime's RUNNING transition and freezes elapsed time when admission closes. It uses monotonic adjacent scan intervals and counts fresh samples via the scanner's existing evaluated-direction signal. After the drain it reads newly admitted, durably released USDT cycles. Paired net uses actual paper leg notionals and fee quote values, and recovered net uses final recorded accounting. The report carries the stop result and keeps those values separate from opportunity estimates. [Ledger projection](../apps/market-engine/src/persistence/session-paper-pnl.ts) · [Session research](../README.md#session-profitability-research)
+
+PAPER-01 subscribes to enrolled USDT books on approved paper venues only when the operator enables it and starts a healthy file-backed runtime. A single timer coalesces notifications into one changed-market scan per second, then rechecks at most one route after 250 ms with a one-second deadline. It stores route metadata and book observation times for the recheck. Route and size deduplication consumes each observed positive episode once. The executor's existing durable opportunity key stores the rechecked book-pair identity for automated calls. [Coordinator](../apps/market-engine/src/runtime/paper-execution-coordinator.ts) · [Executor](../apps/market-engine/src/portfolio/paper-trade-executor.ts)
+
+Stop and an emergency latch detach listeners and cancel the delayed callback before feed teardown. The executor retains ownership of admission, accounting, reservations and settlement. A reported unresolved cycle or execution fault pauses the coordinator. The existing durable control marker and recovery gates govern restart. [Safety invariants](SAFETY_INVARIANTS.md)
 
 ## Paper execution, risk, and inventory
 
@@ -148,6 +152,7 @@ A file-backed emergency latch or a previous armed run without a confirmed stop b
 | --- | --- |
 | `API_HOST`, `API_PORT` | API startup, loopback and default port 3001 |
 | `ARBIX_MARKET_SYMBOLS` | Optional local API allowlist of 1–15 distinct comma-separated USDT base symbols, applied at Start |
+| `ARBIX_ENABLE_PAPER_AUTOMATION` | Set to `1` for isolated PAPER-01 acceptance at API launch. Defaults off. Requires healthy file-backed SQLite and explicit Start. |
 | `ARBIX_DATABASE_PATH` | Engine path override, with a package-relative default at `apps/market-engine/data/arbix.sqlite` and `:memory:` available for isolation |
 | `ARBIX_PAPER_WALLET_BASELINE` | JSON baseline entries for paper inventory. Once stored, omit the override to reuse the baseline or supply an equivalent explicit value. |
 | `ARBIX_CAPITAL_ALLOCATIONS` | Explicit JSON global and complete per-exchange allocations. Saved settings prevail and explicit settings must match on restart. |

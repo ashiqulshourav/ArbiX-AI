@@ -549,3 +549,18 @@ Tested the worktree based on `952b04a` with Windows, Node 24.11.0 and pnpm 12.28
 | `git diff --check` | Passed. |
 
 The isolated fixtures separated pre-session cycles, unresolved and reserved cycles, zero fills, paired wins and losses, and a recovery settled during simulated drain. They verified that gaps over 30 seconds and drain time contribute no sampled duration, and that the report retention limit survives a SQLite reopen. Independent operational acceptance and real market profitability evidence remain open. The PROF-02 workflow remains optional. OPS-02 extended acceptance remains pending. [Session research](../README.md#session-profitability-research)
+
+## PAPER-01 automated paper execution
+
+Tested the worktree based on `6915a11` with Windows, Node 24.11.0 and pnpm 12.28.0. Each Vitest command used `--pool=threads --maxWorkers=1 --no-file-parallelism`.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts --testNamePattern 'PAPER-01'` and a repeat with `--testNamePattern 'PAPER-01.*parks on'` | The initial pass had ten successes and two fixture failures. The targeted repeat exposed invalid simulated leg-outcome values. The fixture now passes the executor's supported outcome objects. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/portfolio/paper-trade-executor.test.ts --testNamePattern 'PAPER-01\|persists paired fills and releases\|persists recovery once\|keeps fully hydrated unresolved\|runtime shutdown times out\|restores the interrupted-run guard'` | 17 passed after the fixture correction. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/portfolio/paper-trade-executor.test.ts --testNamePattern 'PAPER-01\|blocks subsequent mutations\|persists paired fills and releases\|persists recovery once\|keeps fully hydrated unresolved\|runtime shutdown times out\|restores the interrupted-run guard'` | 21 passed with stale and expired rechecks and the existing durable write-failure cases. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts --testNamePattern 'PAPER-01.*settles one fresh'` | Passed after adding the duplicate-book replay check on a reopened SQLite ledger. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/components/shell.test.tsx src/pages/ArbitrageScanner.test.tsx --testNamePattern 'shows paper automation\|shows persisted UTC history'` | Both passed. The dashboard separates automation estimates from ledger-settled P&L. |
+| `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, and `git diff --check` | Passed. |
+
+The coordinator fixtures used synthetic book updates, fake clocks and isolated paper SQLite files. They covered default-off and memory-only operation, one guarded fill and durable release, repeated book updates and diagnostic reads, lost profitability, unchanged and stale evidence, disconnection, deadline expiry, and venue-local inventory and capital denials. Stop, Emergency stop and process exit canceled pending work. Partial and failed leg outcomes paused the coordinator and preserved the committed ACTIVE reservation through reopen. The existing executor regressions verified durable write failures and guarded recovery. Synthetic results establish behavior. Public operating acceptance, resource measurement and market-driven filled profitability are pending. No soak or stress test was run. OPS-02 remains pending. [Operator guide](../README.md#paper-01-automated-paper-execution)

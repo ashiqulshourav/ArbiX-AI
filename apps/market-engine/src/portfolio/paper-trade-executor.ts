@@ -606,6 +606,7 @@ export class PaperTradeExecutor {
     opportunity: ArbitrageOpportunity,
     market: MappedMarket,
     outcomes: PaperExecutionOutcomes = {},
+    identity: "observation" | "book-pair" = "observation",
   ): PaperTradeExecutionResult {
     const blocked = this.getMutationBlockReason();
     if (blocked) return { success: false, reason: blocked };
@@ -619,7 +620,6 @@ export class PaperTradeExecutor {
       };
     }
 
-    const opportunityKey = this.createOpportunityKey(opportunity);
     let validated: ValidatedOpportunity;
     try {
       if (this.resolveMarket) market = this.resolveMarket(opportunity, market);
@@ -627,6 +627,7 @@ export class PaperTradeExecutor {
     } catch (error) {
       return { success: false, reason: this.errorMessage(error) };
     }
+    const opportunityKey = this.createOpportunityKey(opportunity, identity);
 
     if (this.riskManager) {
       const riskCheck = this.riskManager.evaluate(opportunity);
@@ -2479,9 +2480,11 @@ export class PaperTradeExecutor {
     };
   }
 
-  private createOpportunityKey(opportunity: ArbitrageOpportunity): string {
+  private createOpportunityKey(opportunity: ArbitrageOpportunity, identity: "observation" | "book-pair"): string {
     return JSON.stringify([
-      opportunity.detectedAt,
+      identity === "book-pair"
+        ? [opportunity.orderBooks.buy.observedAt, opportunity.orderBooks.sell.observedAt]
+        : opportunity.detectedAt,
       opportunity.symbol,
       opportunity.buyExchange,
       opportunity.sellExchange,

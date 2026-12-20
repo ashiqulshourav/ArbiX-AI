@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,8 @@ import { MARKET_METADATA_MAX_AGE_MS, MARKET_METADATA_REFRESH_MS } from "../marke
 import { OrderBook } from "../orderbook/order-book.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
-import { MarketEngineRuntime } from "./market-engine-runtime.js";
+import { MarketEngineRuntime, type MarketEngineRuntimeConfig } from "./market-engine-runtime.js";
+import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 
 const adapterStops = vi.hoisted(() => ({
   binance: vi.fn(),
@@ -135,6 +136,177 @@ describe("MarketEngineRuntime lifecycle", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     orderBookManager.clear();
+  });
+
+  describe("PAPER-01 runtime integration", () => {
+    let directory: string;
+    let database: EngineDatabase;
+    let runtime: MarketEngineRuntime;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      vi.setSystemTime(new Date("2026-12-20T12:00:00Z"));
+      vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery());
+      directory = mkdtempSync(join(tmpdir(), "arbix-paper-automation-"));
+      database = new EngineDatabase({ path: join(directory, "paper.sqlite") });
+      loadFreshBooks();
+    });
+
+    afterEach(async () => {
+      try {
+        await runtime?.stopForProcessExit();
+      } finally {
+        database.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+
+    function makeRuntime(config: MarketEngineRuntimeConfig = {}) {
+      return new MarketEngineRuntime({
+        enablePaperAutomation: true, symbols: ["BTC"], coreMarketVenues: ["binance", "bybit"],
+        quantities: { "BTC/USDT": "0.1" },
+        initialBalances: { binance: { USDT: "25" }, bybit: { BTC: "0.2" } },
+        capital: paperCapital, executionPersistence: new ExecutionPersistenceRepository(database),
+        opportunityRecorder: new OpportunityRecorder(database), ...config,
+      });
+    }
+
+    function setBybit(updateId: number, bid = "102", ask = "103", observedAt = Date.now()) {
+      orderBookManager.get("bybit", "BTC/USDT")!.loadSnapshot({ updateId,
+        bids: [{ quantity: "1", price: bid }], asks: [{ quantity: "1", price: ask }] }, observedAt);
+    }
+
+    async function startAndQueue() {
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.getStatus().paperAutomation).toMatchObject({ state: "rechecking", submissions: 0 });
+    }
+
+    async function refreshAndRecheck() {
+      await vi.advanceTimersByTimeAsync(100);
+      setBybit(2);
+      await vi.advanceTimersByTimeAsync(150);
+    }
+
+    function cycleCount() {
+      return database.connection.prepare("SELECT COUNT(*) FROM execution_cycles").pluck().get();
+    }
+
+    it("keeps default and memory-only paper sessions diagnostic", async () => {
+      runtime = makeRuntime({ enablePaperAutomation: undefined });
+      const memory = new EngineDatabase({ path: ":memory:" });
+      try {
+        const diagnostic = makeRuntime({ executionPersistence: new ExecutionPersistenceRepository(memory) });
+        expect(diagnostic.getStatus().paperAutomation).toMatchObject({ state: "disabled" });
+        await runtime.start();
+        setBybit(2);
+        expect(runtime.scan().opportunities).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1_001);
+        expect(cycleCount()).toBe(0);
+      } finally {
+        memory.close();
+      }
+    });
+
+    it("settles one fresh submitted episode and deduplicates repeated books and requests", async () => {
+      runtime = makeRuntime();
+      const execute = vi.spyOn(runtime.paperExecutor, "execute");
+      expect(runtime.getStatus().paperAutomation?.state).toBe("idle");
+      await startAndQueue();
+      const diagnostic = runtime.scan();
+      expect(diagnostic.opportunities).toHaveLength(1);
+      expect(execute).not.toHaveBeenCalled();
+      await refreshAndRecheck();
+      expect(execute).toHaveBeenCalledOnce();
+      // Assert the durable executor's book-pair identity also rejects another scan timestamp.
+      const [accepted, market] = execute.mock.calls[0]!;
+      expect(runtime.paperExecutor.execute({ ...accepted, detectedAt: accepted.detectedAt + 1 }, market, undefined, "book-pair"))
+        .toMatchObject({ success: false, reason: "Duplicate opportunity already executed." });
+      for (let update = 3; update <= 5; update++) {
+        await vi.advanceTimersByTimeAsync(400);
+        setBybit(update);
+        orderBookManager.get("binance", "BTC/USDT")!.applyUpdate([], [], update);
+        runtime.scan();
+      }
+      expect(cycleCount()).toBe(1);
+      expect(database.connection.prepare("SELECT status FROM capital_reservations").pluck().get()).toBe("RELEASED");
+      expect((await runtime.stop()).state).toBe("STOPPED");
+      expect(runtime.getStatus().paperAutomation).toMatchObject({ state: "idle", submissions: 1 });
+      expect(runtime.getOpportunitySummary()?.sessions[0]).toMatchObject({
+        distinctOpportunities: expect.any(Number), settledPaper: { cycles: 1, netProfit: "0.2799" },
+      });
+      const path = database.path;
+      database.close();
+      database = new EngineDatabase({ path });
+      runtime = makeRuntime({ enablePaperAutomation: false });
+      await runtime.start();
+      expect(runtime.paperExecutor.execute({ ...accepted, detectedAt: Date.now() }, market, undefined, "book-pair"))
+        .toMatchObject({ success: false, reason: "Duplicate opportunity already executed." });
+      expect(cycleCount()).toBe(1);
+    });
+
+    it.each(["unchanged", "unprofitable", "stale", "disconnected", "expired"] as const)("rejects %s candidates at the delayed recheck", async (change) => {
+      runtime = makeRuntime();
+      const execute = vi.spyOn(runtime.paperExecutor, "execute");
+      await startAndQueue();
+      await vi.advanceTimersByTimeAsync(100);
+      if (change === "unprofitable") setBybit(2, "97", "100");
+      if (change === "stale") setBybit(2, "102", "103", Date.now() - 2_001);
+      if (change === "disconnected") orderBookManager.setConnectionState("bybit", "BTC/USDT", "disconnected");
+      if (change === "expired") {
+        setBybit(2);
+        vi.spyOn(performance, "now").mockReturnValue(1_500);
+      }
+      await vi.advanceTimersByTimeAsync(150);
+      expect(execute).not.toHaveBeenCalled();
+      expect(cycleCount()).toBe(0);
+    });
+
+    it.each(["stop", "emergencyStop", "stopForProcessExit"] as const)("cancels submissions on %s during the delay", async (stop) => {
+      runtime = makeRuntime();
+      const execute = vi.spyOn(runtime.paperExecutor, "execute");
+      await startAndQueue();
+      await runtime[stop]();
+      setBybit(2);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(execute).not.toHaveBeenCalled();
+      expect(cycleCount()).toBe(0);
+    });
+
+    it.each(["inventory", "capital"] as const)("uses the guarded executor to reject insufficient %s", async (guard) => {
+      runtime = makeRuntime(guard === "inventory" ? { initialBalances: { binance: { USDT: "25" } } }
+        : { capital: { exchangeAllocations: { binance: "5", bybit: "5" } } });
+      await startAndQueue();
+      await refreshAndRecheck();
+      expect(runtime.getStatus().paperAutomation).toMatchObject({ submissions: 1,
+        lastOutcome: expect.stringMatching(guard === "inventory" ? /balance/i : /capital/i) });
+      expect(cycleCount()).toBe(0);
+      expect(database.connection.prepare("SELECT COUNT(*) FROM capital_reservations").pluck().get()).toBe(0);
+    });
+
+    it.each(["partial", "failed"] as const)("parks on a %s leg and preserves the durable hold on reopen", async (leg) => {
+      runtime = makeRuntime();
+      const execute = runtime.paperExecutor.execute.bind(runtime.paperExecutor);
+      vi.spyOn(runtime.paperExecutor, "execute").mockImplementation((opportunity, market, _outcomes, identity) =>
+        execute(opportunity, market, { buy: leg === "partial" ? { status: "partial", filledQuantity: "0.06" } : { status: "failed" },
+          sell: { status: "filled" } }, identity));
+      await startAndQueue();
+      await refreshAndRecheck();
+      const status = runtime.getStatus();
+      expect(status, status.paperAutomation?.lastOutcome ?? "Missing paper outcome")
+        .toMatchObject({ unresolvedExecutionCount: 1, paperAutomation: { state: "paused", submissions: 1 } });
+      expect(database.connection.prepare("SELECT status FROM capital_reservations").pluck().get()).toBe("ACTIVE");
+      expect((await runtime.stop()).state).toBe("ERROR");
+      const databasePath = database.path;
+      database.close();
+      database = new EngineDatabase({ path: databasePath });
+      runtime = makeRuntime();
+      await expect(runtime.start()).rejects.toThrow();
+      expect(runtime.getStatus()).toMatchObject({ masterState: "ERROR", unresolvedExecutionCount: 1,
+        emergencyStop: { trigger: "interrupted", persisted: true } });
+      expect(database.connection.prepare("SELECT status FROM capital_reservations").pluck().get()).toBe("ACTIVE");
+      expect(cycleCount()).toBe(1);
+    });
   });
 
   it("cancels startup safely when stop races with asynchronous discovery", async () => {

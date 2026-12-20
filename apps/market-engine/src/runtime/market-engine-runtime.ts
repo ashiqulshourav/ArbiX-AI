@@ -26,6 +26,7 @@ import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
 import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
 import { emptyArbitrageScan, scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
+import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
@@ -43,6 +44,7 @@ import { PaperTradeExecutor } from "../portfolio/paper-trade-executor.js";
 import { VirtualWallet, type InitialWalletBalances } from "../portfolio/virtual-wallet.js";
 import { RiskManager } from "../risk/risk-manager.js";
 import { ExecutionTracker } from "./execution-tracker.js";
+import { PaperExecutionCoordinator, type PaperAutomationStatus, type PaperMarketWatch } from "./paper-execution-coordinator.js";
 
 type Adapter = {
   start(): void;
@@ -111,6 +113,7 @@ export interface MarketEngineRuntimeConfig {
   adapterShutdownTimeoutMs?: number;
   executionPersistence?: ExecutionPersistenceRepository;
   opportunityRecorder?: OpportunityRecorder;
+  enablePaperAutomation?: boolean;
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
   enableGatePublicSpot?: boolean;
@@ -148,6 +151,8 @@ export class MarketEngineRuntime {
   private metadataController: AbortController | null = null;
   private metadataTask: Promise<void> | null = null;
   private readonly marketVenues: readonly MarketExchangeId[];
+  private readonly scanQuantities: Record<string, string>;
+  private readonly paperAutomation?: PaperExecutionCoordinator;
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
@@ -181,6 +186,7 @@ export class MarketEngineRuntime {
       throw new Error("Choose at least two distinct core public market venues.");
     }
     this.marketVenues = config.enableGatePublicSpot ? [...core, "gate"] : [...core];
+    this.scanQuantities = { ...DEFAULT_SCAN_QUANTITIES, ...config.quantities };
     this.adapterShutdownTimeoutMs = config.adapterShutdownTimeoutMs ?? 8_000;
     if (!Number.isInteger(this.adapterShutdownTimeoutMs) || this.adapterShutdownTimeoutMs <= 0) {
       throw new Error("Invalid adapter shutdown timeout.");
@@ -191,10 +197,11 @@ export class MarketEngineRuntime {
         : config.initialBalances,
     );
 
+    const minNetProfit = config.risk?.minNetProfit ?? "0.01";
     const riskManager = new RiskManager({
       maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
       maxDailyLoss: config.risk?.maxDailyLoss ?? "25",
-      minNetProfit: config.risk?.minNetProfit ?? "0.01",
+      minNetProfit,
       maxConsecutiveFailedTrades: config.risk?.maxConsecutiveFailedTrades ?? 3,
       cooldownMs: config.risk?.cooldownMs ?? 60_000,
       maxDailyTrades: config.risk?.maxDailyTrades ?? 20,
@@ -383,6 +390,18 @@ export class MarketEngineRuntime {
     if (this.emergencyStopState) {
       this.executionTracker.engageEmergencyStop(emergencyReasons[this.emergencyStopState.trigger]);
     }
+    if (config.enablePaperAutomation && config.executionPersistence?.hasDurableControlStorage() && !this.startupHydrationError) {
+      this.paperAutomation = new PaperExecutionCoordinator({
+        minNetProfit,
+        canObserve: () => this.canScan(),
+        canSubmit: () => this.canSubmitAutomatedPaper(),
+        scan: (market, venues) => scanArbitrage({
+          markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
+          quantities: this.scanQuantities, marketMetadataIssue: this.scannerMetadataIssue,
+        }).opportunities,
+        execute: (candidate, market) => this.paperExecutor.execute(candidate, market, undefined, "book-pair"),
+      });
+    }
   }
 
   start(): Promise<void> {
@@ -538,8 +557,10 @@ export class MarketEngineRuntime {
       this.started = true;
       this.startedAt = new Date().toISOString();
       this.config.opportunityRecorder?.beginSession();
+      this.paperAutomation?.start(this.paperMarketWatches());
       this.scheduleMetadataRefresh();
     } catch (error) {
+      this.paperAutomation?.stop();
       if (signal.aborted) throw signal.reason;
       this.startupError =
         error instanceof Error ? error.message : String(error);
@@ -593,6 +614,7 @@ export class MarketEngineRuntime {
     this.emergencyStopState = { trigger, activatedAt, persisted: false };
     if (!this.shutdownPending) this.stopTask = null;
     this.executionTracker.engageEmergencyStop(emergencyReasons[trigger]);
+    this.paperAutomation?.stop();
     this.paperExecutor.interruptActiveExecutions(emergencyReasons[trigger]);
     if (this.config.executionPersistence && this.startupHydrationError === null) {
       try {
@@ -638,6 +660,7 @@ export class MarketEngineRuntime {
   > {
     this.startupController?.abort(new Error("Runtime startup was cancelled by a stop request."));
     this.started = false;
+    this.paperAutomation?.stop();
     this.startedAt = null;
     if (this.metadataTimer !== null) clearTimeout(this.metadataTimer);
     this.metadataTimer = null;
@@ -836,6 +859,7 @@ export class MarketEngineRuntime {
       service: "arbix-market-engine",
       mode: "paper-only",
       executionReady: false,
+      ...(this.config.enablePaperAutomation !== undefined && { paperAutomation: this.getPaperAutomationStatus() }),
       startedAt: this.startedAt,
       startupError: this.startupError,
       startupHydrationError: this.startupHydrationError,
@@ -871,13 +895,42 @@ export class MarketEngineRuntime {
   }
 
   getMarkets(): MappedMarket[] {
-    return this.selectedMarkets.map((market) => ({
+    return this.selectedMarkets.map((market) => this.currentMarket(market, this.marketVenues));
+  }
+
+  private currentMarket(market: MappedMarket, venues: readonly MarketExchangeId[]): MappedMarket {
+    return {
       ...market,
-      exchanges: Object.fromEntries(this.marketVenues.flatMap((exchange) => {
+      exchanges: Object.fromEntries(venues.flatMap((exchange) => {
         const current = market.exchanges[exchange] && this.metadata.lastKnown(exchange, market.symbol);
         return current ? [[exchange, current]] : [];
       })),
-    }));
+    };
+  }
+
+  private paperMarketWatches(): PaperMarketWatch[] {
+    const approvedVenues = this.marketVenues.filter(isPaperWalletBaselineExchange);
+    const watches: PaperMarketWatch[] = [];
+    for (const market of this.selectedMarkets) {
+      if (!this.scanQuantities[market.symbol]) continue;
+      const venues = approvedVenues.filter((venue) => market.exchanges[venue] && orderBookManager.get(venue, market.symbol));
+      if (venues.length < 2) continue;
+      watches.push({ market, venues, books: venues.map((venue) => orderBookManager.get(venue, market.symbol)!) });
+    }
+    return watches;
+  }
+
+  private getPaperAutomationStatus(): PaperAutomationStatus {
+    return this.paperAutomation?.getStatus() ?? {
+      state: "disabled", submissions: 0, lastEstimatedNetProfit: null,
+      lastOutcome: this.config.enablePaperAutomation ? "Paper automation requires healthy file-backed SQLite." : null,
+    };
+  }
+
+  private canSubmitAutomatedPaper(): boolean {
+    if (!this.canScan() || this.paperExecutor.getMutationBlockReason()) return false;
+    const status = this.executionTracker.getStatus();
+    return status.activeExecutionCount === 0 && status.unresolvedExecutionCount === 0;
   }
 
   getOrderBooks() {
@@ -909,7 +962,7 @@ export class MarketEngineRuntime {
     const config = this.scannerConfig();
     const recorder = this.config.opportunityRecorder;
     const now = recorder && Date.now();
-    const result = scanArbitrage({ ...config, quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities }, onQuote, now });
+    const result = scanArbitrage({ ...config, quantities: this.scanQuantities, onQuote, now });
     if (recorder && now !== undefined && this.canScan()) recorder.record(result, now);
     return result;
   }
@@ -940,7 +993,9 @@ export class MarketEngineRuntime {
       markets: this.getMarkets(),
       manager: orderBookManager,
       exchanges: this.marketVenues,
-      marketMetadataIssue: (exchange: MarketExchangeId, symbol: string) => this.metadata.issue(exchange, symbol),
+      marketMetadataIssue: this.scannerMetadataIssue,
     };
   }
+
+  private readonly scannerMetadataIssue = (exchange: MarketExchangeId, symbol: string) => this.metadata.issue(exchange, symbol);
 }
