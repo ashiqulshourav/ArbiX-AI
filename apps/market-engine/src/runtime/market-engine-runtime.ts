@@ -29,6 +29,7 @@ import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { PAPER03_SUBMISSION_LIMIT, PAPER03_WINDOW_MS, selectPaper03Quantity, type Paper03Profile } from "../ops/paper03-profile.js";
+import { RESEARCH_VENUES } from "../ops/paper-research-sizes.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
   ExecutionPersistenceRepository,
@@ -185,11 +186,11 @@ export class MarketEngineRuntime {
   readonly startupHydrationError: string | null;
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
-    const core = config.coreMarketVenues ?? CORE_MARKET_VENUES;
+    const core = config.paper03 ? RESEARCH_VENUES : config.coreMarketVenues ?? CORE_MARKET_VENUES;
     if (core.length < 2 || new Set(core).size !== core.length || !core.every((venue) => CORE_MARKET_VENUES.includes(venue))) {
       throw new Error("Choose at least two distinct core public market venues.");
     }
-    this.marketVenues = config.enableGatePublicSpot ? [...core, "gate"] : [...core];
+    this.marketVenues = !config.paper03 && config.enableGatePublicSpot ? [...core, "gate"] : [...core];
     this.scanQuantities = config.paper03 ? {} : { ...DEFAULT_SCAN_QUANTITIES, ...config.quantities };
     this.adapterShutdownTimeoutMs = config.adapterShutdownTimeoutMs ?? 8_000;
     if (!Number.isInteger(this.adapterShutdownTimeoutMs) || this.adapterShutdownTimeoutMs <= 0) {
@@ -442,7 +443,7 @@ export class MarketEngineRuntime {
     this.adapterStopTask = null;
     this.adapterShutdownFailures = [];
     this.startupError = null;
-    if (this.config.paper03) this.armPaper03Window();
+    if (this.config.paper03) this.armPaper03Window(this.config.paper03.symbol);
     this.startupTask = this.startInternal(controller.signal);
     return this.startupTask;
   }
@@ -465,8 +466,9 @@ export class MarketEngineRuntime {
 
   private async startInternal(signal: AbortSignal): Promise<void> {
     try {
-      const discovery = this.config.coreMarketVenues
-        ? await discoverMarkets(signal, { includeGate: this.config.enableGatePublicSpot, venues: this.marketVenues })
+      const paper03 = this.config.paper03;
+      const discovery = paper03 || this.config.coreMarketVenues
+        ? await discoverMarkets(signal, { includeGate: paper03 ? undefined : this.config.enableGatePublicSpot, venues: this.marketVenues })
         : this.config.enableGatePublicSpot
         ? await discoverMarkets(signal, { includeGate: true })
         : await discoverMarkets(signal);
@@ -488,13 +490,14 @@ export class MarketEngineRuntime {
       }
       const metadata = new MarketRuleMetadata();
       metadata.accept(discovery);
-      const mapping = mapMarkets(discovery.markets.filter(({ exchange, symbol }) => !metadata.issue(exchange, symbol)));
+      const mapping = mapMarkets(discovery.markets.filter(({ exchange, symbol }) =>
+        (!paper03 || this.marketVenues.includes(exchange)) && !metadata.issue(exchange, symbol)));
 
       this.discovery = discovery;
       this.mapping = mapping;
       this.metadata = metadata;
 
-      const allowedSymbols = new Set(this.config.symbols ?? DEFAULT_SYMBOLS);
+      const allowedSymbols = new Set(paper03 ? [paper03.baseAsset] : this.config.symbols ?? DEFAULT_SYMBOLS);
 
       // Only selected crypto markets available on at least two exchanges.
       this.selectedMarkets = mapping.markets.filter((market) => {
@@ -509,9 +512,10 @@ export class MarketEngineRuntime {
         );
       });
 
-      if (this.config.paper03) {
-        this.scanQuantities["BTC/USDT"] = selectPaper03Quantity(
-          this.selectedMarkets.find(({ symbol }) => symbol === "BTC/USDT"), this.config.paper03,
+      if (paper03) {
+        this.scanQuantities[paper03.symbol] = selectPaper03Quantity(
+          this.selectedMarkets.find(({ symbol }) => symbol === paper03.symbol), paper03,
+          this.wallet, this.capitalManager.getConfiguration(),
         );
       }
 
@@ -813,8 +817,8 @@ export class MarketEngineRuntime {
   private async refreshMetadata(signal: AbortSignal): Promise<void> {
     try {
       const discovery = await discoverMarkets(signal, {
-        logSummary: false, ...(this.config.enableGatePublicSpot && { includeGate: true }),
-        ...(this.config.coreMarketVenues && { venues: this.marketVenues }),
+        logSummary: false, ...(!this.config.paper03 && this.config.enableGatePublicSpot && { includeGate: true }),
+        ...((this.config.paper03 || this.config.coreMarketVenues) && { venues: this.marketVenues }),
       });
       if (!signal.aborted) this.metadata.accept(discovery);
     } catch (error) {
@@ -913,8 +917,9 @@ export class MarketEngineRuntime {
     const tracker = this.executionTracker.getOpenCycleSummary(6);
     const priorityIds = [...tracker.unresolvedIds, ...tracker.activeIds];
     const now = Date.now();
-    const symbol = "BTC/USDT";
-    const books = (["binance", "bybit"] as const).map((exchange) => {
+    const paper03 = this.config.paper03;
+    const symbol = paper03?.symbol ?? "BTC/USDT";
+    const books = RESEARCH_VENUES.map((exchange) => {
       const book = orderBookManager.get(exchange, symbol);
       const connection = orderBookManager.getConnectionState(exchange, symbol) ?? null;
       const updatedAt = book?.getLastUpdatedAt() || null;
@@ -935,9 +940,11 @@ export class MarketEngineRuntime {
       paperAutomation: this.getPaperAutomationStatus(),
       paperMonitor: {
         sampledAt: now,
-        ...(this.config.paper03 && { trial: {
-          referenceMark: this.config.paper03.referenceMark.toFixed(),
-          quantity: this.scanQuantities["BTC/USDT"] ?? null,
+        ...(paper03 && { trial: {
+          symbol,
+          fundedDirection: paper03.fundedDirection,
+          referenceMark: paper03.referenceMark.toFixed(),
+          quantity: this.scanQuantities[symbol] ?? null,
           windowSeconds: PAPER03_WINDOW_MS / 1_000,
           submissionLimit: PAPER03_SUBMISSION_LIMIT,
           endsAt: this.paper03Window?.endsAt ?? null,
@@ -999,8 +1006,8 @@ export class MarketEngineRuntime {
     return status.activeExecutionCount === 0 && status.unresolvedExecutionCount === 0;
   }
 
-  private armPaper03Window(): void {
-    delete this.scanQuantities["BTC/USDT"];
+  private armPaper03Window(symbol: Paper03Profile["symbol"]): void {
+    delete this.scanQuantities[symbol];
     this.paper03TimedOut = false;
     const deadline = performance.now() + PAPER03_WINDOW_MS;
     const endsAt = Date.now() + PAPER03_WINDOW_MS;

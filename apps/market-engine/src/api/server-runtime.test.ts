@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
-import { PAPER03_MARK_ENV } from "../ops/paper03-profile.js";
+import { PAPER03_ETH_MARK_ENV, PAPER03_MARK_ENV, PAPER03_PAIR_ENV } from "../ops/paper03-profile.js";
 import { DATABASE_PATH_ENV, type EngineDatabase } from "../persistence/database.js";
 import { buildApiApp } from "./app.js";
 import { createApiRuntime } from "./server-runtime.js";
@@ -62,10 +62,37 @@ describe("API paper wallet baseline startup", () => {
     expect(runtime.wallet.getBalance("binance", "USDT")).toBe("20");
     expect(runtime.wallet.getBalance("bybit", "BTC")).toBe("0.00025714");
     expect(runtime.getPaperExecutionMonitor().paperMonitor.trial)
-      .toMatchObject({ quantity: null, endsAt: null, windowSeconds: 90, submissionLimit: 1 });
+      .toMatchObject({ symbol: "BTC/USDT", quantity: null, endsAt: null, windowSeconds: 90, submissionLimit: 1 });
     const enabled = open(undefined, { [PAPER03_MARK_ENV]: "70000", ARBIX_ENABLE_PAPER_AUTOMATION: "1" });
     expect(enabled.getStatus()).toMatchObject({ masterState: "STOPPED", paperAutomation: { state: "idle" },
       adapters: { configured: 0 } });
+  });
+
+  it("PAPER-03 selects ETH with its own mark, reopens it stopped, and refuses a different pair on the same ledger", () => {
+    const environment = { [PAPER03_PAIR_ENV]: "ETH/USDT", [PAPER03_ETH_MARK_ENV]: "2500", ARBIX_MARKET_SYMBOLS: "BTC,ETH" };
+    const runtime = open(undefined, environment);
+    expect(runtime.wallet.getBalance("binance", "USDT")).toBe("20");
+    expect(runtime.wallet.getBalance("bybit", "ETH")).toBe("0.0072");
+    expect(runtime.wallet.getBalance("bybit", "BTC")).toBe("0");
+    expect(runtime.getPaperExecutionMonitor()).toMatchObject({ masterState: "STOPPED", paperAutomation: { state: "disabled" },
+      paperMonitor: { trial: { symbol: "ETH/USDT", referenceMark: "2500", quantity: null,
+        fundedDirection: { buyExchange: "binance", sellExchange: "bybit" } },
+      capital: { activeGlobalCapitalLimit: "40", exchangeAllocations: { binance: "20", bybit: "20" } } } });
+    expect(open(undefined, environment).getStatus()).toMatchObject({ masterState: "STOPPED", canStart: true });
+    expect(open(undefined, { [PAPER03_MARK_ENV]: "70000" }).getStatus()).toMatchObject({
+      masterState: "ERROR", canStart: false, startupHydrationError: expect.stringMatching(/baseline/i),
+    });
+  });
+
+  it.each([
+    [{ [PAPER03_PAIR_ENV]: "SOL/USDT", [PAPER03_MARK_ENV]: "70000" }, /exactly one pair/],
+    [{ [PAPER03_PAIR_ENV]: "BTC/USDT,ETH/USDT", [PAPER03_MARK_ENV]: "70000" }, /exactly one pair/],
+    [{ [PAPER03_PAIR_ENV]: "ETH/USDT", [PAPER03_MARK_ENV]: "70000" }, /matching reference mark/],
+    [{ [PAPER03_ETH_MARK_ENV]: "2500" }, /matching reference mark/],
+    [{ [PAPER03_PAIR_ENV]: "ETH/USDT", [PAPER03_ETH_MARK_ENV]: "0" }, /positive ETH\/USDT/],
+  ] as const)("PAPER-03 rejects invalid pair or mark settings before opening SQLite (%j)", (environment, error) => {
+    expect(() => createApiRuntime({ [DATABASE_PATH_ENV]: path, ...environment })).toThrow(error);
+    expect(existsSync(path)).toBe(false);
   });
 
   it("PAPER-03 requires an explicit file-backed ledger and respects a lower protected ceiling", () => {

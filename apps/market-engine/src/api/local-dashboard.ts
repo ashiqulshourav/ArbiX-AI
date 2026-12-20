@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { PAPER03_MARK_ENV } from "../ops/paper03-profile.js";
+import { resolvePaper03Selection } from "../ops/paper03-profile.js";
 
 export const LOCAL_DASHBOARD_PORT = 5173;
 
@@ -120,7 +120,7 @@ export async function preparePaper03Dashboard(repositoryPath = repository): Prom
 
 export async function loadLocalDashboard(environment = process.env, repositoryPath = repository): Promise<string> {
   const root = realpathSync(repositoryPath);
-  if (environment[PAPER03_MARK_ENV] !== undefined) {
+  if (resolvePaper03Selection(environment)) {
     try {
       const output = dashboardDirectory(root, false, "tmp", prebuiltDirectory);
       const receipt = join(output, receiptFile);

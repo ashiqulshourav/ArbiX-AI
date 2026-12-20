@@ -1,8 +1,10 @@
 # PAPER-03 bounded public-market paper trial
 
-Use one supervised BTC/USDT session on Binance and Bybit. The existing PAPER-01 coordinator can make at most one guarded submission in the trial, including a submission the executor rejects. The existing Stop path is requested 90 seconds after an accepted Start, including discovery time. Stop can finish later while it drains and closes the feeds. Both venues must have usable market rules and a funded shared BTC quantity before connections open. The profile tries the 15 USDT and then 10 USDT reference sizes and rounds down on their shared quantity grid. Live books and the guarded executor determine eligibility.
+Use one supervised Binance and Bybit session with BTC/USDT or ETH/USDT. BTC/USDT is the default. Set `ARBIX_PAPER_03_PAIR=ETH/USDT` explicitly for ETH. The pair and matching reference mark are fixed when the launcher starts. Close the session and create a fresh isolated ledger to choose another pair.
 
-The profile uses at most a 40 USDT paired limit, split evenly between the venues, and honors a lower protected startup ceiling. With the default trial settings, the paper wallet starts with 20 USDT at Binance and up to 18 USDT worth of BTC at Bybit using the captured reference mark. There is no pre-positioned inventory for the reverse route. PAPER-01 still requires separate explicit automation opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
+The existing PAPER-01 coordinator can make at most one guarded submission per Start, including a submission the executor rejects. Stop is requested 90 seconds after an accepted Start, including discovery time. Stop can finish later while it drains and closes the feeds. Both venues must supply usable rules and support a funded shared quantity before connections open. The profile tries the 15 USDT and then 10 USDT reference sizes on the shared quantity grid and checks fee-inclusive holds against current paper balances and allocations. Executable prices, depth, fees and eligibility are revalidated from live books by the scanner and guarded executor.
+
+The profile uses at most a 40 USDT paired limit and honors a lower protected startup ceiling. At the default settings, the paper wallet starts with 20 USDT at Binance and up to 18 USDT worth of the selected base asset at Bybit at the captured mark. The baseline funds buying on Binance and selling on Bybit. The scanner evaluates both directions, and the executor checks inventory when a route is submitted. PAPER-01 still requires separate explicit opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
 
 ## Prepare the dashboard separately
 
@@ -17,27 +19,32 @@ Trial launch and reopen require this verified prebuild from the same checkout. B
 
 ## Launch and check STOPPED after operator approval
 
-Use a fresh PowerShell terminal in the repository root. The deliberate public Binance REST price lookup below supplies the paper baseline. It leaves the WebSocket feeds off and provides no evidence of executable prices. If it fails, stop setup and retry only when the PC and internet are available.
+Use a fresh PowerShell terminal in the repository root. Set `$pair` to `ETH/USDT` for an approved ETH trial. The single public Binance REST lookup supplies the corresponding reference mark for the paper baseline. It leaves the WebSocket feeds off. Continue only after a valid reference response for the selected symbol.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$mark = Invoke-RestMethod 'https://data-api.binance.vision/api/v3/ticker/price?symbol=BTCUSDT' -TimeoutSec 10
-if ($mark.symbol -ne 'BTCUSDT' -or [string]$mark.price -notmatch '^\d+(\.\d+)?$' -or [decimal]$mark.price -le 0) { throw 'Invalid BTC/USDT reference mark.' }
+$pair = 'BTC/USDT' # Set to 'ETH/USDT' for an approved ETH trial.
+$symbol = $pair.Replace('/', '')
+$mark = Invoke-RestMethod "https://data-api.binance.vision/api/v3/ticker/price?symbol=$symbol" -TimeoutSec 10
+if ($mark.symbol -ne $symbol -or [string]$mark.price -notmatch '^\d+(\.\d+)?$' -or [decimal]$mark.price -le 0) { throw "Invalid $pair reference mark." }
 $trial = (New-Item -ItemType Directory -Path (Join-Path $PWD.Path ('tmp\paper-03-' + [guid]::NewGuid().ToString('N')))).FullName
 $mark | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $trial 'reference.json') -Encoding UTF8
 [DateTime]::UtcNow.ToString('o') | Set-Content -LiteralPath (Join-Path $trial 'reference-utc.txt') -Encoding UTF8
-Remove-Item Env:ARBIX_CAPITAL_ALLOCATIONS, Env:ARBIX_PAPER_WALLET_BASELINE -ErrorAction SilentlyContinue
+Remove-Item Env:ARBIX_CAPITAL_ALLOCATIONS, Env:ARBIX_PAPER_WALLET_BASELINE, Env:ARBIX_PAPER_03_BTC_MARK_USDT, Env:ARBIX_PAPER_03_ETH_MARK_USDT -ErrorAction SilentlyContinue
 $env:ARBIX_DATABASE_PATH = Join-Path $trial 'paper.sqlite'
-$env:ARBIX_PAPER_03_BTC_MARK_USDT = [string]$mark.price
+$env:ARBIX_PAPER_03_PAIR = $pair
+$markEnv = if ($pair -eq 'ETH/USDT') { 'ARBIX_PAPER_03_ETH_MARK_USDT' } else { 'ARBIX_PAPER_03_BTC_MARK_USDT' }
+Set-Item -Path "Env:$markEnv" -Value ([string]$mark.price)
 $env:ARBIX_ENABLE_PAPER_AUTOMATION = '1'
 Write-Host "PAPER-03 evidence directory $trial"
 .\scripts\Start-Arbix.ps1
 ```
 
-Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the **PAPER-03 trial** panel, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. In a second PowerShell terminal, make a single read of the scoped status endpoint while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
+Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the selected pair and reference mark, the funded direction, both actual allocations, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. For a command-line record, make a single scoped status read in a second PowerShell terminal while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
 
 ```powershell
 $preflight = Invoke-RestMethod 'http://127.0.0.1:5173/api/status?view=paper-execution' -TimeoutSec 5
+$preflight.paperMonitor.trial
 $capital = $preflight.paperMonitor.capital
 $capital | Select-Object activeGlobalCapitalLimit, activeGlobalExposure
 $capital.exchangeAllocations | Select-Object binance, bybit
@@ -47,7 +54,7 @@ Confirm `paperMonitor.capital.exchangeAllocations` reports 20 USDT on Binance an
 
 ## Observe, stop and capture
 
-1. Check both BTC/USDT rows for **connected** and **fresh**, and note the selected BTC quantity and Stop deadline. If the catalogue cannot select a funded common size, either feed cannot synchronize during the trial, or the runtime reports a storage or control error, record the observed reason. Stop early if needed using the existing controls.
+1. Check both venue rows for **connected** and **fresh** on the selected pair, and note the base quantity and Stop deadline. If the catalogue cannot select a funded common size, either feed cannot synchronize during the trial, or the runtime reports a storage or control error, record the observed reason. Stop early if needed using the existing controls.
 2. Watch **Candidate and recheck** for detection time, delayed recheck, estimated net and fees, and the actual rejection or executor result. A recheck must see newer fresh evidence and the existing executor must approve venue-local inventory, risk, rules, and paired capital. Use the displayed outcome. Never widen allocations or bypass a guard to obtain a fill.
 3. If a submission occurs, inspect both legs, their fee amounts, any active hold and the residual exposure. Let the 90-second deadline request Stop while conditions remain safe. Use **Stop → Confirm stop** if the session needs to end early. Use **Emergency stop** when immediate admission blocking is necessary. Record the UTC time and reason for any manual control action. If the runtime stops cleanly, confirm **STOPPED** with zero active and unresolved cycles and review the finalized session result. If status is **ERROR** or exposure remains unresolved, record it as such and keep the ledger and its reservations intact.
 4. Save one monitor snapshot during RUNNING if both books are fresh. After Stop, save the final evidence before pressing Enter. Use a second PowerShell terminal and set `$trial` to the absolute evidence directory printed at launch. These reads reuse existing APIs and leave the scanner and controls alone.
@@ -68,7 +75,7 @@ Invoke-RestMethod "$api/capital" | ConvertTo-Json -Depth 12 | Set-Content -Liter
 
 ## Verify durable reopen
 
-Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` The dashboard Emergency stop control also latches an already STOPPED engine. With a latch active, Enter still runs cleanup and the launcher returns code 1. Record the latch separately from any listener or SQLite close failure. After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, mark and ceiling, and automation explicitly off. Keep the mark set so reopen uses the same verified dashboard prebuild. Use the reopen for read-only comparison and retain any reported latch. [Post-trial findings](TESTING_AND_ACCEPTANCE.md#paper-03-post-trial-investigation)
+Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` The dashboard Emergency stop control also latches an already STOPPED engine. With a latch active, Enter still runs cleanup and the launcher returns code 1. Record the latch separately from any listener or SQLite close failure. After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, pair, matching mark and ceiling, and automation explicitly off. Keep the pair and mark set so reopen uses the same verified dashboard prebuild. Use the reopen for read-only comparison and retain any reported latch. [Post-trial findings](TESTING_AND_ACCEPTANCE.md#paper-03-post-trial-investigation)
 
 ```powershell
 $env:ARBIX_ENABLE_PAPER_AUTOMATION = '0'
@@ -77,4 +84,4 @@ $env:ARBIX_ENABLE_PAPER_AUTOMATION = '0'
 
 Compare reopened cycle and leg outcomes, settled P&L, paper balances, and reservation state against the saved evidence. A clean finalized settlement has matching ledger results and no retained hold for that cycle. If startup reports an interruption or an unresolved cycle, review the existing latch and retained holds. Use [stale writer recovery](../README.md#recover-a-stale-local-writer-lock) only after positive confirmation that a leftover lock's recorded owner is absent on the original host. The current dashboard exposes lifecycle controls, with reconciliation and recovery available through the reviewed in-process paper path. Preserve the ledger for that path and keep exposure reserved when the evidence needed for recovery remains unavailable.
 
-Record the commit, UTC Start and Stop, whether both books were fresh, actual candidate/recheck and guard outcomes, settlement and reopen results, and the evidence directory. A clean, fresh session with no eligible candidate establishes feed and lifecycle behavior. It leaves recheck, fill, settled profitability or recovery evidence open wherever those events were absent. Leave OPS-02 pending and use no induced failure or forced fill for this public-market trial. [Timed trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial)
+Record the commit, selected pair, UTC Start and Stop, whether both books were fresh, actual candidate/recheck and guard outcomes, settlement and reopen results, and the evidence directory. A clean, fresh session with no eligible candidate establishes feed and lifecycle behavior. Recheck, fill, settled profitability or recovery evidence remains open wherever those events were absent. ETH selection has deterministic verification and awaits a separately approved public trial. Leave OPS-02 pending and use no induced failure or forced fill for this public-market trial. [BTC timed trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial) · [Pair-selection verification](TESTING_AND_ACCEPTANCE.md#paper-03-single-pair-selection)

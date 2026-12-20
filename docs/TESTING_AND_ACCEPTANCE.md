@@ -682,3 +682,16 @@ The procedure is ready for another separately approved bounded trial using a fre
 | Market-driven execution and fault recovery | NOT OBSERVED | The public data generated no qualifying candidate. Delayed recheck, executor admission, fills, execution fees and slippage, nonzero settlement and recovery of unresolved reservations remain unobserved. This clean reopen verifies flat-state persistence. Interrupted-run recovery retains its earlier evidence. |
 
 Followed the approved runbook with one public reference lookup, a foreground prebuilt launch and one automation-off reopen. Host counters were sampled about once per second and the read-only status projection about every two seconds. No test suites, typechecks, builds, trial retries, private exchange calls or live orders were run. PAPER-03 acceptance and OPS-02 remain pending.
+
+## PAPER-03 single-pair selection
+
+Deterministic verification on the worktree based on `c16c035`. BTC/USDT remains the default with its original mark variable. ETH/USDT requires explicit selection and its matching ETH mark. Fixtures covered invalid and multiple pair choices, wrong or missing marks, rejection of a different pair when reopening an established ledger, one symbol and exactly two approved venue adapters, actual wallet and allocation checks, legal shared sizing, default-off automation, and the existing BTC one-submission and timed Stop behavior. The dashboard fixtures verified BTC and ETH labels, funded direction and actual allocations with a single scoped read.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/api/server-runtime.test.ts src/api/local-dashboard.test.ts src/runtime/market-engine-runtime.test.ts --testNamePattern 'PAPER-03\|environment ceiling above USD 50' --pool=threads --maxWorkers=1 --no-file-parallelism` | 21 passed. ETH sizing used normalized catalogue fixtures and mocked adapters. Insufficient quote balance, base inventory or fee-inclusive allocations prevented both adapter starts. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism` | Two passed using mocked API responses. |
+| `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed sequentially. The engine check initially flagged the inferred pair selection type. The explicit return type preserves the validated union. |
+| PowerShell runbook parser and `git diff --check` | Passed. All six PowerShell examples were parsed without execution. |
+
+The prebuilt artifact tests used a simulated Vite command. No real dashboard build, listener, exchange access or trial was started. ETH venue rules, funded size at the actual reference and executable books, feed behavior, candidate admission and settled market-driven outcomes remain unverified. The prior BTC public lifecycle evidence remains available. PAPER-03 execution acceptance and OPS-02 remain pending. [Operator runbook](PAPER_03_OPERATOR_RUN.md) · [BTC trial](TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial)

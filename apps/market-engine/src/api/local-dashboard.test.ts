@@ -4,13 +4,14 @@ import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PAPER03_MARK_ENV } from "../ops/paper03-profile.js";
+import { PAPER03_ETH_MARK_ENV, PAPER03_MARK_ENV, PAPER03_PAIR_ENV } from "../ops/paper03-profile.js";
 import { loadLocalDashboard, preparePaper03Dashboard } from "./local-dashboard.js";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
 const spawnBuild = vi.mocked(spawn);
 const paper03 = { [PAPER03_MARK_ENV]: "100000" };
+const ethTrial = { [PAPER03_PAIR_ENV]: "ETH/USDT", [PAPER03_ETH_MARK_ENV]: "2500" };
 const cachePath = join("tmp", "arbix-paper-03-dashboard");
 const bundlePath = join("assets", "index-fixture.js");
 
@@ -57,7 +58,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
     expect(output).toBe(join(checkout, cachePath));
 
     await expect(loadLocalDashboard(paper03, checkout)).resolves.toBe(output);
-    await expect(loadLocalDashboard(paper03, checkout)).resolves.toBe(output);
+    await expect(loadLocalDashboard(ethTrial, checkout)).resolves.toBe(output);
     expect(spawnBuild).toHaveBeenCalledOnce();
 
     mockBuild(1);
@@ -68,6 +69,8 @@ describe("local PAPER-03 dashboard artifacts", () => {
 
   it("refuses a missing prebuild and reports the separate preparation command", async () => {
     await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
+    await expect(loadLocalDashboard(ethTrial, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
+    await expect(loadLocalDashboard({ [PAPER03_PAIR_ENV]: "ETH/USDT" }, checkout)).rejects.toThrow("matching reference mark");
     expect(spawnBuild).not.toHaveBeenCalled();
   });
 

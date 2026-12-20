@@ -77,12 +77,13 @@ function emptyDiscovery() {
   };
 }
 
-function sharedMarketDiscovery() {
+function sharedMarketDiscovery(baseAsset = "BTC") {
+  const symbol = `${baseAsset}/USDT`;
   const markets = (["binance", "bybit", "okx"] as const).map((exchange) => ({
     exchange,
-    symbol: "BTC/USDT",
-    exchangeSymbol: "BTCUSDT",
-    baseAsset: "BTC",
+    symbol,
+    exchangeSymbol: `${baseAsset}USDT`,
+    baseAsset,
     quoteAsset: "USDT",
     priceTickSize: "0.01",
     quantityStepSize: "0.001",
@@ -91,7 +92,7 @@ function sharedMarketDiscovery() {
   }));
   return {
     markets,
-    matchedMarkets: new Map([["BTC/USDT", markets]]),
+    matchedMarkets: new Map([[symbol, markets]]),
     exchangeCounts: { binance: 1, bybit: 1, okx: 1 },
     failedExchanges: [],
   };
@@ -217,6 +218,60 @@ describe("MarketEngineRuntime lifecycle", () => {
       expect(runtime.getOpportunitySummary()?.sessions[0]?.stopConfirmed).toBe(true);
       expect(new ExecutionPersistenceRepository(database).loadPaperControlState()?.kind).toBe("stopped");
       expect(cycleCount()).toBe(1);
+    });
+
+    it("PAPER-03 enrolls only ETH on Binance and Bybit and reports its rule-sized quantity and book freshness", async () => {
+      const paper03 = createPaper03Profile("2500", "50", "ETH/USDT");
+      const btc = sharedMarketDiscovery();
+      const eth = sharedMarketDiscovery("ETH").markets.map((market) => ({
+        ...market, minQuantity: "0.0006", minNotional: "10",
+        quantityStepSize: market.exchange === "binance" ? "0.0002" : "0.0003",
+      }));
+      vi.mocked(discoverMarkets).mockResolvedValue({ ...btc, markets: [...btc.markets, ...eth] });
+      for (const exchange of ["binance", "bybit"] as const) {
+        const book = new OrderBook();
+        book.loadSnapshot({ updateId: 1, bids: [{ price: "2499", quantity: "1" }], asks: [{ price: "2500", quantity: "1" }] });
+        orderBookManager.register(exchange, "ETH/USDT", book);
+        orderBookManager.setConnectionState(exchange, "ETH/USDT", "connected");
+      }
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances,
+        symbols: ["BTC", "ETH"], coreMarketVenues: ["binance", "bybit", "okx"], enableGatePublicSpot: true });
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(discoverMarkets).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), { includeGate: undefined, venues: ["binance", "bybit"] });
+      expect(runtime.getMarkets().map(({ symbol, exchanges }) => [symbol, Object.keys(exchanges)])).toEqual([["ETH/USDT", ["binance", "bybit"]]]);
+      expect(adapterStarts.binance).toHaveBeenCalledOnce();
+      expect(adapterStarts.bybit).toHaveBeenCalledOnce();
+      expect(adapterStarts.okx).not.toHaveBeenCalled();
+      expect(runtime.getPaperExecutionMonitor()).toMatchObject({ paperAutomation: { submissions: 0 }, paperMonitor: {
+        trial: { symbol: "ETH/USDT", referenceMark: "2500", quantity: "0.006", windowSeconds: 90, submissionLimit: 1,
+          fundedDirection: { buyExchange: "binance", sellExchange: "bybit" } },
+        books: [{ exchange: "binance", symbol: "ETH/USDT", freshness: "fresh" }, { exchange: "bybit", symbol: "ETH/USDT", freshness: "fresh" }],
+        capital: { activeGlobalCapitalLimit: "40", exchangeAllocations: { binance: "20", bybit: "20" } },
+      } });
+    });
+
+    it.each([{ usdt: "5", eth: "0.0072" }, { usdt: "20", eth: "0.001" }])(
+      "PAPER-03 refuses ETH when the actual funded wallet cannot support either size (%j)", async ({ usdt, eth }) => {
+        const paper03 = createPaper03Profile("2500", "50", "ETH/USDT");
+        vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery("ETH"));
+        runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: { binance: { USDT: usdt }, bybit: { ETH: eth } } });
+        await expect(runtime.start()).rejects.toThrow(/no funded shared ETH size/);
+        expect(adapterStarts.binance).not.toHaveBeenCalled();
+        expect(adapterStarts.bybit).not.toHaveBeenCalled();
+        expect(cycleCount()).toBe(0);
+      });
+
+    it("PAPER-03 refuses a legal ETH size when the current allocations exclude the fee-inclusive holds", async () => {
+      const paper03 = createPaper03Profile("2500", "50", "ETH/USDT");
+      vi.mocked(discoverMarkets).mockResolvedValue(sharedMarketDiscovery("ETH"));
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      runtime.updateCapitalConfig({ globalMaxCapitalAllocation: "20", exchangeAllocations: { binance: "10", bybit: "10" } });
+      await expect(runtime.start()).rejects.toThrow(/no funded shared ETH size/);
+      expect(adapterStarts.binance).not.toHaveBeenCalled();
+      expect(adapterStarts.bybit).not.toHaveBeenCalled();
+      expect(cycleCount()).toBe(0);
     });
 
     it("PAPER-03 fails before connecting when the catalogue cannot size a legal funded leg", async () => {

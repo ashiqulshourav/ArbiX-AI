@@ -12,9 +12,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("reads one scoped status snapshot and separates diagnostics from settled paper results", async () => {
+it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates diagnostics from settled paper results", async (baseAsset) => {
   const now = Date.parse("2026-12-21T12:00:00Z");
-  const observation = { observedAt: now, symbol: "BTC/USDT", stage: "recheck",
+  const symbol = `${baseAsset}/USDT`;
+  const observation = { observedAt: now, symbol, stage: "recheck",
     diagnostics: { ...scannerPayloadFixture.diagnostics, staleOrderBook: 2 },
     evaluatedDirections: 0, rejectedDirections: 2, skippedMarkets: 0, positiveCandidates: 0 };
   const buyLeg = { exchange: "binance", status: "filled", filledAmount: "0.1", filledQuoteAmount: "10",
@@ -25,23 +26,24 @@ it("reads one scoped status snapshot and separates diagnostics from settled pape
       lastEstimatedNetProfit: "0.08", lastOutcome: "Sell leg pending reconciliation." },
     paperMonitor: {
       sampledAt: now,
-      trial: { referenceMark: "100", quantity: "0.1", windowSeconds: 90, submissionLimit: 1, endsAt: now + 60_000, timedOut: false },
+      trial: { symbol, fundedDirection: { buyExchange: "binance", sellExchange: "bybit" },
+        referenceMark: "100", quantity: "0.1", windowSeconds: 90, submissionLimit: 1, endsAt: now + 60_000, timedOut: false },
       books: [
-        { exchange: "binance", symbol: "BTC/USDT", connection: "connected", updatedAt: now - 42, ageMs: 42, freshness: "fresh" },
-        { exchange: "bybit", symbol: "BTC/USDT", connection: "disconnected", updatedAt: now - 3000, ageMs: 3000, freshness: "unavailable" },
+        { exchange: "binance", symbol, connection: "connected", updatedAt: now - 42, ageMs: 42, freshness: "fresh" },
+        { exchange: "bybit", symbol, connection: "disconnected", updatedAt: now - 3000, ageMs: 3000, freshness: "unavailable" },
       ],
       automation: { lastObservation: observation, lastCandidate: {
-        symbol: "BTC/USDT", buyExchange: "binance", sellExchange: "bybit", quantity: "0.1", detectedAt: now - 250,
+        symbol, buyExchange: "binance", sellExchange: "bybit", quantity: "0.1", detectedAt: now - 250,
         estimatedNetProfit: "0.09", estimatedFees: "0.0201", recheckedAt: now, recheckedNetProfit: "0.08",
         recheckedFees: "0.0202", delayedSlippage: "-0.006",
       } },
       diagnosticObservation: null, diagnosticEstimate: null,
-      executions: [{ cycleId: "cycle-1", symbol: "BTC/USDT", baseAsset: "BTC", quoteAsset: "USDT",
+      executions: [{ cycleId: "cycle-1", symbol, baseAsset, quoteAsset: "USDT",
         expectedQuantity: "0.1", status: "unresolved", resolution: null, reason: "Awaiting reconciliation",
         buyLeg, sellLeg: { ...buyLeg, exchange: "bybit", status: "pending", filledAmount: "0", filledQuoteAmount: "0",
           feeAsset: null, feeAmount: "0", feeQuoteValue: "0", residualBaseExposure: "0" },
       }],
-      capital: { activeGlobalCapitalLimit: "42", activeGlobalExposure: "20.2", reservations: [
+      capital: { activeGlobalCapitalLimit: "38", activeGlobalExposure: "20.2", exchangeAllocations: { binance: "19.25", bybit: "18.75" }, reservations: [
         { id: "hold-1", executionId: "cycle-1", status: "ACTIVE", amount: "10.1", quoteAsset: "USDT",
           buyExchange: "binance", sellExchange: "bybit" },
       ] },
@@ -69,10 +71,15 @@ it("reads one scoped status snapshot and separates diagnostics from settled pape
   expect(screen.getByText("Estimated delayed slippage -0.006 USDT")).toBeTruthy();
   expect(screen.getByText("Binance · filled")).toBeTruthy();
   expect(screen.getByText("Bybit · pending")).toBeTruthy();
-  expect(screen.getByText("Residual 0.1 BTC")).toBeTruthy();
+  expect(screen.getByText(`Residual 0.1 ${baseAsset}`)).toBeTruthy();
   expect(screen.getByText("10.1 USDT")).toBeTruthy();
   expect(screen.getByText("100.0 MiB")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "PAPER-03 trial" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: `${symbol} feed` })).toBeTruthy();
+  expect(screen.getByText("Funded direction at setup · Buy on Binance · Sell on Bybit")).toBeTruthy();
+  expect(screen.getByText("Allocations · Binance 19.25 USDT · Bybit 18.75 USDT")).toBeTruthy();
+  expect(screen.getByText(new RegExp(`Reference 100 USDT/${baseAsset} · Size 0.1 ${baseAsset}`))).toBeTruthy();
+  expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByText(/up to 1 guarded submission/)).toBeTruthy();
   expect(screen.getByText(/Stop deadline/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();

@@ -629,10 +629,13 @@ function decodeMonitorLeg(value: unknown) {
 function decodePaperMonitor(value: unknown) {
   const view = requireRecord(value, "paper execution monitor");
   const trial = view.trial === undefined ? null : requireRecord(view.trial, "PAPER-03 trial");
+  const fundedDirection = trial && requireRecord(trial.fundedDirection, "trial funded direction");
   const automation = allowNull(view.automation, requireRecord, "coordinator telemetry");
   const report = allowNull(view.lastReport, requireRecord, "last session report");
   const settlement = report && allowNull(report.settledPaper, requireRecord, "session settlement");
   const capital = allowNull(view.capital, requireRecord, "paper capital");
+  const allocations = capital?.exchangeAllocations === undefined ? null
+    : requireRecord(capital.exchangeAllocations, "paper venue allocations");
   const system = requireRecord(view.system, "system telemetry");
   const cpu = requireRecord(system.cpuMicros, "CPU time");
   const observation = automation && allowNull(automation.lastObservation, requireRecord, "last coordinator scan");
@@ -641,7 +644,12 @@ function decodePaperMonitor(value: unknown) {
   }
   return {
     sampledAt: requireTimestamp(view.sampledAt, "monitor sampling time"),
-    trial: trial && {
+    trial: trial && fundedDirection && {
+      symbol: requireOneOf(trial.symbol, ["BTC/USDT", "ETH/USDT"] as const, "trial pair"),
+      fundedDirection: {
+        buyExchange: requireExchange(fundedDirection.buyExchange),
+        sellExchange: requireExchange(fundedDirection.sellExchange),
+      },
       referenceMark: requirePositiveNumericString(trial.referenceMark, "trial reference mark"),
       quantity: allowNull(trial.quantity, requirePositiveNumericString, "trial quantity"),
       windowSeconds: requireCount(trial.windowSeconds, "trial window"),
@@ -650,7 +658,7 @@ function decodePaperMonitor(value: unknown) {
       timedOut: requireBoolean(trial.timedOut, "trial elapsed"),
     },
     books: view.books.map((value: unknown) => {
-      const book = requireRecord(value, "BTC book telemetry");
+      const book = requireRecord(value, "book telemetry");
       return {
         exchange: requireExchange(book.exchange),
         symbol: requireString(book.symbol, "book symbol"),
@@ -685,6 +693,10 @@ function decodePaperMonitor(value: unknown) {
     capital: capital && {
       limit: requireNonNegativeNumericString(capital.activeGlobalCapitalLimit, "active capital limit"),
       exposure: requireNonNegativeNumericString(capital.activeGlobalExposure, "active capital exposure"),
+      exchangeAllocations: {
+        binance: allocations?.binance === undefined ? null : requireNonNegativeNumericString(allocations.binance, "Binance allocation"),
+        bybit: allocations?.bybit === undefined ? null : requireNonNegativeNumericString(allocations.bybit, "Bybit allocation"),
+      },
       reservations: (capital.reservations as unknown[]).map((value) => {
         const row = requireRecord(value, "active reservation");
         return {

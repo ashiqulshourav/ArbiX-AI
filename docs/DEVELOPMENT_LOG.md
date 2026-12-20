@@ -240,3 +240,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Ran the second operator-approved Start on `46a1566` with a fresh SQLite ledger and the existing verified prebuild. Both venues synchronized on the first attempt and were fresh in 41/41 RUNNING snapshots. The 90 s timer requested Stop naturally. Sampled CPU peaked at 18.09% and available RAM stayed at or above 2.63 GiB during the trial.
 - No candidate qualified and the confirmed Stop recorded zero cycles and 0 USDT settled net. The same ledger reopened with automation off, no feeds and matching finances. Both launcher exits returned 0, and all 15 first-trial artifact hashes matched. Delayed rechecks, market-driven execution and unresolved exposure recovery were unobserved. PAPER-03 acceptance and OPS-02 remain pending. [Trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial)
+
+## 2026-12-21 | PAPER-03 single-pair selection
+
+- Added explicit ETH/USDT selection and a matching reference mark while preserving BTC/USDT as the default. The fixed per-launch profile enrolls one pair on Binance and Bybit, sizes from both rule catalogues, and checks current inventory and fee-inclusive allocations before opening feeds. Monitor telemetry uses the existing read-only projection.
+- On the worktree based on `c16c035`, 21 engine and two dashboard cases passed serially. Both package typechecks passed. No dashboard build or public exchange request was made. ETH public eligibility and market-driven execution remain unverified. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#paper-03-single-pair-selection)

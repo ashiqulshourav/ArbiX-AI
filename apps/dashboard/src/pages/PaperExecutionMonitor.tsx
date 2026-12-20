@@ -49,6 +49,9 @@ export function PaperExecutionMonitor() {
   const status = snapshot?.status.data;
   const view = status?.paperMonitor;
   const automation = status?.paperAutomation;
+  const trial = view?.trial;
+  const symbol = trial?.symbol ?? "BTC/USDT";
+  const baseAsset = symbol.split("/")[0];
   const candidate = view?.candidate;
   const report = view?.lastReport;
   const settled = report?.settledPaper;
@@ -63,11 +66,13 @@ export function PaperExecutionMonitor() {
         <ErrorState title="Paper execution telemetry unavailable"
           message={snapshot.status.error ?? "The API did not provide a monitor snapshot."} />
       ) : <>
-        {view.trial && <SectionCard title="PAPER-03 trial"
-          action={<StatusBadge>{view.trial.timedOut ? "Time limit reached" : view.trial.endsAt === null ? "Idle" : "Window open"}</StatusBadge>}>
-          <p>Binance and Bybit BTC/USDT · {view.trial.windowSeconds} s from Start · up to {view.trial.submissionLimit} guarded submission</p>
-          <p>Reference {view.trial.referenceMark} USDT/BTC · Size {view.trial.quantity === null ? "set from venue rules at Start" : `${view.trial.quantity} BTC`}
-            {view.trial.endsAt !== null && ` · Stop deadline ${new Date(view.trial.endsAt).toLocaleTimeString()}`}</p>
+        {trial && <SectionCard title="PAPER-03 trial"
+          action={<StatusBadge>{trial.timedOut ? "Time limit reached" : trial.endsAt === null ? "Idle" : "Window open"}</StatusBadge>}>
+          <p>{symbol} · {trial.windowSeconds} s from Start · up to {trial.submissionLimit} guarded submission</p>
+          <p>Funded direction at setup · Buy on {exchangeLabel[trial.fundedDirection.buyExchange]} · Sell on {exchangeLabel[trial.fundedDirection.sellExchange]}</p>
+          <p>Allocations · Binance {display(view.capital?.exchangeAllocations.binance, "USDT")} · Bybit {display(view.capital?.exchangeAllocations.bybit, "USDT")}</p>
+          <p>Reference {trial.referenceMark} USDT/{baseAsset} · Size {trial.quantity === null ? "set from venue rules at Start" : `${trial.quantity} ${baseAsset}`}
+            {trial.endsAt !== null && ` · Stop deadline ${new Date(trial.endsAt).toLocaleTimeString()}`}</p>
         </SectionCard>}
         <section className="metric-grid metric-grid--four" aria-label="Paper execution status">
           <MetricCard label="Engine" value={display(status.masterState)} icon="system"
@@ -83,7 +88,7 @@ export function PaperExecutionMonitor() {
               : report?.settlementError ?? "Available from a finalized paper session"} />
         </section>
 
-        <SectionCard title="BTC/USDT feed" subtitle="Binance and Bybit book state sampled by the API.">
+        <SectionCard title={`${symbol} feed`} subtitle="Binance and Bybit book state sampled by the API.">
           <div className="scanner-table-scroll"><table className="data-table">
             <thead><tr><th>Venue</th><th>Connection</th><th>Freshness</th><th>Book age</th><th>Last update</th></tr></thead>
             <tbody>{view.books.map((book) => <tr key={book.exchange}>
