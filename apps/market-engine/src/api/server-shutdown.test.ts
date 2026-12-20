@@ -35,6 +35,23 @@ describe("finalizeServerShutdown", () => {
     expect(result).toEqual({ exitCode: 0, failures: [] });
   });
 
+  it("rejects a stopped result that still reports active or unresolved exposure", async () => {
+    const closeServer = vi.fn();
+    const result = await finalizeServerShutdown(async () => ({ state: "STOPPED", unresolvedExecutionCount: 1 }), closeServer);
+    expect(result.exitCode).toBe(1);
+    expect(result.failures[0]).toMatchObject({ message: expect.stringContaining("Unresolved cycles: 1.") });
+    expect(closeServer).toHaveBeenCalledOnce();
+  });
+
+  it("does not confirm shutdown if closing the server or database fails", async () => {
+    const result = await finalizeServerShutdown(
+      async () => ({ state: "STOPPED" }),
+      async () => { throw new Error("SQLite close failed"); },
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.failures[0]).toMatchObject({ message: "SQLite close failed" });
+  });
+
   it("shares one shutdown across repeated signals and retains the exposure diagnostic", async () => {
     const stopRuntime = vi.fn().mockResolvedValue({
       state: "ERROR", reason: "Paper exposure is still unresolved.", activeExecutionCount: 0, unresolvedExecutionCount: 1,

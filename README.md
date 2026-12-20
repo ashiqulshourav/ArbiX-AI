@@ -189,7 +189,7 @@ drain and preserves all unresolved cycles and reservations. Adapter cleanup has
 its own deadline and reports unconfirmed closure.
 
 On a file-backed database, a confirmed emergency latch or an interrupted run
-blocks automatic startup after restart. Use **Reset emergency stop** after
+blocks **Start** after restart. Use **Reset emergency stop** after
 confirmed teardown and safe reconciliation, then **Start** explicitly. Status
 shows outstanding exposure and any failure to persist the latch.
 
@@ -223,6 +223,24 @@ Exchange account integration is deliberately postponed.
 Only after the paper-trading system, safety controls, and tests are complete and reviewed may read-only exchange account access be considered for balance and account-information retrieval.
 
 Any future live-trading capability would require separate explicit approval and security review.
+
+## On-demand local operation on Windows
+
+Install the workspace dependencies once with `pnpm install`. Then run this from the repository root in PowerShell.
+
+```powershell
+.\scripts\Start-Arbix.ps1
+```
+
+Open [the local dashboard](http://127.0.0.1:5173). A healthy session starts in **STOPPED**. Select **Start** when you want to connect the public feeds and scan. The launcher serves the built dashboard and API from one loopback process. It uses a file-backed paper database and defaults to BTC and lightweight dashboard polling. An explicit `ARBIX_MARKET_SYMBOLS` or `VITE_LIGHTWEIGHT_POLLING` setting takes precedence. Existing paper capital and database settings still apply. The launcher has no startup registration or automatic restart.
+
+1. Select **Stop** and confirm. The runtime blocks new cycles, gives in-flight work time to settle through the existing paper reconciliation path, and closes the public feeds. Check for **STOPPED** and zero active or unresolved executions. The dashboard and database stay available for review.
+2. Press **Enter** in the launcher terminal to end the local session. **Ctrl+C** also requests graceful shutdown. You can request exit while the engine is running and the same drain applies. Wait for `ArbiX API and paper database closed.` before closing the terminal or shutting down Windows.
+3. If Stop reports **ERROR** or requires emergency attention, review the pending executions and reservations. **Emergency stop** blocks admission immediately and retains unresolved holds. Reset becomes available after the existing reconciliation and teardown checks pass. A reset leaves the engine **STOPPED** and a new **Start** is required.
+
+Closing the terminal window, ending the process, or shutting down Windows can interrupt cleanup. If the terminal disappears before the confirmed close message, treat the stop as unconfirmed. A leftover writer marker requires the explicit recovery procedure below. An armed run reopens with the interrupted emergency latch. Use the existing reviewed paper reconciliation path for unresolved exposure before resetting. [Node.js console signal behavior](https://nodejs.org/download/release/v24.11.0/docs/api/process.html#signal-events) · [Operator recovery](#recover-a-stale-local-writer-lock)
+
+The interactive API, standalone development scanner, and bounded paper-capture commands share a process-held checkout lock. The local launcher and the default manual dashboard also use the same fixed port. Stop any existing session before switching modes. The API worker and SQLite writer retain their own lifecycle and ownership checks.
 
 ## Development Setup
 
@@ -330,10 +348,10 @@ stop the blocked API and run from the repository root:
 ```powershell
 $store = Join-Path (Get-Location) 'apps/market-engine/data/arbix.sqlite'
 pnpm --filter @arbix/market-engine recover:writer-lock --local $store
-pnpm --filter @arbix/market-engine dev:api
+.\scripts\Start-Arbix.ps1
 ```
 
-Use the configured path when `ARBIX_DATABASE_PATH` is set. Recovery removes
+Use the actual configured path when `ARBIX_DATABASE_PATH` is set. Relative paths in the launcher resolve from `apps/market-engine`. Recovery removes
 the verified stale marker and leaves SQLite, WAL, and SHM files intact. Keep
 the separate `.writer.lock.recovery` guard, which serializes recovery commands.
 If the reopened API reports a durable emergency latch, use **Reset emergency

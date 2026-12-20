@@ -1,14 +1,17 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { mountLocalDashboard } from "./local-dashboard.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
+  dashboardDirectory?: string,
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
   });
+  const prefix = dashboardDirectory === undefined ? "" : "/api";
 
-  app.get("/health", async () => ({
+  app.get(`${prefix}/health`, async () => ({
     status: "ok",
     service: "arbix-market-engine",
     timestamp: new Date().toISOString(),
@@ -17,7 +20,7 @@ export function buildApiApp(
     executionReady: false,
   }));
 
-  app.get("/status", async () => {
+  app.get(`${prefix}/status`, async () => {
     if (!runtime) {
       return {
         status: "not-initialized",
@@ -29,29 +32,29 @@ export function buildApiApp(
     return runtime.getStatus();
   });
 
-  app.get("/markets", async () => {
+  app.get(`${prefix}/markets`, async () => {
     const markets = runtime?.getMarkets() ?? [];
     return { total: markets.length, markets };
   });
 
-  app.get("/orderbooks", async () => ({
+  app.get(`${prefix}/orderbooks`, async () => ({
     orderBooks: runtime?.getOrderBooks() ?? [],
   }));
 
-  app.get("/risk", async () => ({
+  app.get(`${prefix}/risk`, async () => ({
     risk: runtime?.getRiskStatus() ?? null,
   }));
 
-  app.get("/portfolio", async () => ({
+  app.get(`${prefix}/portfolio`, async () => ({
     portfolio: runtime?.getPortfolio() ?? null,
     trades: runtime?.getTrades() ?? [],
   }));
 
-  app.get("/capital", async () => ({
+  app.get(`${prefix}/capital`, async () => ({
     capital: runtime?.getCapitalStatus() ?? null,
   }));
 
-  app.post("/capital", async (request, reply) => {
+  app.post(`${prefix}/capital`, async (request, reply) => {
     if (!runtime) {
       return reply.code(503).send({ error: "Runtime is not initialized." });
     }
@@ -118,7 +121,7 @@ export function buildApiApp(
     }
   });
 
-  app.post("/control/start", async (_request, reply) => {
+  app.post(`${prefix}/control/start`, async (_request, reply) => {
     if (!runtime) {
       return reply.code(503).send({ error: "Runtime is not initialized." });
     }
@@ -133,7 +136,7 @@ export function buildApiApp(
     }
   });
 
-  app.post("/control/stop", async (_request, reply) => {
+  app.post(`${prefix}/control/stop`, async (_request, reply) => {
     if (!runtime) {
       return {
         status: "not-initialized",
@@ -157,7 +160,7 @@ export function buildApiApp(
     return status;
   });
 
-  app.post("/control/emergency-stop", async (_request, reply) => {
+  app.post(`${prefix}/control/emergency-stop`, async (_request, reply) => {
     if (!runtime) return reply.code(503).send({ error: "Runtime is not initialized." });
     try {
       await runtime.emergencyStop();
@@ -180,7 +183,7 @@ export function buildApiApp(
     return status;
   });
 
-  app.post("/control/reset-emergency-stop", async (_request, reply) => {
+  app.post(`${prefix}/control/reset-emergency-stop`, async (_request, reply) => {
     if (!runtime) return reply.code(503).send({ error: "Runtime is not initialized." });
     try {
       runtime.resetEmergencyStop();
@@ -193,7 +196,7 @@ export function buildApiApp(
     }
   });
 
-  app.get("/arbitrage", async (_request, reply) => {
+  app.get(`${prefix}/arbitrage`, async (_request, reply) => {
     if (!runtime) {
       return reply.code(503).send({
         error: "Runtime is not initialized.",
@@ -212,5 +215,6 @@ export function buildApiApp(
     }
   });
 
+  if (dashboardDirectory !== undefined) mountLocalDashboard(app, dashboardDirectory);
   return app;
 }

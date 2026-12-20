@@ -109,6 +109,31 @@ export interface ScannedQuote {
   readonly fees: string;
 }
 
+export function emptyArbitrageScan<Venue extends MarketExchangeId>(): ArbitrageScanResult<Venue> {
+  return {
+    opportunities: [],
+    evaluatedDirections: 0,
+    rejectedDirections: 0,
+    skippedMarkets: 0,
+    diagnostics: {
+      missingQuantity: 0,
+      insufficientExchangeCoverage: 0,
+      missingOrderBook: 0,
+      disconnected: 0,
+      invalidOrderBook: 0,
+      invalidTimestamp: 0,
+      staleOrderBook: 0,
+      staleMarketMetadata: 0,
+      unavailableMarketMetadata: 0,
+      depthCalculationFailed: 0,
+      tradingRulesIncomplete: 0,
+      tradingRulesRejected: 0,
+      nonProfitable: 0,
+    },
+    ruleFailures: [],
+  };
+}
+
 export function scanArbitrage(config: ArbitrageScannerConfig & { exchanges?: undefined }): ArbitrageScanResult;
 export function scanArbitrage<Venue extends MarketExchangeId>(
   config: ArbitrageScannerConfig & { exchanges: readonly Venue[] },
@@ -147,24 +172,7 @@ function scan<Venue extends MarketExchangeId>(
     throw new Error("Invalid scan timestamp");
   }
 
-  const opportunities: ArbitrageOpportunity<Venue>[] = [];
-  const ruleFailures: TradingRuleFailure[] = [];
-
-  const diagnostics: ScannerDiagnostics = {
-    missingQuantity: 0,
-    insufficientExchangeCoverage: 0,
-    missingOrderBook: 0,
-    disconnected: 0,
-    invalidOrderBook: 0,
-    invalidTimestamp: 0,
-    staleOrderBook: 0,
-    staleMarketMetadata: 0,
-    unavailableMarketMetadata: 0,
-    depthCalculationFailed: 0,
-    tradingRulesIncomplete: 0,
-    tradingRulesRejected: 0,
-    nonProfitable: 0,
-  };
+  const { opportunities, ruleFailures, diagnostics } = emptyArbitrageScan<Venue>();
 
   let evaluatedDirections = 0;
   let rejectedDirections = 0;

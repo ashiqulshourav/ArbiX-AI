@@ -503,3 +503,19 @@ This window records no profitable BTC/USDT opportunity at the tested size and fe
 | `git diff --check` | Passed. |
 
 The study integration used two short synthetic fixture slots with one isolated SQLite ledger. Three alternatives shared one directional episode and made one guarded attempt. Closing and reopening preserved the depleted buy-side cash, so the second fixture slot recorded an inventory rejection. An unrecorded slot produced no financial total. These are behavior checks. A real four-window capture, production CPU/RSS measurements, profiling, full suites and OPS-02 soaks were outside this batch. [Operator commands](../README.md#prof-02-multi-window-btcusdt-research)
+
+## On-demand Windows local operation
+
+Verified on the working tree based on `95f544c` with Node 24.11.0, pnpm 12.28.0 and Windows PowerShell. All tests ran with `--pool=threads --maxWorkers=1 --no-file-parallelism`.
+
+| Command or check | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/api/local-operation.test.ts src/api/server-shutdown.test.ts src/api/app.test.ts src/api/dev-api.test.ts src/runtime/market-engine-runtime.test.ts src/adapters/gate/gate-orderbook-client.test.ts src/arbitrage/arbitrage-scanner.test.ts src/ops/paper-research-study.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism` | The restricted run passed 73 tests. The single watcher child failed in tsx's Windows user lookup. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/api/dev-api.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism` with normal process permissions | Passed. Explicit startup, watched restart and persisted emergency reset all worked against fixtures. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/api/local-operation.test.ts src/api/server-shutdown.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism` | Nine passed after adding the SQLite-close failure regression, bringing the distinct engine total to 75. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/api.test.ts src/components/shell.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism` | 30 passed. |
+| `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, PowerShell `Parser.ParseFile` on `scripts/Start-Arbix.ps1`, and `git diff --check` | Passed. |
+| Loopback fixture smoke with `node --input-type=module -` | Forked the actual local API entry, built and fetched the dashboard and bundle at `127.0.0.1:5173`, confirmed STOPPED with no market discovery, rejected a second launch and started only through the explicit POST. IPC disconnect used the shared shutdown path. The child exited 0 and the private SQLite writer marker and WAL/SHM files were gone. The first smoke harness waited on the wrong child event and was rerun using process exit. |
+| Forced-exit fixture smoke with `node --input-type=module -` | Explicitly armed a fixture API and terminated only its owned process. There was no clean-close announcement. The writer marker survived, the next API reported a stale absent owner and blocked Start, and the explicit recovery CLI removed the marker from that isolated store. Reopen reported the durable interrupted latch. Reset left the runtime STOPPED. |
+
+Both subprocess smoke checks used offline market fixtures and temporary stores. A full Windows shutdown or power loss, real market feeds, full suites, stress tests and OPS-02 soaks were outside this batch. OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending. [Operator workflow](../README.md#on-demand-local-operation-on-windows)

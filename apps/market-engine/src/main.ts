@@ -14,7 +14,10 @@ import { Decimal } from "decimal.js";
 import { calculateDepthProfit } from "./arbitrage/depth-profit-calculator.js";
 import { getTakerFee, getTakerFeeInfo } from "./config/trading-fees.js";
 import { createLogger } from "./monitoring/logger.js";
+import { acquireLocalSession } from "./api/local-session-lock.js";
 
+const session = acquireLocalSession();
+process.once("exit", () => session.close());
 const logger = createLogger();
 
 const SYMBOL = "BTC/USDT";

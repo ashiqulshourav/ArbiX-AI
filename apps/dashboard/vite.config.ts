@@ -9,6 +9,7 @@ export default defineConfig({
   cacheDir: soakApiPort === undefined ? undefined : `node_modules/.vite-ops02-${soakApiPort}`,
   server: {
     host: "127.0.0.1",
+    strictPort: true,
     proxy: {
       "/api": {
         target: `http://127.0.0.1:${soakApiPort ?? "3001"}`,

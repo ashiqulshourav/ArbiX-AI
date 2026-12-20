@@ -1,0 +1,99 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
+import { EngineDatabase } from "../persistence/database.js";
+import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
+import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { buildApiApp } from "./app.js";
+import { acquireLocalSession } from "./local-session-lock.js";
+import { createApiRuntime } from "./server-runtime.js";
+
+let directory: string;
+
+beforeEach(() => { directory = mkdtempSync(join(tmpdir(), "arbix-local-operation-")); });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+it("serves the local dashboard and keeps market work idle until explicit Start", async () => {
+  mkdirSync(join(directory, "assets"));
+  writeFileSync(join(directory, "index.html"), '<div id="root"></div>');
+  writeFileSync(join(directory, "assets", "index-fixture.js"), "export {};");
+  const fetcher = vi.fn(fetchSpotFixture);
+  vi.stubGlobal("fetch", fetcher);
+  const runtime = new MarketEngineRuntime({ symbols: [] });
+  const getMarkets = vi.spyOn(runtime, "getMarkets");
+  const app = buildApiApp(runtime, directory);
+  try {
+    expect((await app.inject("/")).body).toContain('id="root"');
+    expect((await app.inject("/order-books")).headers["content-type"]).toMatch(/^text\/html/);
+    expect((await app.inject("/assets/index-fixture.js")).body).toBe("export {};");
+    expect((await app.inject("/assets/..%2Findex.html")).statusCode).toBe(404);
+    expect((await app.inject("/api/unknown")).statusCode).toBe(404);
+    expect((await app.inject("/api/status")).json()).toMatchObject({ masterState: "STOPPED", canStart: true,
+      mode: "paper-only", orderBooks: { registered: 0 } });
+    expect((await app.inject("/api/arbitrage")).json()).toMatchObject({ evaluatedDirections: 0, opportunities: [] });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(getMarkets).not.toHaveBeenCalled();
+
+    expect((await app.inject({ method: "POST", url: "/api/control/start" })).json().masterState).toBe("RUNNING");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    await app.inject("/api/arbitrage");
+    expect(getMarkets).toHaveBeenCalledOnce();
+    expect((await app.inject({ method: "POST", url: "/api/control/stop" })).json().masterState).toBe("STOPPED");
+    await app.inject("/api/arbitrage");
+    expect(getMarkets).toHaveBeenCalledOnce();
+  } finally {
+    await runtime.stopForProcessExit();
+    await app.close();
+  }
+});
+
+it("rejects another checkout session while its owner holds the OS lock and allows a fresh session after close", () => {
+  const path = join(directory, "session.sqlite");
+  const owner = acquireLocalSession(path);
+  try {
+    expect(() => acquireLocalSession(path)).toThrow(/already running in this checkout/);
+  } finally {
+    owner.close();
+  }
+  expect(existsSync(path)).toBe(true);
+  acquireLocalSession(path).close();
+});
+
+it("leaves a writer lock owned by another API intact and blocks an interrupted ledger until explicit reset", async () => {
+  const path = join(directory, "paper.sqlite");
+  const database = new EngineDatabase({ path });
+  try {
+    new ExecutionPersistenceRepository(database).savePaperControlState({ kind: "armed", updatedAt: Date.now() });
+    const blocked = createApiRuntime({ ARBIX_DATABASE_PATH: path });
+    expect(blocked.engineDatabase).toBeUndefined();
+    expect(blocked.runtime.getStatus()).toMatchObject({
+      masterState: "ERROR", canStart: false, startupError: expect.stringContaining("writer lock"),
+    });
+    await expect(blocked.runtime.start()).rejects.toThrow(/writer lock/);
+    expect(existsSync(`${path}.writer.lock`)).toBe(true);
+  } finally {
+    database.close();
+  }
+
+  const reopened = createApiRuntime({ ARBIX_DATABASE_PATH: path });
+  writeFileSync(join(directory, "index.html"), '<div id="root"></div>');
+  const app = buildApiApp(reopened.runtime, directory);
+  try {
+    expect((await app.inject("/api/status")).json()).toMatchObject({
+      masterState: "ERROR", canStart: false, emergencyStop: { trigger: "interrupted", persisted: true },
+    });
+    expect((await app.inject({ method: "POST", url: "/api/control/start" })).statusCode).toBe(409);
+    const reset = await app.inject({ method: "POST", url: "/api/control/reset-emergency-stop" });
+    expect(reset.json()).toMatchObject({ masterState: "STOPPED", canStart: true, adapters: { configured: 0 } });
+  } finally {
+    await reopened.runtime.stopForProcessExit();
+    await app.close();
+    reopened.engineDatabase?.close();
+  }
+});

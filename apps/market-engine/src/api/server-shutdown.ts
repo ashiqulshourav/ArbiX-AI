@@ -26,7 +26,7 @@ export async function finalizeServerShutdown(
 
   try {
     const status = await stopRuntime();
-    if (status.state !== "STOPPED") {
+    if (status.state !== "STOPPED" || status.activeExecutionCount || status.unresolvedExecutionCount) {
       const detail = status.reason ? `: ${status.reason}` : ".";
       const exposure = status.activeExecutionCount || status.unresolvedExecutionCount
         ? ` Active cycles: ${status.activeExecutionCount ?? 0}. Unresolved cycles: ${status.unresolvedExecutionCount ?? 0}.`
