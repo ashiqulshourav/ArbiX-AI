@@ -46,6 +46,8 @@ The runtime wires the simulator and scanner as separate capabilities. The route 
 
 The current fee table estimates a 0.1% taker fee for Binance, Bybit, and OKX. Current paper defaults charge quote. The simulator supports base and explicit third-asset fee modeling, with requisite valuation inputs for a third asset. Decimal values in the market and execution path use strings and Decimal.js. The numeric `calculateNetProfit` and ticker modules are separate research helpers. [Fee model](../apps/market-engine/src/config/trading-fees.ts) · [Numeric helper](../apps/market-engine/src/arbitrage/profit-calculator.ts) · [Ticker store](../apps/market-engine/src/market/market-store.ts)
 
+The interactive API runtime attaches an opportunity recorder to completed on-request scans while admission is open in RUNNING. It consumes scalar results and diagnostic counters from that scan. It keeps the prior positive route set and bounded UTC-hour totals, with no retained books, independent scan timer, or extra feed. Recorded routes use symbol, ordered venue pair, and configured quantity. The API returns this history only on `GET /arbitrage?summary=1`, which the Scanner page uses within its existing refresh. PROF-02 and the OPS-02 harness construct their own runtimes without the recorder. [Recorder](../apps/market-engine/src/arbitrage/opportunity-recorder.ts) · [Operator guide](../README.md#opportunity-history)
+
 ## Paper execution, risk, and inventory
 
 Gate.io is eligible for public market diagnostics only. The executor rejects Gate.io before reservation, and the existing paper exchange allowlists continue to govern ledger, inventory and capital configuration. [Gate.io acceptance](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance)
@@ -97,11 +99,12 @@ The diagram describes the normal runtime-owned path. The repository independentl
 
 | Boundary | Stored state and behavior |
 | --- | --- |
-| Migration metadata | `schema_migrations` and application identity. Migration v1 creates paper state, v2 adds wallet baseline tables. Phase 6.7 reuses the v1 capital configuration table. |
+| Migration metadata | `schema_migrations` and application identity. Migration v1 creates paper state, v2 adds wallet baseline tables, and v3 adds scanner hourly statistics. Phase 6.7 reuses the v1 capital configuration table. |
 | Execution | `execution_cycles`, `execution_legs`, `execution_context`, `paper_recoveries`, and `paper_trades` retain identities, fills, flags, and outcomes. |
 | Wallet | `wallet_transactions` records ordered idempotent batches. `wallet_balances` stores the latest balances for ledger-touched keys. `wallet_initial_baseline` and `wallet_initial_baseline_balances` retain original inventory, including untouched keys. |
 | Capital | `capital_reservations` retains active and released records. `capital_configuration` stores the singleton allocation settings with exact decimal text values and ceiling provenance. |
 | Risk and runtime schema | `risk_daily_state` and `risk_accounting_events` persist accounting. The existing `runtime_state` singleton records an armed run, a confirmed stop, or an emergency latch. The runtime and tracker own the remaining transient lifecycle state. |
+| Scanner history | `scanner_hourly_statistics` stores one aggregate per sampled UTC hour on the existing writer connection. Upserts and retention pruning share a transaction. Stop flushes dirty hours after the existing shutdown checks. Statistics write failures are reported in the summary and leave dirty hours queued for retry, subject to the 168-hour bound. |
 
 `EngineDatabase` owns transactional migrations, integrity and foreign-key checks, path identity, and an exclusive writer lock. The marker records the local host, PID and token. Explicit recovery checks the owner on the original local host, uses an OS-backed SQLite guard to serialize recovery commands, and removes only the verified stale marker. The separate SQLite guard stays in place and contains no application tables. File-backed engine connections request WAL mode and FULL synchronous commits. The repository validates financial relationships and rejects further writes on the same session after a transaction error. Database amounts use decimal text. [Schema and database](../apps/market-engine/src/persistence/database.ts) · [Repository](../apps/market-engine/src/persistence/execution-persistence-repository.ts)
 

@@ -519,3 +519,19 @@ Verified on the working tree based on `95f544c` with Node 24.11.0, pnpm 12.28.0 
 | Forced-exit fixture smoke with `node --input-type=module -` | Explicitly armed a fixture API and terminated only its owned process. There was no clean-close announcement. The writer marker survived, the next API reported a stale absent owner and blocked Start, and the explicit recovery CLI removed the marker from that isolated store. Reopen reported the durable interrupted latch. Reset left the runtime STOPPED. |
 
 Both subprocess smoke checks used offline market fixtures and temporary stores. A full Windows shutdown or power loss, real market feeds, full suites, stress tests and OPS-02 soaks were outside this batch. OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending. [Operator workflow](../README.md#on-demand-local-operation-on-windows)
+
+## On-demand opportunity history
+
+Tested the working tree based on `da53e0f` with Node 24.11.0 and pnpm 12.28.0 on Windows. Each Vitest command used `--pool=threads --maxWorkers=1 --no-file-parallelism`.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/arbitrage/opportunity-recorder.test.ts src/api/local-operation.test.ts src/persistence/database.test.ts` | 17 passed, two writer-lock subprocess checks failed. A standalone `node --import tsx --input-type=module --eval 'process.exit(0)'` reproduced the sandboxed `uv_os_get_passwd` ENOMEM before loading project code. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/persistence/database.test.ts --testNamePattern 'blocks a second process\|serializes recovery'` outside the sandbox | Both previously blocked tests passed. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/portfolio/paper-trade-executor.test.ts --testNamePattern 'reviews and onboards populated'` | Both legacy schema fixtures passed. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/arbitrage/opportunity-recorder.test.ts src/api/local-operation.test.ts src/persistence/database.test.ts src/portfolio/paper-trade-executor.test.ts --testNamePattern 'deduplicates ordered\|batches writes\|retains a failed\|serves the local\|blocks an interrupted ledger\|creates and reopens\|adds the wallet baseline schema\|reviews and onboards populated'` | Nine focused cases passed after the final lifecycle and schema edits. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/api.test.ts src/components/shell.test.tsx src/pages/ArbitrageScanner.test.tsx` | 37 passed. The full profile made eight reads and the lightweight Scanner profile made four. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/pages/ArbitrageScanner.test.tsx --testNamePattern 'shows persisted UTC history'` | One case passed after the final history layout edit. |
+| `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, and `git diff --check` | Passed after the final edits. |
+
+Fixtures covered the existing scan path, idle and stopped requests, ordered-route deduplication, a UTC hour rollover, sparse diagnostic counts, bounded retention, durable reload, and atomic failure and retry. Fixtures used temporary SQLite stores and synthetic observations. Public market capture, production resource measurements, stress tests, full suites and soaks were outside this batch. PROF-02 retains its separate research ledger and workflow. OPS-02 extended acceptance remains pending. [Operator guide](../README.md#opportunity-history)

@@ -1924,6 +1924,10 @@ a:focus-visible {
   outline-offset: 3px;
 }
 
+.scanner-history-scroll {
+  max-height: 22rem;
+}
+
 .scanner-table {
   width: 100%;
   min-width: 1400px;

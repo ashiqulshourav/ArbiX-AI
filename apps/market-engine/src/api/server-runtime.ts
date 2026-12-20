@@ -1,3 +1,4 @@
+import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { loadCapitalAllocationConfigFromEnvironment } from "../config/capital-allocation-config.js";
 import { loadPaperWalletBaselineFromEnvironment } from "../config/paper-wallet-baseline-config.js";
 import { DATABASE_PATH_ENV, EngineDatabase } from "../persistence/database.js";
@@ -28,6 +29,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
       capital,
       symbols,
       executionPersistence,
+      opportunityRecorder: executionPersistence && engineDatabase ? new OpportunityRecorder(engineDatabase) : undefined,
       persistenceStartupError,
       enableGatePublicSpot: environment.ARBIX_ENABLE_GATE_PUBLIC_SPOT === "1",
     });

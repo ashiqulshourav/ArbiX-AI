@@ -25,6 +25,7 @@ import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
 import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
 import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
 import { emptyArbitrageScan, scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
+import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
@@ -109,6 +110,7 @@ export interface MarketEngineRuntimeConfig {
   gracefulShutdownTimeoutMs?: number;
   adapterShutdownTimeoutMs?: number;
   executionPersistence?: ExecutionPersistenceRepository;
+  opportunityRecorder?: OpportunityRecorder;
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
   enableGatePublicSpot?: boolean;
@@ -558,7 +560,10 @@ export class MarketEngineRuntime {
 
   stop(): Promise<ReturnType<ExecutionTracker["getStatus"]>> {
     if (this.stopTask && (this.shutdownPending || !this.stoppedWhileExposed ||
-        this.executionTracker.getStatus().state !== "STOPPED")) return this.stopTask;
+        this.executionTracker.getStatus().state !== "STOPPED")) {
+      if (!this.shutdownPending) this.config.opportunityRecorder?.endSession();
+      return this.stopTask;
+    }
     this.shutdownPending = true;
     this.stopTask = this.stopInternal().then((status) => {
       this.stoppedWhileExposed = status.state !== "STOPPED" && this.hasExposure();
@@ -669,6 +674,7 @@ export class MarketEngineRuntime {
         }
       }
     }
+    this.config.opportunityRecorder?.endSession();
     return this.executionTracker.getStatus();
   }
 
@@ -895,17 +901,30 @@ export class MarketEngineRuntime {
   }
 
   scan(onQuote?: (quote: ScannedQuote) => void) {
-    if (!this.started || !this.executionTracker.isExecutionAdmissionOpen()) return emptyArbitrageScan<MarketExchangeId>();
-    return scanArbitrage({ ...this.scannerConfig(), quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities }, onQuote });
+    if (!this.canScan()) return emptyArbitrageScan<MarketExchangeId>();
+    const config = this.scannerConfig();
+    const recorder = this.config.opportunityRecorder;
+    const now = recorder && Date.now();
+    const result = scanArbitrage({ ...config, quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities }, onQuote, now });
+    if (recorder && now !== undefined && this.canScan()) recorder.record(result, now);
+    return result;
+  }
+
+  getOpportunitySummary() {
+    return this.config.opportunityRecorder?.getSummary(this.canScan()) ?? null;
   }
 
   scanSizes(symbol: string, variants: readonly { quantity: string; onQuote?: (quote: ScannedQuote) => void }[]) {
-    if (!this.started || !this.executionTracker.isExecutionAdmissionOpen()) {
+    if (!this.canScan()) {
       return variants.map(() => emptyArbitrageScan<MarketExchangeId>());
     }
     return scanArbitrageBatch(this.scannerConfig(), variants.map(({ quantity, onQuote }) => ({
       quantities: { [symbol]: quantity }, onQuote,
     })));
+  }
+
+  private canScan(): boolean {
+    return this.started && this.executionTracker.isExecutionAdmissionOpen();
   }
 
   private scannerConfig() {

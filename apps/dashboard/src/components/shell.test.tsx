@@ -98,10 +98,10 @@ describe("DashboardShell engine controls", () => {
     vi.stubEnv("VITE_LIGHTWEIGHT_POLLING", "1");
     try {
       renderShell("/risk");
-      await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledWith(expect.any(AbortSignal), "/risk"));
+      await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledWith(expect.any(AbortSignal), "/risk", false));
       const [priorSignal] = mockLoadOverview.mock.calls[0]!;
       fireEvent.click(screen.getByRole("link", { name: "Arbitrage Scanner" }));
-      await waitFor(() => expect(mockLoadOverview).toHaveBeenLastCalledWith(expect.any(AbortSignal), "/scanner"));
+      await waitFor(() => expect(mockLoadOverview).toHaveBeenLastCalledWith(expect.any(AbortSignal), "/scanner", true));
       expect(priorSignal?.aborted).toBe(true);
     } finally {
       cleanup();

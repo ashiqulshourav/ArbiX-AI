@@ -242,6 +242,14 @@ Closing the terminal window, ending the process, or shutting down Windows can in
 
 The interactive API, standalone development scanner, and bounded paper-capture commands share a process-held checkout lock. The local launcher and the default manual dashboard also use the same fixed port. Stop any existing session before switching modes. The API worker and SQLite writer retain their own lifecycle and ownership checks.
 
+### Opportunity history
+
+Open **Arbitrage Scanner → Opportunity history** during a local session. The interactive API records existing scanner requests while the engine is **RUNNING**. In lightweight mode, Overview, Arbitrage Scanner, and System Monitor request scans. Stopped sessions can review saved hours without opening feeds.
+
+Each UTC hour shows the scan count, distinct positive opportunities, summed first net estimates, peak net estimate, sampled duration, and the scanner's diagnostic counts. A distinct opportunity begins when a symbol, ordered venue pair, and configured quantity first return a positive estimate. A missing positive result, more than 30 seconds between samples, or a session stop ends continuity. Duration sums the time between qualifying observations per route and splits it at UTC hour boundaries. An isolated observation has zero duration. Scanner reason counts can overlap and depend on how often the scanner is requested.
+
+SQLite retains up to 168 UTC hourly aggregates. The API batches dirty hours at most once per minute when scans arrive, and flushes pending hours on Stop or graceful exit. An interrupted process can lose the unsaved batch. The history represents diagnostic estimates at the configured scan sizes. Use the separate PROF-02 study for delayed, inventory-aware paper fill evidence. [Verification](docs/TESTING_AND_ACCEPTANCE.md#on-demand-opportunity-history)
+
 ## Development Setup
 
 Requirements:
@@ -388,7 +396,7 @@ pnpm --filter @arbix/market-engine dev:api
 ### Onboard a populated legacy paper database
 
 Stop the API and close all SQLite clients using the database. Onboarding accepts
-an existing ArbiX schema v1 or v2 file without SQLite journal sidecars. It respects
+an existing ArbiX schema v1, v2 or v3 file without SQLite journal sidecars. It respects
 the engine's writer lock. Prepare a JSON file in the baseline array format above
 from the original simulated inventory. Include every ledger-touched exchange
 and asset, including explicit `"0"` amounts for assets first funded by a paper

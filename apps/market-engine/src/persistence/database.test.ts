@@ -82,7 +82,7 @@ describe("SQLite persistence foundation", () => {
     `).run();
     runMigrations(store.connection);
     expect(store.connection.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get())
-      .toEqual({ count: 2 });
+      .toEqual({ count: 3 });
     store.close();
     openStores.pop();
 
@@ -96,12 +96,13 @@ describe("SQLite persistence foundation", () => {
     });
     expect(reopened.connection.prepare(
       "SELECT COUNT(*) AS count FROM schema_migrations",
-    ).get()).toEqual({ count: 2 });
+    ).get()).toEqual({ count: 3 });
     expect(reopened.connection.prepare(
       "SELECT name FROM schema_migrations ORDER BY version",
     ).all()).toEqual([
       { name: "initial_paper_state_schema" },
       { name: "wallet_initial_baseline" },
+      { name: "scanner_hourly_statistics" },
     ]);
   });
 
@@ -374,6 +375,7 @@ describe("SQLite persistence foundation", () => {
     ).all()).toEqual([
       { version: 1, name: "initial_paper_state_schema" },
       { version: 2, name: "wallet_initial_baseline" },
+      { version: 3, name: "scanner_hourly_statistics" },
     ]);
     expect(upgraded.connection.prepare("PRAGMA table_info(wallet_balances)").all())
       .toEqual(walletBalanceColumns);

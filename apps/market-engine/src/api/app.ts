@@ -196,7 +196,7 @@ export function buildApiApp(
     }
   });
 
-  app.get(`${prefix}/arbitrage`, async (_request, reply) => {
+  app.get<{ Querystring: { summary?: string } }>(`${prefix}/arbitrage`, async (request, reply) => {
     if (!runtime) {
       return reply.code(503).send({
         error: "Runtime is not initialized.",
@@ -204,7 +204,8 @@ export function buildApiApp(
     }
 
     try {
-      return runtime.scan();
+      const scan = runtime.scan();
+      return request.query.summary === "1" ? { ...scan, opportunitySummary: runtime.getOpportunitySummary() } : scan;
     } catch (error) {
       return reply.code(503).send({
         error:

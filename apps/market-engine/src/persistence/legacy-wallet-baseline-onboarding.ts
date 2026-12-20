@@ -43,7 +43,8 @@ function financialFingerprint(database: Database.Database): string {
   const hash = createHash("sha256");
   const tables = database.prepare(`
     SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
-      AND name NOT IN ('schema_migrations', 'wallet_initial_baseline', 'wallet_initial_baseline_balances')
+      AND name NOT IN ('schema_migrations', 'wallet_initial_baseline', 'wallet_initial_baseline_balances',
+        'scanner_hourly_statistics')
     ORDER BY name
   `).pluck().all() as string[];
   for (const table of tables) {

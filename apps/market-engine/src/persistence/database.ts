@@ -241,6 +241,18 @@ const walletInitialBaselineMigration: SchemaMigration = {
 export const ENGINE_DATABASE_MIGRATIONS: readonly SchemaMigration[] = [
   initialSchemaMigration,
   walletInitialBaselineMigration,
+  {
+    version: 3,
+    name: "scanner_hourly_statistics",
+    up(database) {
+      database.exec(`
+        CREATE TABLE scanner_hourly_statistics (
+          hour_start INTEGER PRIMARY KEY CHECK (hour_start % 3600000 = 0),
+          statistics_json TEXT NOT NULL CHECK (json_type(statistics_json) = 'object')
+        ) STRICT;
+      `);
+    },
+  },
 ];
 
 export function resolveDatabasePath(path?: string): string {

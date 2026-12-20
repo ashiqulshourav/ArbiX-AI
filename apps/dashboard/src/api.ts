@@ -222,6 +222,22 @@ export interface ArbitragePayload {
   skippedMarkets: number;
   diagnostics: ScannerDiagnostics;
   ruleFailures: TradingRuleFailure[];
+  opportunitySummary?: OpportunitySummary | null;
+}
+
+export interface OpportunitySummary {
+  recording: boolean;
+  retentionHours: number;
+  persistenceError: string | null;
+  hours: Array<{
+    hourStart: number;
+    scans: number;
+    distinctOpportunities: number;
+    estimatedNetProfit: string;
+    peakEstimatedNetProfit: string;
+    observedDurationMs: number;
+    diagnostics: Partial<ScannerDiagnostics>;
+  }>;
 }
 
 export interface OverviewSnapshot {
@@ -785,6 +801,34 @@ function decodeScannerDiagnostics(value: unknown): ScannerDiagnostics {
   };
 }
 
+function decodeOpportunitySummary(value: unknown): OpportunitySummary {
+  const summary = requireRecord(value, "opportunity summary");
+  const retentionHours = requireCount(summary.retentionHours, "opportunity retention hours");
+  if (!Array.isArray(summary.hours) || summary.hours.length > retentionHours) {
+    throw new Error("Unexpected opportunity history response shape.");
+  }
+  return {
+    recording: requireBoolean(summary.recording, "opportunity recording status"),
+    persistenceError: summary.persistenceError === null ? null
+      : requireNonEmptyString(summary.persistenceError, "opportunity storage error"),
+    retentionHours,
+    hours: summary.hours.map((entry: unknown) => {
+      const hour = requireRecord(entry, "opportunity hour");
+      const diagnostics = requireRecord(hour.diagnostics, "hourly scanner diagnostics");
+      return {
+        hourStart: requireTimestamp(hour.hourStart, "UTC hour start"),
+        scans: requireCount(hour.scans, "hourly scan count"),
+        distinctOpportunities: requireCount(hour.distinctOpportunities, "hourly opportunity count"),
+        estimatedNetProfit: requireNonNegativeNumericString(hour.estimatedNetProfit, "hourly first estimates"),
+        peakEstimatedNetProfit: requireNonNegativeNumericString(hour.peakEstimatedNetProfit, "hourly peak estimate"),
+        observedDurationMs: requireCount(hour.observedDurationMs, "hourly observed duration"),
+        diagnostics: Object.fromEntries(Object.entries(diagnostics)
+          .map(([reason, count]) => [reason, requireCount(count, reason)])),
+      };
+    }),
+  };
+}
+
 export function decodeArbitrage(value: unknown): ArbitragePayload {
   const body = requireRecord(value, "arbitrage");
   if (!Array.isArray(body.opportunities) || !Array.isArray(body.ruleFailures)) {
@@ -853,6 +897,9 @@ export function decodeArbitrage(value: unknown): ArbitragePayload {
     skippedMarkets: requireCount(body.skippedMarkets, "skipped market count"),
     diagnostics: decodeScannerDiagnostics(body.diagnostics),
     ruleFailures: body.ruleFailures.map(decodeTradingRuleFailure),
+    ...(body.opportunitySummary === undefined ? {} : {
+      opportunitySummary: body.opportunitySummary === null ? null : decodeOpportunitySummary(body.opportunitySummary),
+    }),
   };
 }
 
@@ -952,7 +999,11 @@ const pageResources: Partial<Record<string, readonly string[]>> = {
   "/system": ["/health", "/markets", "/arbitrage"],
 };
 
-export async function loadOverview(signal?: AbortSignal, route?: string): Promise<OverviewSnapshot> {
+export async function loadOverview(
+  signal?: AbortSignal,
+  route?: string,
+  includeOpportunitySummary = route === "/scanner",
+): Promise<OverviewSnapshot> {
   const resources = route === undefined ? undefined : pageResources[route];
   const read = <T>(path: string, decoder: Decoder<T>): Promise<ApiResource<T>> => {
     if (!resources || sharedResources.includes(path) || resources.includes(path)) {
@@ -977,7 +1028,8 @@ export async function loadOverview(signal?: AbortSignal, route?: string): Promis
     read("/risk", decodeRisk),
     read("/portfolio", decodePortfolio),
     read("/capital", decodeCapital),
-    read("/arbitrage", decodeArbitrage),
+    includeOpportunitySummary ? loadResource("/arbitrage?summary=1", decodeArbitrage, signal)
+      : read("/arbitrage", decodeArbitrage),
   ]);
   return { health, status, markets, orderbooks, risk, portfolio, capital, arbitrage };
 }

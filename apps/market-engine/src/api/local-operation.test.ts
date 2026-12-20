@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
@@ -20,12 +21,14 @@ afterEach(() => {
 });
 
 it("serves the local dashboard and keeps market work idle until explicit Start", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-20T12:00:00Z"));
   mkdirSync(join(directory, "assets"));
   writeFileSync(join(directory, "index.html"), '<div id="root"></div>');
   writeFileSync(join(directory, "assets", "index-fixture.js"), "export {};");
   const fetcher = vi.fn(fetchSpotFixture);
   vi.stubGlobal("fetch", fetcher);
-  const runtime = new MarketEngineRuntime({ symbols: [] });
+  const database = new EngineDatabase({ path: join(directory, "session-paper.sqlite") });
+  const runtime = new MarketEngineRuntime({ symbols: [], opportunityRecorder: new OpportunityRecorder(database) });
   const getMarkets = vi.spyOn(runtime, "getMarkets");
   const app = buildApiApp(runtime, directory);
   try {
@@ -37,19 +40,26 @@ it("serves the local dashboard and keeps market work idle until explicit Start",
     expect((await app.inject("/api/status")).json()).toMatchObject({ masterState: "STOPPED", canStart: true,
       mode: "paper-only", orderBooks: { registered: 0 } });
     expect((await app.inject("/api/arbitrage")).json()).toMatchObject({ evaluatedDirections: 0, opportunities: [] });
+    expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
+      .toMatchObject({ recording: false, hours: [] });
     expect(fetcher).not.toHaveBeenCalled();
     expect(getMarkets).not.toHaveBeenCalled();
 
     expect((await app.inject({ method: "POST", url: "/api/control/start" })).json().masterState).toBe("RUNNING");
     expect(fetcher).toHaveBeenCalledTimes(3);
     await app.inject("/api/arbitrage");
-    expect(getMarkets).toHaveBeenCalledOnce();
+    expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
+      .toMatchObject({ recording: true, hours: [{ scans: 2 }] });
+    expect(getMarkets).toHaveBeenCalledTimes(2);
     expect((await app.inject({ method: "POST", url: "/api/control/stop" })).json().masterState).toBe("STOPPED");
-    await app.inject("/api/arbitrage");
-    expect(getMarkets).toHaveBeenCalledOnce();
+    expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
+      .toMatchObject({ recording: false, hours: [{ scans: 2 }] });
+    expect(getMarkets).toHaveBeenCalledTimes(2);
+    expect(database.connection.prepare("SELECT COUNT(*) FROM scanner_hourly_statistics").pluck().get()).toBe(1);
   } finally {
     await runtime.stopForProcessExit();
     await app.close();
+    database.close();
   }
 });
 
@@ -91,6 +101,8 @@ it("leaves a writer lock owned by another API intact and blocks an interrupted l
     expect((await app.inject({ method: "POST", url: "/api/control/start" })).statusCode).toBe(409);
     const reset = await app.inject({ method: "POST", url: "/api/control/reset-emergency-stop" });
     expect(reset.json()).toMatchObject({ masterState: "STOPPED", canStart: true, adapters: { configured: 0 } });
+    expect((await app.inject("/api/arbitrage?summary=1")).json().opportunitySummary)
+      .toMatchObject({ recording: false, hours: [] });
   } finally {
     await reopened.runtime.stopForProcessExit();
     await app.close();

@@ -186,3 +186,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - The operator recovered the verified stale SQLite writer lock for absent PID `11068`. The dashboard started successfully, and engine **Start** and **Stop** completed with zero active and zero unresolved executions.
 - Pressing **Enter** in the launcher produced `ArbiX API and paper database closed.` This confirms the reported local operator workflow. OPS-02 extended acceptance remains pending. [Current handoff](CURRENT_HANDOFF.md) · [Operator runbook](../README.md#on-demand-local-operation-on-windows)
+
+## 2026-12-20 | On-demand opportunity history
+
+- Added interactive RUNNING scan recording and read-only Scanner history from the existing response. Distinct route episodes, first and peak estimated net, sampled duration, and scanner reason counts aggregate by UTC hour. SQLite v3 uses the existing writer for batches and retains up to 168 hours. [Operator guide](../README.md#opportunity-history)
+- On the worktree based on `da53e0f`, 21 distinct engine cases and 37 dashboard cases passed across focused serial runs. The two child-process writer-lock checks passed with normal permissions after the sandboxed tsx user lookup failed. Both package typechecks passed. All evidence came from fixtures, with OPS-02 extended acceptance pending. [Commands and evidence](TESTING_AND_ACCEPTANCE.md#on-demand-opportunity-history)

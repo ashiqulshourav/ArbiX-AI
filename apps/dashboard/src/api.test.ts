@@ -57,10 +57,11 @@ describe("dashboard API client", () => {
       expect(books.arbitrage).toEqual({ data: null, error: null });
       fetcher.mockClear();
       await loadOverview(undefined, "/scanner");
-      expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/status", "/api/markets", "/api/orderbooks", "/api/arbitrage"]);
+      expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/status", "/api/markets", "/api/orderbooks", "/api/arbitrage?summary=1"]);
       fetcher.mockClear();
       await loadOverview();
       expect(fetcher).toHaveBeenCalledTimes(8);
+      expect(fetcher).toHaveBeenCalledWith("/api/arbitrage", expect.anything());
     } finally {
       vi.unstubAllGlobals();
     }

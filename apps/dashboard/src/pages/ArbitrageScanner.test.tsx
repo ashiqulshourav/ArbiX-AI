@@ -11,6 +11,7 @@ import type {
   OverviewSnapshot,
 } from "../api";
 import type { DashboardOutletContext } from "../components/shell";
+import { decodeArbitrage } from "../api";
 import { scannerOpportunityFixture, scannerPayloadFixture } from "../test/arbitrage-fixtures";
 import { ArbitrageScanner } from "./ArbitrageScanner";
 
@@ -92,6 +93,23 @@ function renderScanner(snapshot: OverviewSnapshot | null) {
 }
 
 describe("ArbitrageScanner", () => {
+  it("shows persisted UTC history when scanning is paused", async () => {
+    const hourStart = Date.parse("2026-12-20T12:00:00Z");
+    const data = decodeArbitrage({ ...scannerPayloadFixture, opportunities: [], opportunitySummary: {
+      recording: false, persistenceError: null, retentionHours: 168,
+      hours: [{ hourStart, scans: 8, distinctOpportunities: 2, estimatedNetProfit: "0.42",
+        peakEstimatedNetProfit: "0.31", observedDurationMs: 4_500, diagnostics: { nonProfitable: 7 } }],
+    } });
+    renderScanner(makeSnapshot({ data, error: null }));
+    expect(screen.getByRole("heading", { name: "Opportunity history" })).toBeTruthy();
+    expect(screen.getByText("Paused")).toBeTruthy();
+    const row = screen.getByRole("row", { name: /2026-12-20 12:00/ });
+    expect(within(row).getByText("0.42")).toBeTruthy();
+    expect(within(row).getByText("4.5")).toBeTruthy();
+    await userEvent.setup().click(within(row).getByText("1 category"));
+    expect(within(row).getByText(/\(7\)$/)).toBeTruthy();
+  });
+
   it("shows loading states before the shared dashboard refresh completes", () => {
     renderScanner(null);
 

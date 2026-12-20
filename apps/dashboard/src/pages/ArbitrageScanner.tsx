@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import type {
   ArbitrageOpportunitySummary,
   MarketExchangeId,
+  OpportunitySummary,
   ScannerDiagnostics,
   TradingRuleCheck,
   TradingRuleFailure,
@@ -373,6 +374,62 @@ function OpportunityRow({
   );
 }
 
+function OpportunityHistory({ summary }: { summary: OpportunitySummary | null }) {
+  return (
+    <SectionCard
+      title="Opportunity history"
+      subtitle={summary ? `Latest ${summary.retentionHours} UTC hours. Estimated net uses the first positive observation per opportunity. Duration is sampled across nearby scans.` : undefined}
+      className="scanner-section"
+      action={summary && <StatusBadge tone={summary.recording ? "teal" : "neutral"}>
+        {summary.recording ? "Sampling on request" : "Paused"}
+      </StatusBadge>}
+    >
+      {summary?.persistenceError && <p role="alert">{summary.persistenceError}</p>}
+      {!summary ? (
+        <EmptyState title="History unavailable" description="Opportunity history requires the interactive API with SQLite." />
+      ) : summary.hours.length === 0 ? (
+        <EmptyState title="No scans recorded" description="Start the engine and use a page that requests scanner data." />
+      ) : (
+        <div className="scanner-table-scroll scanner-history-scroll" role="region" tabIndex={0} aria-label="Hourly opportunity history">
+          <table className="data-table">
+            <thead><tr>
+              <th scope="col">UTC hour</th>
+              <th scope="col">Scans</th>
+              <th scope="col">Distinct</th>
+              <th scope="col">Estimated net (USDT)</th>
+              <th scope="col">Peak estimate (USDT)</th>
+              <th scope="col">Observed duration (s)</th>
+              <th scope="col">Scanner reasons</th>
+            </tr></thead>
+            <tbody>
+              {summary.hours.map((hour) => {
+                const utc = new Date(hour.hourStart).toISOString();
+                const reasons = DIAGNOSTICS.filter(({ key }) => hour.diagnostics[key]);
+                return (
+                  <tr key={hour.hourStart}>
+                    <th scope="row"><time dateTime={utc}>{utc.slice(0, 16).replace("T", " ")}</time></th>
+                    <td>{hour.scans.toLocaleString()}</td>
+                    <td>{hour.distinctOpportunities.toLocaleString()}</td>
+                    <td>{hour.estimatedNetProfit}</td>
+                    <td>{hour.peakEstimatedNetProfit}</td>
+                    <td>{(hour.observedDurationMs / 1_000).toLocaleString()}</td>
+                    <td>{reasons.length === 0 ? "None" : (
+                      <details>
+                        <summary>{reasons.length} {reasons.length === 1 ? "category" : "categories"}</summary>
+                        <ul>{reasons.map(({ key, label }) => <li key={key}>{label} ({hour.diagnostics[key]?.toLocaleString()})</li>)}</ul>
+                      </details>
+                    )}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </SectionCard>
+  );
+}
+
 export function ArbitrageScanner() {
   const { snapshot, refreshing, lastUpdated, refresh } = useDashboardContext();
   const [filters, setFilters] = useState<ArbitrageFilters>(INITIAL_ARBITRAGE_FILTERS);
@@ -653,6 +710,8 @@ export function ArbitrageScanner() {
           </p>
         ) : null}
       </SectionCard>
+
+      {scan?.opportunitySummary !== undefined && <OpportunityHistory summary={scan.opportunitySummary} />}
 
       <SectionCard
         title="Scanner diagnostics"
