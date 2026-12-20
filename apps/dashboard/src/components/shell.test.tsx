@@ -94,6 +94,21 @@ beforeEach(() => {
 });
 
 describe("DashboardShell engine controls", () => {
+  it("aborts previous page polling and refreshes the active page in lightweight mode", async () => {
+    vi.stubEnv("VITE_LIGHTWEIGHT_POLLING", "1");
+    try {
+      renderShell("/risk");
+      await waitFor(() => expect(mockLoadOverview).toHaveBeenCalledWith(expect.any(AbortSignal), "/risk"));
+      const [priorSignal] = mockLoadOverview.mock.calls[0]!;
+      fireEvent.click(screen.getByRole("link", { name: "Arbitrage Scanner" }));
+      await waitFor(() => expect(mockLoadOverview).toHaveBeenLastCalledWith(expect.any(AbortSignal), "/scanner"));
+      expect(priorSignal?.aborted).toBe(true);
+    } finally {
+      cleanup();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("shows writer-lock startup failure without a latch or confirmed execution counts", async () => {
     mockLoadOverview.mockResolvedValue(snapshot(engineStatus("ERROR", {
       startupError: "Startup recovery failed: Database already has a writer lock.",

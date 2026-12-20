@@ -457,3 +457,17 @@ On 2026-12-18 at 18:49:18 UTC the standalone public BTC/USDT adapter probe recei
 | `pnpm typecheck`, `pnpm build`, and `git diff --check` | Passed |
 
 Tests used fixture data and isolated or in-memory SQLite stores. Gate.io acceptance covers public diagnostics. OPS-02 extended soak remains pending, and MKT-03 still depends on that acceptance. [Engine results](../tmp/mkt-02-gate-acceptance/engine.log) [Dashboard results](../tmp/mkt-02-gate-acceptance/dashboard.log)
+
+## Offline profitability and lightweight operation
+
+Verified on the working tree based on `6bc11d2`, with Node 24.11.0 and pnpm 12.28.0. Vitest ran serially with at most one worker at a time. The API persistence cases used isolated temporary SQLite stores.
+
+| Command or check | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/arbitrage/paper-profitability-replay.test.ts src/arbitrage/arbitrage-scanner.test.ts src/api/server-config.test.ts src/api/server-runtime.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism` | **53 passed** in four files. Covers paired-budget and margin rejection, liquidity and rule checks, UTC coverage, episode deduplication, invalid capture input and validation before SQLite startup. The first pass exposed a string-to-Decimal conversion error in the replay, which was corrected and rerun. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/api.test.ts src/components/shell.test.tsx scripts/soak-observer.test.mjs --pool=threads --maxWorkers=1 --no-file-parallelism` | **45 passed** in three files. The request assertions measured three reads for Order Books, four for Scanner and eight in the full profile. Route changes cancelled the prior refresh. |
+| `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed. |
+| `pnpm --filter @arbix/market-engine --silent paper:screen <synthetic-capture.jsonl> --max-frames 1` | Passed on the one-frame example with synthetic data. It produced 5,000 ms scheduled, 2,000 ms fresh, one scan and a conservative per-cycle estimate of 0.5391 USDT. The restricted Windows run failed in the existing `tsx` user lookup. The retry with normal process permissions passed. The scratch file was removed. |
+| `node --check apps/dashboard/scripts/soak-observer.mjs` and `git diff --check` | Passed. |
+
+The new evidence covers screening and scoped requests. Market profitability, production resource measurements, full suites, production build, browser runs, public probes and soaks remain outside this batch. OPS-02 stays IMPLEMENTED / TESTED with extended acceptance pending. [Current handoff](CURRENT_HANDOFF.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)

@@ -122,6 +122,8 @@ Capital startup precedence depends on the stored state. A pristine database uses
 
 Fastify defaults to `127.0.0.1:3001` and restricts configured hosts to IPv4 or IPv6 loopback. It exposes local control routes without an application authentication layer. Vite maps `/api` to the default API address. The dashboard API client decodes the eight read resources independently. The shared shell shows the control response immediately and then refreshes, in addition to polling roughly every 15 seconds. It exposes Start, Stop, Emergency stop and a separately gated reset, with pending execution counts and latch diagnostics. The Paper Trading page reads wallet and trade data, and capital configuration writes are an API operation. [Server config](../apps/market-engine/src/api/server-config.ts) · [Routes](../apps/market-engine/src/api/app.ts) · [Dashboard shell](../apps/dashboard/src/components/shell.tsx)
 
+The optional lightweight dashboard profile keeps status and order books shared and loads the active page's remaining resources. A route change aborts the in-flight refresh. The OPS-02 observer explicitly selects all eight resources. The local API's optional market allowlist narrows feed enrollment and on-demand scans through the runtime's existing symbol selection. Metadata refresh still follows the standard venue catalogue path. [Dashboard client](../apps/dashboard/src/api.ts) · [API startup](../apps/market-engine/src/api/server-runtime.ts)
+
 The development supervisor waits for the API child to exit before replacing it. It requests shutdown by closing the IPC channel so the child runs the normal drain and database close on Windows. Reloaded development workers wait for an explicit Start. A startup failure to acquire persistence is exposed separately from an emergency latch. The blocked diagnostic session cannot act as the database writer.
 
 `ExecutionTracker` governs `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`, and `ERROR`. Startup commits the armed marker before admission opens. Graceful stop denies new cycles, aborts in-flight discovery, drains pending execution for up to 30 seconds by default and waits for feed closure. Emergency stop immediately blocks admission, classifies unfinished cycles as unresolved, and begins feed teardown without waiting for the execution drain. An expired drain invokes the same latch. Feed closure escalates from close to termination, with a runtime-level adapter deadline of eight seconds by default. [Tracker](../apps/market-engine/src/runtime/execution-tracker.ts) · [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [WebSocket shutdown](../apps/market-engine/src/adapters/websocket-shutdown.ts)
@@ -133,11 +135,13 @@ A file-backed emergency latch or a previous armed run without a confirmed stop b
 | Setting | Owner and current behavior |
 | --- | --- |
 | `API_HOST`, `API_PORT` | API startup, loopback and default port 3001 |
+| `ARBIX_MARKET_SYMBOLS` | Optional local API allowlist of 1–15 distinct comma-separated USDT base symbols, applied at Start |
 | `ARBIX_DATABASE_PATH` | Engine path override, with a package-relative default at `apps/market-engine/data/arbix.sqlite` and `:memory:` available for isolation |
 | `ARBIX_PAPER_WALLET_BASELINE` | JSON baseline entries for paper inventory. Once stored, omit the override to reuse the baseline or supply an equivalent explicit value. |
 | `ARBIX_CAPITAL_ALLOCATIONS` | Explicit JSON global and complete per-exchange allocations. Saved settings prevail and explicit settings must match on restart. |
 | `MAX_SAFETY_CAPITAL_LIMIT` | Protected startup ceiling between zero and USD 50, with zero excluded |
 | `VITE_API_BASE_URL` | Dashboard client base URL, defaults to `/api` |
+| `VITE_LIGHTWEIGHT_POLLING` | Optional dashboard dev/build setting `1` for page-scoped reads. The OPS-02 observer uses the full profile. |
 | `ARBIX_SOAK_API_PORT` | Optional Vite proxy port for the isolated OPS-02 loopback API. Vite uses a distinct cache for that port. |
 | `LOG_LEVEL` | Present in the example environment file. The current logger uses its constructor argument with an `info` default. No runtime read of this variable was found. |
 

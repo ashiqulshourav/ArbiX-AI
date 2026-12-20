@@ -1,4 +1,15 @@
 export const DEFAULT_API_HOST = "127.0.0.1";
+export const MARKET_SYMBOLS_ENV = "ARBIX_MARKET_SYMBOLS";
+
+export function resolveMarketSymbols(value: string | undefined): string[] | undefined {
+  if (value === undefined) return undefined;
+  const symbols = value.split(",").map((symbol) => symbol.trim().toUpperCase());
+  if (symbols.length > 15 || new Set(symbols).size !== symbols.length ||
+      symbols.some((symbol) => !/^[A-Z0-9]{1,16}$/.test(symbol))) {
+    throw new Error(`${MARKET_SYMBOLS_ENV} must contain 1–15 distinct comma-separated USDT base symbols.`);
+  }
+  return symbols;
+}
 
 export function resolveApiHost(host: string | undefined = process.env.API_HOST): string {
   if (host === undefined) return DEFAULT_API_HOST;

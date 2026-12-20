@@ -941,7 +941,25 @@ async function loadResource<T>(
   }
 }
 
-export async function loadOverview(signal?: AbortSignal): Promise<OverviewSnapshot> {
+const sharedResources = ["/status", "/orderbooks"];
+const pageResources: Partial<Record<string, readonly string[]>> = {
+  "/": ["/health", "/risk", "/portfolio", "/capital", "/arbitrage"],
+  "/markets": ["/markets"],
+  "/scanner": ["/markets", "/arbitrage"],
+  "/order-books": ["/markets"],
+  "/paper-trading": ["/portfolio", "/risk"],
+  "/risk": ["/risk", "/capital"],
+  "/system": ["/health", "/markets", "/arbitrage"],
+};
+
+export async function loadOverview(signal?: AbortSignal, route?: string): Promise<OverviewSnapshot> {
+  const resources = route === undefined ? undefined : pageResources[route];
+  const read = <T>(path: string, decoder: Decoder<T>): Promise<ApiResource<T>> => {
+    if (!resources || sharedResources.includes(path) || resources.includes(path)) {
+      return loadResource(path, decoder, signal);
+    }
+    return Promise.resolve({ data: null, error: null });
+  };
   const [
     health,
     status,
@@ -952,14 +970,14 @@ export async function loadOverview(signal?: AbortSignal): Promise<OverviewSnapsh
     capital,
     arbitrage,
   ] = await Promise.all([
-    loadResource("/health", decodeHealth, signal),
-    loadResource("/status", decodeStatus, signal),
-    loadResource("/markets", decodeMarkets, signal),
-    loadResource("/orderbooks", decodeOrderBooks, signal),
-    loadResource("/risk", decodeRisk, signal),
-    loadResource("/portfolio", decodePortfolio, signal),
-    loadResource("/capital", decodeCapital, signal),
-    loadResource("/arbitrage", decodeArbitrage, signal),
+    read("/health", decodeHealth),
+    read("/status", decodeStatus),
+    read("/markets", decodeMarkets),
+    read("/orderbooks", decodeOrderBooks),
+    read("/risk", decodeRisk),
+    read("/portfolio", decodePortfolio),
+    read("/capital", decodeCapital),
+    read("/arbitrage", decodeArbitrage),
   ]);
   return { health, status, markets, orderbooks, risk, portfolio, capital, arbitrage };
 }

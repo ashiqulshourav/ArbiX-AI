@@ -257,6 +257,30 @@ $env:ARBIX_ENABLE_GATE_PUBLIC_SPOT = '1'
 pnpm --filter @arbix/market-engine dev:api
 ```
 
+### Lightweight local paper operation
+
+Set `ARBIX_MARKET_SYMBOLS=BTC` in the API process environment to enroll and scan BTC/USDT only. The value accepts 1–15 distinct comma-separated USDT base symbols. Public catalogue discovery and normal metadata validation still apply. The API waits for explicit Start. Set `VITE_LIGHTWEIGHT_POLLING=1` for the dashboard dev server or build to fetch shared status and book health plus the active page's data. The Order Books page uses three reads per refresh in this mode. The OPS-02 observer uses the full polling profile. [Configuration](docs/architecture.md#configuration-and-operational-limits)
+
+### Screen captured books offline
+
+Run from the repository root using an absolute capture path. The command streams JSONL and prints one JSON report on stdout.
+
+```powershell
+pnpm --filter @arbix/market-engine --silent paper:screen 'D:\captures\btc-window.jsonl' --max-frames 2000
+```
+
+Use one JSON object per line. The first line describes one scheduled window and an immutable snapshot of both venues' market rules. `rulesAt` is the older observation timestamp of the two catalogues. The following example uses synthetic values.
+
+```jsonl
+{"version":1,"source":"synthetic example","start":1797681600000,"end":1797681605000,"rulesAt":1797681600000,"quantity":"0.2","capital":"50","baseMark":"100","usdPerUsdt":"1","inventory":{"binance":{"USDT":"22"},"bybit":{"BTC":"0.2"}},"markets":[{"exchange":"binance","exchangeSymbol":"BTCUSDT","symbol":"BTC/USDT","baseAsset":"BTC","quoteAsset":"USDT","priceTickSize":"0.01","quantityStepSize":"0.001","minQuantity":"0.001","minNotional":"5"},{"exchange":"bybit","exchangeSymbol":"BTCUSDT","symbol":"BTC/USDT","baseAsset":"BTC","quoteAsset":"USDT","priceTickSize":"0.01","quantityStepSize":"0.001","minQuantity":"0.001","minNotional":"5"}]}
+{"at":1797681600000,"books":{"binance":{"observedAt":1797681600000,"bids":[{"price":"99","quantity":"1"}],"asks":[{"price":"100","quantity":"1"}]},"bybit":{"observedAt":1797681600000,"bids":[{"price":"103","quantity":"1"}],"asks":[{"price":"104","quantity":"1"}]}}}
+```
+
+- Use Unix milliseconds for `start`, `end`, `rulesAt`, `at` and `observedAt`. `at` is when the frame was available for a decision. Combine same-millisecond changes in one frame and order subsequent frames by strictly increasing `at`. Include only the changed venues. Use `null` for a disconnected or invalid venue book. Supply at most ten aggregated price levels per side.
+- Use one USDT spot market on two of Binance, Bybit or OKX. Supply a fixed base quantity, capital in USDT up to the USD 50 equivalent, a starting base price in USDT, USD per USDT and venue-local balances. Use a lower `capital` when evaluating a lower protected ceiling. The screen allocates half the budget to each venue. Optional `minNet` is a decimal USDT threshold and defaults to `"0.01"`. Optional `extraCostBps` adds a cost buffer on each leg and defaults to `5`.
+- Each input is limited to 8 MiB, 16 KiB per line and 10,000 frames, with a lower limit available through `--max-frames`. A scheduled window spans at most 24 hours. Books expire after two seconds and the pinned rule snapshot expires after five minutes. Use a new capture window when venue rules refresh or change. Include quiet and unavailable time in scheduled windows.
+- Compare distinct eligible episodes and fresh coverage per UTC hour, using scheduled milliseconds as the denominator. Each direction includes time eligible and the best one-cycle estimate with fees, depth impact, the extra cost buffer and paired capital hold. Balances are fixed screening inputs. The result measures candidate capacity and frequency before any fills or inventory depletion. Held-out paper fills and settled P&L require validation through the guarded executor. [Decision criteria](docs/DEVELOPMENT_ROADMAP.md#shortest-proposed-path-to-a-profitability-decision)
+
 ### Recover a stale local writer lock
 
 If startup reports a writer lock, check the owner PID in `<database>.writer.lock`.

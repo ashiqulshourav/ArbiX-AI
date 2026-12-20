@@ -48,6 +48,24 @@ function marketsResponse(
 }
 
 describe("dashboard API client", () => {
+  it("polls only statuses and the active page's data when a route is supplied", async () => {
+    const fetcher = vi.fn(async (_path: string) => new Response("Unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const books = await loadOverview(undefined, "/order-books");
+      expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/status", "/api/markets", "/api/orderbooks"]);
+      expect(books.arbitrage).toEqual({ data: null, error: null });
+      fetcher.mockClear();
+      await loadOverview(undefined, "/scanner");
+      expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/status", "/api/markets", "/api/orderbooks", "/api/arbitrage"]);
+      fetcher.mockClear();
+      await loadOverview();
+      expect(fetcher).toHaveBeenCalledTimes(8);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("decodes the actual engine API across running, degraded, latched and recovered states", async () => {
     const runtime = new MarketEngineRuntime({ symbols: [] });
     const app = buildApiApp(runtime);

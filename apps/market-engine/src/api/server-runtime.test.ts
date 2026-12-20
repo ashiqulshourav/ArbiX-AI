@@ -47,6 +47,12 @@ describe("API paper wallet baseline startup", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it("rejects an invalid market allowlist before opening SQLite", () => {
+    expect(() => createApiRuntime({ [DATABASE_PATH_ENV]: path, ARBIX_MARKET_SYMBOLS: "BTC,,ETH" }))
+      .toThrow(/ARBIX_MARKET_SYMBOLS/);
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("initializes fresh capital limits without inferring exchange allocations from wallet inventory", () => {
     const runtime = open(JSON.stringify(initial), { MAX_SAFETY_CAPITAL_LIMIT: "42.5" });
     expect(runtime.getCapitalStatus()).toMatchObject({ activeGlobalCapitalLimit: "42.5", exchangeAllocations: {} });

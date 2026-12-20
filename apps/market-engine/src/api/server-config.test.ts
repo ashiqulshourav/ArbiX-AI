@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildApiApp } from "./app.js";
-import { DEFAULT_API_HOST, resolveApiHost } from "./server-config.js";
+import { DEFAULT_API_HOST, resolveApiHost, resolveMarketSymbols } from "./server-config.js";
 
 describe("API server binding", () => {
   it("defaults to IPv4 loopback", () => {
@@ -31,4 +31,17 @@ describe("API server binding", () => {
       await app.close();
     }
   });
+});
+
+describe("local market workload configuration", () => {
+  it("preserves the default universe or normalizes an explicit allowlist", () => {
+    expect(resolveMarketSymbols(undefined)).toBeUndefined();
+    expect(resolveMarketSymbols(" btc ,ETH ")).toEqual(["BTC", "ETH"]);
+  });
+
+  it.each(["", "BTC,", "BTC,btc", "BTC/USDT", Array.from({ length: 16 }, (_, index) => `T${index}`).join(",")])(
+    "rejects malformed or excessive input %s", (value) => {
+      expect(() => resolveMarketSymbols(value)).toThrow(/ARBIX_MARKET_SYMBOLS/);
+    },
+  );
 });

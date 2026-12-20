@@ -4,9 +4,11 @@ import { DATABASE_PATH_ENV, EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import type { InitialWalletBalances } from "../portfolio/virtual-wallet.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { MARKET_SYMBOLS_ENV, resolveMarketSymbols } from "./server-config.js";
 
 export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
   const capital = loadCapitalAllocationConfigFromEnvironment(environment);
+  const symbols = resolveMarketSymbols(environment[MARKET_SYMBOLS_ENV]);
   let initialBalances: InitialWalletBalances | undefined;
   let engineDatabase: EngineDatabase | undefined;
   let executionPersistence: ExecutionPersistenceRepository | undefined;
@@ -24,6 +26,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
     const runtime = new MarketEngineRuntime({
       initialBalances,
       capital,
+      symbols,
       executionPersistence,
       persistenceStartupError,
       enableGatePublicSpot: environment.ARBIX_ENABLE_GATE_PUBLIC_SPOT === "1",

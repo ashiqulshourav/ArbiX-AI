@@ -24,10 +24,9 @@ const navigation: Array<{ label: string; path: string; icon: IconName }> = [
 
 const exchanges: MarketExchangeId[] = ["binance", "bybit", "okx", "gate"];
 
-function useOverviewSnapshot() {
-  const [snapshot, setSnapshot] = useState<OverviewSnapshot | null>(null);
+function useOverviewSnapshot(route?: string) {
+  const [loaded, setLoaded] = useState<{ route?: string; snapshot: OverviewSnapshot; at: number } | null>(null);
   const [refreshing, setRefreshing] = useState(true);
-  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const refreshWaiters = useRef<Array<() => void>>([]);
 
@@ -38,10 +37,9 @@ function useOverviewSnapshot() {
 
     const refresh = async () => {
       setRefreshing(true);
-      const next = await loadOverview(controller.signal);
+      const next = await loadOverview(controller.signal, route);
       if (!active) return;
-      setSnapshot(next);
-      setLastUpdated(Date.now());
+      setLoaded({ route, snapshot: next, at: Date.now() });
       setRefreshing(false);
       refreshWaiters.current.splice(0).forEach((resolve) => resolve());
       timer = window.setTimeout(() => void refresh(), 15_000);
@@ -53,12 +51,13 @@ function useOverviewSnapshot() {
       controller.abort();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [refreshKey]);
+  }, [refreshKey, route]);
 
+  const current = loaded?.route === route ? loaded : null;
   return {
-    snapshot,
-    refreshing,
-    lastUpdated,
+    snapshot: current?.snapshot ?? null,
+    refreshing: refreshing || current === null,
+    lastUpdated: current?.at ?? null,
     refresh: () =>
       new Promise<void>((resolve) => {
         refreshWaiters.current.push(resolve);
@@ -297,9 +296,12 @@ function EngineControl({
 }
 
 export function DashboardShell() {
-  const { snapshot, refreshing, lastUpdated, refresh } = useOverviewSnapshot();
-  const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
+  const route = import.meta.env.VITE_LIGHTWEIGHT_POLLING === "1"
+    ? location.pathname.toLowerCase().replace(/\/+$/, "") || "/"
+    : undefined;
+  const { snapshot, refreshing, lastUpdated, refresh } = useOverviewSnapshot(route);
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
     setMobileOpen(false);

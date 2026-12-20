@@ -249,6 +249,7 @@ async function main() {
   try {
     process.env.ARBIX_SOAK_API_PORT = url.port;
     process.env.VITE_API_BASE_URL = "/api";
+  process.env.VITE_LIGHTWEIGHT_POLLING = "0";
     evidenceProxy = createEvidenceProxy(api, join(workspace, "vite-cache"));
     const proxy = await evidenceProxy.listen();
     const profile = join(workspace, "browser");
