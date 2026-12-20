@@ -42,7 +42,7 @@ describe("exchange market metadata discovery", () => {
     expect(markets.map(({ exchangeSymbol }) => exchangeSymbol)).toEqual(["BTCUSDT"]);
   });
 
-  it("maps Binance market-order filters and market notional applicability", async () => {
+  it.each([true, "true"])("maps Binance market-order filters with applicability flag %s", async (applies) => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
       symbols: [{
         symbol: "BTCUSDT",
@@ -54,7 +54,7 @@ describe("exchange market metadata discovery", () => {
           { filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "999999", tickSize: "0.01" },
           { filterType: "LOT_SIZE", minQty: "0.01", maxQty: "20", stepSize: "0.01" },
           { filterType: "MARKET_LOT_SIZE", minQty: "0.001", maxQty: "10", stepSize: "0.001" },
-          { filterType: "NOTIONAL", minNotional: "5", maxNotional: "100000", applyMinToMarket: "true", applyMaxToMarket: "true" },
+          { filterType: "NOTIONAL", minNotional: "5", maxNotional: "100000", applyMinToMarket: applies, applyMaxToMarket: applies },
         ],
       }],
     })));
@@ -72,6 +72,16 @@ describe("exchange market metadata discovery", () => {
       minNotional: "5",
       maxNotional: "100000",
     }]);
+  });
+
+  it("keeps a disabled Binance notional cap out of market-order rules", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ symbols: [{
+      symbol: "BTCUSDT", status: "TRADING", isSpotTradingAllowed: true, baseAsset: "BTC", quoteAsset: "USDT",
+      filters: [{ filterType: "NOTIONAL", minNotional: "5", maxNotional: "100000", applyMinToMarket: true, applyMaxToMarket: false }],
+    }] })));
+    const [market] = await fetchBinanceMarkets();
+    expect(market?.minNotional).toBe("5");
+    expect(market?.maxNotional).toBeUndefined();
   });
 
   it("does not pass unsupported pagination parameters to Bybit spot discovery", async () => {
@@ -108,6 +118,17 @@ describe("exchange market metadata discovery", () => {
       minNotional: "5",
       maxNotional: "100000",
     });
+  });
+
+  it("uses Bybit's published base precision and market quantity cap for spot", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ retCode: 0, result: { list: [{
+      symbol: "BTCUSDT", status: "Trading", baseCoin: "BTC", quoteCoin: "USDT", priceFilter: { tickSize: "0.1" },
+      lotSizeFilter: { basePrecision: "0.000001", minOrderQty: "0.000001", maxOrderQty: "210", maxMarketOrderQty: "70", minOrderAmt: "5" },
+    }] } })));
+    const [market] = await fetchBybitMarkets();
+    expect(validateMarketOrderRules(market!, "0.00021", "9.7", ["46379.9"]).complete).toBe(true);
+    expect(validateMarketOrderRules(market!, "0.0002101", "9.7", ["46379.9"]).valid).toBe(false);
+    expect(validateMarketOrderRules(market!, "71", "3300000", ["46379.9"]).valid).toBe(false);
   });
 
   it("keeps OKX minSz as base quantity and leaves absent quote notional incomplete", async () => {

@@ -24,6 +24,21 @@ export interface SpotMarket {
   maxNotional?: string;
 }
 
+interface BinanceFilter {
+  filterType: string;
+  minPrice?: string;
+  maxPrice?: string;
+  tickSize?: string;
+  stepSize?: string;
+  minQty?: string;
+  maxQty?: string;
+  minNotional?: string;
+  maxNotional?: string;
+  applyMinToMarket?: boolean | string;
+  applyMaxToMarket?: boolean | string;
+  applyToMarket?: boolean | string;
+}
+
 interface BinanceExchangeInfo {
   symbols: Array<{
     symbol: string;
@@ -31,7 +46,7 @@ interface BinanceExchangeInfo {
     baseAsset: string;
     quoteAsset: string;
     isSpotTradingAllowed?: boolean;
-    filters?: Array<Record<string, string>>;
+    filters?: BinanceFilter[];
   }>;
 }
 
@@ -49,6 +64,7 @@ interface BybitInstrumentResponse {
         qtyStep?: string;
         minOrderQty?: string;
         maxOrderQty?: string;
+        maxMarketOrderQty?: string;
         minOrderAmt?: string;
         maxOrderAmt?: string;
       };
@@ -92,11 +108,12 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   return (await response.json()) as T;
 }
 
-function getFilter(
-  filters: Array<Record<string, string>> | undefined,
-  filterType: string,
-): Record<string, string> | undefined {
+function getFilter(filters: BinanceFilter[] | undefined, filterType: string): BinanceFilter | undefined {
   return filters?.find((filter) => filter.filterType === filterType);
+}
+
+function appliesToMarket(flag: boolean | string | undefined): boolean {
+  return flag === true || flag === "true";
 }
 
 function activeFilterValue(value: string | undefined): string | undefined {
@@ -133,12 +150,7 @@ export async function fetchBinanceMarkets(signal?: AbortSignal): Promise<SpotMar
       const lotFilter = getFilter(item.filters, "LOT_SIZE");
       const marketLotFilter = getFilter(item.filters, "MARKET_LOT_SIZE");
       const notionalFilter = getFilter(item.filters, "NOTIONAL");
-      const minNotionalFilter = notionalFilter?.applyMinToMarket === "true"
-        ? notionalFilter
-        : getFilter(item.filters, "MIN_NOTIONAL");
-      const minNotionalAppliesToMarket = minNotionalFilter?.filterType === "NOTIONAL"
-        ? minNotionalFilter.applyMinToMarket === "true"
-        : minNotionalFilter?.applyToMarket === "true";
+      const minNotionalFilter = getFilter(item.filters, "MIN_NOTIONAL");
 
       return {
         exchange: "binance" as const,
@@ -155,9 +167,11 @@ export async function fetchBinanceMarkets(signal?: AbortSignal): Promise<SpotMar
         marketMinQuantity: activeFilterValue(marketLotFilter?.minQty),
         maxQuantity: lotFilter?.maxQty ?? activeFilterValue(marketLotFilter?.maxQty),
         marketMaxQuantity: activeFilterValue(marketLotFilter?.maxQty),
-        minNotional: minNotionalAppliesToMarket ? minNotionalFilter?.minNotional : undefined,
-        maxNotional: notionalFilter?.applyMaxToMarket === "true"
-          ? notionalFilter.maxNotional
+        minNotional: appliesToMarket(notionalFilter?.applyMinToMarket)
+          ? notionalFilter?.minNotional
+          : appliesToMarket(minNotionalFilter?.applyToMarket) ? minNotionalFilter?.minNotional : undefined,
+        maxNotional: appliesToMarket(notionalFilter?.applyMaxToMarket)
+          ? notionalFilter?.maxNotional
           : undefined,
       };
     });
@@ -192,9 +206,10 @@ export async function fetchBybitMarkets(signal?: AbortSignal): Promise<SpotMarke
       minPrice: item.priceFilter?.minPrice,
       maxPrice: item.priceFilter?.maxPrice,
       priceTickSize: item.priceFilter?.tickSize,
-      quantityStepSize: item.lotSizeFilter?.qtyStep,
+      quantityStepSize: item.lotSizeFilter?.qtyStep ?? item.lotSizeFilter?.basePrecision,
       minQuantity: item.lotSizeFilter?.minOrderQty,
       maxQuantity: item.lotSizeFilter?.maxOrderQty,
+      marketMaxQuantity: item.lotSizeFilter?.maxMarketOrderQty,
       minNotional: item.lotSizeFilter?.minOrderAmt,
       maxNotional: item.lotSizeFilter?.maxOrderAmt,
     }));
@@ -308,7 +323,9 @@ export async function fetchGateMarkets(signal?: AbortSignal): Promise<SpotMarket
 
 export async function discoverMarkets(
   signal?: AbortSignal,
-  { logSummary = true, includeGate = false }: { logSummary?: boolean; includeGate?: boolean } = {},
+  { logSummary = true, includeGate = false, venues }: {
+    logSummary?: boolean; includeGate?: boolean; venues?: readonly MarketExchangeId[];
+  } = {},
 ): Promise<MarketDiscoveryResult> {
   signal?.throwIfAborted();
   if (logSummary) {
@@ -317,7 +334,7 @@ export async function discoverMarkets(
     console.log("========================================");
   }
 
-  const exchanges: { name: MarketExchangeId; fetch: typeof fetchBinanceMarkets }[] = [
+  const available: { name: MarketExchangeId; fetch: typeof fetchBinanceMarkets }[] = [
     {
       name: "binance" as const,
       fetch: fetchBinanceMarkets,
@@ -331,7 +348,8 @@ export async function discoverMarkets(
       fetch: fetchOkxMarkets,
     },
   ];
-  if (includeGate) exchanges.push({ name: "gate", fetch: fetchGateMarkets });
+  if (includeGate) available.push({ name: "gate", fetch: fetchGateMarkets });
+  const exchanges = venues ? available.filter(({ name }) => venues.includes(name)) : available;
 
   const results = await Promise.allSettled(
     exchanges.map(async (exchange) => ({

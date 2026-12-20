@@ -1,12 +1,13 @@
 # Current handoff
 
-**Business decision pending.** `paper:screen` can now screen a versioned capture for one USDT market on two core venues. The local API can limit market enrollment and the dashboard can poll by active page. The focused verification used synthetic inputs. Market-driven profitability, peak-hour rates and host readiness still require evidence. [Usage](../README.md#screen-captured-books-offline) · [Verification](TESTING_AND_ACCEPTANCE.md#offline-profitability-and-lightweight-operation)
+**First rule-valid BTC/USDT capture yielded zero opportunities after fees.** The Binance/Bybit sample at 10:40:51 UTC assessed 202 direction quotes at 0.00021 BTC. The best net estimate was −0.0181595148 USDT. There were zero attempts and settlements, so the ledger showed 0 USDT settled P&L and fees, with fill slippage unobserved. The isolated store closed and reloaded stopped with no active reservations. [Evidence](TESTING_AND_ACCEPTANCE.md#bounded-btcusdt-paper-validation)
 
 | Field | Current state |
 | --- | --- |
 | Date | 2026-12-20 |
 | Planning review baseline | Clean `d24c9f1` at review start. Inspected scanner, fee, API, runtime, capital and execution paths, relevant regression coverage and the saved 30-minute receipts. |
 | Lightweight implementation evidence | Worktree based on `6bc11d2`. 53 focused engine tests, 45 focused dashboard tests, both package typechecks and the one-frame CLI check passed. The Order Books route used three reads versus eight in the full profile. CPU and hosting fit remain unmeasured. |
+| Bounded BTC profitability evidence | Worktree based on `3814af5`. Corrected Binance market notional flags and Bybit spot quantity increments after the first capture failed metadata eligibility. The second capture had 27.460/30.000 s fresh paired depth. The offline screen reproduced all counts. A synthetic delayed candidate separately exercised guarded SQLite settlement. 58 focused serial tests and engine typecheck passed. [Commands and receipts](TESTING_AND_ACCEPTANCE.md#bounded-btcusdt-paper-validation) |
 | Checkout at startup acceptance | OPS-02 startup follow-up on `6797e3c` · Add OPS-02 paper soak and restart coverage |
 | Startup incident | The application lock named absent PID 2264. The old API held no database connection. A scratch copy showed no durable operator latch or execution rows. |
 | Recovery and regression | Recovered the stale application marker with matching SQLite, WAL and SHM checksums. Verified Windows hot reload, Ctrl+C, repeated starts, durable emergency reset and lock release. |
@@ -26,7 +27,7 @@
 | MKT-01 | IMPLEMENTED / TESTED. Public market rules refresh after 60 seconds and expire per venue after five minutes. Invalid or withdrawn rules block affected pairs before reservation. Explicit Start enrolls feed identities. |
 | MKT-02 | IMPLEMENTED / TESTED for Gate.io public spot. Set `ARBIX_ENABLE_GATE_PUBLIC_SPOT=1` before starting the API, then use Start to enroll Gate.io markets for diagnostics. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#mkt-02-gateio-public-spot-acceptance) |
 | Next gate | OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending. Require a single approved `btc30` pass with both measured and dashboard evidence before `btceth2h`, followed by `btcethsol24h` after the 2-hour stage passes. |
-| Next engineering task | Supply a versioned BTC/USDT capture from two eligible venues and run the offline screen at several valid sizes. Favor small, preselected research windows when public capture is in scope. Formal MKT-03, OPS-03 and OPS-04 remain gated on OPS-02. [Roadmap](DEVELOPMENT_ROADMAP.md#proposed-independent-development-tracks) |
+| Next engineering task | Compare bounded, preselected BTC/USDT windows at legal sizes within the same inventory budget. Accumulate filled evidence only when positive candidates meet the existing guards. Formal MKT-03, OPS-03 and OPS-04 remain gated on OPS-02. [Roadmap](DEVELOPMENT_ROADMAP.md#proposed-independent-development-tracks) |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
 
@@ -34,8 +35,8 @@ The 30-minute attempts used isolated loopback APIs and temporary SQLite stores. 
 
 ## Proposed next work
 
-1. **Screen a real capture first.** Use both legs' rules, venue-local USDT/base inventory and fee-inclusive holds. At USD 50 with two equal allocations, the maximum fee-inclusive hold is USD 25 per leg. Report distinct episodes, coverage, liquidity and net estimates across preselected peak and off-peak UTC windows. [Capture format and CLI](../README.md#screen-captured-books-offline)
-2. **Validate promising routes with paper fills.** Extend the replay through the existing guarded executor and isolated SQLite. Carry inventory and reservations across windows and test delayed fills, partials, zero fills and recovery before drawing a P&L conclusion. Compare held-out estimates with actual operating costs. [Decision criteria](DEVELOPMENT_ROADMAP.md#shortest-proposed-path-to-a-profitability-decision)
+1. **Compare preselected public windows.** Use the bounded runner and existing screen across peak and off-peak UTC periods when in scope. Keep estimated fees, venue rules, available liquidity and the inventory budget explicit. The first rule-valid sample is too short to estimate a typical opportunity rate. [Capture format and CLI](../README.md#validate-btcusdt-with-a-short-paper-capture)
+2. **Validate promising routes with guarded paper fills.** The runner already rechecks after a 250 ms minimum delay. Carry inventory and reservations across a future multi-window research workload and evaluate partials, zero fills and recovery before drawing a P&L conclusion. Compare held-out results with actual operating costs. [Decision criteria](DEVELOPMENT_ROADMAP.md#shortest-proposed-path-to-a-profitability-decision)
 3. **Keep the no-spend hosting target.** Use `ARBIX_MARKET_SYMBOLS=BTC` and optionally `VITE_LIGHTWEIGHT_POLLING=1` for local work. Namecheap Stellar Plus restricts unattached daemons. Keep the persistent engine local and consider only approved static assets or sanitized reports for the existing account. A low-resource benchmark and engine deployment approval remain pending. [Hosting boundary](DEVELOPMENT_ROADMAP.md#production-readiness-for-a-paper-only-service)
 
 ## Next authorized OPS-02 operator session
@@ -50,4 +51,4 @@ Run `Invoke-Ops02 start short` and review its complete report. Use the three-pre
 - An emergency latch or interrupted armed run requires safe in-process reconciliation where applicable, reset, then a separate Start. Recovering an interrupted cycle keeps its venue holds until durable settlement. A failed latch write retains restart protection when a prior file-backed armed marker exists.
 - Preserve unrelated workspace changes and audit files. Credentials, exchange account access, live execution, and money movement require separate authorization. Commit or push only with explicit authorization.
 
-Keep verification lightweight on the operator PC. The latest batch used sequential single-worker regressions and a one-frame offline smoke check. Full suites, public probes, soaks, stress runs and profiling remain outside this batch. [Commands and results](TESTING_AND_ACCEPTANCE.md#offline-profitability-and-lightweight-operation)
+Keep verification lightweight on the operator PC. This batch used two short public windows, one offline cross-check and serial single-worker regressions. Full suites, soaks, stress runs and profiling were outside the batch. [Commands and results](TESTING_AND_ACCEPTANCE.md#bounded-btcusdt-paper-validation)

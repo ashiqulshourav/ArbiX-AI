@@ -139,6 +139,18 @@ describe("scanArbitrage", () => {
     expect(opportunity.executionReady).toBe(false);
   });
 
+  it("observes validated negative quotes for research without returning them as opportunities", () => {
+    const manager = createManager({ bybitBid: "98", bybitAsk: "99" });
+    const onQuote = vi.fn();
+    const result = scanArbitrage({ ...createConfig(manager, now), onQuote });
+    expect(result.opportunities).toHaveLength(0);
+    expect(result.diagnostics.nonProfitable).toBe(2);
+    expect(onQuote).toHaveBeenCalledTimes(2);
+    expect(onQuote).toHaveBeenCalledWith(expect.objectContaining({
+      buyExchange: "binance", sellExchange: "bybit", fees: "0.197", netProfit: "-1.197",
+    }));
+  });
+
   it("evaluates both arbitrage directions", () => {
     const manager = createManager();
 

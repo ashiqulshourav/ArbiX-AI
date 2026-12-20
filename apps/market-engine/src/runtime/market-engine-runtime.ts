@@ -24,7 +24,7 @@ import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.j
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
 import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
 import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
-import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
+import { scanArbitrage, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
@@ -112,6 +112,7 @@ export interface MarketEngineRuntimeConfig {
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
   enableGatePublicSpot?: boolean;
+  coreMarketVenues?: readonly ExchangeId[];
 }
 
 function resolveStartupCapital(
@@ -173,7 +174,11 @@ export class MarketEngineRuntime {
   readonly startupHydrationError: string | null;
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
-    this.marketVenues = config.enableGatePublicSpot ? [...CORE_MARKET_VENUES, "gate"] : CORE_MARKET_VENUES;
+    const core = config.coreMarketVenues ?? CORE_MARKET_VENUES;
+    if (core.length < 2 || new Set(core).size !== core.length || !core.every((venue) => CORE_MARKET_VENUES.includes(venue))) {
+      throw new Error("Choose at least two distinct core public market venues.");
+    }
+    this.marketVenues = config.enableGatePublicSpot ? [...core, "gate"] : [...core];
     this.adapterShutdownTimeoutMs = config.adapterShutdownTimeoutMs ?? 8_000;
     if (!Number.isInteger(this.adapterShutdownTimeoutMs) || this.adapterShutdownTimeoutMs <= 0) {
       throw new Error("Invalid adapter shutdown timeout.");
@@ -435,7 +440,9 @@ export class MarketEngineRuntime {
 
   private async startInternal(signal: AbortSignal): Promise<void> {
     try {
-      const discovery = this.config.enableGatePublicSpot
+      const discovery = this.config.coreMarketVenues
+        ? await discoverMarkets(signal, { includeGate: this.config.enableGatePublicSpot, venues: this.marketVenues })
+        : this.config.enableGatePublicSpot
         ? await discoverMarkets(signal, { includeGate: true })
         : await discoverMarkets(signal);
       signal.throwIfAborted();
@@ -762,6 +769,7 @@ export class MarketEngineRuntime {
     try {
       const discovery = await discoverMarkets(signal, {
         logSummary: false, ...(this.config.enableGatePublicSpot && { includeGate: true }),
+        ...(this.config.coreMarketVenues && { venues: this.marketVenues }),
       });
       if (!signal.aborted) this.metadata.accept(discovery);
     } catch (error) {
@@ -886,7 +894,7 @@ export class MarketEngineRuntime {
     return this.paperExecutor.getTrades();
   }
 
-  scan() {
+  scan(onQuote?: (quote: ScannedQuote) => void) {
     if (!this.mapping) {
       throw new Error("Market discovery has not completed.");
     }
@@ -897,6 +905,7 @@ export class MarketEngineRuntime {
       manager: orderBookManager,
       exchanges: this.marketVenues,
       marketMetadataIssue: (exchange, symbol) => this.metadata.issue(exchange, symbol),
+      onQuote,
     });
   }
 }

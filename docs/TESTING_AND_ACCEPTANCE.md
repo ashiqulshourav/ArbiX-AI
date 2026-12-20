@@ -471,3 +471,25 @@ Verified on the working tree based on `6bc11d2`, with Node 24.11.0 and pnpm 12.2
 | `node --check apps/dashboard/scripts/soak-observer.mjs` and `git diff --check` | Passed. |
 
 The new evidence covers screening and scoped requests. Market profitability, production resource measurements, full suites, production build, browser runs, public probes and soaks remain outside this batch. OPS-02 stays IMPLEMENTED / TESTED with extended acceptance pending. [Current handoff](CURRENT_HANDOFF.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
+
+## Bounded BTC/USDT paper validation
+
+On 2026-12-20, the working tree based on `3814af5` collected two 30-second Binance/Bybit public captures with `pnpm --filter @arbix/market-engine --silent paper:validate --seconds 30 --out-dir <new-scratch-directory>`. The CLI used two BTC/USDT subscriptions, a 250 ms sample cadence, a 250 ms minimum recheck delay and a new file-backed SQLite store per capture. Default estimated taker fees were 10 bps per leg. The validation applied the existing 0.01 USDT minimum net profit, venue-local balance checks and runtime-owned durable admission and settlement.
+
+The 10:38:12.244 UTC capture had fresh data for all 30 seconds and 117 scans, but every quote was blocked by incomplete rules. Binance used boolean market-notional flags and Bybit provided `basePrecision` in place of `qtyStep`. Corrected discovery to consume those fields and Bybit's published market quantity cap, with the existing rule checks in force. The first receipt is connectivity and diagnosis evidence. [First report](../tmp/btc-paper-validation-20261220-103808290/report.json) · [Binance filter documentation](https://developers.binance.com/en/docs/products/spot/filters) · [Bybit instrument documentation](https://bybit-exchange.github.io/docs/v5/market/instrument)
+
+| Metric | Corrected 10:40:51.028 UTC capture |
+| --- | --- |
+| Coverage and frequency | 27.460 of 30.000 seconds with fresh paired depth (91.5%). 101 changed-book frames and scans, with 202 rule-valid direction quotes. Zero after-fee opportunities, funded episodes, guarded execution attempts and settled fills. |
+| Strongest quotes | Binance buy and Bybit sell produced a best estimate of −0.0192981537 USDT after 0.0194724537 USDT estimated fees. Bybit buy and Binance sell produced −0.0181595148 USDT after 0.0194783148 USDT estimated fees. Depth impact at these quotes was zero. Realized delay and fill slippage were unobserved. |
+| Inventory and capital | 0.00021 BTC per leg, about 9.74 USDT. Each venue started with 12 USDT and 0.00025882 BTC at a 46,362.56 USDT starting mark, totaling 47.9991155584 USDT with the 1:1 USD research assumption. The 48 USDT active limit assigned 24 USDT per venue. At the best quote in each direction a single cycle would fit with a paired hold of about 19.50 USDT. The starting balances would support only one consecutive cycle in the same direction at that size. |
+| Durable result | Settled net P&L and charged fees both 0 USDT. Reopening the scratch store confirmed zero cycles, wallet movements and active holds, with a stopped control marker. Initial and final balances matched. |
+
+The offline `paper:screen <capture.jsonl> --max-frames 150` check independently reproduced 101 scans, 202 unprofitable directions, zero episodes and 27.460 seconds of fresh paired coverage. Capture SHA-256 is `3B1BA339B3FDDA684B4F030813C4FB3A0CA5243D2E9876807E956F4BBD9044BD`. [Corrected report](../tmp/btc-paper-validation-20261220-104046959/report.json) · [Capture](../tmp/btc-paper-validation-20261220-104046959/capture.jsonl) · [Screen receipt](../tmp/btc-paper-validation-20261220-104046959/screen.json)
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/ops/paper-validation.test.ts src/arbitrage/arbitrage-scanner.test.ts src/arbitrage/paper-profitability-replay.test.ts src/market/market-discovery.test.ts src/runtime/market-engine-runtime.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism` | **58 passed** in five files. A synthetic delayed candidate settled through the guarded executor, with 0.2799 USDT net, 0.0201 USDT fees, 0.1 USDT adverse delay and zero depth impact. The reloaded fixture confirmed one settled cycle and released holds. The next same-direction candidate was blocked by local inventory. |
+| `pnpm --filter @arbix/market-engine typecheck` and `git diff --check` | Passed. The typecheck initially flagged a nullable filter reference. Optional access corrected it. |
+
+This window records no profitable BTC/USDT opportunity at the tested size and fees. Broader opportunity frequency, realized slippage on real-market paper fills, profitability and production resource acceptance remain open. Verification used two bounded public captures and serial focused tests. Full suites, profiling and OPS-02 soaks were outside this batch. OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending.

@@ -91,6 +91,22 @@ export interface ArbitrageScannerConfig {
   maxBookAgeMs?: number;
   now?: number;
   marketMetadataIssue?: (exchange: MarketExchangeId, symbol: string) => MarketMetadataIssue | undefined;
+  onQuote?: (quote: ScannedQuote) => void;
+}
+
+export interface ScannedQuote {
+  readonly buyExchange: MarketExchangeId;
+  readonly sellExchange: MarketExchangeId;
+  readonly bestAsk: string;
+  readonly bestBid: string;
+  readonly quantity: string;
+  readonly buyCost: string;
+  readonly sellRevenue: string;
+  readonly buyFee: string;
+  readonly sellFee: string;
+  readonly grossProfit: string;
+  readonly netProfit: string;
+  readonly fees: string;
 }
 
 export function scanArbitrage(config: ArbitrageScannerConfig & { exchanges?: undefined }): ArbitrageScanResult;
@@ -320,6 +336,9 @@ export function scanArbitrage(
           reject("tradingRulesIncomplete");
           continue;
         }
+        config.onQuote?.({ buyExchange, sellExchange, bestAsk: buyAsks[0]!.price, bestBid: sellBids[0]!.price,
+          quantity, buyCost: result.buyCost, sellRevenue: result.sellRevenue, buyFee: result.buyFee, sellFee: result.sellFee,
+          grossProfit: result.grossProfit, netProfit: result.netProfit, fees: result.totalFees });
         if (!result.profitable) {
           reject("nonProfitable");
           continue;

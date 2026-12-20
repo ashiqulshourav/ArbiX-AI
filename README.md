@@ -281,6 +281,17 @@ Use one JSON object per line. The first line describes one scheduled window and 
 - Each input is limited to 8 MiB, 16 KiB per line and 10,000 frames, with a lower limit available through `--max-frames`. A scheduled window spans at most 24 hours. Books expire after two seconds and the pinned rule snapshot expires after five minutes. Use a new capture window when venue rules refresh or change. Include quiet and unavailable time in scheduled windows.
 - Compare distinct eligible episodes and fresh coverage per UTC hour, using scheduled milliseconds as the denominator. Each direction includes time eligible and the best one-cycle estimate with fees, depth impact, the extra cost buffer and paired capital hold. Balances are fixed screening inputs. The result measures candidate capacity and frequency before any fills or inventory depletion. Held-out paper fills and settled P&L require validation through the guarded executor. [Decision criteria](docs/DEVELOPMENT_ROADMAP.md#shortest-proposed-path-to-a-profitability-decision)
 
+### Validate BTC/USDT with a short paper capture
+
+Use a new local scratch directory. This starts Binance and Bybit public BTC/USDT feeds through the normal runtime and records a 10–45 second window. The runner samples changed books every 250 ms, waits at least one interval to recheck a candidate, and calls the guarded paper executor only when the edge and venue-local funding still pass. The shorter configured startup ceiling applies. The default paper budget is 48 USDT with equal allocations, seeded quote cash and pre-positioned BTC on both venues. The USDT-to-USD research assumption is 1:1.
+
+```powershell
+$captureDir = Join-Path (Get-Location) ('tmp/btc-paper-validation-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff'))
+pnpm --filter @arbix/market-engine --silent paper:validate --seconds 30 --out-dir $captureDir
+```
+
+The directory contains `capture.jsonl` for `paper:screen`, `report.json` with opportunity counts, fees and slippage measurements, and a separate `paper.sqlite` store. The runner closes and reloads the ledger before reporting settled trades, retained holds and wallet movements. Quote estimates remain available when there are zero fills. Realized slippage is unavailable for those windows. Keep scratch files local. [Latest evidence and limitations](docs/TESTING_AND_ACCEPTANCE.md#bounded-btcusdt-paper-validation)
+
 ### Recover a stale local writer lock
 
 If startup reports a writer lock, check the owner PID in `<database>.writer.lock`.
