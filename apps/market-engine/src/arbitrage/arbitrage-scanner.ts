@@ -116,8 +116,26 @@ export function scanArbitrage<Venue extends MarketExchangeId>(
 export function scanArbitrage(
   config: ArbitrageScannerConfig & { exchanges?: readonly MarketExchangeId[] },
 ): ArbitrageScanResult<MarketExchangeId> {
+  return scan({ ...config, exchanges: config.exchanges ?? CORE_MARKET_VENUES }, new Map());
+}
+
+export function scanArbitrageBatch<Venue extends MarketExchangeId>(
+  config: Omit<ArbitrageScannerConfig, "quantities" | "onQuote"> & { exchanges: readonly Venue[] },
+  variants: readonly Pick<ArbitrageScannerConfig, "quantities" | "onQuote">[],
+): ArbitrageScanResult<Venue>[] {
+  const depth: ScanDepth = new Map();
+  const now = config.now ?? Date.now();
+  return variants.map((variant) => scan({ ...config, ...variant, now }, depth));
+}
+
+type ScanDepth = Map<OrderBook, { asks?: PriceLevel[]; bids?: PriceLevel[] }>;
+
+function scan<Venue extends MarketExchangeId>(
+  config: ArbitrageScannerConfig & { exchanges: readonly Venue[] },
+  sortedDepth: ScanDepth,
+): ArbitrageScanResult<Venue> {
   const manager = config.manager ?? orderBookManager;
-  const exchanges = config.exchanges ?? CORE_MARKET_VENUES;
+  const exchanges = config.exchanges;
   const maxBookAgeMs = config.maxBookAgeMs ?? 2000;
   const now = config.now ?? Date.now();
 
@@ -129,7 +147,7 @@ export function scanArbitrage(
     throw new Error("Invalid scan timestamp");
   }
 
-  const opportunities: ArbitrageOpportunity<MarketExchangeId>[] = [];
+  const opportunities: ArbitrageOpportunity<Venue>[] = [];
   const ruleFailures: TradingRuleFailure[] = [];
 
   const diagnostics: ScannerDiagnostics = {
@@ -152,7 +170,6 @@ export function scanArbitrage(
   let rejectedDirections = 0;
   let skippedMarkets = 0;
 
-  const sortedDepth = new Map<OrderBook, { asks?: PriceLevel[]; bids?: PriceLevel[] }>();
   function readDepth(book: OrderBook, side: "asks" | "bids"): PriceLevel[] {
     let depth = sortedDepth.get(book);
     if (!depth) {

@@ -292,6 +292,33 @@ pnpm --filter @arbix/market-engine --silent paper:validate --seconds 30 --out-di
 
 The directory contains `capture.jsonl` for `paper:screen`, `report.json` with opportunity counts, fees and slippage measurements, and a separate `paper.sqlite` store. The runner closes and reloads the ledger before reporting settled trades, retained holds and wallet movements. Quote estimates remain available when there are zero fills. Realized slippage is unavailable for those windows. Keep scratch files local. [Latest evidence and limitations](docs/TESTING_AND_ACCEPTANCE.md#bounded-btcusdt-paper-validation)
 
+### PROF-02 multi-window BTC/USDT research
+
+Create one local study before its first slot. The plan fixes four five-minute UTC start slots on that date, labelled Asia at 02:00, Europe at 08:00, US at 14:00 and quiet comparison at 22:00. These are sampling labels. Allow time for startup and the full capture inside each slot.
+
+```powershell
+$date = [DateTime]::UtcNow.AddDays(1).ToString('yyyy-MM-dd')
+New-Item -ItemType Directory -Force -Path tmp | Out-Null
+$study = Join-Path (Get-Location) "tmp/prof-02-$date"
+pnpm --filter @arbix/market-engine --silent paper:research plan --study $study --date $date --seconds 30
+```
+
+Run each capture separately at the listed UTC time and wait for it to exit. Run the final command any time to rebuild the comparison from the available receipts. A missed or incomplete window stays visible in the report.
+
+```powershell
+pnpm --filter @arbix/market-engine --silent paper:research capture --study $study --window asia
+pnpm --filter @arbix/market-engine --silent paper:research capture --study $study --window europe
+pnpm --filter @arbix/market-engine --silent paper:research capture --study $study --window us
+pnpm --filter @arbix/market-engine --silent paper:research capture --study $study --window quiet
+pnpm --filter @arbix/market-engine --silent paper:research report --study $study
+```
+
+- Each changed Binance/Bybit BTC/USDT book pair is evaluated at 10, 15 and 20 USDT targets using the recorded reference mark and the common legal quantity grid. Quantities round down. The report records the actual quantities, fees, depth impact, rejection reasons, and any sizes that share a quantity or fall below the minimum. VWAP leg values can differ from the targets.
+- One paper SQLite ledger carries balances, holds and risk across all slots. At the default 48 USDT study budget, Binance starts with 24 USDT and Bybit starts with up to 24 USDT of BTC at the initial mark. This funds the Binance-buy direction for larger sizes within the ceiling. Both directions are screened and inventory rules determine which can execute. A lower configured startup ceiling applies.
+- A continuous opportunity counts once per size and once in the merged direction count. A guarded attempt requires a funded, positive candidate at the 250 ms recheck. Among eligible rechecks the highest net quote is selected once per continuous direction episode. The report includes recheck slippage where observed and settled results from the reopened ledger. Counts restart where the books are unavailable or between separate windows.
+- The study keeps the manifest, per-window chronological quote and decision evidence, hash-checked receipts, and one paper ledger under `tmp/`. Reporting reads those files offline in planned order. Captures share a process-held lock with `paper:validate`, and a study verifies its last completed inventory and ledger totals before starting another window.
+- A default window uses one Node process, two public WebSockets, one SQLite writer and roughly 120 sampling ticks. The four default windows record 120 seconds total across the day. Depth is shared across the size checks. Receipts include sampled RSS and process CPU time. Production CPU, RAM and disk usage still require measurement on the operator machine. [Verification](docs/TESTING_AND_ACCEPTANCE.md#prof-02-multi-window-research)
+
 ### Recover a stale local writer lock
 
 If startup reports a writer lock, check the owner PID in `<database>.writer.lock`.

@@ -24,7 +24,7 @@ import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.j
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
 import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
 import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
-import { scanArbitrage, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
+import { scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
@@ -895,17 +895,25 @@ export class MarketEngineRuntime {
   }
 
   scan(onQuote?: (quote: ScannedQuote) => void) {
+    return scanArbitrage({ ...this.scannerConfig(), quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities }, onQuote });
+  }
+
+  scanSizes(symbol: string, variants: readonly { quantity: string; onQuote?: (quote: ScannedQuote) => void }[]) {
+    return scanArbitrageBatch(this.scannerConfig(), variants.map(({ quantity, onQuote }) => ({
+      quantities: { [symbol]: quantity }, onQuote,
+    })));
+  }
+
+  private scannerConfig() {
     if (!this.mapping) {
       throw new Error("Market discovery has not completed.");
     }
 
-    return scanArbitrage({
+    return {
       markets: this.getMarkets(),
-      quantities: { ...DEFAULT_SCAN_QUANTITIES, ...this.config.quantities },
       manager: orderBookManager,
       exchanges: this.marketVenues,
-      marketMetadataIssue: (exchange, symbol) => this.metadata.issue(exchange, symbol),
-      onQuote,
-    });
+      marketMetadataIssue: (exchange: MarketExchangeId, symbol: string) => this.metadata.issue(exchange, symbol),
+    };
   }
 }

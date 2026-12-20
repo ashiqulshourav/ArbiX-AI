@@ -24,8 +24,18 @@ interface DirectionMetrics {
 interface Episode {
   funded: boolean;
   attempted: boolean;
-  signal?: ArbitrageOpportunity;
+  signals: Map<string, { at: number; gross: string }>;
 }
+
+export type PaperDecision = {
+  at: number;
+  direction: string;
+  quantity: string;
+  outcome: "rechecked" | "lostBeforeRecheck" | "settled" | "guardRejected";
+  delayedSlippageUsdt?: string;
+  reason?: string;
+  tradeId?: string;
+};
 
 interface FillMeasurement {
   id: string;
@@ -40,6 +50,7 @@ export function createPaperValidation(
   market: MappedMarket,
   venues: readonly [ExchangeId, ExchangeId],
   delayMs: number,
+  onDecision?: (event: PaperDecision) => void,
 ) {
   const metrics = new Map<string, DirectionMetrics>();
   for (const [buy, sell] of [venues, [...venues].reverse()]) {
@@ -79,45 +90,71 @@ export function createPaperValidation(
   }
 
   function observe(at: number, opportunities: readonly ArbitrageOpportunity<MarketExchangeId>[]) {
-    const eligible = new Set<string>();
+    const routes = new Map<string, Map<string, ArbitrageOpportunity>>();
     for (const candidate of opportunities) {
       const { buyExchange, sellExchange, result } = candidate;
       if (!venues.some((venue) => venue === buyExchange) || !venues.some((venue) => venue === sellExchange) ||
           new Decimal(result.netProfit).lt(PAPER_VALIDATION_MIN_NET)) continue;
       const key = `${buyExchange}->${sellExchange}`;
-      const direction = metrics.get(key);
-      if (!direction) continue;
-      const opportunity = candidate as ArbitrageOpportunity;
-      eligible.add(key);
+      if (!metrics.has(key)) continue;
+      let route = routes.get(key);
+      if (!route) routes.set(key, route = new Map());
+      route.set(candidate.quantity, candidate as ArbitrageOpportunity);
+    }
+    for (const [key, direction] of metrics) {
+      const route = routes.get(key);
       let episode = episodes.get(key);
+      if (!route) {
+        for (const quantity of episode?.signals.keys() ?? []) {
+          direction.lostBeforeAttempt++;
+          onDecision?.({ at, direction: key, quantity, outcome: "lostBeforeRecheck" });
+        }
+        episodes.delete(key);
+        continue;
+      }
       if (!episode) {
-        episode = { funded: false, attempted: false };
+        episode = { funded: false, attempted: false, signals: new Map() };
         episodes.set(key, episode);
         direction.episodes++;
       }
-      const block = fundingBlock(opportunity);
-      if (block) {
-        direction[block]++;
-        if (episode.signal) direction.lostBeforeAttempt++;
-        episode.signal = undefined;
-        continue;
+      const funded = new Set<string>();
+      let selection: { opportunity: ArbitrageOpportunity; at: number; gross: string } | undefined;
+      for (const opportunity of route.values()) {
+        const block = fundingBlock(opportunity);
+        if (block) {
+          direction[block]++;
+          continue;
+        }
+        const { quantity, result } = opportunity;
+        funded.add(quantity);
+        if (!episode.funded) direction.fundedEpisodes++;
+        episode.funded = true;
+        if (episode.attempted) continue;
+        const signal = episode.signals.get(quantity);
+        if (!signal) episode.signals.set(quantity, { at, gross: result.grossProfit });
+        else if (at - signal.at >= delayMs) {
+          onDecision?.({ at, direction: key, quantity, outcome: "rechecked",
+            delayedSlippageUsdt: new Decimal(signal.gross).minus(result.grossProfit).toString() });
+          if (!selection || new Decimal(result.netProfit).gt(selection.opportunity.result.netProfit)) {
+            selection = { opportunity, ...signal };
+          }
+        }
       }
-      if (!episode.funded) direction.fundedEpisodes++;
-      episode.funded = true;
-      if (episode.attempted) continue;
-      if (!episode.signal) {
-        episode.signal = { ...opportunity, detectedAt: at };
-        continue;
+      for (const quantity of episode.signals.keys()) {
+        if (funded.has(quantity)) continue;
+        episode.signals.delete(quantity);
+        direction.lostBeforeAttempt++;
+        onDecision?.({ at, direction: key, quantity, outcome: "lostBeforeRecheck" });
       }
-      const delay = at - episode.signal.detectedAt;
-      if (delay < delayMs) continue;
-      const signal = episode.signal;
-      episode.signal = undefined;
+      if (!selection) continue;
+      const { opportunity, at: signalledAt, gross: signalGross } = selection;
+      episode.signals.clear();
       episode.attempted = true;
       direction.attempts++;
       const outcome = runtime.paperExecutor.execute(opportunity, market);
       if (!outcome.success) {
         rejections[outcome.reason] = (rejections[outcome.reason] ?? 0) + 1;
+        onDecision?.({ at, direction: key, quantity: opportunity.quantity, outcome: "guardRejected", reason: outcome.reason });
         // An uncertain commit or active exposure ends the sample. The executor owns its holds.
         if ("unresolved" in outcome || runtime.paperExecutor.getMutationBlockReason()) return false;
         continue;
@@ -126,28 +163,26 @@ export function createPaperValidation(
       const gross = new Decimal(trade.sellRevenue).minus(trade.buyCost);
       const bestAsk = opportunity.orderBooks.buy.asks[0]!.price;
       const bestBid = opportunity.orderBooks.sell.bids[0]!.price;
-      fills.push({ id: trade.id, direction: key, delayMs: delay,
-        delayedSlippage: new Decimal(signal.result.grossProfit).minus(gross).toString(),
+      fills.push({ id: trade.id, direction: key, delayMs: at - signalledAt,
+        delayedSlippage: new Decimal(signalGross).minus(gross).toString(),
         fillDepthImpact: new Decimal(bestBid).minus(bestAsk).mul(trade.quantity).minus(gross).toString() });
       direction.settled++;
-    }
-    for (const [key, episode] of episodes) {
-      if (eligible.has(key)) continue;
-      if (episode.signal) metrics.get(key)!.lostBeforeAttempt++;
-      episodes.delete(key);
+      onDecision?.({ at, direction: key, quantity: trade.quantity, outcome: "settled", tradeId: trade.id });
     }
     return true;
   }
 
-  function report(state: PersistedRuntimeState) {
-    const settled = state.executions.flatMap((cycle) => cycle.trade ? [cycle.trade] : []);
+  function report(state: PersistedRuntimeState, prior?: PersistedRuntimeState) {
+    const priorIds = new Set(prior?.executions.map(({ cycleId }) => cycleId));
+    const recorded = state.executions.filter(({ cycleId }) => !priorIds.has(cycleId));
+    const settled = recorded.flatMap((cycle) => cycle.trade ? [cycle.trade] : []);
     if (settled.length !== fills.length || settled.some(({ id }) => !fills.some((fill) => fill.id === id))) {
       throw new Error("Paper fill measurements do not match the reloaded settlement ledger.");
     }
     const sum = (values: readonly string[]) => values.reduce((total, value) => total.plus(value), new Decimal(0)).toString();
     return {
       directions: Object.fromEntries(metrics),
-      pendingAtEnd: [...episodes.values()].filter(({ signal }) => signal).length,
+      pendingAtEnd: [...episodes.values()].filter(({ signals }) => signals.size > 0).length,
       rejections,
       settled,
       netProfitUsdt: sum(settled.map(({ netProfit }) => netProfit)),
@@ -155,11 +190,11 @@ export function createPaperValidation(
       delayedSlippageUsdt: fills.length ? sum(fills.map(({ delayedSlippage }) => delayedSlippage)) : null,
       fillDepthImpactUsdt: fills.length ? sum(fills.map(({ fillDepthImpact }) => fillDepthImpact)) : null,
       fillMeasurements: fills,
-      durableCycles: state.executions.length,
+      durableCycles: recorded.length,
       activeHolds: state.executions.filter(({ reservation }) => reservation?.status === "ACTIVE").length,
-      walletMovements: state.walletTransactions.length,
+      walletMovements: state.walletTransactions.length - (prior?.walletTransactions.length ?? 0),
     };
   }
 
-  return { observe, onQuote, report };
+  return { observe, fundingBlock, onQuote, report };
 }

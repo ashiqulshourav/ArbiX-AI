@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { OrderBook } from "../orderbook/order-book.js";
-import { scanArbitrage } from "./arbitrage-scanner.js";
+import { scanArbitrage, scanArbitrageBatch } from "./arbitrage-scanner.js";
 
 const SYMBOL = "BTC/USDT";
 const QUANTITY = "1";
@@ -149,6 +149,16 @@ describe("scanArbitrage", () => {
     expect(onQuote).toHaveBeenCalledWith(expect.objectContaining({
       buyExchange: "binance", sellExchange: "bybit", fees: "0.197", netProfit: "-1.197",
     }));
+  });
+
+  it("reuses the same book depth and decision time across all research quantities", () => {
+    const manager = createManager();
+    const asks = vi.spyOn(manager.get("binance", SYMBOL)!, "getAsks");
+    const results = scanArbitrageBatch({ ...createConfig(manager, now), exchanges: ["binance", "bybit"] as const },
+      ["0.1", "0.15", "0.2"].map((quantity) => ({ quantities: { [SYMBOL]: quantity } })));
+    expect(results.map(({ opportunities }) => [opportunities[0]?.quantity, opportunities[0]?.detectedAt]))
+      .toEqual([["0.1", now], ["0.15", now], ["0.2", now]]);
+    expect(asks).toHaveBeenCalledTimes(1);
   });
 
   it("evaluates both arbitrage directions", () => {

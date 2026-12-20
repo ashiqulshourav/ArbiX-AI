@@ -493,3 +493,13 @@ The offline `paper:screen <capture.jsonl> --max-frames 150` check independently 
 | `pnpm --filter @arbix/market-engine typecheck` and `git diff --check` | Passed. The typecheck initially flagged a nullable filter reference. Optional access corrected it. |
 
 This window records no profitable BTC/USDT opportunity at the tested size and fees. Broader opportunity frequency, realized slippage on real-market paper fills, profitability and production resource acceptance remain open. Verification used two bounded public captures and serial focused tests. Full suites, profiling and OPS-02 soaks were outside this batch. OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending.
+
+## PROF-02 multi-window research
+
+| Command | Result on the worktree based on `10bbfb8` |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/ops/paper-research-study.test.ts src/ops/paper-validation.test.ts src/arbitrage/arbitrage-scanner.test.ts src/arbitrage/paper-profitability-replay.test.ts src/runtime/market-engine-runtime.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism` | **53 passed** in five files. Coverage includes the common quantity grid, reuse of depth and clock across sizes, preselected UTC times, lock contention and release, ordered claims, guarded rechecks, persisted inventory, rejection reporting, and deterministic aggregation that detects altered capture evidence. |
+| `pnpm --filter @arbix/market-engine typecheck` | Passed. An initial typecheck exposed the need to type the new venue-local seed inventory explicitly. |
+| `git diff --check` | Passed. |
+
+The study integration used two short synthetic fixture slots with one isolated SQLite ledger. Three alternatives shared one directional episode and made one guarded attempt. Closing and reopening preserved the depleted buy-side cash, so the second fixture slot recorded an inventory rejection. An unrecorded slot produced no financial total. These are behavior checks. A real four-window capture, production CPU/RSS measurements, profiling, full suites and OPS-02 soaks were outside this batch. [Operator commands](../README.md#prof-02-multi-window-btcusdt-research)

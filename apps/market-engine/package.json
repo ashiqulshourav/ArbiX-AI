@@ -9,6 +9,7 @@
     "start": "tsx src/main.ts",
     "paper:screen": "node --import tsx src/arbitrage/paper-profitability-cli.ts",
     "paper:validate": "node --import tsx src/ops/paper-validation-cli.ts",
+    "paper:research": "node --import tsx src/ops/paper-research-cli.ts",
     "onboard:baseline": "tsx src/persistence/onboard-wallet-baseline-cli.ts",
     "recover:writer-lock": "node --import tsx src/persistence/recover-writer-lock-cli.ts",
     "build": "tsc --noEmit",
