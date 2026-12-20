@@ -63,6 +63,12 @@ export function PaperExecutionMonitor() {
         <ErrorState title="Paper execution telemetry unavailable"
           message={snapshot.status.error ?? "The API did not provide a monitor snapshot."} />
       ) : <>
+        {view.trial && <SectionCard title="PAPER-03 trial"
+          action={<StatusBadge>{view.trial.timedOut ? "Time limit reached" : view.trial.endsAt === null ? "Idle" : "Window open"}</StatusBadge>}>
+          <p>Binance and Bybit BTC/USDT · {view.trial.windowSeconds} s from Start · up to {view.trial.submissionLimit} guarded submission</p>
+          <p>Reference {view.trial.referenceMark} USDT/BTC · Size {view.trial.quantity === null ? "set from venue rules at Start" : `${view.trial.quantity} BTC`}
+            {view.trial.endsAt !== null && ` · Stop deadline ${new Date(view.trial.endsAt).toLocaleTimeString()}`}</p>
+        </SectionCard>}
         <section className="metric-grid metric-grid--four" aria-label="Paper execution status">
           <MetricCard label="Engine" value={display(status.masterState)} icon="system"
             note={status.startupHydrationError ? "Execution ledger unavailable"

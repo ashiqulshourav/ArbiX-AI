@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
+import { PAPER03_MARK_ENV } from "../ops/paper03-profile.js";
 import { DATABASE_PATH_ENV, type EngineDatabase } from "../persistence/database.js";
 import { buildApiApp } from "./app.js";
 import { createApiRuntime } from "./server-runtime.js";
@@ -51,6 +52,30 @@ describe("API paper wallet baseline startup", () => {
     expect(() => createApiRuntime({ [DATABASE_PATH_ENV]: path, ARBIX_MARKET_SYMBOLS: "BTC,,ETH" }))
       .toThrow(/ARBIX_MARKET_SYMBOLS/);
     expect(existsSync(path)).toBe(false);
+  });
+
+  it("PAPER-03 prepares only the conservative baseline and remains stopped without a separate automation opt-in", () => {
+    const runtime = open(undefined, { [PAPER03_MARK_ENV]: "70000", ARBIX_ENABLE_GATE_PUBLIC_SPOT: "1" });
+    expect(runtime.getStatus()).toMatchObject({ masterState: "STOPPED", paperAutomation: { state: "disabled" },
+      adapters: { configured: 0 } });
+    expect(runtime.getCapitalStatus()).toMatchObject({ activeGlobalCapitalLimit: "40", exchangeAllocations: { binance: "20", bybit: "20" } });
+    expect(runtime.wallet.getBalance("binance", "USDT")).toBe("20");
+    expect(runtime.wallet.getBalance("bybit", "BTC")).toBe("0.00025714");
+    expect(runtime.getPaperExecutionMonitor().paperMonitor.trial)
+      .toMatchObject({ quantity: null, endsAt: null, windowSeconds: 90, submissionLimit: 1 });
+    const enabled = open(undefined, { [PAPER03_MARK_ENV]: "70000", ARBIX_ENABLE_PAPER_AUTOMATION: "1" });
+    expect(enabled.getStatus()).toMatchObject({ masterState: "STOPPED", paperAutomation: { state: "idle" },
+      adapters: { configured: 0 } });
+  });
+
+  it("PAPER-03 requires an explicit file-backed ledger and respects a lower protected ceiling", () => {
+    expect(() => createApiRuntime({ [PAPER03_MARK_ENV]: "70000", [DATABASE_PATH_ENV]: ":memory:" })).toThrow(/file-backed/);
+    expect(() => createApiRuntime({ [PAPER03_MARK_ENV]: "70000", [DATABASE_PATH_ENV]: path,
+      [PAPER_WALLET_BASELINE_ENV]: JSON.stringify(initial) })).toThrow(/isolated trial allocations and wallet baseline/);
+    expect(existsSync(path)).toBe(false);
+    const runtime = open(undefined, { [PAPER03_MARK_ENV]: "70000", MAX_SAFETY_CAPITAL_LIMIT: "32" });
+    expect(runtime.getCapitalStatus()).toMatchObject({ activeGlobalCapitalLimit: "32", exchangeAllocations: { binance: "16", bybit: "16" } });
+    expect(runtime.wallet.getBalance("bybit", "BTC")).toBe("0.00020571");
   });
 
   it("initializes fresh capital limits without inferring exchange allocations from wallet inventory", () => {

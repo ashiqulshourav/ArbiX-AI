@@ -290,6 +290,12 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 
 [Monitor verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-monitor)
 
+### PAPER-03 bounded public-market trial
+
+Use the [PAPER-03 operator procedure](docs/PAPER_03_OPERATOR_RUN.md) for one supervised Binance/Bybit BTC/USDT session. It creates an isolated paper ledger, applies a trial ceiling of at most 40 USDT, and sizes from compatible venue rules at the operator's reference mark. The launcher opens **STOPPED**. Explicit automation opt-in and dashboard **Start** are required. The trial permits one guarded submission and requests **Stop** after 90 seconds, including discovery time. The operator can stop sooner using the existing controls.
+
+The monitor's trial panel shows the configured reference, selected BTC size and Stop deadline. Save the actual P&L and leg/hold evidence after Stop and verify it on reopen with automation off. A fresh run with no eligible candidate contributes lifecycle evidence. Settlement and recovery remain unobserved until they occur. [Preflight evidence](docs/TESTING_AND_ACCEPTANCE.md#paper-03-public-market-trial-preflight)
+
 ## Development Setup
 
 Requirements:

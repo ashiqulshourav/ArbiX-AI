@@ -155,6 +155,7 @@ A file-backed emergency latch or a previous armed run without a confirmed stop b
 | `API_HOST`, `API_PORT` | API startup, loopback and default port 3001 |
 | `ARBIX_MARKET_SYMBOLS` | Optional local API allowlist of 1–15 distinct comma-separated USDT base symbols, applied at Start |
 | `ARBIX_ENABLE_PAPER_AUTOMATION` | Set to `1` for isolated PAPER-01 acceptance at API launch. Defaults off. Requires healthy file-backed SQLite and explicit Start. |
+| `ARBIX_PAPER_03_BTC_MARK_USDT` | Enables the isolated PAPER-03 trial profile with an operator-supplied public BTC/USDT reference. Scopes the runtime to Binance and Bybit BTC/USDT, derives conservative paper inventory, and caps the trial at one submission and 90 seconds from explicit Start. Automation still requires its separate opt-in. [Operator runbook](PAPER_03_OPERATOR_RUN.md) |
 | `ARBIX_DATABASE_PATH` | Engine path override, with a package-relative default at `apps/market-engine/data/arbix.sqlite` and `:memory:` available for isolation |
 | `ARBIX_PAPER_WALLET_BASELINE` | JSON baseline entries for paper inventory. Once stored, omit the override to reuse the baseline or supply an equivalent explicit value. |
 | `ARBIX_CAPITAL_ALLOCATIONS` | Explicit JSON global and complete per-exchange allocations. Saved settings prevail and explicit settings must match on restart. |

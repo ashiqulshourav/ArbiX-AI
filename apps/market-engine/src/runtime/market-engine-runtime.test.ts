@@ -13,6 +13,7 @@ import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime, type MarketEngineRuntimeConfig } from "./market-engine-runtime.js";
 import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
+import { createPaper03Profile, PAPER03_WINDOW_MS } from "../ops/paper03-profile.js";
 
 const adapterStops = vi.hoisted(() => ({
   binance: vi.fn(),
@@ -191,6 +192,73 @@ describe("MarketEngineRuntime lifecycle", () => {
     function cycleCount() {
       return database.connection.prepare("SELECT COUNT(*) FROM execution_cycles").pluck().get();
     }
+
+    it("PAPER-03 uses only the two approved venues, a funded shared size, one attempt and a timed guarded Stop", async () => {
+      const paper03 = createPaper03Profile("100");
+      const discovery = sharedMarketDiscovery();
+      const markets = discovery.markets.filter(({ exchange }) => exchange !== "okx").map((market) =>
+        market.exchange === "binance" ? { ...market, minPrice: "0.01", maxPrice: "1000000" } : market);
+      vi.mocked(discoverMarkets).mockResolvedValue({ ...discovery, markets });
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      await vi.advanceTimersByTimeAsync(PAPER03_WINDOW_MS + 1);
+      expect(discoverMarkets).not.toHaveBeenCalled();
+      loadFreshBooks();
+      await startAndQueue();
+      expect(discoverMarkets).toHaveBeenCalledWith(expect.any(AbortSignal), { includeGate: undefined, venues: ["binance", "bybit"] });
+      expect(adapterStarts.okx).not.toHaveBeenCalled();
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.trial).toMatchObject({ quantity: "0.15", timedOut: false });
+      await refreshAndRecheck();
+      expect(runtime.getStatus().paperAutomation).toMatchObject({ state: "paused", submissions: 1,
+        lastOutcome: expect.stringContaining("Trial submission limit reached") });
+      expect(cycleCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(PAPER03_WINDOW_MS);
+      expect(runtime.getStatus().masterState).toBe("STOPPED");
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.trial).toMatchObject({ endsAt: null, timedOut: true });
+      expect(runtime.getOpportunitySummary()?.sessions[0]?.stopConfirmed).toBe(true);
+      expect(new ExecutionPersistenceRepository(database).loadPaperControlState()?.kind).toBe("stopped");
+      expect(cycleCount()).toBe(1);
+    });
+
+    it("PAPER-03 fails before connecting when the catalogue cannot size a legal funded leg", async () => {
+      const paper03 = createPaper03Profile("100000");
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      await expect(runtime.start()).rejects.toThrow(/no funded shared BTC size/);
+      expect(adapterStarts.binance).not.toHaveBeenCalled();
+      expect(adapterStarts.bybit).not.toHaveBeenCalled();
+      expect(runtime.getStatus()).toMatchObject({ masterState: "ERROR", paperAutomation: { submissions: 0 } });
+      expect(cycleCount()).toBe(0);
+    });
+
+    it("PAPER-03 still rejects executable prices outside the venue bounds", async () => {
+      const paper03 = createPaper03Profile("100");
+      const discovery = sharedMarketDiscovery();
+      const markets = discovery.markets.map((market) => market.exchange === "binance" ? { ...market, maxPrice: "98.5" } : market);
+      vi.mocked(discoverMarkets).mockResolvedValue({ ...discovery, markets });
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.automation?.lastObservation).toMatchObject({
+        positiveCandidates: 0, diagnostics: { tradingRulesRejected: 1 },
+      });
+      expect(runtime.getStatus().paperAutomation?.submissions).toBe(0);
+      expect(cycleCount()).toBe(0);
+    });
+
+    it("PAPER-03 includes stalled discovery in the trial deadline", async () => {
+      const paper03 = createPaper03Profile("100");
+      vi.mocked(discoverMarkets).mockImplementation((signal) => new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }));
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      const canceled = expect(runtime.start()).rejects.toThrow(/cancelled by a stop request/);
+      await vi.advanceTimersByTimeAsync(PAPER03_WINDOW_MS);
+      await canceled;
+      await runtime.stop();
+      expect(runtime.getStatus().masterState).toBe("STOPPED");
+      expect(adapterStarts.binance).not.toHaveBeenCalled();
+      expect(adapterStarts.bybit).not.toHaveBeenCalled();
+      expect(new ExecutionPersistenceRepository(database).loadPaperControlState()?.kind).toBe("stopped");
+    });
 
     it("keeps default and memory-only paper sessions diagnostic", async () => {
       runtime = makeRuntime({ enablePaperAutomation: undefined });

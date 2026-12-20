@@ -628,6 +628,7 @@ function decodeMonitorLeg(value: unknown) {
 
 function decodePaperMonitor(value: unknown) {
   const view = requireRecord(value, "paper execution monitor");
+  const trial = view.trial === undefined ? null : requireRecord(view.trial, "PAPER-03 trial");
   const automation = allowNull(view.automation, requireRecord, "coordinator telemetry");
   const report = allowNull(view.lastReport, requireRecord, "last session report");
   const settlement = report && allowNull(report.settledPaper, requireRecord, "session settlement");
@@ -640,6 +641,14 @@ function decodePaperMonitor(value: unknown) {
   }
   return {
     sampledAt: requireTimestamp(view.sampledAt, "monitor sampling time"),
+    trial: trial && {
+      referenceMark: requirePositiveNumericString(trial.referenceMark, "trial reference mark"),
+      quantity: allowNull(trial.quantity, requirePositiveNumericString, "trial quantity"),
+      windowSeconds: requireCount(trial.windowSeconds, "trial window"),
+      submissionLimit: requireCount(trial.submissionLimit, "trial submission limit"),
+      endsAt: allowNull(trial.endsAt, requireTimestamp, "trial deadline"),
+      timedOut: requireBoolean(trial.timedOut, "trial elapsed"),
+    },
     books: view.books.map((value: unknown) => {
       const book = requireRecord(value, "BTC book telemetry");
       return {

@@ -28,6 +28,7 @@ import { DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArb
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import { PAPER03_SUBMISSION_LIMIT, PAPER03_WINDOW_MS, selectPaper03Quantity, type Paper03Profile } from "../ops/paper03-profile.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
   ExecutionPersistenceRepository,
@@ -114,6 +115,7 @@ export interface MarketEngineRuntimeConfig {
   executionPersistence?: ExecutionPersistenceRepository;
   opportunityRecorder?: OpportunityRecorder;
   enablePaperAutomation?: boolean;
+  paper03?: Paper03Profile;
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
   enableGatePublicSpot?: boolean;
@@ -153,6 +155,8 @@ export class MarketEngineRuntime {
   private readonly marketVenues: readonly MarketExchangeId[];
   private readonly scanQuantities: Record<string, string>;
   private readonly paperAutomation?: PaperExecutionCoordinator;
+  private paper03Window?: { deadline: number; endsAt: number; timer: ReturnType<typeof setTimeout> };
+  private paper03TimedOut = false;
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
@@ -186,7 +190,7 @@ export class MarketEngineRuntime {
       throw new Error("Choose at least two distinct core public market venues.");
     }
     this.marketVenues = config.enableGatePublicSpot ? [...core, "gate"] : [...core];
-    this.scanQuantities = { ...DEFAULT_SCAN_QUANTITIES, ...config.quantities };
+    this.scanQuantities = config.paper03 ? {} : { ...DEFAULT_SCAN_QUANTITIES, ...config.quantities };
     this.adapterShutdownTimeoutMs = config.adapterShutdownTimeoutMs ?? 8_000;
     if (!Number.isInteger(this.adapterShutdownTimeoutMs) || this.adapterShutdownTimeoutMs <= 0) {
       throw new Error("Invalid adapter shutdown timeout.");
@@ -393,6 +397,7 @@ export class MarketEngineRuntime {
     if (config.enablePaperAutomation && config.executionPersistence?.hasDurableControlStorage() && !this.startupHydrationError) {
       this.paperAutomation = new PaperExecutionCoordinator({
         minNetProfit,
+        submissionLimit: config.paper03 ? PAPER03_SUBMISSION_LIMIT : undefined,
         canObserve: () => this.canScan(),
         canSubmit: () => this.canSubmitAutomatedPaper(),
         scan: (market, venues) => scanArbitrage({
@@ -437,6 +442,7 @@ export class MarketEngineRuntime {
     this.adapterStopTask = null;
     this.adapterShutdownFailures = [];
     this.startupError = null;
+    if (this.config.paper03) this.armPaper03Window();
     this.startupTask = this.startInternal(controller.signal);
     return this.startupTask;
   }
@@ -503,6 +509,12 @@ export class MarketEngineRuntime {
         );
       });
 
+      if (this.config.paper03) {
+        this.scanQuantities["BTC/USDT"] = selectPaper03Quantity(
+          this.selectedMarkets.find(({ symbol }) => symbol === "BTC/USDT"), this.config.paper03,
+        );
+      }
+
       const adapters: Adapter[] = [];
 
       const binanceMarkets = this.selectedMarkets.flatMap((market) => {
@@ -559,6 +571,7 @@ export class MarketEngineRuntime {
       this.scheduleMetadataRefresh();
     } catch (error) {
       this.paperAutomation?.stop();
+      this.clearPaper03Window();
       if (signal.aborted) throw signal.reason;
       this.startupError =
         error instanceof Error ? error.message : String(error);
@@ -657,6 +670,7 @@ export class MarketEngineRuntime {
     ReturnType<ExecutionTracker["getStatus"]>
   > {
     this.startupController?.abort(new Error("Runtime startup was cancelled by a stop request."));
+    this.clearPaper03Window();
     this.started = false;
     this.paperAutomation?.stop();
     this.startedAt = null;
@@ -921,6 +935,14 @@ export class MarketEngineRuntime {
       paperAutomation: this.getPaperAutomationStatus(),
       paperMonitor: {
         sampledAt: now,
+        ...(this.config.paper03 && { trial: {
+          referenceMark: this.config.paper03.referenceMark.toFixed(),
+          quantity: this.scanQuantities["BTC/USDT"] ?? null,
+          windowSeconds: PAPER03_WINDOW_MS / 1_000,
+          submissionLimit: PAPER03_SUBMISSION_LIMIT,
+          endsAt: this.paper03Window?.endsAt ?? null,
+          timedOut: this.paper03TimedOut,
+        } }),
         books,
         automation: this.paperAutomation?.getTelemetry() ?? null,
         diagnosticObservation: research?.lastObservation ?? null,
@@ -972,8 +994,27 @@ export class MarketEngineRuntime {
 
   private canSubmitAutomatedPaper(): boolean {
     if (!this.canScan() || this.paperExecutor.getMutationBlockReason()) return false;
+    if (this.config.paper03 && (!this.paper03Window || performance.now() >= this.paper03Window.deadline)) return false;
     const status = this.executionTracker.getStatus();
     return status.activeExecutionCount === 0 && status.unresolvedExecutionCount === 0;
+  }
+
+  private armPaper03Window(): void {
+    delete this.scanQuantities["BTC/USDT"];
+    this.paper03TimedOut = false;
+    const deadline = performance.now() + PAPER03_WINDOW_MS;
+    const endsAt = Date.now() + PAPER03_WINDOW_MS;
+    const timer = setTimeout(() => {
+      this.paper03TimedOut = true;
+      void this.stop().catch((error: unknown) => console.error("PAPER-03 timed Stop failed:", error));
+    }, PAPER03_WINDOW_MS);
+    timer.unref();
+    this.paper03Window = { deadline, endsAt, timer };
+  }
+
+  private clearPaper03Window(): void {
+    clearTimeout(this.paper03Window?.timer);
+    this.paper03Window = undefined;
   }
 
   getOrderBooks() {

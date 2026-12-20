@@ -49,6 +49,7 @@ export interface PaperAutomationStatus {
 
 interface CoordinatorDependencies {
   minNetProfit: string;
+  submissionLimit?: number;
   canObserve: () => boolean;
   canSubmit: () => boolean;
   scan: (market: MappedMarket, venues: readonly ExchangeId[]) => ArbitrageScanResult;
@@ -216,8 +217,12 @@ export class PaperExecutionCoordinator {
       this.status.lastOutcome = "Guarded executor completed a paired paper fill.";
     } else if (!this.dependencies.canObserve() || ("unresolved" in result && result.unresolved)) {
       this.pause(result.reason);
+      return;
     } else {
       this.status.lastOutcome = result.reason;
+    }
+    if (this.dependencies.submissionLimit !== undefined && this.status.submissions >= this.dependencies.submissionLimit) {
+      this.pause(`Trial submission limit reached. ${this.status.lastOutcome}`);
     }
   }
 

@@ -25,6 +25,7 @@ it("reads one scoped status snapshot and separates diagnostics from settled pape
       lastEstimatedNetProfit: "0.08", lastOutcome: "Sell leg pending reconciliation." },
     paperMonitor: {
       sampledAt: now,
+      trial: { referenceMark: "100", quantity: "0.1", windowSeconds: 90, submissionLimit: 1, endsAt: now + 60_000, timedOut: false },
       books: [
         { exchange: "binance", symbol: "BTC/USDT", connection: "connected", updatedAt: now - 42, ageMs: 42, freshness: "fresh" },
         { exchange: "bybit", symbol: "BTC/USDT", connection: "disconnected", updatedAt: now - 3000, ageMs: 3000, freshness: "unavailable" },
@@ -71,5 +72,8 @@ it("reads one scoped status snapshot and separates diagnostics from settled pape
   expect(screen.getByText("Residual 0.1 BTC")).toBeTruthy();
   expect(screen.getByText("10.1 USDT")).toBeTruthy();
   expect(screen.getByText("100.0 MiB")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "PAPER-03 trial" })).toBeTruthy();
+  expect(screen.getByText(/up to 1 guarded submission/)).toBeTruthy();
+  expect(screen.getByText(/Stop deadline/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
 });
