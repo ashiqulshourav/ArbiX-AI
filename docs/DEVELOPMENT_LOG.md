@@ -250,3 +250,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Ran one approved dashboard Start on `bd52761` with one verified dashboard build and a fresh isolated ETH ledger. At the 1555.56 USDT reference, the normalized Binance and Bybit rules selected 0.0096 ETH on their 0.0001 ETH shared grid. Both books were fresh in 39/39 RUNNING snapshots. The scanner recorded 78 non-profitable direction evaluations and zero qualifying candidates.
 - The timer stopped the run at 90.001 s. Sampled CPU peaked at 30.01% and available RAM stayed at or above 2.45 GiB. Both exits returned 0. The automation-off reopen matched the flat ledger, with no fee-bearing legs or holds and 0 USDT settled P&L. All 32 prior BTC files matched, and the listener and writer marker were released. PAPER-03 execution acceptance and OPS-02 remain pending. [Trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-supervised-ethusdt-public-trial)
+
+## 2026-12-21 | PAPER-03 Start response venue scope
+
+- Reproduced the reported OKX response-shape error in the dashboard's decoder for both BTC and ETH. The engine already sent a two-venue PAPER-03 metadata projection before ETH selection. Full lifecycle responses now declare their configured venue scope, and the dashboard validates every required row within it. Ordinary OKX validation is preserved.
+- On the worktree based on `465b13f`, five engine and six dashboard serial cases passed. Dashboard typecheck passed. Both required venue corruption fixtures blocked Start before feed creation. Existing trial files were preserved. No public run or dashboard build was performed. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#paper-03-scoped-metadata-start-response)

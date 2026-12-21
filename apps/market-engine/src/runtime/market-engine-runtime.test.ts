@@ -236,7 +236,14 @@ describe("MarketEngineRuntime lifecycle", () => {
       }
       runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances,
         symbols: ["BTC", "ETH"], coreMarketVenues: ["binance", "bybit", "okx"], enableGatePublicSpot: true });
-      await runtime.start();
+      const app = buildApiApp(runtime);
+      const started = await app.inject({ method: "POST", url: "/control/start" });
+      await app.close();
+      expect(started.statusCode).toBe(200);
+      const status = started.json();
+      expect(status).toMatchObject({ masterState: "RUNNING", markets: { symbols: ["ETH/USDT"],
+        metadata: { configuredVenues: ["binance", "bybit"] } } });
+      expect(Object.keys(status.markets.metadata.venues)).toEqual(["binance", "bybit"]);
       await vi.advanceTimersByTimeAsync(1);
 
       expect(discoverMarkets).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), { includeGate: undefined, venues: ["binance", "bybit"] });
@@ -250,6 +257,26 @@ describe("MarketEngineRuntime lifecycle", () => {
         books: [{ exchange: "binance", symbol: "ETH/USDT", freshness: "fresh" }, { exchange: "bybit", symbol: "ETH/USDT", freshness: "fresh" }],
         capital: { activeGlobalCapitalLimit: "40", exchangeAllocations: { binance: "20", bybit: "20" } },
       } });
+    });
+
+    it.each(["binance", "bybit"] as const)("PAPER-03 blocks Start before feeds when required %s rules are malformed", async (venue) => {
+      const paper03 = createPaper03Profile("2500", "50", "ETH/USDT");
+      const discovery = sharedMarketDiscovery("ETH");
+      const markets = discovery.markets.filter(({ exchange }) => exchange !== "okx").map((market) =>
+        market.exchange === venue ? { ...market, minNotional: "invalid" } : market);
+      vi.mocked(discoverMarkets).mockResolvedValue({ ...discovery, markets });
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      const app = buildApiApp(runtime);
+      const started = await app.inject({ method: "POST", url: "/control/start" });
+      await app.close();
+
+      expect(started.statusCode).toBe(409);
+      expect(started.json()).toMatchObject({ error: expect.stringContaining("requires healthy Binance and Bybit ETH/USDT rule catalogues"),
+        status: { masterState: "ERROR", adapters: { configured: 0 }, paperAutomation: { submissions: 0 } } });
+      expect(adapterStarts.binance).not.toHaveBeenCalled();
+      expect(adapterStarts.bybit).not.toHaveBeenCalled();
+      expect(cycleCount()).toBe(0);
+      expect(runtime.getCapitalStatus().reservations).toEqual([]);
     });
 
     it.each([{ usdt: "5", eth: "0.0072" }, { usdt: "20", eth: "0.001" }])(

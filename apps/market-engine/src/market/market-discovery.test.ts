@@ -5,6 +5,8 @@ import {
   fetchBybitMarkets,
   fetchOkxMarkets,
 } from "./market-discovery.js";
+import { RESEARCH_VENUES } from "../ops/paper-research-sizes.js";
+import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
 import { validateMarketOrderRules } from "./trading-rules.js";
 
 function jsonResponse(value: unknown): Response {
@@ -217,5 +219,20 @@ describe("exchange market metadata discovery", () => {
 
     expect(result.failedExchanges).toEqual(["bybit"]);
     expect(result.markets.map(({ exchange }) => exchange)).toEqual(["binance", "okx"]);
+  });
+
+  it("PAPER-03 discovery excludes a failing OKX catalogue transport", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (new URL(String(input)).hostname.endsWith("okx.com")) return new Response("", { status: 503 });
+      return fetchSpotFixture(input);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await discoverMarkets(undefined, { logSummary: false, venues: RESEARCH_VENUES });
+
+    expect(result.markets.map(({ exchange }) => exchange)).toEqual(["binance", "bybit"]);
+    expect(result.failedExchanges).toEqual([]);
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname))
+      .toEqual(["/api/v3/exchangeInfo", "/v5/market/instruments-info"]);
   });
 });

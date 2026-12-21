@@ -47,6 +47,19 @@ function marketsResponse(
   };
 }
 
+const freshMetadata = { state: "fresh", lastSuccessfulAt: "2026-12-20T20:17:13.000Z", unavailableSelectedMarkets: 0 };
+
+function lifecycleMetadataResponse(venues: Record<string, unknown>, configuredVenues?: string[], symbol = "ETH/USDT") {
+  return Response.json({
+    status: "running", masterState: "RUNNING", mode: "paper-only", executionReady: false,
+    markets: {
+      discovered: 2, mapped: 1, selected: 1, symbols: [symbol],
+      exchangeCounts: { binance: 1, bybit: 1, okx: 0 }, failedExchanges: [],
+      metadata: { configuredVenues, venues },
+    },
+  });
+}
+
 describe("dashboard API client", () => {
   it("polls only statuses and the active page's data when a route is supplied", async () => {
     const fetcher = vi.fn(async (_path: string) => new Response("Unavailable", { status: 503 }));
@@ -392,6 +405,42 @@ describe("dashboard API client", () => {
     expect(request?.method).toBe("POST");
     expect(result.masterState).toBe("RUNNING");
     expect(result.executionReady).toBe(false);
+  });
+
+  it.each(["BTC/USDT", "ETH/USDT"])("decodes a PAPER-03 metadata scope on the %s Start response", async (symbol) => {
+    const fetcher: typeof fetch = async () => lifecycleMetadataResponse(
+      { binance: freshMetadata, bybit: freshMetadata }, ["binance", "bybit"], symbol,
+    );
+    const status = await postEngineControl("start", fetcher);
+    expect(status).toMatchObject({ masterState: "RUNNING", markets: { symbols: [symbol] } });
+    expect(status.markets?.metadata?.venues).toEqual({ binance: freshMetadata, bybit: freshMetadata });
+  });
+
+  it("rejects missing or malformed metadata within the PAPER-03 venue scope", async () => {
+    const scope = ["binance", "bybit"];
+    await expect(postEngineControl("start", async () => lifecycleMetadataResponse({ bybit: freshMetadata }, scope)))
+      .rejects.toThrow("Unexpected binance market metadata status response shape.");
+    await expect(postEngineControl("start", async () => lifecycleMetadataResponse({ binance: freshMetadata,
+      bybit: { ...freshMetadata, state: "invalid" } }, scope))).rejects.toThrow("Invalid bybit market metadata state.");
+  });
+
+  it("rejects inconsistent configured market metadata venue scopes", async () => {
+    await expect(postEngineControl("start", async () => lifecycleMetadataResponse({ binance: freshMetadata }, ["binance", "binance"])))
+      .rejects.toThrow("Invalid configured market metadata venue scope.");
+    await expect(postEngineControl("start", async () => lifecycleMetadataResponse({ binance: freshMetadata,
+      bybit: freshMetadata, okx: null }, ["binance", "bybit"]))).rejects.toThrow("Invalid configured market metadata venue scope.");
+  });
+
+  it("retains strict OKX metadata validation in the ordinary and legacy scopes", async () => {
+    const binanceAndBybit = { binance: freshMetadata, bybit: freshMetadata };
+    const scope = ["binance", "bybit", "okx"];
+    const okx = { state: "unavailable", lastSuccessfulAt: null, unavailableSelectedMarkets: 1 };
+    await expect(postEngineControl("start", async () => lifecycleMetadataResponse({ ...binanceAndBybit, okx }, scope)))
+      .resolves.toMatchObject({ markets: { metadata: { venues: { okx } } } });
+    await expect(postEngineControl("start", async () => lifecycleMetadataResponse({ ...binanceAndBybit, okx: null }, scope)))
+      .rejects.toThrow("Unexpected okx market metadata status response shape.");
+    await expect(postEngineControl("start", async () => lifecycleMetadataResponse(binanceAndBybit)))
+      .rejects.toThrow("Unexpected okx market metadata status response shape.");
   });
 
   it("preserves shutdown failure details and HTTP status from lifecycle errors", async () => {

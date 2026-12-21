@@ -896,6 +896,7 @@ export class MarketEngineRuntime {
         metadata: {
           refreshIntervalMs: MARKET_METADATA_REFRESH_MS,
           maxAgeMs: MARKET_METADATA_MAX_AGE_MS,
+          configuredVenues: this.marketVenues,
           venues: Object.fromEntries(this.marketVenues.map((exchange) => [exchange, {
             ...this.metadata.status(exchange),
             unavailableSelectedMarkets: this.selectedMarkets.filter((market) =>

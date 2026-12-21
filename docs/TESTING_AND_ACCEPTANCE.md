@@ -714,3 +714,18 @@ The prebuilt artifact tests used a simulated Vite command. No real dashboard bui
 **NOT OBSERVED** · Qualifying candidate, delayed recheck, guarded submission, either execution leg, execution fees or slippage, settlement of a filled cycle, or unresolved-exposure recovery. The fee-inclusive sizing check used an estimate at the reference mark.
 
 The approved run used the existing prebuild and launcher commands, the public ETH ticker once, the existing control and status projections, and the lightweight sampler. No test or typecheck reruns, automatic trial retries, private exchange APIs or live orders were used. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## PAPER-03 scoped metadata Start response
+
+On the worktree based on `465b13f`, reproduced `Unexpected okx market metadata status response shape.` with successful two-venue Start response fixtures for BTC and ETH. The dashboard decoded the full lifecycle response and required a metadata row for every core venue. PAPER-03 already limited discovery, refresh and metadata projection to Binance and Bybit before ETH selection was added. The earlier ETH feed log and scoped status trace show the engine reached RUNNING with both ETH feeds and completed timed Stop. The scoped monitor excludes the full market metadata section, and the saved receipts lack the raw browser Start response. The legacy `okx: 0` discovery count records zero enrolled OKX markets. [ETH feed log](../tmp/paper-03-eth-91520bf785c047abbfa2e29098a25fee/trial-launch-and-feeds.txt) · [ETH trace](../tmp/paper-03-eth-91520bf785c047abbfa2e29098a25fee/observations.json)
+
+Full status now declares `markets.metadata.configuredVenues`. The dashboard validates every declared venue and rejects malformed rows and inconsistent scopes. The legacy decoder still requires all three core rows when no scope is declared. Discovery and rule admission remain unchanged. [Runtime status](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [Dashboard decoder](../apps/dashboard/src/api.ts)
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/dashboard exec vitest run src/api.test.ts --testNamePattern 'decodes a PAPER-03 metadata scope' --pool=threads --maxWorkers=1 --no-file-parallelism` | Before the fix, both fixtures failed with the reported OKX error. |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/market/market-discovery.test.ts --testNamePattern 'PAPER-03 (uses only\|enrolls only\|blocks Start\|discovery excludes)' --pool=threads --maxWorkers=1 --no-file-parallelism` | Five passed. The mocked catalogue transport skipped an OKX endpoint configured to fail. The injected ETH Start returned HTTP 200 with the Binance–Bybit scope. Malformed Binance and Bybit rules each returned HTTP 409 before any adapter started, with zero cycles and reservations. The BTC timing and one-submission fixture passed. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/api.test.ts --testNamePattern 'PAPER-03 metadata scope\|within the PAPER-03 venue scope\|inconsistent configured market metadata\|strict OKX metadata\|decodes the actual engine API' --pool=threads --maxWorkers=1 --no-file-parallelism` | Six passed, including both scoped Start responses, strict required-venue decoding and the ordinary OKX contract. |
+| `pnpm --filter @arbix/dashboard typecheck` | Passed. |
+
+Verification used mocks and in-process HTTP injection without a listener. No trial rerun, dashboard build or public requests were made. The prior ledger and evidence were preserved. Before another operator-approved ETH trial, prepare the verified dashboard once from the corrected checkout. PAPER-03 execution acceptance and OPS-02 remain pending.

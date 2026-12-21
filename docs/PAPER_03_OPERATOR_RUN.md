@@ -52,6 +52,8 @@ $capital.exchangeAllocations | Select-Object binance, bybit
 
 Confirm `paperMonitor.capital.exchangeAllocations` reports 20 USDT on Binance and 20 USDT on Bybit at the default 40 USDT trial ceiling, or half the intended lower protected ceiling on each venue. The active global limit must match the intended trial ceiling and active exposure must be zero. Leave the engine STOPPED if any field is missing or differs. When the operator approves continuation, click **Start** once in Engine Control.
 
+If the dashboard reports a Start response error, check the current engine state with the scoped status read above before taking another control action. The engine can have accepted Start before the response reached the dashboard. Record the error and observed state, then follow the existing Stop and recovery procedure as needed. [Scoped response verification](TESTING_AND_ACCEPTANCE.md#paper-03-scoped-metadata-start-response)
+
 ## Observe, stop and capture
 
 1. Check both venue rows for **connected** and **fresh** on the selected pair, and note the base quantity and Stop deadline. If the catalogue cannot select a funded common size, either feed cannot synchronize during the trial, or the runtime reports a storage or control error, record the observed reason. Stop early if needed using the existing controls.

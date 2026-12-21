@@ -51,7 +51,7 @@ export interface RuntimeMarketStatus {
   exchangeCounts: Record<ExchangeId, number> & Partial<Record<"gate", number>>;
   failedExchanges: MarketExchangeId[];
   metadata?: {
-    venues: Record<ExchangeId, MarketMetadataVenue> & Partial<Record<"gate", MarketMetadataVenue>>;
+    venues: Partial<Record<MarketExchangeId, MarketMetadataVenue>>;
   };
 }
 
@@ -461,7 +461,22 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
   }
   let metadata: RuntimeMarketStatus["metadata"];
   if (markets.metadata !== undefined) {
-    const venues = requireRecord(requireRecord(markets.metadata, "runtime market metadata").venues, "metadata venues");
+    const metadataInput = requireRecord(markets.metadata, "runtime market metadata");
+    const venues = requireRecord(metadataInput.venues, "metadata venues");
+    let configuredVenues: MarketExchangeId[] = ["binance", "bybit", "okx"];
+    if (metadataInput.configuredVenues === undefined) {
+      if (venues.gate !== undefined) configuredVenues.push("gate");
+    } else {
+      if (!Array.isArray(metadataInput.configuredVenues)) {
+        throw new Error("Unexpected configured market metadata venues response shape.");
+      }
+      configuredVenues = metadataInput.configuredVenues.map(requireMarketExchange);
+      const scope = new Set<string>(configuredVenues);
+      if (scope.size !== configuredVenues.length || configuredVenues.filter((venue) => venue !== "gate").length < 2 ||
+          Object.keys(venues).some((venue) => !scope.has(venue))) {
+        throw new Error("Invalid configured market metadata venue scope.");
+      }
+    }
     const decodeVenue = (exchange: MarketExchangeId): MarketMetadataVenue => {
       const venue = requireRecord(venues[exchange], `${exchange} market metadata status`);
       const { state, lastSuccessfulAt } = venue;
@@ -475,10 +490,7 @@ function decodeRuntimeMarketStatus(value: unknown): RuntimeMarketStatus {
         venue.unavailableSelectedMarkets, `${exchange} unavailable market metadata count`,
       ) };
     };
-    metadata = { venues: {
-      binance: decodeVenue("binance"), bybit: decodeVenue("bybit"), okx: decodeVenue("okx"),
-      ...(venues.gate === undefined ? {} : { gate: decodeVenue("gate") }),
-    } };
+    metadata = { venues: Object.fromEntries(configuredVenues.map((exchange) => [exchange, decodeVenue(exchange)])) };
   }
   return {
     discovered: requireCount(markets.discovered, "discovered market count"),
