@@ -292,6 +292,10 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 
 [Monitor verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-monitor) · [Market Economics verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-market-economics)
 
+### Read-only dashboard preview
+
+Use `ARBIX_READ_ONLY_PREVIEW=1` with the Windows launcher, a verified dashboard prebuild, and a fresh isolated SQLite ledger. The shared controls show **Read-only preview** and disable **Start**. The API rejects direct Start requests with HTTP 409 before discovery, and PAPER-01 stays disabled even if opted in by the shell. Stop and Emergency stop retain their existing protections. Open `/paper-execution` to inspect the unavailable Market Economics state without opening exchange connections. [Preview launch and shutdown](docs/PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off)
+
 ### PAPER-03 bounded public-market trial
 
 Run one supervised Binance/Bybit pair on an isolated paper ledger. BTC/USDT remains the default with `ARBIX_PAPER_03_BTC_MARK_USDT`. For ETH, set `ARBIX_PAPER_03_PAIR=ETH/USDT` and `ARBIX_PAPER_03_ETH_MARK_USDT` to the corresponding public reference price. Use only the mark for the selected pair. The launcher fixes the pair for the session, caps allocation at 40 USDT, and requires compatible venue rules and funded size before opening feeds. It opens **STOPPED**. Explicit automation opt-in and dashboard **Start** are required. The trial permits one guarded submission and requests **Stop** after 90 seconds, including discovery time. [Operator procedure](docs/PAPER_03_OPERATOR_RUN.md)

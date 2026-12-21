@@ -92,6 +92,7 @@ function EngineControl({
   const masterState = engineStatus?.masterState ?? null;
   const emergencyStop = engineStatus?.emergencyStop;
   const paperAutomation = engineStatus?.paperAutomation;
+  const readOnlyPreview = engineStatus?.readOnlyPreview === true;
   const hydrationBlocked = Boolean(engineStatus?.startupHydrationError);
   const stateLabel = engineStatus ? masterState ?? "Not reported" : !snapshot
     ? "Loading"
@@ -105,7 +106,7 @@ function EngineControl({
       : masterState === "STARTING" || masterState === "STOPPING"
         ? "warning"
         : "neutral";
-  const canStart = masterState === "STOPPED" && engineStatus?.canStart !== false &&
+  const canStart = masterState === "STOPPED" && !readOnlyPreview && engineStatus?.canStart !== false &&
     !emergencyStop && !pendingAction && !emergencyPending;
   const canStop =
     (masterState === "RUNNING" || masterState === "STARTING") &&
@@ -185,6 +186,7 @@ function EngineControl({
             <span className={`system-pulse system-pulse--${stateTone}`} />
             <span className="engine-control__label">Engine</span>
             <strong>{stateLabel}</strong>
+            {readOnlyPreview && <StatusBadge tone="warning">Read-only preview</StatusBadge>}
           </div>
           <div className="engine-control__metrics">
             <span>Active: {valueText(hydrationBlocked ? null : engineStatus?.activeExecutionCount)}</span>

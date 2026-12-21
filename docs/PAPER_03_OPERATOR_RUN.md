@@ -15,7 +15,23 @@ pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper0
 if ($LASTEXITCODE -ne 0) { throw 'PAPER-03 dashboard preparation failed.' }
 ```
 
-Trial launch and reopen require this verified prebuild from the same checkout. Both refuse missing, stale or mismatched artifacts before opening the paper database or listening. If refused, close other ArbiX sessions, allow the PC to settle, and run the preparation command separately. The PAPER-03 launcher never runs Vite. An ordinary launch without the PAPER-03 mark retains its normal build workflow.
+Trial launch, reopen and read-only preview require this verified prebuild from the same checkout. They refuse missing, stale or mismatched artifacts before opening the paper database or listening. If refused, close other ArbiX sessions, allow the PC to settle, and run the preparation command separately. Ordinary launches with the preview flag and PAPER-03 profile unset retain their normal build workflow.
+
+## Preview the dashboard with feeds off
+
+Close any existing ArbiX session. Prepare the dashboard using the command above if the current checkout lacks a verified build. In a fresh PowerShell terminal at the repository root, use a new preview ledger. The preview uses the prebuilt dashboard without a market reference mark.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+Remove-Item Env:ARBIX_PAPER_03_PAIR, Env:ARBIX_PAPER_03_BTC_MARK_USDT, Env:ARBIX_PAPER_03_ETH_MARK_USDT -ErrorAction SilentlyContinue
+$preview = (New-Item -ItemType Directory -Path (Join-Path $PWD.Path ('tmp\arbix-preview-' + [guid]::NewGuid().ToString('N')))).FullName
+$env:ARBIX_DATABASE_PATH = Join-Path $preview 'preview.sqlite'
+$env:ARBIX_READ_ONLY_PREVIEW = '1'
+$env:ARBIX_ENABLE_PAPER_AUTOMATION = '0'
+.\scripts\Start-Arbix.ps1
+```
+
+Open the monitor and confirm **Read-only preview**, **STOPPED**, **Paper automation · Disabled**, and a disabled **Start** button. Market Economics displays **Quote economics unavailable.** The server rejects Start with HTTP 409. Stop and Emergency stop retain their existing protections. To close a healthy preview, press **Enter** in the launcher terminal and wait for `ArbiX API and paper database closed.` Close the preview shell before any separately approved trial. [Local monitor](http://127.0.0.1:5173/paper-execution) · [Offline verification](TESTING_AND_ACCEPTANCE.md#strict-read-only-preview)
 
 ## Launch and check STOPPED after operator approval
 
@@ -30,7 +46,7 @@ if ($mark.symbol -ne $symbol -or [string]$mark.price -notmatch '^\d+(\.\d+)?$' -
 $trial = (New-Item -ItemType Directory -Path (Join-Path $PWD.Path ('tmp\paper-03-' + [guid]::NewGuid().ToString('N')))).FullName
 $mark | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $trial 'reference.json') -Encoding UTF8
 [DateTime]::UtcNow.ToString('o') | Set-Content -LiteralPath (Join-Path $trial 'reference-utc.txt') -Encoding UTF8
-Remove-Item Env:ARBIX_CAPITAL_ALLOCATIONS, Env:ARBIX_PAPER_WALLET_BASELINE, Env:ARBIX_PAPER_03_BTC_MARK_USDT, Env:ARBIX_PAPER_03_ETH_MARK_USDT -ErrorAction SilentlyContinue
+Remove-Item Env:ARBIX_READ_ONLY_PREVIEW, Env:ARBIX_CAPITAL_ALLOCATIONS, Env:ARBIX_PAPER_WALLET_BASELINE, Env:ARBIX_PAPER_03_BTC_MARK_USDT, Env:ARBIX_PAPER_03_ETH_MARK_USDT -ErrorAction SilentlyContinue
 $env:ARBIX_DATABASE_PATH = Join-Path $trial 'paper.sqlite'
 $env:ARBIX_PAPER_03_PAIR = $pair
 $markEnv = if ($pair -eq 'ETH/USDT') { 'ARBIX_PAPER_03_ETH_MARK_USDT' } else { 'ARBIX_PAPER_03_BTC_MARK_USDT' }

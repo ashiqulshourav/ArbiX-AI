@@ -1,6 +1,15 @@
 export const DEFAULT_API_HOST = "127.0.0.1";
 export const MARKET_SYMBOLS_ENV = "ARBIX_MARKET_SYMBOLS";
 export const PAPER_AUTOMATION_ENV = "ARBIX_ENABLE_PAPER_AUTOMATION";
+export const READ_ONLY_PREVIEW_ENV = "ARBIX_READ_ONLY_PREVIEW";
+
+export function readOnlyPreviewEnabled(environment: NodeJS.ProcessEnv): boolean {
+  const value = environment[READ_ONLY_PREVIEW_ENV];
+  if (value !== undefined && value !== "0" && value !== "1") {
+    throw new Error(`${READ_ONLY_PREVIEW_ENV} must be 0 or 1.`);
+  }
+  return value === "1";
+}
 
 export function resolveMarketSymbols(value: string | undefined): string[] | undefined {
   if (value === undefined) return undefined;

@@ -10,6 +10,7 @@ import { loadLocalDashboard, preparePaper03Dashboard } from "./local-dashboard.j
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 
 const spawnBuild = vi.mocked(spawn);
+const preview = { ARBIX_READ_ONLY_PREVIEW: "1" };
 const paper03 = { [PAPER03_MARK_ENV]: "100000" };
 const ethTrial = { [PAPER03_PAIR_ENV]: "ETH/USDT", [PAPER03_ETH_MARK_ENV]: "2500" };
 const cachePath = join("tmp", "arbix-paper-03-dashboard");
@@ -59,6 +60,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
 
     await expect(loadLocalDashboard(paper03, checkout)).resolves.toBe(output);
     await expect(loadLocalDashboard(ethTrial, checkout)).resolves.toBe(output);
+    await expect(loadLocalDashboard(preview, checkout)).resolves.toBe(output);
     expect(spawnBuild).toHaveBeenCalledOnce();
 
     mockBuild(1);
@@ -70,6 +72,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
   it("refuses a missing prebuild and reports the separate preparation command", async () => {
     await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
     await expect(loadLocalDashboard(ethTrial, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
+    await expect(loadLocalDashboard(preview, checkout)).rejects.toThrow("Read-only preview requires a verified prebuilt dashboard");
     await expect(loadLocalDashboard({ [PAPER03_PAIR_ENV]: "ETH/USDT" }, checkout)).rejects.toThrow("matching reference mark");
     expect(spawnBuild).not.toHaveBeenCalled();
   });
@@ -90,6 +93,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
 
     write(join(checkout, "apps/dashboard/src/main.tsx"), "// uncommitted change");
     await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("build inputs changed");
+    await expect(loadLocalDashboard(preview, checkout)).rejects.toThrow("build inputs changed");
     expect(spawnBuild).not.toHaveBeenCalled();
   });
 

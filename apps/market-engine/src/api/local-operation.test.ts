@@ -2,11 +2,16 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
+import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.js";
+import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
+import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
 import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
+import { PaperExecutionCoordinator } from "../runtime/paper-execution-coordinator.js";
 import { buildApiApp } from "./app.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { createApiRuntime } from "./server-runtime.js";
@@ -70,6 +75,50 @@ it("serves the local dashboard and keeps market work idle until explicit Start",
     await runtime.stopForProcessExit();
     await app.close();
     database.close();
+  }
+});
+
+it("read-only preview rejects direct Start without discovery, adapters or paper automation", async () => {
+  const fetcher = vi.fn(fetchSpotFixture);
+  vi.stubGlobal("fetch", fetcher);
+  const adapterStarts = [BinanceOrderBookClient, BybitOrderBookClient, OkxOrderBookClient, GateOrderBookClient]
+    .map(({ prototype }) => vi.spyOn(prototype, "start").mockImplementation(() => {}));
+  const coordinatorStart = vi.spyOn(PaperExecutionCoordinator.prototype, "start").mockImplementation(() => {});
+  const { runtime, engineDatabase } = createApiRuntime({
+    ARBIX_DATABASE_PATH: join(directory, "preview.sqlite"),
+    ARBIX_READ_ONLY_PREVIEW: "1",
+    ARBIX_ENABLE_PAPER_AUTOMATION: "1",
+    ARBIX_ENABLE_GATE_PUBLIC_SPOT: "1",
+  });
+  const app = buildApiApp(runtime, directory);
+  try {
+    const stopped = { readOnlyPreview: true, masterState: "STOPPED", canStart: false,
+      adapters: { configured: 0 }, paperAutomation: { state: "disabled", submissions: 0 } };
+    expect((await app.inject("/api/status")).json()).toMatchObject(stopped);
+    expect((await app.inject("/api/status?view=paper-execution")).json()).toMatchObject({
+      ...stopped, paperMonitor: { automation: null, marketEconomics: null, executions: [] },
+    });
+    const sendControl = (action: string) => app.inject({ method: "POST", url: `/api/control/${action}` });
+    const rejected = await sendControl("start");
+    expect(rejected.statusCode).toBe(409);
+    expect(rejected.json()).toMatchObject({ error: "Start is disabled in read-only preview mode.", status: stopped });
+    expect((await sendControl("stop")).json()).toMatchObject(stopped);
+
+    const emergency = await sendControl("emergency-stop");
+    expect(emergency.statusCode).toBe(200);
+    expect(emergency.json()).toMatchObject({ canStart: false, emergencyStop: { trigger: "operator", persisted: true } });
+    expect((await sendControl("reset-emergency-stop")).json()).toMatchObject(stopped);
+    expect((await sendControl("start")).statusCode).toBe(409);
+    expect((await app.inject("/api/arbitrage")).json()).toMatchObject({ evaluatedDirections: 0, opportunities: [] });
+    expect(runtime.getStatus()).toMatchObject(stopped);
+
+    expect(fetcher).not.toHaveBeenCalled();
+    for (const start of adapterStarts) expect(start).not.toHaveBeenCalled();
+    expect(coordinatorStart).not.toHaveBeenCalled();
+  } finally {
+    await runtime.stopForProcessExit();
+    await app.close();
+    engineDatabase?.close();
   }
 });
 

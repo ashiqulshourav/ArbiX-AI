@@ -9,6 +9,7 @@ import { dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { resolvePaper03Selection } from "../ops/paper03-profile.js";
+import { readOnlyPreviewEnabled } from "./server-config.js";
 
 export const LOCAL_DASHBOARD_PORT = 5173;
 
@@ -120,7 +121,8 @@ export async function preparePaper03Dashboard(repositoryPath = repository): Prom
 
 export async function loadLocalDashboard(environment = process.env, repositoryPath = repository): Promise<string> {
   const root = realpathSync(repositoryPath);
-  if (resolvePaper03Selection(environment)) {
+  const preview = readOnlyPreviewEnabled(environment);
+  if (preview || resolvePaper03Selection(environment)) {
     try {
       const output = dashboardDirectory(root, false, "tmp", prebuiltDirectory);
       const receipt = join(output, receiptFile);
@@ -132,7 +134,8 @@ export async function loadLocalDashboard(environment = process.env, repositoryPa
       return output;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`PAPER-03 requires a verified prebuilt dashboard. ${reason} Close other ArbiX sessions, then run separately from the repository root: ${preparationCommand}`, { cause: error });
+      const mode = preview ? "Read-only preview" : "PAPER-03";
+      throw new Error(`${mode} requires a verified prebuilt dashboard. ${reason} Close other ArbiX sessions, then run separately from the repository root: ${preparationCommand}`, { cause: error });
     }
   }
 

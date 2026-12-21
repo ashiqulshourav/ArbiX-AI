@@ -741,3 +741,18 @@ Deterministic verification on the worktree based on `7bd119e`. The scoped API re
 | `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed sequentially. |
 
 The check used fixture books, injected HTTP and a temporary ledger. No public feed, dashboard build or new market trial ran. The earlier sessions did not record this projection. Real-market economics for the new view and market-driven execution acceptance are unobserved. PAPER-03 execution acceptance and OPS-02 remain pending. [Operator runbook](PAPER_03_OPERATOR_RUN.md)
+
+## Strict read-only preview
+
+The earlier preview evidence recorded two RUNNING sessions of 19.435 s and 73.459 s. The second recorded five diagnostic scans. Both stopped with zero executions or reservations. The launcher transcript recorded a clean exit. The source of either Start remains unknown. [Previous preview transcript](../tmp/market-economics-preview-dfaa9a9c155c4ee3b0b29a0aff6887e8/launcher.log)
+
+Deterministic verification on the worktree based on `14b6493` used in-process HTTP, mocked exchange transport and adapter methods, temporary SQLite, and a simulated Vite build. Preview reported STOPPED and automation disabled even when the environment tried to opt into PAPER-01. Direct Start returned HTTP 409 with an explicit reason. Discovery, all adapter starts and coordinator start had zero calls. Stop, durable Emergency stop and explicit reset passed, and Start remained blocked after reset. Regular Start and the existing bounded PAPER-03 behavior passed their separate fixtures.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/api/local-operation.test.ts src/api/local-dashboard.test.ts src/api/server-runtime.test.ts src/runtime/market-engine-runtime.test.ts --testNamePattern 'read-only preview\|idle until explicit Start\|local PAPER-03 dashboard artifacts\|PAPER-03 prepares only\|PAPER-03 uses only' --pool=threads --maxWorkers=1 --no-file-parallelism` | Nine passed. Includes preview configuration, verified artifact reuse and refusal to build when a preview artifact is missing or stale. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx src/components/shell.test.tsx --testNamePattern 'read-only preview\|reads one scoped status snapshot\|refreshes the shared snapshot after Start' --pool=threads --maxWorkers=1 --no-file-parallelism` | Four passed. The scoped response displayed the preview indicator, disabled Start, kept Emergency stop available and issued only the existing status read. Ordinary dashboard Start passed. |
+| `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed sequentially. |
+| PowerShell runbook parser and `git diff --check` | Passed. All seven PowerShell examples were parsed without execution. |
+
+The updated dashboard still needs its separately prepared prebuild for a manual preview. No API listener, dashboard build, public feed, trade or market trial ran for this change. The caller of the previous Start requests remains unknown. PAPER-03 execution acceptance and OPS-02 remain pending. [Preview runbook](PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off)

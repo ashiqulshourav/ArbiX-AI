@@ -6,11 +6,18 @@ import { DATABASE_PATH_ENV, EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import type { InitialWalletBalances } from "../portfolio/virtual-wallet.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
-import { MARKET_SYMBOLS_ENV, PAPER_AUTOMATION_ENV, resolveMarketSymbols } from "./server-config.js";
+import { MARKET_SYMBOLS_ENV, PAPER_AUTOMATION_ENV, readOnlyPreviewEnabled, resolveMarketSymbols } from "./server-config.js";
 
 export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
+  const readOnlyPreview = readOnlyPreviewEnabled(environment);
   const selection = resolvePaper03Selection(environment);
   const databasePath = environment[DATABASE_PATH_ENV];
+  if (readOnlyPreview) {
+    if (selection) throw new Error("Read-only preview cannot be combined with a PAPER-03 trial profile.");
+    if (!databasePath?.trim() || databasePath.trim() === ":memory:") {
+      throw new Error(`Read-only preview requires an explicit file-backed ${DATABASE_PATH_ENV}.`);
+    }
+  }
   if (selection && (!databasePath?.trim() || databasePath === ":memory:" ||
       environment[CAPITAL_ALLOCATIONS_ENV] !== undefined || environment[PAPER_WALLET_BASELINE_ENV] !== undefined)) {
     throw new Error(`PAPER-03 requires an explicit file-backed ${DATABASE_PATH_ENV} and owns its isolated trial allocations and wallet baseline.`);
@@ -37,6 +44,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
       capital: paper03?.capital ?? capital,
       symbols,
       paper03,
+      readOnlyPreview,
       enablePaperAutomation: environment[PAPER_AUTOMATION_ENV] === "1",
       executionPersistence,
       opportunityRecorder: executionPersistence && engineDatabase ? new OpportunityRecorder(engineDatabase) : undefined,

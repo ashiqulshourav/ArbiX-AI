@@ -34,6 +34,7 @@ export interface EngineStatusPayload {
   shutdownInProgress?: boolean;
   emergencyStop?: { trigger: "operator" | "drain-timeout" | "interrupted"; activatedAt: number; persisted: boolean } | null;
   controlWriteError?: string | null;
+  readOnlyPreview?: boolean;
   canStart?: boolean;
   canEmergencyStop?: boolean;
   canResetEmergencyStop?: boolean;
@@ -570,6 +571,7 @@ function decodeStatus(value: unknown): EngineStatusPayload {
     ...(paperAutomation && { paperAutomation }),
     ...(body.paperMonitor !== undefined && { paperMonitor: decodePaperMonitor(body.paperMonitor) }),
     controlWriteError: typeof body.controlWriteError === "string" ? body.controlWriteError : null,
+    ...(body.readOnlyPreview === true && { readOnlyPreview: true }),
     canStart: typeof body.canStart === "boolean" ? body.canStart : undefined,
     canEmergencyStop: typeof body.canEmergencyStop === "boolean" ? body.canEmergencyStop : undefined,
     canResetEmergencyStop: typeof body.canResetEmergencyStop === "boolean" ? body.canResetEmergencyStop : undefined,

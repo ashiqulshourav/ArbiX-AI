@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { DashboardShell } from "../components/shell";
@@ -10,6 +10,31 @@ import { PaperExecutionMonitor } from "./PaperExecutionMonitor";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("shows the read-only preview and disables Start while retaining Emergency Stop", async () => {
+  const response = {
+    status: "stopped", masterState: "STOPPED", mode: "paper-only", executionReady: false,
+    activeExecutionCount: 0, unresolvedExecutionCount: 0, readOnlyPreview: true, canStart: false,
+    canEmergencyStop: true, paperAutomation: { state: "disabled", submissions: 0,
+      lastEstimatedNetProfit: null, lastOutcome: null },
+  };
+  const fetcher = vi.fn(async (_path: string) => Response.json(response));
+  vi.stubGlobal("fetch", fetcher);
+  render(
+    <MemoryRouter initialEntries={["/paper-execution"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <Routes><Route element={<DashboardShell />}><Route path="paper-execution" element={<PaperExecutionMonitor />} /></Route></Routes>
+    </MemoryRouter>,
+  );
+  const controls = within(screen.getByRole("region", { name: "Engine Control" }));
+  expect(await controls.findByText("Read-only preview")).toBeTruthy();
+  expect(controls.getByText("STOPPED")).toBeTruthy();
+  expect(controls.getByText("Paper automation · Disabled")).toBeTruthy();
+  const start = controls.getByRole<HTMLButtonElement>("button", { name: "Start" });
+  expect(start.disabled).toBe(true);
+  expect(controls.getByRole<HTMLButtonElement>("button", { name: "Emergency stop" }).disabled).toBe(false);
+  fireEvent.click(start);
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/status?view=paper-execution"]);
 });
 
 it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates diagnostics from settled paper results", async (baseAsset) => {

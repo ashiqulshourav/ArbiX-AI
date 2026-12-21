@@ -117,6 +117,7 @@ export interface MarketEngineRuntimeConfig {
   executionPersistence?: ExecutionPersistenceRepository;
   opportunityRecorder?: OpportunityRecorder;
   enablePaperAutomation?: boolean;
+  readOnlyPreview?: boolean;
   paper03?: Paper03Profile;
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
@@ -156,6 +157,7 @@ export class MarketEngineRuntime {
   private metadataTask: Promise<void> | null = null;
   private readonly marketVenues: readonly MarketExchangeId[];
   private readonly scanQuantities: Record<string, string>;
+  private readonly readOnlyPreview: boolean;
   private readonly paperAutomation?: PaperExecutionCoordinator;
   private paper03Window?: { deadline: number; endsAt: number; timer: ReturnType<typeof setTimeout> };
   private paper03TimedOut = false;
@@ -187,6 +189,7 @@ export class MarketEngineRuntime {
   readonly startupHydrationError: string | null;
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
+    this.readOnlyPreview = config.readOnlyPreview === true;
     const core = config.paper03 ? RESEARCH_VENUES : config.coreMarketVenues ?? CORE_MARKET_VENUES;
     if (core.length < 2 || new Set(core).size !== core.length || !core.every((venue) => CORE_MARKET_VENUES.includes(venue))) {
       throw new Error("Choose at least two distinct core public market venues.");
@@ -396,7 +399,8 @@ export class MarketEngineRuntime {
     if (this.emergencyStopState) {
       this.executionTracker.engageEmergencyStop(emergencyReasons[this.emergencyStopState.trigger]);
     }
-    if (config.enablePaperAutomation && config.executionPersistence?.hasDurableControlStorage() && !this.startupHydrationError) {
+    if (!this.readOnlyPreview && config.enablePaperAutomation &&
+        config.executionPersistence?.hasDurableControlStorage() && !this.startupHydrationError) {
       this.paperAutomation = new PaperExecutionCoordinator({
         minNetProfit,
         submissionLimit: config.paper03 ? PAPER03_SUBMISSION_LIMIT : undefined,
@@ -451,6 +455,7 @@ export class MarketEngineRuntime {
   }
 
   private getStartBlockReason(): string | null {
+    if (this.readOnlyPreview) return "Start is disabled in read-only preview mode.";
     if (this.adapterShutdownFailures.length > 0) return "Bot cannot restart after an adapter shutdown failure.";
     if (this.emergencyStopState) return "Reset the paper emergency stop before starting.";
     if (this.shutdownPending || this.processExiting) return "Paper shutdown is in progress.";
@@ -857,6 +862,7 @@ export class MarketEngineRuntime {
       shutdownInProgress: this.shutdownPending,
       emergencyStop: this.emergencyStopState ? { ...this.emergencyStopState } : null,
       controlWriteError: this.controlWriteError,
+      ...(this.readOnlyPreview && { readOnlyPreview: true }),
       canStart: this.getStartBlockReason() === null,
       canEmergencyStop: this.config.persistenceStartupError === undefined,
       canResetEmergencyStop: this.emergencyStopState !== null && resetBlockReason === null,
@@ -1000,7 +1006,7 @@ export class MarketEngineRuntime {
   private getPaperAutomationStatus(): PaperAutomationStatus {
     return this.paperAutomation?.getStatus() ?? {
       state: "disabled", submissions: 0, lastEstimatedNetProfit: null,
-      lastOutcome: this.config.enablePaperAutomation ? "Paper automation requires healthy file-backed SQLite." : null,
+      lastOutcome: !this.readOnlyPreview && this.config.enablePaperAutomation ? "Paper automation requires healthy file-backed SQLite." : null,
     };
   }
 

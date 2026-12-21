@@ -260,3 +260,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added timed Binance–Bybit directional quotes and the best funded session estimate to the existing read-only status view. The feature reuses the coordinator's scan and the capital manager's validation. Quotes are bounded in memory, with gross, signed net and both configured fees shown separately from ledger P&L.
 - On the worktree based on `7bd119e`, six engine and two dashboard cases passed serially, and both package typechecks passed. The scoped status test found zero added scans or SQLite writes. No build or market trial was run. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#paper-execution-market-economics)
+
+## 2026-12-21 | Strict read-only preview
+
+- The closed preview ledger recorded two RUNNING sessions of 19.435 s and 73.459 s, with zero executions or reservations and a confirmed stop. The caller remained unknown. Added a startup-only preview mode that skips coordinator construction and refuses Start before market discovery or adapter creation. The shared dashboard controls display the preview state and disable Start.
+- On the worktree based on `14b6493`, nine engine and four dashboard cases passed serially, and both package typechecks passed. The preview uses the existing dashboard prebuild verifier and requires its own configured ledger. No build, listener or exchange access was used. The previous evidence was preserved. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#strict-read-only-preview)

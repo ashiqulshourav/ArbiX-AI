@@ -54,6 +54,15 @@ describe("API paper wallet baseline startup", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it("validates read-only preview configuration before opening SQLite", () => {
+    expect(() => createApiRuntime({ ARBIX_READ_ONLY_PREVIEW: "true", [DATABASE_PATH_ENV]: path }))
+      .toThrow(/must be 0 or 1/);
+    expect(() => createApiRuntime({ ARBIX_READ_ONLY_PREVIEW: "1" })).toThrow(/explicit file-backed/);
+    expect(() => createApiRuntime({ ARBIX_READ_ONLY_PREVIEW: "1", [DATABASE_PATH_ENV]: path, [PAPER03_MARK_ENV]: "70000" }))
+      .toThrow(/cannot be combined with a PAPER-03 trial profile/);
+    expect(existsSync(path)).toBe(false);
+  });
+
   it("PAPER-03 prepares only the conservative baseline and remains stopped without a separate automation opt-in", () => {
     const runtime = open(undefined, { [PAPER03_MARK_ENV]: "70000", ARBIX_ENABLE_GATE_PUBLIC_SPOT: "1" });
     expect(runtime.getStatus()).toMatchObject({ masterState: "STOPPED", paperAutomation: { state: "disabled" },
