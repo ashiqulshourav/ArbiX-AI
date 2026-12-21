@@ -4,7 +4,7 @@ import { describeScannerObservation, type ArbitrageOpportunity, type ArbitrageSc
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import type { OrderBook } from "../orderbook/order-book.js";
-import type { PaperTradeExecutionResult } from "../portfolio/paper-trade-executor.js";
+import type { PaperTradeExecutor, PaperTradeExecutionResult } from "../portfolio/paper-trade-executor.js";
 import type { PaperMarketEconomics } from "./paper-market-economics.js";
 
 const DISCOVERY_INTERVAL_MS = 1_000;
@@ -54,6 +54,7 @@ interface CoordinatorDependencies {
   submissionLimit?: number;
   canObserve: () => boolean;
   canSubmit: () => boolean;
+  checkAdmission: PaperTradeExecutor["checkAdmission"];
   economics: PaperMarketEconomics;
   scan: (market: MappedMarket, venues: readonly ExchangeId[], onQuote?: ScanQuoteObserver) => ArbitrageScanResult;
   execute: (candidate: ArbitrageOpportunity, market: MappedMarket) => PaperTradeExecutionResult;
@@ -163,7 +164,23 @@ export class PaperExecutionCoordinator {
         if (!candidates.some((candidate) => routeKey(candidate) === route)) used.delete(route);
       }
     }
-    const candidate = candidates.find((item) => !used?.has(routeKey(item)));
+    let candidate: ArbitrageOpportunity | undefined;
+    let bestNet: Decimal | undefined;
+    let rejection: string | undefined;
+    for (const item of candidates) {
+      if (used?.has(routeKey(item))) continue;
+      const admission = this.dependencies.checkAdmission(item, watch.market);
+      if (!admission.allowed) {
+        rejection ??= admission.reason;
+        continue;
+      }
+      const net = new Decimal(item.result.netProfit);
+      if (!candidate || !bestNet || net.gt(bestNet) || (net.eq(bestNet) && routeKey(item) < routeKey(candidate))) {
+        candidate = item;
+        bestNet = net;
+      }
+    }
+    if (!candidate && rejection) this.status.lastOutcome = `Candidate rejected before recheck: ${rejection}`;
     if (!candidate) return;
     if (!used) {
       used = new Set();
@@ -213,6 +230,11 @@ export class PaperExecutionCoordinator {
     }
     if (!this.dependencies.canSubmit()) {
       this.pause("Paper admission is blocked. Review the engine and any existing exposure.");
+      return;
+    }
+    const admission = this.dependencies.checkAdmission(candidate, watch.market);
+    if (!admission.allowed) {
+      this.status.lastOutcome = `Candidate rejected on recheck: ${admission.reason}`;
       return;
     }
     if (performance.now() - pending.queuedAt > RECHECK_DEADLINE_MS) {

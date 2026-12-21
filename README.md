@@ -272,6 +272,8 @@ finally { Remove-Item Env:ARBIX_ENABLE_PAPER_AUTOMATION }
 
 Public book changes enqueue a market once. PAPER-01 examines at most one changed market per second and holds at most one candidate for a 250 ms recheck with a one-second deadline. A qualifying recheck requires fresh paired books and at least one newer observation. The existing executor applies trading rules, risk, venue-local inventory, and both capital holds before admission. The default paper fill model uses rechecked executable depth. Scanner refreshes remain diagnostic. Engine Control shows the latest candidate estimate, and **Session research** shows durably settled paper P&L after Stop.
 
+The coordinator ranks both ordered directions at the same base quantity and queues the highest estimated net that passes the existing 0.01 USDT floor and read-only admission checks. Available balances account for active holds. The coordinator repeats admission checks at recheck, and the guarded executor owns reservation and settlement. An unfunded direction cannot consume the trial submission. [Phase 1 verification](docs/TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-1-bidirectional-paper-selection)
+
 Stop, Emergency stop and graceful exit cancel pending rechecks. An unresolved or uncertain outcome pauses automation and preserves committed legs and reservations. Review the engine status and resolve exposure through the existing in-process paper reconciliation and recovery path before restarting. An interrupted ledger keeps its existing recovery and reset requirements. [Safety invariants](docs/SAFETY_INVARIANTS.md) · [PAPER-01 verification](docs/TESTING_AND_ACCEPTANCE.md#paper-01-automated-paper-execution)
 
 #### PAPER-02 operator check
@@ -303,6 +305,8 @@ Run one supervised Binance/Bybit pair on an isolated paper ledger. BTC/USDT rema
 Prepare the lightweight dashboard separately from the repository root with `pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts`. PAPER-03 launch and reopen require the verified prebuild from this checkout and refuse stale or missing artifacts without running Vite. Before Start, verify the pair, setup funded direction, and actual Binance and Bybit allocations in the read-only Paper Execution Monitor. [Preparation and status checks](docs/PAPER_03_OPERATOR_RUN.md)
 
 The trial panel also shows the reference, base quantity and Stop deadline. Save the actual P&L and leg/hold evidence after Stop and verify it on reopen with the same pair and automation off. The second BTC trial and the ETH trial verified timed Stop and clean reopen with no qualifying candidates. The ETH trial also verified funded sizing against the current venue rules. Market-driven execution acceptance remains pending. [BTC trial evidence](docs/TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial) · [ETH trial evidence](docs/TESTING_AND_ACCEPTANCE.md#paper-03-supervised-ethusdt-public-trial)
+
+The PAPER-03 wallet still starts with Binance USDT and Bybit base inventory. Both directions can qualify when their actual venue-local balances support them. The scoped API reports the theoretical minimum starting inventory for both directions at the reference price, including fees, for the selected size and the smallest rule-valid size. This reference calculation leaves the wallet and its allocations untouched. [Funding interpretation](docs/PAPER_03_OPERATOR_RUN.md#interpret-bidirectional-funding)
 
 ## Development Setup
 

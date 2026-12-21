@@ -117,7 +117,7 @@ export async function runPaperWindow(output: string, seconds: number, signal: Ab
     if (at + seconds * 1_000 >= rulesAt + MARKET_METADATA_REFRESH_MS) {
       throw new Error("Use a shorter window to keep this capture inside its initial rule snapshot.");
     }
-    const sizes = study ? researchSizes(market, mark) : undefined;
+    const sizes = study ? researchSizes(venues.map((venue) => market.exchanges[venue]), mark) : undefined;
     capture = await measure(runtime, market, join(output, "capture.jsonl"), seconds, signal, {
       version: study ? 2 : 1, source: "Binance and Bybit public spot WebSockets", rulesAt, quantity: study ? undefined : quantity,
       sizes, capital: capital.toString(), baseMark: mark.toFixed(), usdPerUsdt: "1", inventory: initialInventory,

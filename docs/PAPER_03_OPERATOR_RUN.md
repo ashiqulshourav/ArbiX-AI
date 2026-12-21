@@ -4,7 +4,7 @@ Use one supervised Binance and Bybit session with BTC/USDT or ETH/USDT. BTC/USDT
 
 The existing PAPER-01 coordinator can make at most one guarded submission per Start, including a submission the executor rejects. Stop is requested 90 seconds after an accepted Start, including discovery time. Stop can finish later while it drains and closes the feeds. Both venues must supply usable rules and support a funded shared quantity before connections open. The profile tries the 15 USDT and then 10 USDT reference sizes on the shared quantity grid and checks fee-inclusive holds against current paper balances and allocations. Executable prices, depth, fees and eligibility are revalidated from live books by the scanner and guarded executor.
 
-The profile uses at most a 40 USDT paired limit and honors a lower protected startup ceiling. At the default settings, the paper wallet starts with 20 USDT at Binance and up to 18 USDT worth of the selected base asset at Bybit at the captured mark. The baseline funds buying on Binance and selling on Bybit. The scanner evaluates both directions, and the executor checks inventory when a route is submitted. PAPER-01 still requires separate explicit opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
+The profile uses at most a 40 USDT paired limit and honors a lower protected startup ceiling. At the default settings, the paper wallet starts with 20 USDT at Binance and up to 18 USDT worth of the selected base asset at Bybit at the captured mark. The baseline funds buying on Binance and selling on Bybit. The scanner evaluates both directions. The coordinator checks actual venue-local funding before ranking and again at delayed recheck. PAPER-01 still requires separate explicit opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
 
 ## Prepare the dashboard separately
 
@@ -69,6 +69,12 @@ $capital.exchangeAllocations | Select-Object binance, bybit
 Confirm `paperMonitor.capital.exchangeAllocations` reports 20 USDT on Binance and 20 USDT on Bybit at the default 40 USDT trial ceiling, or half the intended lower protected ceiling on each venue. The active global limit must match the intended trial ceiling and active exposure must be zero. Leave the engine STOPPED if any field is missing or differs. When the operator approves continuation, click **Start** once in Engine Control.
 
 If the dashboard reports a Start response error, check the current engine state with the scoped status read above before taking another control action. The engine can have accepted Start before the response reached the dashboard. Record the error and observed state, then follow the existing Stop and recovery procedure as needed. [Scoped response verification](TESTING_AND_ACCEPTANCE.md#paper-03-scoped-metadata-start-response)
+
+## Interpret bidirectional funding
+
+After Start has loaded valid rules and selected a shared size, the existing scoped status includes `paperMonitor.trial.bidirectionalFunding`. Open the captured RUNNING or final monitor JSON and inspect `selectedSize` for the actual trial size and `minimumLegalSize` for the smallest size allowed at the reference. Each row reports base and fee-inclusive USDT needed per venue and the marked value of funding both directions. An unavailable row means the reference calculation could not establish a valid size and supported quote-fee model.
+
+This report prices starting inventory at the reference. The capital manager separately checks the active exposure and allocation limits at admission. Fresh book prices, local holdings, active holds, rules and risk can still reject either direction. At the saved BTC and ETH reference marks, funding the selected sizes in both directions required 58.9700014656 and 59.6922312 USDT respectively. Smaller legal sizes can fit within 40 USDT under those saved rules. The trial retains its original one-direction baseline and creates no new inventory or transfers. [Funding calculation](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-1-bidirectional-paper-selection)
 
 ## Observe, stop and capture
 

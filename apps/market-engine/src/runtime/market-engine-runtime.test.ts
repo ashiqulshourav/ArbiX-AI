@@ -13,7 +13,9 @@ import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime, type MarketEngineRuntimeConfig } from "./market-engine-runtime.js";
 import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
-import { createPaper03Profile, PAPER03_WINDOW_MS } from "../ops/paper03-profile.js";
+import { createPaper03Profile, PAPER03_WINDOW_MS, selectPaper03Quantity } from "../ops/paper03-profile.js";
+import { PaperExecutionCoordinator } from "./paper-execution-coordinator.js";
+import { PaperMarketEconomics } from "./paper-market-economics.js";
 
 const adapterStops = vi.hoisted(() => ({
   binance: vi.fn(),
@@ -207,7 +209,9 @@ describe("MarketEngineRuntime lifecycle", () => {
       await startAndQueue();
       expect(discoverMarkets).toHaveBeenCalledWith(expect.any(AbortSignal), { includeGate: undefined, venues: ["binance", "bybit"] });
       expect(adapterStarts.okx).not.toHaveBeenCalled();
-      expect(runtime.getPaperExecutionMonitor().paperMonitor.trial).toMatchObject({ quantity: "0.15", timedOut: false });
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.trial).toMatchObject({ quantity: "0.15", timedOut: false,
+        bidirectionalFunding: { sharedGrid: "0.001", selectedSize: { seedValueAtReference: "60.03", fitsTrialCeiling: false },
+          minimumLegalSize: { quantity: "0.05", seedValueAtReference: "20.01", fitsTrialCeiling: true } } });
       await refreshAndRecheck();
       expect(runtime.getStatus().paperAutomation).toMatchObject({ state: "paused", submissions: 1,
         lastOutcome: expect.stringContaining("Trial submission limit reached") });
@@ -515,15 +519,131 @@ describe("MarketEngineRuntime lifecycle", () => {
       expect(cycleCount()).toBe(0);
     });
 
-    it.each(["inventory", "capital"] as const)("uses the guarded executor to reject insufficient %s", async (guard) => {
-      runtime = makeRuntime(guard === "inventory" ? { initialBalances: { binance: { USDT: "25" } } }
-        : { capital: { exchangeAllocations: { binance: "5", bybit: "5" } } });
-      await startAndQueue();
-      await refreshAndRecheck();
-      expect(runtime.getStatus().paperAutomation).toMatchObject({ submissions: 1,
-        lastOutcome: expect.stringMatching(guard === "inventory" ? /balance/i : /capital/i) });
+    it.each([
+      ["inventory", { initialBalances: { binance: { USDT: "25" } } }, /balance/i],
+      ["capital", { capital: { exchangeAllocations: { binance: "5", bybit: "5" } } }, /capital/i],
+      ["risk", { risk: { maxTradeExposure: "8" } }, /risk.*exposure/i],
+      ["fee-inclusive quote balance", { initialBalances: { binance: { USDT: "9.9" }, bybit: { BTC: "0.2" } } }, /USDT balance/i],
+    ] satisfies [string, MarketEngineRuntimeConfig, RegExp][])("Phase 1 rejects insufficient %s before queuing", async (_guard, config, reason) => {
+      runtime = makeRuntime(config);
+      const reserve = vi.spyOn(runtime.capitalManager, "reserve");
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.getStatus().paperAutomation).toMatchObject({ state: "watching", submissions: 0,
+        lastOutcome: expect.stringMatching(reason) });
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.automation?.lastCandidate).toBeNull();
+      expect(reserve).not.toHaveBeenCalled();
       expect(cycleCount()).toBe(0);
       expect(database.connection.prepare("SELECT COUNT(*) FROM capital_reservations").pluck().get()).toBe(0);
+    });
+
+    it.each(["binance", "bybit"] as const)("Phase 1 submits the funded %s buy direction when both venues hold base and quote", async (buyVenue) => {
+      runtime = makeRuntime({ initialBalances: { binance: { USDT: "10.5", BTC: "0.1" }, bybit: { USDT: "10.5", BTC: "0.1" } },
+        capital: { maximumSafetyCapitalLimit: "40", exchangeAllocations: { binance: "20", bybit: "20" } } });
+      const reverse = buyVenue === "bybit";
+      const binance = orderBookManager.get("binance", "BTC/USDT")!;
+      if (reverse) {
+        binance.loadSnapshot({ updateId: 2, bids: [{ price: "102", quantity: "1" }], asks: [{ price: "103", quantity: "1" }] });
+        setBybit(1, "98", "99");
+      }
+      const reserve = vi.spyOn(runtime.capitalManager, "reserve");
+      const execute = vi.spyOn(runtime.paperExecutor, "execute");
+      await runtime.start();
+      const writes = database.connection.prepare("SELECT total_changes()").pluck();
+      const prior = writes.get();
+      await vi.advanceTimersByTimeAsync(1);
+      const monitor = runtime.getPaperExecutionMonitor().paperMonitor;
+      expect(monitor.marketEconomics?.directions.map(({ quote }) => quote?.funding)).toEqual(["funded", "funded"]);
+      expect(monitor.automation?.lastCandidate).toMatchObject({ buyExchange: buyVenue, estimatedNetProfit: "0.2799" });
+      expect(reserve).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect(writes.get()).toBe(prior);
+      await refreshAndRecheck(reverse ? "98" : "102", reverse ? "99" : "103");
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.[0].buyExchange).toBe(buyVenue);
+      expect(cycleCount()).toBe(1);
+    });
+
+    it("Phase 1 rejects inventory held after ranking at the delayed recheck", async () => {
+      runtime = makeRuntime();
+      const execute = vi.spyOn(runtime.paperExecutor, "execute");
+      await startAndQueue();
+      expect(runtime.capitalManager.reserve({ buyExchange: "binance", sellExchange: "bybit",
+        amount: "12", quantity: "0.15", quoteAsset: "USDT", quantityAsset: "BTC" }, runtime.wallet).allowed).toBe(true);
+      const reserve = vi.spyOn(runtime.capitalManager, "reserve");
+      await refreshAndRecheck("103", "104");
+      expect(runtime.getStatus().paperAutomation).toMatchObject({ submissions: 0, lastOutcome: expect.stringMatching(/on recheck.*BTC balance/) });
+      expect(execute).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
+      expect(cycleCount()).toBe(0);
+      const hold = runtime.capitalManager.getReservations()[0]!;
+      runtime.capitalManager.rollbackReservationCreation(hold.id);
+    });
+
+    it("Phase 1 sizes a reverse-only wallet without assigning it additional inventory", () => {
+      const profile = createPaper03Profile("100");
+      const discovery = sharedMarketDiscovery();
+      const [binance, bybit] = discovery.markets;
+      const market = { symbol: "BTC/USDT", baseAsset: "BTC", quoteAsset: "USDT", exchanges: { binance, bybit } };
+      const balances = { "binance:BTC": "0.2", "bybit:USDT": "15.015" } as Record<string, string>;
+      const wallet = { getBalance: (venue: string, asset: string) => balances[`${venue}:${asset}`] ?? "0" };
+      expect(selectPaper03Quantity(market, profile, wallet, profile.capital)).toBe("0.15");
+      expect(balances).toEqual({ "binance:BTC": "0.2", "bybit:USDT": "15.015" });
+    });
+
+    it.each([["100.14", false], ["100.15", true]] as const)("Phase 1 applies the existing net floor at sell price %s", async (bid, eligible) => {
+      runtime = makeRuntime();
+      orderBookManager.get("binance", "BTC/USDT")!.loadSnapshot({ updateId: 2,
+        bids: [{ price: "99.84", quantity: "1" }], asks: [{ price: "99.85", quantity: "1" }] });
+      setBybit(2, bid, "100.16");
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.getStatus().paperAutomation).toMatchObject({ state: eligible ? "rechecking" : "watching", submissions: 0 });
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.marketEconomics?.directions[0]?.quote?.netProfit)
+        .toBe(eligible ? "0.01" : "0.009001");
+    });
+
+    it.each(["rank", "tie", "unfunded", "unknown"] as const)("Phase 1 selects the highest eligible candidate with %s evidence", async (scenario) => {
+      runtime = makeRuntime({ enablePaperAutomation: false,
+        initialBalances: scenario === "unfunded" ? { binance: { USDT: "15" }, bybit: { BTC: "0.1" } }
+          : { binance: { USDT: "15", BTC: "0.1" }, bybit: { USDT: "15", BTC: "0.1" } },
+      });
+      await runtime.start();
+      const [market] = runtime.getMarkets();
+      const manager = new MultiCoinOrderBookManager();
+      const books = (["binance", "bybit"] as const).map((venue) => {
+        const book = new OrderBook();
+        manager.register(venue, market!.symbol, book);
+        manager.setConnectionState(venue, market!.symbol, "connected");
+        return book;
+      });
+      function loadPrices(binanceBid: string, binanceAsk: string, bybitBid: string, bybitAsk: string) {
+        books[0]!.loadSnapshot({ updateId: 1, bids: [{ price: binanceBid, quantity: "1" }], asks: [{ price: binanceAsk, quantity: "1" }] });
+        books[1]!.loadSnapshot({ updateId: 1, bids: [{ price: bybitBid, quantity: "1" }], asks: [{ price: bybitAsk, quantity: "1" }] });
+        return scanArbitrage({ manager, markets: [market!], quantities: { [market!.symbol]: "0.1" } });
+      }
+      // Use independent valid book observations to exercise ranking in isolation. Both directions cannot be positive on one valid book pair.
+      const forward = loadPrices("98", "99", "102", "103");
+      const reverse = loadPrices(scenario === "tie" ? "102" : "103", "104", "98", "99");
+      const execute = vi.fn();
+      const coordinator = new PaperExecutionCoordinator({ minNetProfit: "0.01", canObserve: () => true, canSubmit: () => true,
+        economics: new PaperMarketEconomics(market!.symbol, "0.01", runtime.capitalManager, runtime.wallet),
+        scan: () => ({ ...forward, opportunities: scenario === "tie"
+          ? [...reverse.opportunities, ...forward.opportunities] : [...forward.opportunities, ...reverse.opportunities] }),
+        checkAdmission: (candidate, candidateMarket) => scenario === "unknown" && candidate.buyExchange === "bybit"
+          ? { allowed: false, reason: "Wallet evidence unavailable." } : runtime.paperExecutor.checkAdmission(candidate, candidateMarket),
+        execute,
+      });
+      const reserve = vi.spyOn(runtime.capitalManager, "reserve");
+      try {
+        coordinator.start([{ market: market!, venues: ["binance", "bybit"], books }]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(coordinator.getTelemetry().lastCandidate).toMatchObject({ buyExchange: scenario === "rank" ? "bybit" : "binance" });
+        expect(reserve).not.toHaveBeenCalled();
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        coordinator.stop();
+      }
     });
 
     it.each(["partial", "failed"] as const)("parks on a %s leg and preserves the durable hold on reopen", async (leg) => {

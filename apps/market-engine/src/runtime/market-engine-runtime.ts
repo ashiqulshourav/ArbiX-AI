@@ -28,7 +28,8 @@ import { DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArb
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
-import { PAPER03_SUBMISSION_LIMIT, PAPER03_WINDOW_MS, selectPaper03Quantity, type Paper03Profile } from "../ops/paper03-profile.js";
+import { describePaper03BidirectionalFunding, PAPER03_SUBMISSION_LIMIT, PAPER03_WINDOW_MS,
+  selectPaper03Quantity, type Paper03Profile } from "../ops/paper03-profile.js";
 import { RESEARCH_VENUES } from "../ops/paper-research-sizes.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
@@ -161,6 +162,7 @@ export class MarketEngineRuntime {
   private readonly paperAutomation?: PaperExecutionCoordinator;
   private paper03Window?: { deadline: number; endsAt: number; timer: ReturnType<typeof setTimeout> };
   private paper03TimedOut = false;
+  private paper03Funding: ReturnType<typeof describePaper03BidirectionalFunding> = null;
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
@@ -406,6 +408,7 @@ export class MarketEngineRuntime {
         submissionLimit: config.paper03 ? PAPER03_SUBMISSION_LIMIT : undefined,
         canObserve: () => this.canScan(),
         canSubmit: () => this.canSubmitAutomatedPaper(),
+        checkAdmission: (candidate, market) => this.paperExecutor.checkAdmission(candidate, market),
         economics: new PaperMarketEconomics(config.paper03?.symbol ?? "BTC/USDT", minNetProfit, this.capitalManager, this.wallet),
         scan: (market, venues, onQuote) => scanArbitrage({
           markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
@@ -520,10 +523,10 @@ export class MarketEngineRuntime {
       });
 
       if (paper03) {
-        this.scanQuantities[paper03.symbol] = selectPaper03Quantity(
-          this.selectedMarkets.find(({ symbol }) => symbol === paper03.symbol), paper03,
-          this.wallet, this.capitalManager.getConfiguration(),
-        );
+        const market = this.selectedMarkets.find(({ symbol }) => symbol === paper03.symbol);
+        const quantity = selectPaper03Quantity(market, paper03, this.wallet, this.capitalManager.getConfiguration());
+        this.scanQuantities[paper03.symbol] = quantity;
+        if (market) this.paper03Funding = describePaper03BidirectionalFunding(market, paper03, quantity);
       }
 
       const adapters: Adapter[] = [];
@@ -958,6 +961,7 @@ export class MarketEngineRuntime {
           submissionLimit: PAPER03_SUBMISSION_LIMIT,
           endsAt: this.paper03Window?.endsAt ?? null,
           timedOut: this.paper03TimedOut,
+          bidirectionalFunding: this.paper03Funding,
         } }),
         books,
         marketEconomics: this.paperAutomation?.getMarketEconomics(now, this.started && books.every(({ exchange, freshness }) =>
@@ -1019,6 +1023,7 @@ export class MarketEngineRuntime {
 
   private armPaper03Window(symbol: Paper03Profile["symbol"]): void {
     delete this.scanQuantities[symbol];
+    this.paper03Funding = null;
     this.paper03TimedOut = false;
     const deadline = performance.now() + PAPER03_WINDOW_MS;
     const endsAt = Date.now() + PAPER03_WINDOW_MS;

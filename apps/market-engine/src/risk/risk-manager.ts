@@ -93,12 +93,23 @@ export class RiskManager {
     now = Date.now(),
   ): RiskCheckResult {
     this.refreshDailyState(now);
+    return this.checkLimits(opportunity, true, this.tradeCooldown.getStatus(now));
+  }
 
+  check(opportunity: ArbitrageOpportunity, now = Date.now()): RiskCheckResult {
+    const cooldownStatus = this.tradeCooldown.peekStatus(now);
+    return this.checkLimits(opportunity, this.getUtcDate(now) === this.currentDate, cooldownStatus);
+  }
+
+  private checkLimits(
+    opportunity: ArbitrageOpportunity,
+    sameDay: boolean,
+    cooldownStatus: ReturnType<TradeCooldown["getStatus"]>,
+  ): RiskCheckResult {
     const reasons: string[] = [];
-    const cooldownStatus = this.tradeCooldown.getStatus(now);
 
     if (
-      this.maxDailyTrades !== null &&
+      sameDay && this.maxDailyTrades !== null &&
       this.dailyTradeCount >= this.maxDailyTrades
     ) {
       reasons.push("Maximum daily trade limit reached.");
@@ -110,7 +121,7 @@ export class RiskManager {
       );
     }
 
-    if (this.dailyNetProfit.lte(this.maxDailyLoss.negated())) {
+    if (sameDay && this.dailyNetProfit.lte(this.maxDailyLoss.negated())) {
       reasons.push("Maximum daily loss limit reached.");
     }
 

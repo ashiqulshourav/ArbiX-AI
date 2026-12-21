@@ -294,6 +294,12 @@ export class CapitalAllocationManager {
     return result.allowed ? "funded" : result.funding;
   }
 
+  checkReservation(reservation: CapitalReservation, wallet: Pick<VirtualWallet, "getBalance">):
+    { allowed: true } | Extract<ReservationValidation, { allowed: false }> {
+    const result = this.validateReservation(reservation, wallet);
+    return result.allowed ? { allowed: true } : result;
+  }
+
   private validateReservation(
     reservation: CapitalReservation,
     wallet: Pick<VirtualWallet, "getBalance">,

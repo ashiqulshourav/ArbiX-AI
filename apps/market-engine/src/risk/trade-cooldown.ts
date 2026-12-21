@@ -98,15 +98,19 @@ export class TradeCooldown {
 
   getStatus(now = Date.now()): TradeCooldownStatus {
     this.refresh(now);
+    return this.peekStatus(now);
+  }
 
-    const remainingMs =
-      this.cooldownUntil === null ? 0 : Math.max(0, this.cooldownUntil - now);
+  peekStatus(now: number): TradeCooldownStatus {
+    this.validateTimestamp(now);
+    const expired = this.cooldownUntil !== null && now >= this.cooldownUntil;
+    const cooldownUntil = expired ? null : this.cooldownUntil;
 
     return Object.freeze({
-      coolingDown: this.cooldownUntil !== null,
-      consecutiveFailures: this.consecutiveFailures,
-      cooldownUntil: this.cooldownUntil,
-      remainingMs,
+      coolingDown: cooldownUntil !== null,
+      consecutiveFailures: expired ? 0 : this.consecutiveFailures,
+      cooldownUntil,
+      remainingMs: cooldownUntil === null ? 0 : cooldownUntil - now,
     });
   }
 }

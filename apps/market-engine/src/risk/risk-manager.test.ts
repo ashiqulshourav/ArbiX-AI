@@ -91,6 +91,18 @@ describe("RiskManager", () => {
     expect(result.reasons).toContain("Minimum net profit requirement not met.");
   });
 
+  it("Phase 1 risk checks leave daily counters and cooldown intact across future reads", () => {
+    const manager = createRiskManager({ maxDailyTrades: 1, maxConsecutiveFailedTrades: 1, cooldownMs: 500 });
+    const start = DAY + 86_400_000 - 1_000;
+    manager.recordExecution(true, "5", start);
+    manager.recordExecution(false, undefined, start);
+    expect(manager.check(createOpportunity(), start + 1_000)).toMatchObject({ allowed: true });
+    const earlier = manager.check(createOpportunity(), start + 1);
+    expect(earlier).toMatchObject({ allowed: false, reasons: expect.arrayContaining([
+      "Maximum daily trade limit reached.", expect.stringMatching(/cooldown active/),
+    ]) });
+  });
+
   it("rejects unprofitable opportunities", () => {
     const manager = new RiskManager(config);
 

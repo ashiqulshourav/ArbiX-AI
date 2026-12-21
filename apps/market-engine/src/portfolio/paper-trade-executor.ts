@@ -629,20 +629,37 @@ export class PaperTradeExecutor {
     }
   }
 
-  execute(
+  checkAdmission(opportunity: ArbitrageOpportunity, market: MappedMarket):
+    { allowed: true } | { allowed: false; reason: string } {
+    const admission = this.validateAdmission(opportunity, market, "book-pair", true);
+    if (!admission.allowed) return admission;
+    try {
+      const { buyPlan, sellPlan } = this.planOpeningLegs(opportunity, admission.market, admission.validated, {});
+      const walletError = this.validateOpeningWallet(opportunity, admission.market, buyPlan, sellPlan);
+      if (walletError) return { allowed: false, reason: walletError };
+      const capital = this.capitalManager?.checkReservation(this.reservationRequest(opportunity, admission.market), this.wallet);
+      if (capital && !capital.allowed) return { allowed: false, reason: `Capital allocation rejected: ${capital.reason}` };
+      return { allowed: true };
+    } catch (error) {
+      return { allowed: false, reason: this.errorMessage(error) };
+    }
+  }
+
+  private validateAdmission(
     opportunity: ArbitrageOpportunity,
     market: MappedMarket,
-    outcomes: PaperExecutionOutcomes = {},
-    identity: "observation" | "book-pair" = "observation",
-  ): PaperTradeExecutionResult {
+    identity: "observation" | "book-pair",
+    readOnly: boolean,
+  ): { allowed: true; market: MappedMarket; validated: ValidatedOpportunity; opportunityKey: string } |
+    { allowed: false; reason: string } {
     const blocked = this.getMutationBlockReason();
-    if (blocked) return { success: false, reason: blocked };
+    if (blocked) return { allowed: false, reason: blocked };
     if (!isPaperWalletBaselineExchange(opportunity.buyExchange) || !isPaperWalletBaselineExchange(opportunity.sellExchange)) {
-      return { success: false, reason: "Paper execution is unavailable for public-data-only venues." };
+      return { allowed: false, reason: "Paper execution is unavailable for public-data-only venues." };
     }
     if (this.executionTracker && !this.executionTracker.isExecutionAdmissionOpen()) {
       return {
-        success: false,
+        allowed: false,
         reason: "Bot is stopped, stopping, or has unresolved paper execution; no new cycle is accepted.",
       };
     }
@@ -652,36 +669,39 @@ export class PaperTradeExecutor {
       if (this.resolveMarket) market = this.resolveMarket(opportunity, market);
       validated = this.validateOpportunity(opportunity, market);
     } catch (error) {
-      return { success: false, reason: this.errorMessage(error) };
+      return { allowed: false, reason: this.errorMessage(error) };
     }
     const opportunityKey = this.createOpportunityKey(opportunity, identity);
 
     if (this.riskManager) {
-      const riskCheck = this.riskManager.evaluate(opportunity);
+      const riskCheck = readOnly ? this.riskManager.check(opportunity) : this.riskManager.evaluate(opportunity);
       if (!riskCheck.allowed) {
         return {
-          success: false,
+          allowed: false,
           reason: `Risk check failed: ${riskCheck.reasons.join(" ")}`,
         };
       }
     }
 
     if (this.executedOpportunityKeys.has(opportunityKey)) {
-      return { success: false, reason: "Duplicate opportunity already executed." };
+      return { allowed: false, reason: "Duplicate opportunity already executed." };
     }
 
     if (this.executionTracker && !this.executionTracker.canAcceptExecution()) {
       return {
-        success: false,
+        allowed: false,
         reason: "Bot is stopped, stopping, or has unresolved paper execution; no new cycle is accepted.",
       };
     }
 
+    return { allowed: true, market, validated, opportunityKey };
+  }
+
+  private planOpeningLegs(opportunity: ArbitrageOpportunity, market: MappedMarket,
+    validated: ValidatedOpportunity, outcomes: PaperExecutionOutcomes) {
     const expected = new Decimal(opportunity.quantity);
-    let buyPlan: PlannedLegUpdate;
-    let sellPlan: PlannedLegUpdate;
-    try {
-      buyPlan = this.planLegUpdate(
+    return {
+      buyPlan: this.planLegUpdate(
         { status: "pending", filledAmount: "0", filledQuoteAmount: "0", feeAmount: "0", feeQuoteValue: "0", feeAsset: null, reason: null },
         outcomes.buy,
         true,
@@ -690,8 +710,8 @@ export class PaperTradeExecutor {
         "buy",
         opportunity,
         market,
-      );
-      sellPlan = this.planLegUpdate(
+      ),
+      sellPlan: this.planLegUpdate(
         { status: "pending", filledAmount: "0", filledQuoteAmount: "0", feeAmount: "0", feeQuoteValue: "0", feeAsset: null, reason: null },
         outcomes.sell,
         true,
@@ -700,7 +720,45 @@ export class PaperTradeExecutor {
         "sell",
         opportunity,
         market,
-      );
+      ),
+    };
+  }
+
+  private validateOpeningWallet(opportunity: ArbitrageOpportunity, market: MappedMarket,
+    buyPlan: PlannedLegUpdate, sellPlan: PlannedLegUpdate): string | null {
+    return this.validateWalletOperations(this.createWalletOperations("buy", buyPlan, market, opportunity)) ??
+      this.validateWalletOperations(this.createWalletOperations("sell", sellPlan, market, opportunity));
+  }
+
+  private reservationRequest(opportunity: ArbitrageOpportunity, market: MappedMarket): CapitalReservation {
+    const { result } = opportunity;
+    return {
+      buyExchange: opportunity.buyExchange,
+      sellExchange: opportunity.sellExchange,
+      amount: paperReservationAmount(result),
+      quoteAsset: market.quoteAsset,
+      quantityAsset: market.baseAsset,
+      quantity: opportunity.quantity,
+      buyQuoteRequired: paperCapitalCharge(result.buyCost, result.buyFeeAsset === market.quoteAsset ? result.buyFee : "0").toString(),
+      sellBaseRequired: paperCapitalCharge(opportunity.quantity, result.sellFeeAsset === market.baseAsset ? result.sellFeeAmount : "0").toString(),
+    };
+  }
+
+  execute(
+    opportunity: ArbitrageOpportunity,
+    market: MappedMarket,
+    outcomes: PaperExecutionOutcomes = {},
+    identity: "observation" | "book-pair" = "observation",
+  ): PaperTradeExecutionResult {
+    const admission = this.validateAdmission(opportunity, market, identity, false);
+    if (!admission.allowed) return { success: false, reason: admission.reason };
+    market = admission.market;
+    const { validated, opportunityKey } = admission;
+    const expected = new Decimal(opportunity.quantity);
+    let buyPlan: PlannedLegUpdate;
+    let sellPlan: PlannedLegUpdate;
+    try {
+      ({ buyPlan, sellPlan } = this.planOpeningLegs(opportunity, market, validated, outcomes));
     } catch (error) {
       return { success: false, reason: this.errorMessage(error) };
     }
@@ -709,30 +767,14 @@ export class PaperTradeExecutor {
     // Explicit outcomes model independent exchange legs, so one leg may still commit if
     // the other exchange wallet rejects its own atomic batch.
     if (!outcomes.buy && !outcomes.sell) {
-      const buyOperations = this.createWalletOperations("buy", buyPlan, market, opportunity);
-      const sellOperations = this.createWalletOperations("sell", sellPlan, market, opportunity);
-      const buyBalanceError = this.validateWalletOperations(buyOperations);
-      const sellBalanceError = this.validateWalletOperations(sellOperations);
-      if (buyBalanceError || sellBalanceError) {
-        return { success: false, reason: buyBalanceError ?? sellBalanceError ?? "Insufficient wallet balance." };
-      }
+      const walletError = this.validateOpeningWallet(opportunity, market, buyPlan, sellPlan);
+      if (walletError) return { success: false, reason: walletError };
     }
 
     let reservationId: string | undefined;
     let reservationOwnership: CapitalReservationOwnership | undefined;
     if (this.capitalManager) {
-      const { result } = opportunity;
-      const request: CapitalReservation = {
-        buyExchange: opportunity.buyExchange,
-        sellExchange: opportunity.sellExchange,
-        amount: paperReservationAmount(result),
-        quoteAsset: market.quoteAsset,
-        quantityAsset: market.baseAsset,
-        quantity: opportunity.quantity,
-        buyQuoteRequired: paperCapitalCharge(result.buyCost, result.buyFeeAsset === market.quoteAsset ? result.buyFee : "0").toString(),
-        sellBaseRequired: paperCapitalCharge(opportunity.quantity, result.sellFeeAsset === market.baseAsset ? result.sellFeeAmount : "0").toString(),
-      };
-      const capitalCheck = this.capitalManager.reserve(request, this.wallet);
+      const capitalCheck = this.capitalManager.reserve(this.reservationRequest(opportunity, market), this.wallet);
       if (!capitalCheck.allowed) {
         return { success: false, reason: `Capital allocation rejected: ${capitalCheck.reason}` };
       }

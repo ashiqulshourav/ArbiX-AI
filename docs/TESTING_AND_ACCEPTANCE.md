@@ -804,3 +804,25 @@ The table shows the runtime's best funded quote and the reverse direction's best
 **NOT OBSERVED** · A qualifying candidate, delayed recheck, guarded submission, fill, execution fee, filled settlement or unresolved-exposure recovery. The trace sampled 44 distinct scanner observations with 22 disconnected and 66 non-profitable direction rejections. No positive candidate or submission occurred. PAPER-03 execution acceptance and OPS-02 remain pending.
 
 Used the existing prebuild verifier, public ETH ticker and venue rule responses, `check-sizing.mjs` to replay the saved rules into the normalizers, and `Start-Arbix.ps1` for the operator-started trial and stopped reopen. The existing lightweight observer sampled host counters about once per second and the scoped status about every two seconds. No build, test suite, trial retry or private exchange request ran. [Sizing verifier](../tmp/paper-03-eth-economics-f5ce8ffaa55a4f69a456f79886d22562/check-sizing.mjs) · [Observer](../tmp/paper-03-eth-economics-f5ce8ffaa55a4f69a456f79886d22562/observe.py) · [Reconciliation](../tmp/paper-03-eth-economics-f5ce8ffaa55a4f69a456f79886d22562/summarize.py)
+
+## Multi-exchange Phase 1 bidirectional paper selection
+
+Deterministic verification on the worktree based on `983aea0`. Fixtures settled each direction independently and exercised both funded directions, reverse-only sizing, missing inventory, an active wallet hold introduced during the delay, fee-inclusive capital and wallet checks, unavailable funding evidence, risk denials and the exact 0.01 USDT floor. Separate valid fixture observations tested highest eligible net and deterministic ties. Ranking produced zero reservations or SQLite writes. The existing timed Stop, one-submission and deduplication checks passed. Partial and failed legs retained their holds across an isolated reopen. These checks used mocked adapters, fake clocks, and temporary ledgers.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/ops/paper-research-study.test.ts src/arbitrage/arbitrage-scanner.test.ts src/risk/risk-manager.test.ts src/portfolio/paper-trade-executor.test.ts --testNamePattern 'Phase 1\|PAPER-03 uses only\|PAPER-03 refuses a legal\|PAPER-03 fails before connecting\|settles one fresh submitted\|parks on a\|rejects .* at the delayed recheck\|cancels submissions\|sizes all targets\|below exchange minimum notional\|depth is insufficient\|retains signed Market Economics\|resolution and release flags\|explicitly configured third-asset fee' --pool=threads --maxWorkers=1 --no-file-parallelism` | 37 passed across five files. 193 cases were outside the filter. |
+| `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed sequentially. |
+
+The funding table is a Decimal calculation from the saved public rule grids and reference marks, using the configured 0.1% quote fee at both venues. Each venue needs the listed base quantity and reference buy cost plus fee. The combined value is a planning estimate for funding both directions, separate from the single-cycle exposure checks. The wallet still starts with the previously established one-direction baseline.
+
+| Pair and quantity basis | Base per venue | Quote per venue | Combined seed value at reference |
+| --- | ---: | ---: | ---: |
+| BTC at 46,047.29 USDT · prior selected size | 0.00032 BTC | 14.7498679328 USDT | 58.9700014656 USDT |
+| BTC · smallest legal at the saved reference | 0.00011 BTC | 5.0702671019 USDT | 20.2709380038 USDT |
+| BTC · existing 10 USDT target rounded down | 0.00021 BTC | 9.6796008309 USDT | 38.6990634618 USDT |
+| ETH at 1,522 USDT · prior selected size | 0.0098 ETH | 14.9305156 USDT | 59.6922312 USDT |
+| ETH · smallest legal at the saved reference | 0.0033 ETH | 5.0276226 USDT | 20.1004452 USDT |
+| ETH · existing 10 USDT target rounded down | 0.0065 ETH | 9.902893 USDT | 39.591786 USDT |
+
+There was no application launch, dashboard build, public exchange request or real-market trial for Phase 1. The prior evidence remains separate. Market-driven candidate selection, submission and settlement are unverified. PAPER-03 execution acceptance and OPS-02 remain pending. [Operator runbook](PAPER_03_OPERATOR_RUN.md#interpret-bidirectional-funding)

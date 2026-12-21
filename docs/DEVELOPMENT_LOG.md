@@ -275,3 +275,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Validated the public ETH rules, 0.0001 ETH shared grid and fee-inclusive funding for 0.0098 ETH before Start. The approved session on clean `ed47912` reused the verified dashboard and enrolled only Binance and Bybit ETH/USDT. Both books were fresh in 33/44 RUNNING snapshots after one Binance handshake timeout. Sixty-six sampled directional quotes reconciled, and the session best funded estimate was −0.027684412 USDT.
 - Timed Stop finalized after 90.007 s. Peak sampled CPU was 38.05% and minimum available RAM was 4.45 GiB. With zero eligible candidates, the automation-off reopen matched the flat ledger and 0 USDT settled net. Both exits were 0 and all 79 prior evidence files matched. PAPER-03 execution acceptance and OPS-02 remain pending. [Trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-ethusdt-market-economics-trial)
+
+## 2026-12-21 | Multi-exchange Phase 1
+
+- Generalized shared lot sizing and added read-only admission before net ranking and at delayed recheck. Either direction can qualify on actual funding. The guarded executor retains reservation, fill and recovery ownership. PAPER-03 keeps its original wallet baseline and reports the theoretical bidirectional inventory at the selected and minimum legal sizes.
+- On the worktree based on `983aea0`, 37 focused serial engine cases and both package typechecks passed. No feeds, public requests, build or market trial ran. Phase 2 requires approval. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification and funding model](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-1-bidirectional-paper-selection)

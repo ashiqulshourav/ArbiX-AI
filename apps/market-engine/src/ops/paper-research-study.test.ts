@@ -57,11 +57,12 @@ it("sizes all targets to the common venue grid and records sizes below the minim
   const market = createMarket();
   market.exchanges.binance!.quantityStepSize = "0.003";
   market.exchanges.bybit!.marketQuantityStepSize = "0.002";
-  expect(researchSizes(market, new Decimal(100))).toEqual([
+  const rules = [market.exchanges.binance, market.exchanges.bybit];
+  expect(researchSizes(rules, new Decimal(100))).toEqual([
     { targetUsdt: 10, quantity: "0.096" }, { targetUsdt: 15, quantity: "0.15" }, { targetUsdt: 20, quantity: "0.198" },
   ]);
   market.exchanges.bybit!.marketMinQuantity = "0.101";
-  expect(researchSizes(market, new Decimal(100))[0]).toEqual({ targetUsdt: 10, reason: "belowMinimumQuantity" });
+  expect(researchSizes(rules, new Decimal(100))[0]).toEqual({ targetUsdt: 10, reason: "belowMinimumQuantity" });
 });
 
 it("preselects UTC slots and excludes another capture while the cross-study lock is held", async () => {
