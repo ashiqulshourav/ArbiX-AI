@@ -122,8 +122,8 @@ export class PaperExecutionCoordinator {
     return { lastObservation: this.lastObservation, lastCandidate: this.lastCandidate };
   }
 
-  getMarketEconomics(now: number, booksFresh: boolean) {
-    return this.dependencies.economics.getSnapshot(now, booksFresh);
+  getMarketEconomics(now: number, isVenueFresh: (exchange: ExchangeId) => boolean) {
+    return this.dependencies.economics.getSnapshot(now, isVenueFresh);
   }
 
   private schedule(): void {
@@ -157,7 +157,7 @@ export class PaperExecutionCoordinator {
     this.dirty.delete(watch);
     this.nextDiscoveryAt = now + DISCOVERY_INTERVAL_MS;
     const scan = this.scan(watch.market, watch.venues, "discovery");
-    const candidates = scan.opportunities.filter((candidate) => this.eligible(candidate));
+    const candidates = scan.opportunities.filter((candidate) => this.eligible(watch, candidate));
     let used = this.consumed.get(watch);
     if (used) {
       for (const route of used) {
@@ -211,8 +211,8 @@ export class PaperExecutionCoordinator {
     const telemetry = this.lastCandidate;
     if (telemetry) telemetry.recheckedAt = this.lastObservation?.observedAt ?? null;
     const candidate = scan.opportunities.find((item) =>
-      item.buyExchange === buyExchange && item.sellExchange === sellExchange && item.quantity === quantity);
-    if (!candidate || !this.eligible(candidate)) {
+      item.buyExchange === buyExchange && item.sellExchange === sellExchange && item.quantity === quantity && this.eligible(watch, item));
+    if (!candidate) {
       this.status.lastOutcome = "Candidate lost profitability, fresh depth, or valid rules on recheck.";
       return;
     }
@@ -264,8 +264,10 @@ export class PaperExecutionCoordinator {
     return result;
   }
 
-  private eligible(candidate: ArbitrageOpportunity): boolean {
-    return candidate.executionReady === false && candidate.tradingRulesComplete && candidate.result.profitable &&
+  private eligible(watch: PaperMarketWatch, candidate: ArbitrageOpportunity): boolean {
+    return candidate.symbol === watch.market.symbol && candidate.buyExchange !== candidate.sellExchange &&
+      watch.venues.includes(candidate.buyExchange) && watch.venues.includes(candidate.sellExchange) &&
+      candidate.executionReady === false && candidate.tradingRulesComplete && candidate.result.profitable &&
       new Decimal(candidate.result.netProfit).gte(this.minimumNet);
   }
 

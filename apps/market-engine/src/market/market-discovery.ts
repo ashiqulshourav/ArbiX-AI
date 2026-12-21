@@ -323,8 +323,8 @@ export async function fetchGateMarkets(signal?: AbortSignal): Promise<SpotMarket
 
 export async function discoverMarkets(
   signal?: AbortSignal,
-  { logSummary = true, includeGate = false, venues }: {
-    logSummary?: boolean; includeGate?: boolean; venues?: readonly MarketExchangeId[];
+  { logSummary = true, includeGate = false, venues, symbol }: {
+    logSummary?: boolean; includeGate?: boolean; venues?: readonly MarketExchangeId[]; symbol?: string;
   } = {},
 ): Promise<MarketDiscoveryResult> {
   signal?.throwIfAborted();
@@ -375,7 +375,7 @@ export async function discoverMarkets(
 
     if (result.status === "fulfilled") {
       const usdtMarkets = result.value.markets.filter(
-        (market) => market.quoteAsset === "USDT",
+        (market) => market.quoteAsset === "USDT" && (symbol === undefined || market.symbol === symbol),
       );
 
       markets.push(...usdtMarkets);
@@ -393,7 +393,7 @@ export async function discoverMarkets(
     }
   }
 
-  if (markets.length === 0) {
+  if (markets.length === 0 && (symbol === undefined || results.every(({ status }) => status === "rejected"))) {
     throw new Error("All exchange market discovery requests failed.");
   }
 

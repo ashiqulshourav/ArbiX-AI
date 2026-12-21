@@ -6,15 +6,11 @@ import type { MappedMarket } from "../market/market-mapper.js";
 import { paperCapitalCharge, paperReservationAmount, type CapitalAllocationManager } from "../portfolio/capital-allocation-manager.js";
 import type { VirtualWallet } from "../portfolio/virtual-wallet.js";
 
-const directions = [
-  { buyExchange: "binance", sellExchange: "bybit" },
-  { buyExchange: "bybit", sellExchange: "binance" },
-] as const;
-
-type Direction = typeof directions[number];
+type Direction = { symbol: string; buyExchange: ExchangeId; sellExchange: ExchangeId };
 type Funding = ReturnType<CapitalAllocationManager["getFundingStatus"]>;
 
 interface EconomicsQuote extends ScannedQuote {
+  symbol: string;
   evaluatedAt: number;
   topOfBookSpreadBps: string;
   feeBreakEvenSpreadBps: string | null;
@@ -22,25 +18,45 @@ interface EconomicsQuote extends ScannedQuote {
   funding: Funding;
 }
 
+interface RouteObservation {
+  direction: Direction;
+  lastEvaluatedAt: number | null;
+  observation: { quote: EconomicsQuote; booksValidUntil: number } | null;
+}
+
+function routeKey(symbol: string, buy: string, sell: string): string {
+  return `${symbol}:${buy}:${sell}`;
+}
+
 export class PaperMarketEconomics {
   private readonly minimumNet: Decimal;
-  private readonly latest = directions.map((direction) => ({
-    direction, lastEvaluatedAt: null as number | null,
-    observation: null as { quote: EconomicsQuote; booksValidUntil: number } | null,
-  }));
+  private readonly latest = new Map<string, RouteObservation>();
+  private readonly venues: readonly [ExchangeId, ExchangeId];
+  private evaluation = 0;
   private bestFunded: { quote: EconomicsQuote; net: Decimal } | null = null;
 
   constructor(
     private readonly symbol: string,
+    venues: readonly [ExchangeId, ExchangeId],
     minimumNet: string,
     private readonly capital: Pick<CapitalAllocationManager, "getFundingStatus">,
     private readonly wallet: Pick<VirtualWallet, "getBalance">,
   ) {
     this.minimumNet = new Decimal(minimumNet);
+    const [first, second] = venues;
+    if (first === second) throw new Error("Market Economics requires two distinct venues.");
+    this.venues = [first, second];
+    this.latest.set(routeKey(symbol, first, second), {
+      direction: { symbol, buyExchange: first, sellExchange: second }, lastEvaluatedAt: null, observation: null,
+    });
+    this.latest.set(routeKey(symbol, second, first), {
+      direction: { symbol, buyExchange: second, sellExchange: first }, lastEvaluatedAt: null, observation: null,
+    });
   }
 
   reset(): void {
-    for (const row of this.latest) {
+    this.evaluation++;
+    for (const row of this.latest.values()) {
       row.lastEvaluatedAt = null;
       row.observation = null;
     }
@@ -48,26 +64,27 @@ export class PaperMarketEconomics {
   }
 
   observeScan(market: MappedMarket, venues: readonly ExchangeId[], evaluatedAt: number): ScanQuoteObserver | undefined {
-    if (market.symbol !== this.symbol || !venues.includes("binance") || !venues.includes("bybit")) return undefined;
+    if (market.symbol !== this.symbol || !this.venues.every((venue) => venues.includes(venue))) return undefined;
 
-    for (const row of this.latest) {
+    const evaluation = ++this.evaluation;
+    for (const row of this.latest.values()) {
       row.lastEvaluatedAt = evaluatedAt;
       row.observation = null;
     }
-    return (quote, booksValidUntil) => {
-      const row = this.latest.find(({ direction }) =>
-        direction.buyExchange === quote.buyExchange && direction.sellExchange === quote.sellExchange);
+    return (quote, booksValidUntil, symbol) => {
+      if (evaluation !== this.evaluation || booksValidUntil < evaluatedAt || !Number.isFinite(booksValidUntil)) return;
+      const row = this.latest.get(routeKey(symbol, quote.buyExchange, quote.sellExchange));
       if (!row) return;
 
       // A diagnostic calculation must never alter the result of the underlying scan.
       try {
         const { feeBreakEvenSpreadBps, funding } = this.getFeeEconomics(quote, market, row.direction);
         const net = new Decimal(quote.netProfit);
-        const economics: EconomicsQuote = {
-          ...quote, evaluatedAt, feeBreakEvenSpreadBps, funding,
+        const economics: EconomicsQuote = Object.freeze({
+          ...quote, symbol, evaluatedAt, feeBreakEvenSpreadBps, funding,
           topOfBookSpreadBps: new Decimal(quote.bestBid).minus(quote.bestAsk).div(quote.bestAsk).mul(10_000).toString(),
           minimumNetShortfall: this.minimumNet.minus(net).toString(),
-        };
+        });
         row.observation = { quote: economics, booksValidUntil };
         if (funding === "funded" && (!this.bestFunded || net.gt(this.bestFunded.net))) {
           this.bestFunded = { quote: economics, net };
@@ -78,11 +95,12 @@ export class PaperMarketEconomics {
     };
   }
 
-  getSnapshot(now: number, booksFresh: boolean) {
+  getSnapshot(now: number, isVenueFresh: (exchange: ExchangeId) => boolean) {
     return {
       minimumNetProfit: this.minimumNet.toString(),
-      directions: this.latest.map(({ direction, lastEvaluatedAt, observation }) => {
-        const freshness = !observation ? "unavailable" : !booksFresh || now < observation.quote.evaluatedAt ||
+      directions: Array.from(this.latest.values(), ({ direction, lastEvaluatedAt, observation }) => {
+        const freshness = !observation ? "unavailable" : !isVenueFresh(direction.buyExchange) ||
+          !isVenueFresh(direction.sellExchange) || now < observation.quote.evaluatedAt ||
           now > observation.booksValidUntil ? "stale" : "fresh";
         return { ...direction, lastEvaluatedAt, freshness, quote: observation?.quote ?? null };
       }),

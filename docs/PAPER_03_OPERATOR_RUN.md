@@ -1,6 +1,6 @@
 # PAPER-03 bounded public-market paper trial
 
-Use one supervised Binance and Bybit session with BTC/USDT or ETH/USDT. BTC/USDT is the default. Set `ARBIX_PAPER_03_PAIR=ETH/USDT` explicitly for ETH. The pair and matching reference mark are fixed when the launcher starts. Close the session and create a fresh isolated ledger to choose another pair.
+Use one supervised Binance and Bybit session with BTC/USDT or ETH/USDT. BTC/USDT is the default. Set `ARBIX_PAPER_03_PAIR=ETH/USDT` explicitly for ETH. The pair, both venues and its reference mark are fixed when the launcher starts. Discovery and rules refresh use the same scope as scanning, admission and the monitor. Close the session and create a fresh isolated ledger to choose another pair. Phase 2 verification used offline fixtures. A public trial requires separate approval. [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-2-scoped-paper-session)
 
 The existing PAPER-01 coordinator can make at most one guarded submission per Start, including a submission the executor rejects. Stop is requested 90 seconds after an accepted Start, including discovery time. Stop can finish later while it drains and closes the feeds. Both venues must supply usable rules and support a funded shared quantity before connections open. The profile tries the 15 USDT and then 10 USDT reference sizes on the shared quantity grid and checks fee-inclusive holds against current paper balances and allocations. Executable prices, depth, fees and eligibility are revalidated from live books by the scanner and guarded executor.
 
@@ -56,7 +56,7 @@ Write-Host "PAPER-03 evidence directory $trial"
 .\scripts\Start-Arbix.ps1
 ```
 
-Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the selected pair and reference mark, the funded direction, both actual allocations, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. For a command-line record, make a single scoped status read in a second PowerShell terminal while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
+Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the selected pair and reference mark, **Venue scope · Binance and Bybit**, the funded direction, both actual allocations, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. For a command-line record, make a single scoped status read in a second PowerShell terminal while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
 
 ```powershell
 $preflight = Invoke-RestMethod 'http://127.0.0.1:5173/api/status?view=paper-execution' -TimeoutSec 5

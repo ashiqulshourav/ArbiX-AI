@@ -4,6 +4,7 @@ import { BybitOrderBookClient } from "./bybit/bybit-orderbook-client.js";
 import { OkxOrderBookClient } from "./okx/okx-orderbook-client.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
+import { createPaper03Profile } from "../ops/paper03-profile.js";
 import { buildApiApp } from "../api/app.js";
 import { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 
@@ -109,6 +110,33 @@ afterEach(async () => {
 });
 
 describe("order book adapter asynchronous shutdown", () => {
+  it("PAPER-03 Phase 2 opens and closes exactly two fixture sockets for the selected pair", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetcher = vi.fn(fetchSpotFixture);
+    vi.stubGlobal("fetch", fetcher);
+    const paper03 = createPaper03Profile("100");
+    const runtime = new MarketEngineRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances,
+      enableGatePublicSpot: true });
+    try {
+      await runtime.start();
+      expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(["api.binance.com", "api.bybit.com"]);
+      expect(FakeWebSocket.instances.map(({ url }) => url)).toEqual([
+        expect.stringContaining("btcusdt@depth"), expect.stringContaining("stream.bybit.com"),
+      ]);
+      expect(runtime.getOrderBooks().map(({ exchange, symbol }) => [exchange, symbol])).toEqual([
+        ["binance", "BTC/USDT"], ["bybit", "BTC/USDT"],
+      ]);
+    } finally {
+      const stopped = runtime.stopForProcessExit();
+      await vi.advanceTimersByTimeAsync(0);
+      for (const socket of FakeWebSocket.instances) socket.emit("close", 1000, Buffer.from("fixture closed"));
+      expect((await stopped).state).toBe("STOPPED");
+    }
+    expect(FakeWebSocket.instances.every(({ readyState, closeCalls }) => readyState === FakeWebSocket.CLOSED && closeCalls === 1)).toBe(true);
+    expect(runtime.getOrderBooks()).toEqual([]);
+  });
+
   it("shares one pending shutdown operation per adapter", async () => {
     const binance = new BinanceOrderBookClient([
       { symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT" },

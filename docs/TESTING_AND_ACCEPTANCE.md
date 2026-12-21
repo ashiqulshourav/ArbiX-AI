@@ -826,3 +826,22 @@ The funding table is a Decimal calculation from the saved public rule grids and 
 | ETH · existing 10 USDT target rounded down | 0.0065 ETH | 9.902893 USDT | 39.591786 USDT |
 
 There was no application launch, dashboard build, public exchange request or real-market trial for Phase 1. The prior evidence remains separate. Market-driven candidate selection, submission and settlement are unverified. PAPER-03 execution acceptance and OPS-02 remain pending. [Operator runbook](PAPER_03_OPERATOR_RUN.md#interpret-bidirectional-funding)
+
+## Multi-exchange Phase 2 scoped paper session
+
+Verified offline on the worktree based on `13a3b8c`. BTC and ETH fixture sessions retain their original symbol and Binance–Bybit venue scope after configuration mutations. Initial discovery, rule refresh, subscriptions and scoped status use that scope. A successful catalogue response that omits the selected market withdraws its rules immediately. A failed venue refresh follows the existing rule expiry behavior. Production adapters opened exactly two fixture sockets, subscribed to one symbol each and closed both on Stop.
+
+Both routes have independent book and quote freshness and funding at evaluation. Unavailable and expired quotes are labeled, and stale, wrong-symbol and unapproved-venue evaluations cannot qualify. The monitor retains two route slots and one best funded quote. The scoped status regression recorded zero additional scans and SQLite writes. The selected tests also cover strict preview Start rejection, both-direction admission, delayed invalidation with one pending recheck and the one-second deadline, the timed Stop and partial or failed execution recovery.
+
+| Check | Result |
+| --- | --- |
+| Market engine focused serial tests | 29 passed, 118 skipped by the filter, across 7 files. |
+| Dashboard focused serial tests | 6 passed, 19 skipped by the filter, across 2 files. |
+| `pnpm --filter @arbix/market-engine typecheck` followed by `pnpm --filter @arbix/dashboard typecheck` | Both passed. |
+
+```powershell
+pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/runtime/paper-market-economics.test.ts src/market/market-discovery.test.ts src/adapters/orderbook-adapter-shutdown.test.ts src/api/local-operation.test.ts src/api/server-runtime.test.ts src/arbitrage/arbitrage-scanner.test.ts --testNamePattern 'Phase 2|PAPER-03 (uses only|enrolls only|discovery excludes|selects ETH|includes stalled discovery|blocks Start)|Phase 1 submits|Phase 1 rejects inventory held|rejects .* at the delayed recheck|parks on a|retains signed Market Economics|expires Market Economics|read-only preview rejects|observes validated negative' --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx src/api.test.ts --testNamePattern 'read-only preview|reads one scoped status snapshot|PAPER-03 metadata|strict OKX metadata' --pool=threads --maxWorkers=1 --no-file-parallelism
+```
+
+No application launch, dashboard build, exchange requests or market trial ran. Previous public evidence predates Phase 2. Market-driven admission and settlement remain unverified. PAPER-03 execution acceptance and OPS-02 remain pending.

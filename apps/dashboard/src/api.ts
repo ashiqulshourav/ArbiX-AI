@@ -640,11 +640,20 @@ function decodeMonitorLeg(value: unknown) {
   };
 }
 
-function decodeEconomicsQuote(value: unknown) {
+const paperMonitorVenues = ["binance", "bybit"] as const;
+
+function decodeEconomicsRoute(row: Record<string, unknown>, symbol: string) {
+  if (row.symbol !== undefined && row.symbol !== symbol) throw new Error("Unexpected Market Economics route symbol.");
+  const buyExchange = requireOneOf(row.buyExchange, paperMonitorVenues, "economics buy venue");
+  const sellExchange = requireOneOf(row.sellExchange, paperMonitorVenues, "economics sell venue");
+  if (buyExchange === sellExchange) throw new Error("Market Economics requires two different venues per route.");
+  return { symbol, buyExchange, sellExchange };
+}
+
+function decodeEconomicsQuote(value: unknown, symbol: string) {
   const quote = requireRecord(value, "observed market quote");
   return {
-    buyExchange: requireExchange(quote.buyExchange),
-    sellExchange: requireExchange(quote.sellExchange),
+    ...decodeEconomicsRoute(quote, symbol),
     evaluatedAt: requireTimestamp(quote.evaluatedAt, "quote evaluation time"),
     bestBid: requirePositiveNumericString(quote.bestBid, "best bid"),
     bestAsk: requirePositiveNumericString(quote.bestAsk, "best ask"),
@@ -662,30 +671,34 @@ function decodeEconomicsQuote(value: unknown) {
   };
 }
 
-function decodeMarketEconomics(value: unknown) {
+function decodeMarketEconomics(value: unknown, symbol: string) {
   const economics = requireRecord(value, "market economics");
   if (!Array.isArray(economics.directions) || economics.directions.length !== 2) {
     throw new Error("Unexpected market economics directions.");
   }
-  return {
-    minimumNetProfit: requireNonNegativeNumericString(economics.minimumNetProfit, "minimum net profit"),
-    directions: economics.directions.map((item: unknown) => {
-      const row = requireRecord(item, "market economics direction");
-      return {
-        buyExchange: requireExchange(row.buyExchange),
-        sellExchange: requireExchange(row.sellExchange),
-        lastEvaluatedAt: allowNull(row.lastEvaluatedAt, requireTimestamp, "last direction evaluation time"),
-        freshness: requireOneOf(row.freshness, ["fresh", "stale", "unavailable"] as const, "quote freshness"),
-        quote: allowNull(row.quote, decodeEconomicsQuote, "latest market quote"),
-      };
-    }),
-    bestFundedQuote: allowNull(economics.bestFundedQuote, decodeEconomicsQuote, "best funded quote"),
-  };
+  const directions = economics.directions.map((item: unknown) => {
+    const row = requireRecord(item, "market economics direction");
+    const route = decodeEconomicsRoute(row, symbol);
+    const quote = row.quote === null ? null : decodeEconomicsQuote(row.quote, symbol);
+    if (quote && (quote.buyExchange !== route.buyExchange || quote.sellExchange !== route.sellExchange)) {
+      throw new Error("Market Economics quote does not match its route.");
+    }
+    return { ...route, lastEvaluatedAt: allowNull(row.lastEvaluatedAt, requireTimestamp, "last direction evaluation time"),
+      freshness: requireOneOf(row.freshness, ["fresh", "stale", "unavailable"] as const, "quote freshness"), quote };
+  });
+  if (directions[0].buyExchange === directions[1].buyExchange) throw new Error("Duplicate Market Economics route.");
+  return { minimumNetProfit: requireNonNegativeNumericString(economics.minimumNetProfit, "minimum net profit"), directions,
+    bestFundedQuote: economics.bestFundedQuote === null ? null : decodeEconomicsQuote(economics.bestFundedQuote, symbol) };
 }
 
 function decodePaperMonitor(value: unknown) {
   const view = requireRecord(value, "paper execution monitor");
   const trial = view.trial === undefined ? null : requireRecord(view.trial, "PAPER-03 trial");
+  const symbol = trial ? requireOneOf(trial.symbol, ["BTC/USDT", "ETH/USDT"] as const, "trial pair") : "BTC/USDT";
+  const scope = trial?.venues ?? paperMonitorVenues;
+  if (!Array.isArray(scope) || scope.length !== 2 || !paperMonitorVenues.every((venue) => scope.includes(venue))) {
+    throw new Error("Unexpected PAPER-03 venue scope.");
+  }
   const fundedDirection = trial && requireRecord(trial.fundedDirection, "trial funded direction");
   const automation = allowNull(view.automation, requireRecord, "coordinator telemetry");
   const report = allowNull(view.lastReport, requireRecord, "last session report");
@@ -702,7 +715,8 @@ function decodePaperMonitor(value: unknown) {
   return {
     sampledAt: requireTimestamp(view.sampledAt, "monitor sampling time"),
     trial: trial && fundedDirection && {
-      symbol: requireOneOf(trial.symbol, ["BTC/USDT", "ETH/USDT"] as const, "trial pair"),
+      symbol,
+      venues: paperMonitorVenues,
       fundedDirection: {
         buyExchange: requireExchange(fundedDirection.buyExchange),
         sellExchange: requireExchange(fundedDirection.sellExchange),
@@ -726,7 +740,7 @@ function decodePaperMonitor(value: unknown) {
         freshness: requireOneOf(book.freshness, ["fresh", "stale", "invalid", "unavailable"] as const, "book freshness"),
       };
     }),
-    marketEconomics: view.marketEconomics === undefined ? null : allowNull(view.marketEconomics, decodeMarketEconomics, "market economics"),
+    marketEconomics: view.marketEconomics == null ? null : decodeMarketEconomics(view.marketEconomics, symbol),
     candidate: automation && allowNull(automation.lastCandidate, decodeMonitorCandidate, "latest candidate"),
     automationObservation: observation && { ...decodeMonitorObservation(observation),
       stage: requireOneOf(observation.stage, ["discovery", "recheck"] as const, "scan stage") },

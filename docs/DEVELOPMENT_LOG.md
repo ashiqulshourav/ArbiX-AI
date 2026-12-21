@@ -280,3 +280,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Generalized shared lot sizing and added read-only admission before net ranking and at delayed recheck. Either direction can qualify on actual funding. The guarded executor retains reservation, fill and recovery ownership. PAPER-03 keeps its original wallet baseline and reports the theoretical bidirectional inventory at the selected and minimum legal sizes.
 - On the worktree based on `983aea0`, 37 focused serial engine cases and both package typechecks passed. No feeds, public requests, build or market trial ran. Phase 2 requires approval. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification and funding model](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-1-bidirectional-paper-selection)
+
+## 2026-12-21 | Multi-exchange Phase 2
+
+- Fixed the Binance–Bybit venue set and one BTC/USDT or ETH/USDT symbol across discovery, rule refresh, subscriptions, scanning, guarded admission and status. A successful catalogue response that omits the selected pair withdraws rules immediately. The existing monitor retains two keyed directional observations and one best funded estimate with no extra scans, status requests or SQLite writes.
+- On the worktree based on `13a3b8c`, 29 focused engine and 6 dashboard cases passed serially, and both package typechecks passed. No dashboard build, application launch or exchange request ran. Phase 3 and any public trial require separate approval. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-2-scoped-paper-session)

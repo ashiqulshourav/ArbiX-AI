@@ -5,7 +5,7 @@ import {
   fetchBybitMarkets,
   fetchOkxMarkets,
 } from "./market-discovery.js";
-import { RESEARCH_VENUES } from "../ops/paper-research-sizes.js";
+import { PAPER03_VENUES } from "../ops/paper03-profile.js";
 import { fetchSpotFixture } from "../ops/spot-rest-fixture.js";
 import { validateMarketOrderRules } from "./trading-rules.js";
 
@@ -224,15 +224,28 @@ describe("exchange market metadata discovery", () => {
   it("PAPER-03 discovery excludes a failing OKX catalogue transport", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       if (new URL(String(input)).hostname.endsWith("okx.com")) return new Response("", { status: 503 });
-      return fetchSpotFixture(input);
+      const fixture = await (await fetchSpotFixture(input)).text();
+      const btc = JSON.parse(fixture);
+      const eth = JSON.parse(fixture.replaceAll("BTC", "ETH"));
+      return Response.json(btc.symbols ? { symbols: [...btc.symbols, ...eth.symbols] }
+        : { ...btc, result: { list: [...btc.result.list, ...eth.result.list] } });
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await discoverMarkets(undefined, { logSummary: false, venues: RESEARCH_VENUES });
+    const result = await discoverMarkets(undefined, { logSummary: false, venues: PAPER03_VENUES, symbol: "ETH/USDT" });
 
     expect(result.markets.map(({ exchange }) => exchange)).toEqual(["binance", "bybit"]);
+    expect(result.markets.map(({ symbol }) => symbol)).toEqual(["ETH/USDT", "ETH/USDT"]);
+    expect([...result.matchedMarkets.keys()]).toEqual(["ETH/USDT"]);
     expect(result.failedExchanges).toEqual([]);
     expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname))
       .toEqual(["/api/v3/exchangeInfo", "/v5/market/instruments-info"]);
+  });
+
+  it("PAPER-03 Phase 2 distinguishes a successful empty scoped catalogue from a transport failure", async () => {
+    vi.stubGlobal("fetch", vi.fn(fetchSpotFixture));
+    const result = await discoverMarkets(undefined, { logSummary: false, venues: PAPER03_VENUES, symbol: "ETH/USDT" });
+    expect(result.markets).toEqual([]);
+    expect(result.failedExchanges).toEqual([]);
   });
 });

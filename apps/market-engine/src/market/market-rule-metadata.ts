@@ -57,13 +57,15 @@ export class MarketRuleMetadata {
     binance: emptyVenue(), bybit: emptyVenue(), okx: emptyVenue(), gate: emptyVenue(),
   };
 
-  accept(discovery: MarketDiscoveryResult) {
+  accept(discovery: MarketDiscoveryResult, scopedVenues?: readonly MarketExchangeId[]) {
     const observedAt = new Date().toISOString();
     const observedTick = performance.now();
     for (const exchange of MARKET_VENUES) {
+      if (scopedVenues && !scopedVenues.includes(exchange)) continue;
       const current = this.venues[exchange];
       const received = discovery.markets.filter((market) => market.exchange === exchange);
-      if (discovery.failedExchanges.includes(exchange) || received.length === 0) {
+      // A scoped catalogue can be successfully read after its selected symbol is withdrawn.
+      if (discovery.failedExchanges.includes(exchange) || (!scopedVenues && received.length === 0)) {
         current.lastError = "No usable venue catalogue was received.";
         continue;
       }

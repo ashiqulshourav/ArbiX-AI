@@ -28,9 +28,8 @@ import { DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArb
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
-import { describePaper03BidirectionalFunding, PAPER03_SUBMISSION_LIMIT, PAPER03_WINDOW_MS,
+import { describePaper03BidirectionalFunding, PAPER03_SUBMISSION_LIMIT, PAPER03_VENUES, PAPER03_WINDOW_MS,
   selectPaper03Quantity, type Paper03Profile } from "../ops/paper03-profile.js";
-import { RESEARCH_VENUES } from "../ops/paper-research-sizes.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
   ExecutionPersistenceRepository,
@@ -157,6 +156,7 @@ export class MarketEngineRuntime {
   private metadataController: AbortController | null = null;
   private metadataTask: Promise<void> | null = null;
   private readonly marketVenues: readonly MarketExchangeId[];
+  private readonly paper03?: Paper03Profile;
   private readonly scanQuantities: Record<string, string>;
   private readonly readOnlyPreview: boolean;
   private readonly paperAutomation?: PaperExecutionCoordinator;
@@ -192,12 +192,25 @@ export class MarketEngineRuntime {
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
     this.readOnlyPreview = config.readOnlyPreview === true;
-    const core = config.paper03 ? RESEARCH_VENUES : config.coreMarketVenues ?? CORE_MARKET_VENUES;
+    const profile = config.paper03;
+    if (profile) {
+      if ((profile.symbol !== "BTC/USDT" && profile.symbol !== "ETH/USDT") || `${profile.baseAsset}/USDT` !== profile.symbol) {
+        throw new Error("PAPER-03 requires exactly one supported BTC/USDT or ETH/USDT pair.");
+      }
+      const venueLists = [profile.venues, config.coreMarketVenues ?? profile.venues];
+      if (venueLists.some((requested) => requested.length !== PAPER03_VENUES.length ||
+        !PAPER03_VENUES.every((venue) => requested.includes(venue)))) {
+        throw new Error("PAPER-03 requires Binance and Bybit only.");
+      }
+      this.paper03 = Object.freeze({ ...profile, venues: PAPER03_VENUES,
+        fundedDirection: Object.freeze({ buyExchange: PAPER03_VENUES[0], sellExchange: PAPER03_VENUES[1] }) });
+    }
+    const core = this.paper03?.venues ?? config.coreMarketVenues ?? CORE_MARKET_VENUES;
     if (core.length < 2 || new Set(core).size !== core.length || !core.every((venue) => CORE_MARKET_VENUES.includes(venue))) {
       throw new Error("Choose at least two distinct core public market venues.");
     }
-    this.marketVenues = !config.paper03 && config.enableGatePublicSpot ? [...core, "gate"] : [...core];
-    this.scanQuantities = config.paper03 ? {} : { ...DEFAULT_SCAN_QUANTITIES, ...config.quantities };
+    this.marketVenues = this.paper03?.venues ?? (config.enableGatePublicSpot ? [...core, "gate"] : [...core]);
+    this.scanQuantities = this.paper03 ? {} : { ...DEFAULT_SCAN_QUANTITIES, ...config.quantities };
     this.adapterShutdownTimeoutMs = config.adapterShutdownTimeoutMs ?? 8_000;
     if (!Number.isInteger(this.adapterShutdownTimeoutMs) || this.adapterShutdownTimeoutMs <= 0) {
       throw new Error("Invalid adapter shutdown timeout.");
@@ -405,11 +418,12 @@ export class MarketEngineRuntime {
         config.executionPersistence?.hasDurableControlStorage() && !this.startupHydrationError) {
       this.paperAutomation = new PaperExecutionCoordinator({
         minNetProfit,
-        submissionLimit: config.paper03 ? PAPER03_SUBMISSION_LIMIT : undefined,
+        submissionLimit: this.paper03 ? PAPER03_SUBMISSION_LIMIT : undefined,
         canObserve: () => this.canScan(),
         canSubmit: () => this.canSubmitAutomatedPaper(),
         checkAdmission: (candidate, market) => this.paperExecutor.checkAdmission(candidate, market),
-        economics: new PaperMarketEconomics(config.paper03?.symbol ?? "BTC/USDT", minNetProfit, this.capitalManager, this.wallet),
+        economics: new PaperMarketEconomics(this.paper03?.symbol ?? "BTC/USDT", this.paper03?.venues ?? PAPER03_VENUES,
+          minNetProfit, this.capitalManager, this.wallet),
         scan: (market, venues, onQuote) => scanArbitrage({
           markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
           quantities: this.scanQuantities, marketMetadataIssue: this.scannerMetadataIssue, onQuote,
@@ -452,7 +466,7 @@ export class MarketEngineRuntime {
     this.adapterStopTask = null;
     this.adapterShutdownFailures = [];
     this.startupError = null;
-    if (this.config.paper03) this.armPaper03Window(this.config.paper03.symbol);
+    if (this.paper03) this.armPaper03Window(this.paper03.symbol);
     this.startupTask = this.startInternal(controller.signal);
     return this.startupTask;
   }
@@ -476,9 +490,10 @@ export class MarketEngineRuntime {
 
   private async startInternal(signal: AbortSignal): Promise<void> {
     try {
-      const paper03 = this.config.paper03;
-      const discovery = paper03 || this.config.coreMarketVenues
-        ? await discoverMarkets(signal, { includeGate: paper03 ? undefined : this.config.enableGatePublicSpot, venues: this.marketVenues })
+      const paper03 = this.paper03;
+      const discovery = paper03 ? await this.discoverPaper03Markets(paper03, signal)
+        : this.config.coreMarketVenues
+        ? await discoverMarkets(signal, { includeGate: this.config.enableGatePublicSpot, venues: this.marketVenues })
         : this.config.enableGatePublicSpot
         ? await discoverMarkets(signal, { includeGate: true })
         : await discoverMarkets(signal);
@@ -499,9 +514,8 @@ export class MarketEngineRuntime {
         );
       }
       const metadata = new MarketRuleMetadata();
-      metadata.accept(discovery);
-      const mapping = mapMarkets(discovery.markets.filter(({ exchange, symbol }) =>
-        (!paper03 || this.marketVenues.includes(exchange)) && !metadata.issue(exchange, symbol)));
+      metadata.accept(discovery, paper03?.venues);
+      const mapping = mapMarkets(discovery.markets.filter(({ exchange, symbol }) => !metadata.issue(exchange, symbol)));
 
       this.discovery = discovery;
       this.mapping = mapping;
@@ -826,14 +840,32 @@ export class MarketEngineRuntime {
 
   private async refreshMetadata(signal: AbortSignal): Promise<void> {
     try {
-      const discovery = await discoverMarkets(signal, {
-        logSummary: false, ...(!this.config.paper03 && this.config.enableGatePublicSpot && { includeGate: true }),
-        ...((this.config.paper03 || this.config.coreMarketVenues) && { venues: this.marketVenues }),
-      });
-      if (!signal.aborted) this.metadata.accept(discovery);
+      const discovery = this.paper03 ? await this.discoverPaper03Markets(this.paper03, signal, false)
+        : await discoverMarkets(signal, {
+          logSummary: false, ...(this.config.enableGatePublicSpot && { includeGate: true }),
+          ...(this.config.coreMarketVenues && { venues: this.marketVenues }),
+        });
+      if (!signal.aborted) this.metadata.accept(discovery, this.paper03?.venues);
     } catch (error) {
       if (!signal.aborted) this.metadata.failed(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  private async discoverPaper03Markets(scope: Paper03Profile, signal: AbortSignal, logSummary?: boolean): Promise<MarketDiscoveryResult> {
+    const discovery = await discoverMarkets(signal, { venues: scope.venues, symbol: scope.symbol, ...(logSummary === false && { logSummary }) });
+    const markets = discovery.markets.filter(({ exchange, symbol }) => this.inScope(exchange, symbol));
+    const exchangeCounts = { binance: 0, bybit: 0, okx: 0 };
+    for (const { exchange } of markets) {
+      if (exchange === "binance" || exchange === "bybit") exchangeCounts[exchange]++;
+    }
+    const matchedMarkets = new Map<string, SpotMarket[]>();
+    if (exchangeCounts.binance && exchangeCounts.bybit) matchedMarkets.set(scope.symbol, markets);
+    return { markets, matchedMarkets, exchangeCounts,
+      failedExchanges: discovery.failedExchanges.filter((exchange) => this.inScope(exchange, scope.symbol)) };
+  }
+
+  private inScope(exchange: MarketExchangeId, symbol: string): boolean {
+    return !this.paper03 || (symbol === this.paper03.symbol && this.paper03.venues.some((venue) => venue === exchange));
   }
 
   private resolveExecutionMarket(
@@ -842,6 +874,7 @@ export class MarketEngineRuntime {
   ): MappedMarket {
     const exchanges: MappedMarket["exchanges"] = {};
     for (const exchange of [buyExchange, sellExchange]) {
+      if (!this.inScope(exchange, symbol)) throw new Error("Opportunity is outside the PAPER-03 session scope.");
       const issue = this.metadata.issue(exchange, symbol);
       if (issue) {
         throw new Error(`Market metadata is ${issue === "staleMarketMetadata" ? "stale" : "unavailable"} for ${exchange} ${symbol}.`);
@@ -888,9 +921,10 @@ export class MarketEngineRuntime {
       binance: 0,
       bybit: 0,
       okx: 0,
-      ...(this.config.enableGatePublicSpot && { gate: 0 }),
+      ...(!this.paper03 && this.config.enableGatePublicSpot && { gate: 0 }),
     };
     const trackerStatus = this.executionTracker.getStatus();
+    const books = this.getOrderBooks();
     return {
       ...this.getControlStatus(trackerStatus),
       activeExecutions: trackerStatus.activeExecutions,
@@ -919,8 +953,8 @@ export class MarketEngineRuntime {
         ...failure,
       })),
       orderBooks: {
-        registered: orderBookManager.getCount(),
-        status: orderBookManager.getStatus(),
+        registered: books.length,
+        status: books,
       },
     };
   }
@@ -929,9 +963,9 @@ export class MarketEngineRuntime {
     const tracker = this.executionTracker.getOpenCycleSummary(6);
     const priorityIds = [...tracker.unresolvedIds, ...tracker.activeIds];
     const now = Date.now();
-    const paper03 = this.config.paper03;
+    const paper03 = this.paper03;
     const symbol = paper03?.symbol ?? "BTC/USDT";
-    const books = RESEARCH_VENUES.map((exchange) => {
+    const books = (paper03?.venues ?? PAPER03_VENUES).map((exchange) => {
       const book = orderBookManager.get(exchange, symbol);
       const connection = orderBookManager.getConnectionState(exchange, symbol) ?? null;
       const updatedAt = book?.getLastUpdatedAt() || null;
@@ -954,6 +988,7 @@ export class MarketEngineRuntime {
         sampledAt: now,
         ...(paper03 && { trial: {
           symbol,
+          venues: paper03.venues,
           fundedDirection: paper03.fundedDirection,
           referenceMark: paper03.referenceMark.toFixed(),
           quantity: this.scanQuantities[symbol] ?? null,
@@ -964,8 +999,9 @@ export class MarketEngineRuntime {
           bidirectionalFunding: this.paper03Funding,
         } }),
         books,
-        marketEconomics: this.paperAutomation?.getMarketEconomics(now, this.started && books.every(({ exchange, freshness }) =>
-          freshness === "fresh" && !this.scannerMetadataIssue(exchange, symbol))) ?? null,
+        marketEconomics: this.paperAutomation?.getMarketEconomics(now, (venue) => this.started &&
+          books.some(({ exchange, freshness }) => exchange === venue && freshness === "fresh") &&
+          !this.scannerMetadataIssue(venue, symbol)) ?? null,
         automation: this.paperAutomation?.getTelemetry() ?? null,
         diagnosticObservation: research?.lastObservation ?? null,
         diagnosticEstimate: research?.diagnosticEstimate ?? null,
@@ -1016,7 +1052,7 @@ export class MarketEngineRuntime {
 
   private canSubmitAutomatedPaper(): boolean {
     if (!this.canScan() || this.paperExecutor.getMutationBlockReason()) return false;
-    if (this.config.paper03 && (!this.paper03Window || performance.now() >= this.paper03Window.deadline)) return false;
+    if (this.paper03 && (!this.paper03Window || performance.now() >= this.paper03Window.deadline)) return false;
     const status = this.executionTracker.getStatus();
     return status.activeExecutionCount === 0 && status.unresolvedExecutionCount === 0;
   }
@@ -1041,7 +1077,8 @@ export class MarketEngineRuntime {
   }
 
   getOrderBooks() {
-    return orderBookManager.getStatus();
+    const books = orderBookManager.getStatus();
+    return this.paper03 ? books.filter(({ exchange, symbol }) => this.inScope(exchange, symbol)) : books;
   }
 
   getRiskStatus() {
@@ -1079,7 +1116,7 @@ export class MarketEngineRuntime {
   }
 
   scanSizes(symbol: string, variants: readonly { quantity: string; onQuote?: (quote: ScannedQuote) => void }[]) {
-    if (!this.canScan()) {
+    if (!this.canScan() || (this.paper03 && symbol !== this.paper03.symbol)) {
       return variants.map(() => emptyArbitrageScan<MarketExchangeId>());
     }
     return scanArbitrageBatch(this.scannerConfig(), variants.map(({ quantity, onQuote }) => ({

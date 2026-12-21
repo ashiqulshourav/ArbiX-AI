@@ -18,6 +18,7 @@ function display(value: string | number | null | undefined, unit = ""): string {
 
 type Economics = NonNullable<PaperMonitorPayload["marketEconomics"]>;
 type EconomicsQuote = Economics["bestFundedQuote"];
+const routeKey = ({ symbol, buyExchange, sellExchange }: Economics["directions"][number]) => `${symbol}:${buyExchange}:${sellExchange}`;
 
 function MarketEconomics({ economics, baseAsset }: { economics: Economics | null; baseAsset: string }) {
   if (!economics) return <SectionCard title="Market Economics"><p>Quote economics unavailable.</p></SectionCard>;
@@ -48,18 +49,18 @@ function MarketEconomics({ economics, baseAsset }: { economics: Economics | null
     subtitle={`Estimated quotes at the evaluated size. Positive shortfall is below the ${economics.minimumNetProfit} USDT minimum net.`}>
     <div className="scanner-table-scroll"><table className="data-table">
       <thead><tr><th scope="col">Metric</th>
-        {economics.directions.map((direction) => <th scope="col" key={direction.buyExchange}>
+        {economics.directions.map((direction) => <th scope="col" key={routeKey(direction)}>
           {route(direction)}<br /><small>{quoteLabel[direction.freshness]}</small>
         </th>)}
         <th scope="col">Best funded this session{best && <><br /><small>{route(best)}</small></>}</th>
       </tr></thead>
       <tbody>
         <tr><th scope="row">Last evaluation (UTC)</th>
-          {economics.directions.map((direction) => <td key={direction.buyExchange}>{time(direction.lastEvaluatedAt)}</td>)}
+          {economics.directions.map((direction) => <td key={routeKey(direction)}>{time(direction.lastEvaluatedAt)}</td>)}
           <td>{time(best?.evaluatedAt ?? null)}</td>
         </tr>
         {metrics.map(([label, value]) => <tr key={label}><th scope="row">{label}</th>
-          {economics.directions.map((direction) => <td key={direction.buyExchange}>{value(direction.quote)}</td>)}
+          {economics.directions.map((direction) => <td key={routeKey(direction)}>{value(direction.quote)}</td>)}
           <td>{value(best)}</td>
         </tr>)}
       </tbody>
@@ -123,6 +124,7 @@ export function PaperExecutionMonitor() {
         {trial && <SectionCard title="PAPER-03 trial"
           action={<StatusBadge>{trial.timedOut ? "Time limit reached" : trial.endsAt === null ? "Idle" : "Window open"}</StatusBadge>}>
           <p>{symbol} · {trial.windowSeconds} s from Start · up to {trial.submissionLimit} guarded submission</p>
+          <p>Venue scope · {trial.venues.map((venue) => exchangeLabel[venue]).join(" and ")}</p>
           <p>Funded direction at setup · Buy on {exchangeLabel[trial.fundedDirection.buyExchange]} · Sell on {exchangeLabel[trial.fundedDirection.sellExchange]}</p>
           <p>Allocations · Binance {display(view.capital?.exchangeAllocations.binance, "USDT")} · Bybit {display(view.capital?.exchangeAllocations.bybit, "USDT")}</p>
           <p>Reference {trial.referenceMark} USDT/{baseAsset} · Size {trial.quantity === null ? "set from venue rules at Start" : `${trial.quantity} ${baseAsset}`}

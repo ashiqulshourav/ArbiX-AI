@@ -149,7 +149,7 @@ describe("scanArbitrage", () => {
     expect(onQuote).toHaveBeenCalledTimes(2);
     expect(onQuote).toHaveBeenCalledWith(expect.objectContaining({
       buyExchange: "binance", sellExchange: "bybit", fees: "0.197", netProfit: "-1.197",
-    }), oldestBookAt + 2_000);
+    }), oldestBookAt + 2_000, SYMBOL);
   });
 
   it("reuses the same book depth and decision time across all research quantities", () => {

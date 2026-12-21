@@ -45,7 +45,7 @@ it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates d
     evaluatedDirections: 0, rejectedDirections: 2, skippedMarkets: 0, positiveCandidates: 0 };
   const buyLeg = { exchange: "binance", status: "filled", filledAmount: "0.1", filledQuoteAmount: "10",
     residualBaseExposure: "0.1", feeAsset: "USDT", feeAmount: "0.01", feeQuoteValue: "0.01", reason: null };
-  const economicsQuote = { buyExchange: "binance", sellExchange: "bybit", evaluatedAt: now - 42,
+  const economicsQuote = { symbol, buyExchange: "binance", sellExchange: "bybit", evaluatedAt: now - 42,
     bestAsk: "100", bestBid: "100.15", quantity: "0.1", buyCost: "10.01", sellRevenue: "10.015",
     grossProfit: "0.005", buyFee: "0.01001", sellFee: "0.010015", netProfit: "-0.015025", topOfBookSpreadBps: "15",
     feeBreakEvenSpreadBps: "20.02002002002002002", minimumNetShortfall: "0.025025", funding: "funded" };
@@ -55,12 +55,12 @@ it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates d
       lastEstimatedNetProfit: "0.08", lastOutcome: "Sell leg pending reconciliation." },
     paperMonitor: {
       sampledAt: now,
-      trial: { symbol, fundedDirection: { buyExchange: "binance", sellExchange: "bybit" },
+      trial: { symbol, venues: ["binance", "bybit"], fundedDirection: { buyExchange: "binance", sellExchange: "bybit" },
         referenceMark: "100", quantity: "0.1", windowSeconds: 90, submissionLimit: 1, endsAt: now + 60_000, timedOut: false },
       marketEconomics: { minimumNetProfit: "0.01", directions: [
-        { buyExchange: "binance", sellExchange: "bybit", lastEvaluatedAt: now - 42,
+        { symbol, buyExchange: "binance", sellExchange: "bybit", lastEvaluatedAt: now - 42,
           freshness: baseAsset === "ETH" ? "stale" : "fresh", quote: economicsQuote },
-        { buyExchange: "bybit", sellExchange: "binance", lastEvaluatedAt: now - 42, freshness: "unavailable", quote: null },
+        { symbol, buyExchange: "bybit", sellExchange: "binance", lastEvaluatedAt: now - 42, freshness: "unavailable", quote: null },
       ], bestFundedQuote: economicsQuote },
       books: [
         { exchange: "binance", symbol, connection: "connected", updatedAt: now - 42, ageMs: 42, freshness: "fresh" },
@@ -122,6 +122,9 @@ it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates d
   expect(screen.getByText("10.1 USDT")).toBeTruthy();
   expect(screen.getByText("100.0 MiB")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "PAPER-03 trial" })).toBeTruthy();
+  expect(screen.getByText("Venue scope · Binance and Bybit")).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: /^Binance buy.*Bybit sell/ })).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: /Bybit buy.*Binance sell.*Unavailable/ })).toBeTruthy();
   expect(screen.getByRole("heading", { name: `${symbol} feed` })).toBeTruthy();
   expect(screen.getByText("Funded direction at setup · Buy on Binance · Sell on Bybit")).toBeTruthy();
   expect(screen.getByText("Allocations · Binance 19.25 USDT · Bybit 18.75 USDT")).toBeTruthy();

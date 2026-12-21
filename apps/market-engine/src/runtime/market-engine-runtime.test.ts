@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildApiApp } from "../api/app.js";
 import { discoverMarkets } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
-import { scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
+import { emptyArbitrageScan, scanArbitrage } from "../arbitrage/arbitrage-scanner.js";
 import { MultiCoinOrderBookManager, orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { MARKET_METADATA_MAX_AGE_MS, MARKET_METADATA_REFRESH_MS } from "../market/market-rule-metadata.js";
 import { OrderBook } from "../orderbook/order-book.js";
@@ -13,7 +13,7 @@ import { EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
 import { MarketEngineRuntime, type MarketEngineRuntimeConfig } from "./market-engine-runtime.js";
 import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
-import { createPaper03Profile, PAPER03_WINDOW_MS, selectPaper03Quantity } from "../ops/paper03-profile.js";
+import { createPaper03Profile, PAPER03_VENUES, PAPER03_WINDOW_MS, selectPaper03Quantity } from "../ops/paper03-profile.js";
 import { PaperExecutionCoordinator } from "./paper-execution-coordinator.js";
 import { PaperMarketEconomics } from "./paper-market-economics.js";
 
@@ -38,16 +38,16 @@ vi.mock("../market/market-discovery.js", async (importOriginal) => {
 
 vi.mock("../adapters/binance/binance-orderbook-client.js", () => ({
   BinanceOrderBookClient: class BinanceOrderBookClient {
-    constructor(_markets: unknown[]) {}
-    start(): void { adapterStarts.binance(); }
+    constructor(private readonly markets: unknown[]) {}
+    start(): void { adapterStarts.binance(this.markets); }
     async stop(): Promise<void> { await adapterStops.binance(); }
   },
 }));
 
 vi.mock("../adapters/bybit/bybit-orderbook-client.js", () => ({
   BybitOrderBookClient: class BybitOrderBookClient {
-    constructor(_markets: unknown[]) {}
-    start(): void { adapterStarts.bybit(); }
+    constructor(private readonly markets: unknown[]) {}
+    start(): void { adapterStarts.bybit(this.markets); }
     async stop(): Promise<void> { await adapterStops.bybit(); }
   },
 }));
@@ -207,7 +207,7 @@ describe("MarketEngineRuntime lifecycle", () => {
       expect(discoverMarkets).not.toHaveBeenCalled();
       loadFreshBooks();
       await startAndQueue();
-      expect(discoverMarkets).toHaveBeenCalledWith(expect.any(AbortSignal), { includeGate: undefined, venues: ["binance", "bybit"] });
+      expect(discoverMarkets).toHaveBeenCalledWith(expect.any(AbortSignal), { symbol: "BTC/USDT", venues: ["binance", "bybit"] });
       expect(adapterStarts.okx).not.toHaveBeenCalled();
       expect(runtime.getPaperExecutionMonitor().paperMonitor.trial).toMatchObject({ quantity: "0.15", timedOut: false,
         bidirectionalFunding: { sharedGrid: "0.001", selectedSize: { seedValueAtReference: "60.03", fitsTrialCeiling: false },
@@ -304,13 +304,13 @@ describe("MarketEngineRuntime lifecycle", () => {
     });
 
     it("PAPER-03 enrolls only ETH on Binance and Bybit and reports its rule-sized quantity and book freshness", async () => {
-      const paper03 = createPaper03Profile("2500", "50", "ETH/USDT");
+      const paper03 = { ...createPaper03Profile("2500", "50", "ETH/USDT") };
       const btc = sharedMarketDiscovery();
       const eth = sharedMarketDiscovery("ETH").markets.map((market) => ({
         ...market, minQuantity: "0.0006", minNotional: "10",
         quantityStepSize: market.exchange === "binance" ? "0.0002" : "0.0003",
       }));
-      vi.mocked(discoverMarkets).mockResolvedValue({ ...btc, markets: [...btc.markets, ...eth] });
+      vi.mocked(discoverMarkets).mockResolvedValue({ ...btc, markets: [...btc.markets, ...eth, { ...eth[0]!, exchange: "gate" }] });
       for (const exchange of ["binance", "bybit"] as const) {
         const book = new OrderBook();
         book.loadSnapshot({ updateId: 1, bids: [{ price: "2499", quantity: "1" }], asks: [{ price: "2500", quantity: "1" }] });
@@ -318,28 +318,81 @@ describe("MarketEngineRuntime lifecycle", () => {
         orderBookManager.setConnectionState(exchange, "ETH/USDT", "connected");
       }
       runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances,
-        symbols: ["BTC", "ETH"], coreMarketVenues: ["binance", "bybit", "okx"], enableGatePublicSpot: true });
+        symbols: ["BTC", "ETH"], enableGatePublicSpot: true });
       const app = buildApiApp(runtime);
       const started = await app.inject({ method: "POST", url: "/control/start" });
       await app.close();
       expect(started.statusCode).toBe(200);
+      // Changes to the caller-owned input must not retarget the active runtime or its refresh.
+      paper03.symbol = "BTC/USDT";
+      Reflect.set(paper03, "venues", ["gate", "okx"]);
       const status = started.json();
       expect(status).toMatchObject({ masterState: "RUNNING", markets: { symbols: ["ETH/USDT"],
         metadata: { configuredVenues: ["binance", "bybit"] } } });
       expect(Object.keys(status.markets.metadata.venues)).toEqual(["binance", "bybit"]);
       await vi.advanceTimersByTimeAsync(1);
 
-      expect(discoverMarkets).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), { includeGate: undefined, venues: ["binance", "bybit"] });
+      expect(discoverMarkets).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), { symbol: "ETH/USDT", venues: ["binance", "bybit"] });
       expect(runtime.getMarkets().map(({ symbol, exchanges }) => [symbol, Object.keys(exchanges)])).toEqual([["ETH/USDT", ["binance", "bybit"]]]);
       expect(adapterStarts.binance).toHaveBeenCalledOnce();
       expect(adapterStarts.bybit).toHaveBeenCalledOnce();
+      expect(adapterStarts.binance).toHaveBeenCalledWith([{ symbol: "ETH/USDT", exchangeSymbol: "ETHUSDT" }]);
+      expect(adapterStarts.bybit).toHaveBeenCalledWith([{ symbol: "ETH/USDT", exchangeSymbol: "ETHUSDT" }]);
       expect(adapterStarts.okx).not.toHaveBeenCalled();
+      expect(status.orderBooks.registered).toBe(2);
+      expect(runtime.getOrderBooks().map(({ symbol }) => symbol)).toEqual(["ETH/USDT", "ETH/USDT"]);
+      expect(runtime.scanSizes("BTC/USDT", [{ quantity: "0.001" }])[0]?.evaluatedDirections).toBe(0);
       expect(runtime.getPaperExecutionMonitor()).toMatchObject({ paperAutomation: { submissions: 0 }, paperMonitor: {
-        trial: { symbol: "ETH/USDT", referenceMark: "2500", quantity: "0.006", windowSeconds: 90, submissionLimit: 1,
+        trial: { symbol: "ETH/USDT", venues: ["binance", "bybit"], referenceMark: "2500", quantity: "0.006", windowSeconds: 90, submissionLimit: 1,
           fundedDirection: { buyExchange: "binance", sellExchange: "bybit" } },
         books: [{ exchange: "binance", symbol: "ETH/USDT", freshness: "fresh" }, { exchange: "bybit", symbol: "ETH/USDT", freshness: "fresh" }],
         capital: { activeGlobalCapitalLimit: "40", exchangeAllocations: { binance: "20", bybit: "20" } },
       } });
+      await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+      expect(discoverMarkets).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
+        symbol: "ETH/USDT", venues: ["binance", "bybit"], logSummary: false,
+      });
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.marketEconomics?.directions.map(({ symbol, buyExchange, sellExchange }) =>
+        [symbol, buyExchange, sellExchange])).toEqual([["ETH/USDT", "binance", "bybit"], ["ETH/USDT", "bybit", "binance"]]);
+      expect(runtime.getStatus().adapters.configured).toBe(2);
+    });
+
+    it("PAPER-03 Phase 2 rejects a different explicit venue set before opening adapters", () => {
+      const paper03 = createPaper03Profile("2500", "50", "ETH/USDT");
+      expect(Object.isFrozen(paper03)).toBe(true);
+      expect(Object.isFrozen(paper03.venues)).toBe(true);
+      expect(() => makeRuntime({ paper03, coreMarketVenues: ["binance", "okx"] })).toThrow(/requires Binance and Bybit only/);
+      const unapproved = { ...paper03 };
+      Reflect.set(unapproved, "venues", ["binance", "gate"]);
+      expect(() => makeRuntime({ paper03: unapproved, coreMarketVenues: undefined })).toThrow(/requires Binance and Bybit only/);
+      expect(discoverMarkets).not.toHaveBeenCalled();
+      expect(adapterStarts.binance).not.toHaveBeenCalled();
+      expect(adapterStarts.bybit).not.toHaveBeenCalled();
+    });
+
+    it("PAPER-03 Phase 2 invalidates a withdrawn scoped market even while the books are fresh", async () => {
+      const paper03 = createPaper03Profile("100");
+      setBybit(2, "98", "99");
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.marketEconomics?.directions.map(({ freshness }) => freshness))
+        .toEqual(["fresh", "fresh"]);
+
+      // The scoped Bybit catalogue replied successfully but omitted the enrolled pair.
+      const discovery = sharedMarketDiscovery();
+      vi.mocked(discoverMarkets).mockResolvedValueOnce({ ...discovery,
+        markets: discovery.markets.filter(({ exchange }) => exchange === "binance") });
+      await vi.advanceTimersByTimeAsync(MARKET_METADATA_REFRESH_MS);
+      const binance = orderBookManager.get("binance", "BTC/USDT")!;
+      binance.loadSnapshot({ updateId: 3, bids: [{ price: "98", quantity: "1" }], asks: [{ price: "99", quantity: "1" }] });
+      setBybit(3, "102", "103");
+      const monitor = runtime.getPaperExecutionMonitor().paperMonitor;
+      expect(monitor.books.map(({ freshness }) => freshness)).toEqual(["fresh", "fresh"]);
+      expect(monitor.marketEconomics?.directions.map(({ freshness }) => freshness)).toEqual(["stale", "stale"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.automation?.lastObservation?.diagnostics.unavailableMarketMetadata).toBe(2);
+      expect(runtime.getStatus().paperAutomation?.submissions).toBe(0);
     });
 
     it.each(["binance", "bybit"] as const)("PAPER-03 blocks Start before feeds when required %s rules are malformed", async (venue) => {
@@ -627,7 +680,7 @@ describe("MarketEngineRuntime lifecycle", () => {
       const reverse = loadPrices(scenario === "tie" ? "102" : "103", "104", "98", "99");
       const execute = vi.fn();
       const coordinator = new PaperExecutionCoordinator({ minNetProfit: "0.01", canObserve: () => true, canSubmit: () => true,
-        economics: new PaperMarketEconomics(market!.symbol, "0.01", runtime.capitalManager, runtime.wallet),
+        economics: new PaperMarketEconomics(market!.symbol, PAPER03_VENUES, "0.01", runtime.capitalManager, runtime.wallet),
         scan: () => ({ ...forward, opportunities: scenario === "tie"
           ? [...reverse.opportunities, ...forward.opportunities] : [...forward.opportunities, ...reverse.opportunities] }),
         checkAdmission: (candidate, candidateMarket) => scenario === "unknown" && candidate.buyExchange === "bybit"
@@ -641,6 +694,38 @@ describe("MarketEngineRuntime lifecycle", () => {
         expect(coordinator.getTelemetry().lastCandidate).toMatchObject({ buyExchange: scenario === "rank" ? "bybit" : "binance" });
         expect(reserve).not.toHaveBeenCalled();
         expect(execute).not.toHaveBeenCalled();
+      } finally {
+        coordinator.stop();
+      }
+    });
+
+    it.each(["other pair", "other venue", "stale evidence"] as const)("PAPER-03 Phase 2 excludes %s from ranking", async (scenario) => {
+      const profile = createPaper03Profile("100");
+      runtime = makeRuntime({ paper03: profile, enablePaperAutomation: false,
+        capital: profile.capital, initialBalances: profile.initialBalances });
+      await runtime.start();
+      const market = runtime.getMarkets()[0]!;
+      const clean = opportunityFor(market);
+      const outliers = {
+        "other pair": { ...clean, symbol: "ETH/USDT" },
+        "other venue": { ...clean, sellExchange: "okx" as const },
+        "stale evidence": { ...clean, orderBooks: { ...clean.orderBooks, buy: { ...clean.orderBooks.buy, observedAt: Date.now() - 2_001 } } },
+      };
+      const checkAdmission = vi.spyOn(runtime.paperExecutor, "checkAdmission");
+      const execute = vi.fn();
+      const coordinator = new PaperExecutionCoordinator({ minNetProfit: "0.01", canObserve: () => true, canSubmit: () => true,
+        economics: new PaperMarketEconomics(market.symbol, PAPER03_VENUES, "0.01", runtime.capitalManager, runtime.wallet),
+        scan: () => ({ ...emptyArbitrageScan(), opportunities: [outliers[scenario]], evaluatedDirections: 1 }),
+        checkAdmission: (candidate, candidateMarket) => runtime.paperExecutor.checkAdmission(candidate, candidateMarket), execute,
+      });
+      try {
+        coordinator.start([{ market, venues: PAPER03_VENUES,
+          books: PAPER03_VENUES.map((venue) => orderBookManager.get(venue, market.symbol)!) }]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(coordinator.getTelemetry().lastCandidate).toBeNull();
+        expect(checkAdmission).toHaveBeenCalledTimes(scenario === "stale evidence" ? 1 : 0);
+        expect(execute).not.toHaveBeenCalled();
+        expect(cycleCount()).toBe(0);
       } finally {
         coordinator.stop();
       }

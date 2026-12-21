@@ -5,20 +5,21 @@ import { validateMarketOrderRules } from "../market/trading-rules.js";
 import { paperCapitalCharge, paperReservationAmount, validateMaximumSafetyCapitalLimit,
   type CapitalConfigurationSnapshot } from "../portfolio/capital-allocation-manager.js";
 import type { VirtualWallet } from "../portfolio/virtual-wallet.js";
-import { RESEARCH_VENUES, researchSizes, sharedQuantityGrid } from "./paper-research-sizes.js";
+import { researchSizes, sharedQuantityGrid } from "./paper-research-sizes.js";
 
 export const PAPER03_PAIR_ENV = "ARBIX_PAPER_03_PAIR";
 export const PAPER03_MARK_ENV = "ARBIX_PAPER_03_BTC_MARK_USDT";
 export const PAPER03_ETH_MARK_ENV = "ARBIX_PAPER_03_ETH_MARK_USDT";
 export const PAPER03_WINDOW_MS = 90_000;
 export const PAPER03_SUBMISSION_LIMIT = 1;
+export const PAPER03_VENUES = Object.freeze(["binance", "bybit"] as const);
 
 const pairs = {
   "BTC/USDT": { baseAsset: "BTC", markEnv: PAPER03_MARK_ENV },
   "ETH/USDT": { baseAsset: "ETH", markEnv: PAPER03_ETH_MARK_ENV },
 } as const;
 type Paper03Pair = keyof typeof pairs;
-const [buyExchange, sellExchange] = RESEARCH_VENUES;
+const [buyExchange, sellExchange] = PAPER03_VENUES;
 const bookPriceChecks = new Set(["priceTickSize", "minPrice", "maxPrice"]);
 
 export function resolvePaper03Selection(environment: NodeJS.ProcessEnv): { symbol: Paper03Pair; reference: string } | undefined {
@@ -39,6 +40,7 @@ export function resolvePaper03Selection(environment: NodeJS.ProcessEnv): { symbo
 }
 
 export function createPaper03Profile(reference: string, startupCeiling = "50", symbol: Paper03Pair = "BTC/USDT") {
+  if (symbol !== "BTC/USDT" && symbol !== "ETH/USDT") throw new Error("Unsupported PAPER-03 pair.");
   const { baseAsset, markEnv } = pairs[symbol];
   if (!/^\d+(?:\.\d+)?$/.test(reference)) throw new Error(`${markEnv} must be a decimal ${symbol} reference price.`);
   const referenceMark = new Decimal(reference);
@@ -52,6 +54,7 @@ export function createPaper03Profile(reference: string, startupCeiling = "50", s
 
   return Object.freeze({
     symbol,
+    venues: PAPER03_VENUES,
     baseAsset,
     referenceMark,
     fundedDirection: { buyExchange, sellExchange },
@@ -70,12 +73,12 @@ function referenceLegs(market: MappedMarket, profile: Paper03Profile, quantity: 
   const notional = profile.referenceMark.mul(quantity).toFixed();
   const feeInputs = { quantity, notional, averagePrice: profile.referenceMark.toFixed(),
     baseAsset: market.baseAsset, quoteAsset: market.quoteAsset };
-  return RESEARCH_VENUES.map((exchange) => ({ exchange, notional, quantity,
+  return profile.venues.map((exchange) => ({ exchange, notional, quantity,
     fee: calculatePaperTakerFee({ ...feeInputs, exchange }) }));
 }
 
-function hasLegalReferenceSize(market: MappedMarket, quantity: string, notional: string): boolean {
-  return RESEARCH_VENUES.every((venue) => {
+function hasLegalReferenceSize(market: MappedMarket, profile: Paper03Profile, quantity: string, notional: string): boolean {
+  return profile.venues.every((venue) => {
     const rules = market.exchanges[venue];
     if (!rules?.priceTickSize) return false;
     // Price bounds and ticks need executable book levels.
@@ -96,17 +99,17 @@ export function selectPaper03Quantity(
   const { baseAsset, quoteAsset } = market;
   const pairedCapacity = Decimal.min(new Decimal(capital.globalMaxCapitalAllocation).div(2),
     capital.exchangeAllocations[buyExchange] ?? "0", capital.exchangeAllocations[sellExchange] ?? "0");
-  const sizes = researchSizes(RESEARCH_VENUES.map((venue) => market.exchanges[venue]), profile.referenceMark);
+  const sizes = researchSizes(profile.venues.map((venue) => market.exchanges[venue]), profile.referenceMark);
   for (const size of sizes.reverse()) {
     if (size.targetUsdt > 15 || !("quantity" in size)) continue;
     const { quantity } = size;
     const legs = referenceLegs(market, profile, quantity);
     const notional = legs[0]!.notional;
-    if (!hasLegalReferenceSize(market, quantity, notional)) continue;
+    if (!hasLegalReferenceSize(market, profile, quantity, notional)) continue;
     const hold = paperReservationAmount({ buyCost: notional, sellRevenue: notional,
       buyFee: legs[0]!.fee.quoteValue, sellFee: legs[1]!.fee.quoteValue });
     if (pairedCapacity.lt(hold)) continue;
-    const available = (exchange: typeof RESEARCH_VENUES[number], asset: string, amount: Decimal) =>
+    const available = (exchange: typeof PAPER03_VENUES[number], asset: string, amount: Decimal) =>
       new Decimal(wallet.getBalance(exchange, asset)).gte(amount);
     if (legs.some((buy, index) => {
       const sell = legs[1 - index]!;
@@ -122,7 +125,7 @@ export function selectPaper03Quantity(
 }
 
 export function describePaper03BidirectionalFunding(market: MappedMarket, profile: Paper03Profile, quantity: string) {
-  const rules = RESEARCH_VENUES.map((venue) => market.exchanges[venue]);
+  const rules = profile.venues.map((venue) => market.exchanges[venue]);
   const grid = sharedQuantityGrid(rules);
   if (!grid || rules.some((rule) => !rule?.minNotional)) return null;
   const minNotional = Decimal.max(...rules.map((rule) => rule!.minNotional!));
@@ -132,7 +135,7 @@ export function describePaper03BidirectionalFunding(market: MappedMarket, profil
   const requirements = (size: string) => {
     const legs = referenceLegs(market, profile, size);
     const notional = legs[0]!.notional;
-    if (!hasLegalReferenceSize(market, size, notional) || legs.some(({ fee }) => fee.asset !== market.quoteAsset)) return null;
+    if (!hasLegalReferenceSize(market, profile, size, notional) || legs.some(({ fee }) => fee.asset !== market.quoteAsset)) return null;
     const perVenue = Object.fromEntries(legs.map(({ exchange, fee }) => [exchange, {
       quoteRequired: paperCapitalCharge(notional, fee.amount).toFixed(), baseRequired: size,
     }]));
