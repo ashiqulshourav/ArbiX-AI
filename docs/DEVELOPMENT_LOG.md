@@ -245,3 +245,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added explicit ETH/USDT selection and a matching reference mark while preserving BTC/USDT as the default. The fixed per-launch profile enrolls one pair on Binance and Bybit, sizes from both rule catalogues, and checks current inventory and fee-inclusive allocations before opening feeds. Monitor telemetry uses the existing read-only projection.
 - On the worktree based on `c16c035`, 21 engine and two dashboard cases passed serially. Both package typechecks passed. No dashboard build or public exchange request was made. ETH public eligibility and market-driven execution remain unverified. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#paper-03-single-pair-selection)
+
+## 2026-12-21 | PAPER-03 supervised ETH/USDT public trial
+
+- Ran one approved dashboard Start on `bd52761` with one verified dashboard build and a fresh isolated ETH ledger. At the 1555.56 USDT reference, the normalized Binance and Bybit rules selected 0.0096 ETH on their 0.0001 ETH shared grid. Both books were fresh in 39/39 RUNNING snapshots. The scanner recorded 78 non-profitable direction evaluations and zero qualifying candidates.
+- The timer stopped the run at 90.001 s. Sampled CPU peaked at 30.01% and available RAM stayed at or above 2.45 GiB. Both exits returned 0. The automation-off reopen matched the flat ledger, with no fee-bearing legs or holds and 0 USDT settled P&L. All 32 prior BTC files matched, and the listener and writer marker were released. PAPER-03 execution acceptance and OPS-02 remain pending. [Trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-supervised-ethusdt-public-trial)
