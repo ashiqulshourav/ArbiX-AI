@@ -1,3 +1,4 @@
+import { Decimal } from "decimal.js";
 import {
   CORE_MARKET_VENUES,
   discoverMarkets,
@@ -28,8 +29,9 @@ import { DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArb
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
-import { describePaper03BidirectionalFunding, PAPER03_SUBMISSION_LIMIT, PAPER03_VENUES, PAPER03_WINDOW_MS,
-  selectPaper03Quantity, type Paper03Profile } from "../ops/paper03-profile.js";
+import { createOfflinePaper03Profile, describePaper03BidirectionalFunding, OFFLINE_PAPER03_VENUES,
+  PAPER03_SUBMISSION_LIMIT, PAPER03_VENUES, PAPER03_WINDOW_MS, selectPaper03Quantity, sizeOfflinePaper03Routes,
+  type Paper03Profile } from "../ops/paper03-profile.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
   ExecutionPersistenceRepository,
@@ -119,6 +121,11 @@ export interface MarketEngineRuntimeConfig {
   enablePaperAutomation?: boolean;
   readOnlyPreview?: boolean;
   paper03?: Paper03Profile;
+  /** In-process fixture providers only. API startup never supplies these. */
+  offlinePaper03?: {
+    discover: typeof discoverMarkets;
+    createAdapters: (markets: readonly MappedMarket[]) => Adapter[];
+  };
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
   enableGatePublicSpot?: boolean;
@@ -157,12 +164,14 @@ export class MarketEngineRuntime {
   private metadataTask: Promise<void> | null = null;
   private readonly marketVenues: readonly MarketExchangeId[];
   private readonly paper03?: Paper03Profile;
+  private readonly offlinePaper03?: MarketEngineRuntimeConfig["offlinePaper03"];
   private readonly scanQuantities: Record<string, string>;
   private readonly readOnlyPreview: boolean;
   private readonly paperAutomation?: PaperExecutionCoordinator;
   private paper03Window?: { deadline: number; endsAt: number; timer: ReturnType<typeof setTimeout> };
   private paper03TimedOut = false;
   private paper03Funding: ReturnType<typeof describePaper03BidirectionalFunding> = null;
+  private minimumRouteFunding: ReturnType<typeof sizeOfflinePaper03Routes>["minimumRouteFunding"] | null = null;
   private adapters: Adapter[] = [];
   private started = false;
   private starting = false;
@@ -192,18 +201,31 @@ export class MarketEngineRuntime {
 
   constructor(private readonly config: MarketEngineRuntimeConfig = {}) {
     this.readOnlyPreview = config.readOnlyPreview === true;
+    const offline = config.offlinePaper03;
     const profile = config.paper03;
+    if (offline && (!profile || config.connectPublicFeed || this.readOnlyPreview ||
+        typeof offline.discover !== "function" || typeof offline.createAdapters !== "function")) {
+      throw new Error("Three-venue PAPER-03 requires an explicit offline profile and fixture-only discovery and adapters.");
+    }
     if (profile) {
       if ((profile.symbol !== "BTC/USDT" && profile.symbol !== "ETH/USDT") || `${profile.baseAsset}/USDT` !== profile.symbol) {
         throw new Error("PAPER-03 requires exactly one supported BTC/USDT or ETH/USDT pair.");
       }
+      const venues = offline ? OFFLINE_PAPER03_VENUES : PAPER03_VENUES;
       const venueLists = [profile.venues, config.coreMarketVenues ?? profile.venues];
-      if (venueLists.some((requested) => requested.length !== PAPER03_VENUES.length ||
-        !PAPER03_VENUES.every((venue) => requested.includes(venue)))) {
-        throw new Error("PAPER-03 requires Binance and Bybit only.");
+      if (venueLists.some((requested) => requested.length !== venues.length ||
+        !venues.every((venue) => requested.includes(venue)))) {
+        throw new Error(offline ? "Offline PAPER-03 requires Binance, Bybit and OKX only." : "PAPER-03 requires Binance and Bybit only.");
       }
-      this.paper03 = Object.freeze({ ...profile, venues: PAPER03_VENUES,
-        fundedDirection: Object.freeze({ buyExchange: PAPER03_VENUES[0], sellExchange: PAPER03_VENUES[1] }) });
+      if (offline) {
+        this.paper03 = createOfflinePaper03Profile(profile.referenceMark.toFixed(), profile.symbol,
+          profile.initialBalances, profile.capital.exchangeAllocations, profile.capital.maximumSafetyCapitalLimit);
+        this.offlinePaper03 = Object.freeze({ ...offline });
+        this.config = config = { ...config, initialBalances: this.paper03.initialBalances, capital: this.paper03.capital };
+      } else {
+        this.paper03 = Object.freeze({ ...profile, venues: PAPER03_VENUES,
+          fundedDirection: Object.freeze({ buyExchange: PAPER03_VENUES[0], sellExchange: PAPER03_VENUES[1] }) });
+      }
     }
     const core = this.paper03?.venues ?? config.coreMarketVenues ?? CORE_MARKET_VENUES;
     if (core.length < 2 || new Set(core).size !== core.length || !core.every((venue) => CORE_MARKET_VENUES.includes(venue))) {
@@ -221,7 +243,8 @@ export class MarketEngineRuntime {
         : config.initialBalances,
     );
 
-    const minNetProfit = config.risk?.minNetProfit ?? "0.01";
+    const configuredMinNet = config.risk?.minNetProfit ?? "0.01";
+    const minNetProfit = this.paper03 && new Decimal(configuredMinNet).lt("0.01") ? "0.01" : configuredMinNet;
     const riskManager = new RiskManager({
       maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
       maxDailyLoss: config.risk?.maxDailyLoss ?? "25",
@@ -536,60 +559,23 @@ export class MarketEngineRuntime {
         );
       });
 
-      if (paper03) {
+      if (paper03 && this.offlinePaper03) {
+        const market = this.selectedMarkets[0];
+        if (!market) throw new Error("Offline PAPER-03 has fewer than two usable rule catalogues.");
+        const { quantity, venues, minimumRouteFunding } = sizeOfflinePaper03Routes(market, paper03, this.wallet, this.capitalManager);
+        this.scanQuantities[paper03.symbol] = quantity;
+        this.minimumRouteFunding = minimumRouteFunding;
+        this.selectedMarkets = [{ ...market, exchanges: Object.fromEntries(venues.map((venue) => [venue, market.exchanges[venue]])) }];
+      } else if (paper03) {
         const market = this.selectedMarkets.find(({ symbol }) => symbol === paper03.symbol);
         const quantity = selectPaper03Quantity(market, paper03, this.wallet, this.capitalManager.getConfiguration());
         this.scanQuantities[paper03.symbol] = quantity;
         if (market) this.paper03Funding = describePaper03BidirectionalFunding(market, paper03, quantity);
       }
 
-      const adapters: Adapter[] = [];
+      this.adapters = this.offlinePaper03 ? this.offlinePaper03.createAdapters(this.selectedMarkets) : this.createPublicAdapters();
 
-      const binanceMarkets = this.selectedMarkets.flatMap((market) => {
-        const spot = market.exchanges.binance;
-        return spot
-          ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }]
-          : [];
-      });
-
-      const bybitMarkets = this.selectedMarkets.flatMap((market) => {
-        const spot = market.exchanges.bybit;
-        return spot
-          ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }]
-          : [];
-      });
-
-      const okxMarkets = this.selectedMarkets.flatMap((market) => {
-        const spot = market.exchanges.okx;
-        return spot
-          ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }]
-          : [];
-      });
-      const gateMarkets = this.selectedMarkets.flatMap((market) => {
-        const spot = market.exchanges.gate;
-        return spot ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }] : [];
-      });
-
-      if (binanceMarkets.length) {
-        adapters.push(new BinanceOrderBookClient(binanceMarkets, this.config.connectPublicFeed));
-      }
-
-      if (bybitMarkets.length) {
-        adapters.push(new BybitOrderBookClient(bybitMarkets, this.config.connectPublicFeed));
-      }
-
-      if (okxMarkets.length) {
-        adapters.push(new OkxOrderBookClient(okxMarkets, this.config.connectPublicFeed));
-      }
-      if (this.config.enableGatePublicSpot && gateMarkets.length) {
-        adapters.push(new GateOrderBookClient(gateMarkets, this.config.connectPublicFeed));
-      }
-
-      this.adapters = adapters;
-
-      for (const adapter of this.adapters) {
-        adapter.start();
-      }
+      for (const adapter of this.adapters) adapter.start();
 
       this.executionTracker.setRunning();
       this.started = true;
@@ -617,6 +603,33 @@ export class MarketEngineRuntime {
       this.startupTask = null;
       this.startupController = null;
     }
+  }
+
+  private createPublicAdapters(): Adapter[] {
+    const adapters: Adapter[] = [];
+    const binanceMarkets = this.selectedMarkets.flatMap((market) => {
+      const spot = market.exchanges.binance;
+      return spot ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }] : [];
+    });
+    const bybitMarkets = this.selectedMarkets.flatMap((market) => {
+      const spot = market.exchanges.bybit;
+      return spot ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }] : [];
+    });
+    const okxMarkets = this.selectedMarkets.flatMap((market) => {
+      const spot = market.exchanges.okx;
+      return spot ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }] : [];
+    });
+    const gateMarkets = this.selectedMarkets.flatMap((market) => {
+      const spot = market.exchanges.gate;
+      return spot ? [{ symbol: market.symbol, exchangeSymbol: spot.exchangeSymbol }] : [];
+    });
+    if (binanceMarkets.length) adapters.push(new BinanceOrderBookClient(binanceMarkets, this.config.connectPublicFeed));
+    if (bybitMarkets.length) adapters.push(new BybitOrderBookClient(bybitMarkets, this.config.connectPublicFeed));
+    if (okxMarkets.length) adapters.push(new OkxOrderBookClient(okxMarkets, this.config.connectPublicFeed));
+    if (this.config.enableGatePublicSpot && gateMarkets.length) {
+      adapters.push(new GateOrderBookClient(gateMarkets, this.config.connectPublicFeed));
+    }
+    return adapters;
   }
 
   stop(): Promise<ReturnType<ExecutionTracker["getStatus"]>> {
@@ -852,14 +865,16 @@ export class MarketEngineRuntime {
   }
 
   private async discoverPaper03Markets(scope: Paper03Profile, signal: AbortSignal, logSummary?: boolean): Promise<MarketDiscoveryResult> {
-    const discovery = await discoverMarkets(signal, { venues: scope.venues, symbol: scope.symbol, ...(logSummary === false && { logSummary }) });
-    const markets = discovery.markets.filter(({ exchange, symbol }) => this.inScope(exchange, symbol));
+    const discover = this.offlinePaper03?.discover ?? discoverMarkets;
+    const discovery = await discover(signal, { venues: scope.venues, symbol: scope.symbol, ...(logSummary === false && { logSummary }) });
+    const markets = discovery.markets.filter(({ exchange, symbol, okxRuleEvidence }) =>
+      this.inScope(exchange, symbol) && (exchange !== "okx" || !!okxRuleEvidence));
     const exchangeCounts = { binance: 0, bybit: 0, okx: 0 };
     for (const { exchange } of markets) {
-      if (exchange === "binance" || exchange === "bybit") exchangeCounts[exchange]++;
+      if (isPaperWalletBaselineExchange(exchange)) exchangeCounts[exchange]++;
     }
     const matchedMarkets = new Map<string, SpotMarket[]>();
-    if (exchangeCounts.binance && exchangeCounts.bybit) matchedMarkets.set(scope.symbol, markets);
+    if (scope.venues.filter((venue) => exchangeCounts[venue] > 0).length >= 2) matchedMarkets.set(scope.symbol, markets);
     return { markets, matchedMarkets, exchangeCounts,
       failedExchanges: discovery.failedExchanges.filter((exchange) => this.inScope(exchange, scope.symbol)) };
   }
@@ -875,6 +890,9 @@ export class MarketEngineRuntime {
     const exchanges: MappedMarket["exchanges"] = {};
     for (const exchange of [buyExchange, sellExchange]) {
       if (!this.inScope(exchange, symbol)) throw new Error("Opportunity is outside the PAPER-03 session scope.");
+      if (this.offlinePaper03 && !this.selectedMarkets[0]?.exchanges[exchange]) {
+        throw new Error("Venue is not enrolled for execution in this offline PAPER-03 session.");
+      }
       const issue = this.metadata.issue(exchange, symbol);
       if (issue) {
         throw new Error(`Market metadata is ${issue === "staleMarketMetadata" ? "stale" : "unavailable"} for ${exchange} ${symbol}.`);
@@ -997,6 +1015,7 @@ export class MarketEngineRuntime {
           endsAt: this.paper03Window?.endsAt ?? null,
           timedOut: this.paper03TimedOut,
           bidirectionalFunding: this.paper03Funding,
+          ...(this.offlinePaper03 && { minimumRouteFunding: this.minimumRouteFunding }),
         } }),
         books,
         marketEconomics: this.paperAutomation?.getMarketEconomics(now, (venue) => this.started &&
@@ -1060,6 +1079,7 @@ export class MarketEngineRuntime {
   private armPaper03Window(symbol: Paper03Profile["symbol"]): void {
     delete this.scanQuantities[symbol];
     this.paper03Funding = null;
+    this.minimumRouteFunding = null;
     this.paper03TimedOut = false;
     const deadline = performance.now() + PAPER03_WINDOW_MS;
     const endsAt = Date.now() + PAPER03_WINDOW_MS;

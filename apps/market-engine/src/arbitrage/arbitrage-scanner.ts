@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { getTakerFeeInfo, type ExchangeFee } from "../config/trading-fees.js";
+import { findTakerFeeInfo, type ExchangeFee } from "../config/trading-fees.js";
 import { CORE_MARKET_VENUES, type ExchangeId, type MarketExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import type { MarketMetadataIssue } from "../market/market-rule-metadata.js";
@@ -58,6 +58,7 @@ export interface ScannerDiagnostics {
   staleOrderBook: number;
   staleMarketMetadata: number;
   unavailableMarketMetadata: number;
+  unavailableTradingFees: number;
   depthCalculationFailed: number;
   tradingRulesIncomplete: number;
   tradingRulesRejected: number;
@@ -141,6 +142,7 @@ export function emptyArbitrageScan<Venue extends MarketExchangeId>(): ArbitrageS
       staleOrderBook: 0,
       staleMarketMetadata: 0,
       unavailableMarketMetadata: 0,
+      unavailableTradingFees: 0,
       depthCalculationFailed: 0,
       tradingRulesIncomplete: 0,
       tradingRulesRejected: 0,
@@ -293,8 +295,12 @@ function scan<Venue extends MarketExchangeId>(
           continue;
         }
 
-        const buyFee = buyExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : getTakerFeeInfo(buyExchange);
-        const sellFee = sellExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : getTakerFeeInfo(sellExchange);
+        const buyFee = buyExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(buyExchange);
+        const sellFee = sellExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(sellExchange);
+        if (!buyFee?.paperFeeAsset || !sellFee?.paperFeeAsset) {
+          reject("unavailableTradingFees");
+          continue;
+        }
 
         evaluatedDirections++;
 

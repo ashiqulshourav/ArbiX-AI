@@ -198,6 +198,7 @@ export interface ScannerDiagnostics {
   staleOrderBook: number;
   staleMarketMetadata?: number;
   unavailableMarketMetadata?: number;
+  unavailableTradingFees?: number;
   depthCalculationFailed: number;
   tradingRulesIncomplete: number;
   tradingRulesRejected: number;
@@ -640,20 +641,20 @@ function decodeMonitorLeg(value: unknown) {
   };
 }
 
-const paperMonitorVenues = ["binance", "bybit"] as const;
+const paperMonitorVenues: readonly ExchangeId[] = ["binance", "bybit"];
 
-function decodeEconomicsRoute(row: Record<string, unknown>, symbol: string) {
+function decodeEconomicsRoute(row: Record<string, unknown>, symbol: string, venues: readonly ExchangeId[]) {
   if (row.symbol !== undefined && row.symbol !== symbol) throw new Error("Unexpected Market Economics route symbol.");
-  const buyExchange = requireOneOf(row.buyExchange, paperMonitorVenues, "economics buy venue");
-  const sellExchange = requireOneOf(row.sellExchange, paperMonitorVenues, "economics sell venue");
+  const buyExchange = requireOneOf(row.buyExchange, venues, "economics buy venue");
+  const sellExchange = requireOneOf(row.sellExchange, venues, "economics sell venue");
   if (buyExchange === sellExchange) throw new Error("Market Economics requires two different venues per route.");
   return { symbol, buyExchange, sellExchange };
 }
 
-function decodeEconomicsQuote(value: unknown, symbol: string) {
+function decodeEconomicsQuote(value: unknown, symbol: string, venues: readonly ExchangeId[]) {
   const quote = requireRecord(value, "observed market quote");
   return {
-    ...decodeEconomicsRoute(quote, symbol),
+    ...decodeEconomicsRoute(quote, symbol, venues),
     evaluatedAt: requireTimestamp(quote.evaluatedAt, "quote evaluation time"),
     bestBid: requirePositiveNumericString(quote.bestBid, "best bid"),
     bestAsk: requirePositiveNumericString(quote.bestAsk, "best ask"),
@@ -671,24 +672,26 @@ function decodeEconomicsQuote(value: unknown, symbol: string) {
   };
 }
 
-function decodeMarketEconomics(value: unknown, symbol: string) {
+function decodeMarketEconomics(value: unknown, symbol: string, venues: readonly ExchangeId[]) {
   const economics = requireRecord(value, "market economics");
-  if (!Array.isArray(economics.directions) || economics.directions.length !== 2) {
+  if (!Array.isArray(economics.directions) || economics.directions.length !== venues.length * (venues.length - 1)) {
     throw new Error("Unexpected market economics directions.");
   }
   const directions = economics.directions.map((item: unknown) => {
     const row = requireRecord(item, "market economics direction");
-    const route = decodeEconomicsRoute(row, symbol);
-    const quote = row.quote === null ? null : decodeEconomicsQuote(row.quote, symbol);
+    const route = decodeEconomicsRoute(row, symbol, venues);
+    const quote = row.quote === null ? null : decodeEconomicsQuote(row.quote, symbol, venues);
     if (quote && (quote.buyExchange !== route.buyExchange || quote.sellExchange !== route.sellExchange)) {
       throw new Error("Market Economics quote does not match its route.");
     }
     return { ...route, lastEvaluatedAt: allowNull(row.lastEvaluatedAt, requireTimestamp, "last direction evaluation time"),
       freshness: requireOneOf(row.freshness, ["fresh", "stale", "unavailable"] as const, "quote freshness"), quote };
   });
-  if (directions[0].buyExchange === directions[1].buyExchange) throw new Error("Duplicate Market Economics route.");
+  if (new Set(directions.map(({ buyExchange, sellExchange }) => `${buyExchange}:${sellExchange}`)).size !== directions.length) {
+    throw new Error("Duplicate Market Economics route.");
+  }
   return { minimumNetProfit: requireNonNegativeNumericString(economics.minimumNetProfit, "minimum net profit"), directions,
-    bestFundedQuote: economics.bestFundedQuote === null ? null : decodeEconomicsQuote(economics.bestFundedQuote, symbol) };
+    bestFundedQuote: economics.bestFundedQuote === null ? null : decodeEconomicsQuote(economics.bestFundedQuote, symbol, venues) };
 }
 
 function decodePaperMonitor(value: unknown) {
@@ -696,10 +699,12 @@ function decodePaperMonitor(value: unknown) {
   const trial = view.trial === undefined ? null : requireRecord(view.trial, "PAPER-03 trial");
   const symbol = trial ? requireOneOf(trial.symbol, ["BTC/USDT", "ETH/USDT"] as const, "trial pair") : "BTC/USDT";
   const scope = trial?.venues ?? paperMonitorVenues;
-  if (!Array.isArray(scope) || scope.length !== 2 || !paperMonitorVenues.every((venue) => scope.includes(venue))) {
+  if (!Array.isArray(scope) || (scope.length !== 2 && scope.length !== 3) ||
+      new Set(scope).size !== scope.length || !paperMonitorVenues.every((venue) => scope.includes(venue))) {
     throw new Error("Unexpected PAPER-03 venue scope.");
   }
-  const fundedDirection = trial && requireRecord(trial.fundedDirection, "trial funded direction");
+  const venues = scope.map(requireExchange);
+  const fundedDirection = trial?.fundedDirection === null ? null : trial && requireRecord(trial.fundedDirection, "trial funded direction");
   const automation = allowNull(view.automation, requireRecord, "coordinator telemetry");
   const report = allowNull(view.lastReport, requireRecord, "last session report");
   const settlement = report && allowNull(report.settledPaper, requireRecord, "session settlement");
@@ -714,13 +719,10 @@ function decodePaperMonitor(value: unknown) {
   }
   return {
     sampledAt: requireTimestamp(view.sampledAt, "monitor sampling time"),
-    trial: trial && fundedDirection && {
+    trial: trial && {
       symbol,
-      venues: paperMonitorVenues,
-      fundedDirection: {
-        buyExchange: requireExchange(fundedDirection.buyExchange),
-        sellExchange: requireExchange(fundedDirection.sellExchange),
-      },
+      venues,
+      fundedDirection: fundedDirection && decodeEconomicsRoute(fundedDirection, symbol, venues),
       referenceMark: requirePositiveNumericString(trial.referenceMark, "trial reference mark"),
       quantity: allowNull(trial.quantity, requirePositiveNumericString, "trial quantity"),
       windowSeconds: requireCount(trial.windowSeconds, "trial window"),
@@ -740,7 +742,7 @@ function decodePaperMonitor(value: unknown) {
         freshness: requireOneOf(book.freshness, ["fresh", "stale", "invalid", "unavailable"] as const, "book freshness"),
       };
     }),
-    marketEconomics: view.marketEconomics == null ? null : decodeMarketEconomics(view.marketEconomics, symbol),
+    marketEconomics: view.marketEconomics == null ? null : decodeMarketEconomics(view.marketEconomics, symbol, venues),
     candidate: automation && allowNull(automation.lastCandidate, decodeMonitorCandidate, "latest candidate"),
     automationObservation: observation && { ...decodeMonitorObservation(observation),
       stage: requireOneOf(observation.stage, ["discovery", "recheck"] as const, "scan stage") },
@@ -768,6 +770,7 @@ function decodePaperMonitor(value: unknown) {
       exchangeAllocations: {
         binance: allocations?.binance === undefined ? null : requireNonNegativeNumericString(allocations.binance, "Binance allocation"),
         bybit: allocations?.bybit === undefined ? null : requireNonNegativeNumericString(allocations.bybit, "Bybit allocation"),
+        okx: allocations?.okx === undefined ? null : requireNonNegativeNumericString(allocations.okx, "OKX allocation"),
       },
       reservations: (capital.reservations as unknown[]).map((value) => {
         const row = requireRecord(value, "active reservation");
@@ -1059,6 +1062,9 @@ function decodeScannerDiagnostics(value: unknown): ScannerDiagnostics {
       : requireCount(diagnostics.staleMarketMetadata, "stale market metadata count"),
     unavailableMarketMetadata: diagnostics.unavailableMarketMetadata === undefined ? undefined
       : requireCount(diagnostics.unavailableMarketMetadata, "unavailable market metadata count"),
+    ...(diagnostics.unavailableTradingFees !== undefined && {
+      unavailableTradingFees: requireCount(diagnostics.unavailableTradingFees, "unavailable trading fees count"),
+    }),
     depthCalculationFailed: requireCount(
       diagnostics.depthCalculationFailed,
       "depth calculation failure count",

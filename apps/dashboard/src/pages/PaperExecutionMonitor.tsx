@@ -4,6 +4,7 @@ import { EmptyState, ErrorState, LoadingState, MetricCard, PageHeader, SectionCa
 import { Icon } from "../components/icons";
 
 const exchangeLabel = { binance: "Binance", bybit: "Bybit", okx: "OKX" };
+const venueList = new Intl.ListFormat("en");
 const automationLabel = {
   disabled: "Disabled", idle: "Enabled for this launch", watching: "Watching books", rechecking: "Awaiting recheck", paused: "Paused",
 };
@@ -124,9 +125,9 @@ export function PaperExecutionMonitor() {
         {trial && <SectionCard title="PAPER-03 trial"
           action={<StatusBadge>{trial.timedOut ? "Time limit reached" : trial.endsAt === null ? "Idle" : "Window open"}</StatusBadge>}>
           <p>{symbol} · {trial.windowSeconds} s from Start · up to {trial.submissionLimit} guarded submission</p>
-          <p>Venue scope · {trial.venues.map((venue) => exchangeLabel[venue]).join(" and ")}</p>
-          <p>Funded direction at setup · Buy on {exchangeLabel[trial.fundedDirection.buyExchange]} · Sell on {exchangeLabel[trial.fundedDirection.sellExchange]}</p>
-          <p>Allocations · Binance {display(view.capital?.exchangeAllocations.binance, "USDT")} · Bybit {display(view.capital?.exchangeAllocations.bybit, "USDT")}</p>
+          <p>Venue scope · {venueList.format(trial.venues.map((venue) => exchangeLabel[venue]))}</p>
+          {trial.fundedDirection && <p>Funded direction at setup · Buy on {exchangeLabel[trial.fundedDirection.buyExchange]} · Sell on {exchangeLabel[trial.fundedDirection.sellExchange]}</p>}
+          <p>Allocations · {trial.venues.map((venue) => `${exchangeLabel[venue]} ${display(view.capital?.exchangeAllocations[venue], "USDT")}`).join(" · ")}</p>
           <p>Reference {trial.referenceMark} USDT/{baseAsset} · Size {trial.quantity === null ? "set from venue rules at Start" : `${trial.quantity} ${baseAsset}`}
             {trial.endsAt !== null && ` · Stop deadline ${new Date(trial.endsAt).toLocaleTimeString()}`}</p>
         </SectionCard>}
@@ -144,7 +145,7 @@ export function PaperExecutionMonitor() {
               : report?.settlementError ?? "Available from a finalized paper session"} />
         </section>
 
-        <SectionCard title={`${symbol} feed`} subtitle="Binance and Bybit book state sampled by the API.">
+        <SectionCard title={`${symbol} feed`}>
           <div className="scanner-table-scroll"><table className="data-table">
             <thead><tr><th>Venue</th><th>Connection</th><th>Freshness</th><th>Book age</th><th>Last update</th></tr></thead>
             <tbody>{view.books.map((book) => <tr key={book.exchange}>

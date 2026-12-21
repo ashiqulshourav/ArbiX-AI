@@ -845,3 +845,28 @@ pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.t
 ```
 
 No application launch, dashboard build, exchange requests or market trial ran. Previous public evidence predates Phase 2. Market-driven admission and settlement remain unverified. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Multi-exchange Phase 3 offline OKX
+
+Verified on the worktree based on `07bbcb4` with in-process fixture discovery, local book frames, fake clocks and disposable file-backed ledgers. Each ordered route independently won against the other eligible directions on a shared 0.06 BTC fixture quantity. The delayed recheck saw newer fixture books, and each route completed one guarded submission. Ranking created zero reservations. The durable ledger recorded both simulated leg fees, 0.34776 USDT settled fixture net and a released hold on each run. A separate OKX partial buy retained its fee, balance and active hold after Stop and reopen. An explicit matched reconciliation committed settlement and released the hold while Start remained latched.
+
+| Check | Result |
+| --- | --- |
+| OKX rules and fees | Passed for base minimum, lot and tick precision, supplied quote minimum, confirmed base- or quote-denominated size caps, suspended and malformed rules, explicit fee provenance, and stale rule evidence repeated at refresh. Missing rules or fees excluded OKX. |
+| Selection and admission | Passed for all six directions, highest eligible fee-inclusive net, a better unfunded OKX route, stale books, insufficient depth, capital, risk and active wallet holds. The 0.01 USDT threshold and one-submission limit passed. |
+| Scope and monitoring | Passed for fixture-only OKX admission, Gate.io diagnostic exclusion, the existing BTC and ETH launch scopes, preview Start protection, timed Stop, and an existing status read that adds no scanning or SQLite writes. The monitor rendered six route slots, funding, unavailable and stale states, OKX allocation, and separate settled P&L. |
+| Focused engine checks | 50 passed and 108 outside the filter across nine files. Four of the same admission and recovery cases passed again after a test helper was narrowed to the three paper venue types. |
+| Focused dashboard checks | 9 passed and 17 outside the filter across two files. |
+| Typechecks | Both package typechecks passed sequentially. |
+
+```powershell
+pnpm --filter @arbix/market-engine exec vitest run src/market/okx-spot-rules.test.ts src/runtime/paper03-okx.test.ts src/runtime/market-engine-runtime.test.ts src/runtime/paper-market-economics.test.ts src/market/market-discovery.test.ts src/api/local-operation.test.ts src/api/server-runtime.test.ts src/arbitrage/arbitrage-scanner.test.ts src/adapters/gate/gate-orderbook-client.test.ts --testNamePattern 'Phase 3|Phase 2|keeps OKX minSz|PAPER-03 (uses only|enrolls only|discovery excludes|selects ETH|includes stalled discovery|blocks Start)|Phase 1 submits|Phase 1 rejects inventory held|rejects .* at the delayed recheck|parks on a|retains signed Market Economics|expires Market Economics|read-only preview rejects|observes validated negative|publishes Gate.io scanner diagnostics' --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx src/api.test.ts --testNamePattern 'read-only preview|reads one scoped status snapshot|PAPER-03 metadata|strict OKX metadata|market metadata' --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/market-engine typecheck
+pnpm --filter @arbix/dashboard typecheck
+pnpm --filter @arbix/market-engine exec vitest run src/runtime/paper03-okx.test.ts --testNamePattern 'denies a candidate at recheck|keeps the OKX partial fill' --pool=threads --maxWorkers=1 --no-file-parallelism
+```
+
+At the fixture reference of 100 USDT/BTC, the smallest legal pair size was 0.05 BTC. One route required 5.005 USDT at the buyer, 0.05 BTC at the seller, and a 5.005 USDT hold at each venue. The marked seed to fund both sides at all three venues was 30.015 USDT at that minimum or 36.018 USDT for the selected 0.06 BTC size. Fixtures actually supplied 37.2 USDT in marked inventory and used 39 USDT of configured venue allocations under the 40 USDT ceiling. The projected inventory, active exposure and settled amounts are separate.
+
+No exchange requests, application or dashboard launch, dashboard build or public trial ran. The public OKX quote minimum, size-cap denomination, suitable current fees, available funding and public execution remain unverified. The operator launcher stays on Binance and Bybit. No SQLite migration was needed. PAPER-03 execution acceptance and OPS-02 remain pending.

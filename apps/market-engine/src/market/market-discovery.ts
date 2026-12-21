@@ -1,4 +1,5 @@
 import { Decimal } from "decimal.js";
+import { normalizeOkxSpotInstrument } from "./okx-spot-rules.js";
 
 export type ExchangeId = "binance" | "bybit" | "okx";
 export type MarketExchangeId = ExchangeId | "gate";
@@ -22,6 +23,7 @@ export interface SpotMarket {
   marketMaxQuantity?: string;
   minNotional?: string;
   maxNotional?: string;
+  okxRuleEvidence?: { readonly source: string; readonly version: string; readonly observedAt: number };
 }
 
 interface BinanceFilter {
@@ -75,21 +77,6 @@ interface BybitInstrumentResponse {
       };
     }>;
   };
-}
-
-interface OkxInstrumentResponse {
-  code: string;
-  msg: string;
-  data: Array<{
-    instId: string;
-    baseCcy: string;
-    quoteCcy: string;
-    state: string;
-    tickSz?: string;
-    lotSz?: string;
-    minSz?: string;
-    maxMktSz?: string;
-  }>;
 }
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -220,32 +207,23 @@ export async function fetchBybitMarkets(signal?: AbortSignal): Promise<SpotMarke
 // ========================================
 
 export async function fetchOkxMarkets(signal?: AbortSignal): Promise<SpotMarket[]> {
-  const data = await fetchJson<OkxInstrumentResponse>(
+  const data = await fetchJson<{ code: string; msg: string; data: unknown[] }>(
     "https://openapi.okx.com/api/v5/public/instruments?instType=SPOT",
     signal,
   );
 
-  if (data.code !== "0") {
-    throw new Error(`OKX API error: ${data.msg}`);
+  if (!data || data.code !== "0") {
+    throw new Error(`OKX API error: ${data?.msg ?? "Invalid response"}`);
   }
 
   if (!Array.isArray(data.data)) {
     throw new Error("Invalid OKX instrument information");
   }
 
-  return data.data
-    .filter((item) => item.state === "live")
-    .map((item) => ({
-      exchange: "okx" as const,
-      symbol: `${item.baseCcy}/${item.quoteCcy}`,
-      exchangeSymbol: item.instId,
-      baseAsset: item.baseCcy,
-      quoteAsset: item.quoteCcy,
-      priceTickSize: item.tickSz,
-      quantityStepSize: item.lotSz,
-      minQuantity: item.minSz,
-      maxQuantity: item.maxMktSz,
-    }));
+  return data.data.flatMap((row) => {
+    const market = normalizeOkxSpotInstrument(row);
+    return market ? [market] : [];
+  });
 }
 
 // ========================================

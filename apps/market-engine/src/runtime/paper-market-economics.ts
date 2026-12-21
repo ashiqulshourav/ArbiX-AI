@@ -1,7 +1,7 @@
 import { Decimal } from "decimal.js";
 import type { ScannedQuote, ScanQuoteObserver } from "../arbitrage/arbitrage-scanner.js";
 import { getTakerFeeInfo } from "../config/trading-fees.js";
-import type { ExchangeId } from "../market/market-discovery.js";
+import { CORE_MARKET_VENUES, type ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { paperCapitalCharge, paperReservationAmount, type CapitalAllocationManager } from "../portfolio/capital-allocation-manager.js";
 import type { VirtualWallet } from "../portfolio/virtual-wallet.js";
@@ -31,27 +31,29 @@ function routeKey(symbol: string, buy: string, sell: string): string {
 export class PaperMarketEconomics {
   private readonly minimumNet: Decimal;
   private readonly latest = new Map<string, RouteObservation>();
-  private readonly venues: readonly [ExchangeId, ExchangeId];
+  private readonly venues: readonly ExchangeId[];
   private evaluation = 0;
   private bestFunded: { quote: EconomicsQuote; net: Decimal } | null = null;
 
   constructor(
     private readonly symbol: string,
-    venues: readonly [ExchangeId, ExchangeId],
+    venues: readonly ExchangeId[],
     minimumNet: string,
     private readonly capital: Pick<CapitalAllocationManager, "getFundingStatus">,
     private readonly wallet: Pick<VirtualWallet, "getBalance">,
   ) {
     this.minimumNet = new Decimal(minimumNet);
-    const [first, second] = venues;
-    if (first === second) throw new Error("Market Economics requires two distinct venues.");
-    this.venues = [first, second];
-    this.latest.set(routeKey(symbol, first, second), {
-      direction: { symbol, buyExchange: first, sellExchange: second }, lastEvaluatedAt: null, observation: null,
-    });
-    this.latest.set(routeKey(symbol, second, first), {
-      direction: { symbol, buyExchange: second, sellExchange: first }, lastEvaluatedAt: null, observation: null,
-    });
+    if (venues.length < 2 || venues.length > CORE_MARKET_VENUES.length || new Set(venues).size !== venues.length ||
+        !venues.every((venue) => CORE_MARKET_VENUES.includes(venue))) throw new Error("Invalid Market Economics venue scope.");
+    this.venues = [...venues];
+    for (const buyExchange of venues) {
+      for (const sellExchange of venues) {
+        if (buyExchange === sellExchange) continue;
+        this.latest.set(routeKey(symbol, buyExchange, sellExchange), {
+          direction: { symbol, buyExchange, sellExchange }, lastEvaluatedAt: null, observation: null,
+        });
+      }
+    }
   }
 
   reset(): void {
@@ -64,17 +66,19 @@ export class PaperMarketEconomics {
   }
 
   observeScan(market: MappedMarket, venues: readonly ExchangeId[], evaluatedAt: number): ScanQuoteObserver | undefined {
-    if (market.symbol !== this.symbol || !this.venues.every((venue) => venues.includes(venue))) return undefined;
+    if (market.symbol !== this.symbol || this.venues.filter((venue) => venues.includes(venue)).length < 2) return undefined;
 
     const evaluation = ++this.evaluation;
     for (const row of this.latest.values()) {
+      if (!venues.includes(row.direction.buyExchange) || !venues.includes(row.direction.sellExchange)) continue;
       row.lastEvaluatedAt = evaluatedAt;
       row.observation = null;
     }
     return (quote, booksValidUntil, symbol) => {
       if (evaluation !== this.evaluation || booksValidUntil < evaluatedAt || !Number.isFinite(booksValidUntil)) return;
       const row = this.latest.get(routeKey(symbol, quote.buyExchange, quote.sellExchange));
-      if (!row) return;
+      if (!row || row.lastEvaluatedAt !== evaluatedAt || !venues.includes(row.direction.buyExchange) ||
+          !venues.includes(row.direction.sellExchange)) return;
 
       // A diagnostic calculation must never alter the result of the underlying scan.
       try {

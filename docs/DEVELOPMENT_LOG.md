@@ -285,3 +285,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Fixed the Binance–Bybit venue set and one BTC/USDT or ETH/USDT symbol across discovery, rule refresh, subscriptions, scanning, guarded admission and status. A successful catalogue response that omits the selected pair withdraws rules immediately. The existing monitor retains two keyed directional observations and one best funded estimate with no extra scans, status requests or SQLite writes.
 - On the worktree based on `13a3b8c`, 29 focused engine and 6 dashboard cases passed serially, and both package typechecks passed. No dashboard build, application launch or exchange request ran. Phase 3 and any public trial require separate approval. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-2-scoped-paper-session)
+
+## 2026-12-21 | Multi-exchange Phase 3 offline OKX
+
+- Added fixture-only OKX enrollment, instrument-specific market-rule evidence and a versioned fee estimate. Reused the existing shared lot grid, ranking, guarded executor, and SQLite schema. Verified partial exposure and hold retention at reopen, followed by durable reconciliation. The monitor displays up to six route observations on its existing scoped read.
+- On the worktree based on `07bbcb4`, 50 focused engine and 9 dashboard cases passed serially, and both packages typechecked. No launch, dashboard build, exchange request or market trial ran. Operator sessions remain limited to Binance and Bybit. Public OKX eligibility, PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-3-offline-okx)

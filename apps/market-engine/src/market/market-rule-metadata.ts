@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
 import { CORE_MARKET_VENUES, type MarketExchangeId, type MarketDiscoveryResult, type SpotMarket } from "./market-discovery.js";
+import { isOkxRuleEvidenceCurrent } from "./okx-spot-rules.js";
 
 export const MARKET_METADATA_REFRESH_MS = 60_000;
 export const MARKET_METADATA_MAX_AGE_MS = 300_000;
@@ -33,7 +34,7 @@ function hasValidRules(market: SpotMarket): boolean {
 }
 
 export function canReplaceMarketRules(previous: SpotMarket, next: SpotMarket): boolean {
-  return hasValidRules(next) && ruleFields.every((field) =>
+  return hasValidRules(next) && (!previous.okxRuleEvidence || !!next.okxRuleEvidence) && ruleFields.every((field) =>
     previous[field] === undefined || next[field] !== undefined);
 }
 
@@ -98,7 +99,8 @@ export class MarketRuleMetadata {
           continue;
         }
         // A retained row has already passed validation. Keep it when its rules match.
-        if (previous && ruleFields.every((field) => previous[field] === market[field])) {
+        if (previous && previous.okxRuleEvidence === market.okxRuleEvidence &&
+            ruleFields.every((field) => previous[field] === market[field])) {
           unavailable.delete(symbol);
           continue;
         }
@@ -125,8 +127,9 @@ export class MarketRuleMetadata {
 
   issue(exchange: MarketExchangeId, symbol: string): MarketMetadataIssue | undefined {
     const venue = this.venues[exchange];
-    if (!venue.markets.has(symbol) || venue.unavailable.has(symbol)) return "unavailableMarketMetadata";
-    if (this.isStale(venue)) return "staleMarketMetadata";
+    const market = venue.markets.get(symbol);
+    if (!market || venue.unavailable.has(symbol)) return "unavailableMarketMetadata";
+    if (this.isStale(venue) || (market.okxRuleEvidence && !isOkxRuleEvidenceCurrent(market.okxRuleEvidence))) return "staleMarketMetadata";
   }
 
   private isStale(venue: VenueMetadata) {

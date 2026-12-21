@@ -17,6 +17,8 @@ export interface ExchangeFee {
   taker: number;
   status: FeeVerificationStatus;
   source: string;
+  venue?: string;
+  version?: string;
   /** Paper accounting denomination; it is not account-specific exchange verification. */
   paperFeeAsset?: PaperFeeAsset;
 }
@@ -40,10 +42,12 @@ export const TRADING_FEES: Record<string, ExchangeFee> = {
     paperFeeAsset: { kind: "quote" },
   },
   okx: {
+    venue: "okx",
     maker: 0.001,
     taker: 0.001,
     status: "estimated",
-    source: "Published regular spot baseline",
+    source: "Repository OKX spot paper assumption",
+    version: "okx-spot-paper-v1",
     paperFeeAsset: { kind: "quote" },
   },
   bybit: {
@@ -56,22 +60,25 @@ export const TRADING_FEES: Record<string, ExchangeFee> = {
 };
 
 export function getTakerFee(exchange: string): number {
-  const fee = TRADING_FEES[exchange.toLowerCase()];
+  return getTakerFeeInfo(exchange).taker;
+}
 
-  if (!fee) {
-    throw new Error(`Trading fee not configured: ${exchange}`);
-  }
+function validTakerFee(exchange: string, fee?: ExchangeFee): fee is ExchangeFee {
+  return !!fee && Number.isFinite(fee.taker) && fee.taker >= 0 && fee.taker < 1 &&
+    (exchange !== "okx" || (fee.venue === exchange && fee.status === "estimated" &&
+      typeof fee.source === "string" && !!fee.source.trim() && typeof fee.version === "string" &&
+      !!fee.version.trim() && fee.paperFeeAsset?.kind === "quote"));
+}
 
-  return fee.taker;
+export function findTakerFeeInfo(exchange: string): ExchangeFee | undefined {
+  const id = exchange.toLowerCase();
+  const fee = TRADING_FEES[id];
+  return validTakerFee(id, fee) ? fee : undefined;
 }
 
 export function getTakerFeeInfo(exchange: string): ExchangeFee {
-  const fee = TRADING_FEES[exchange.toLowerCase()];
-
-  if (!fee) {
-    throw new Error(`Trading fee not configured: ${exchange}`);
-  }
-
+  const fee = findTakerFeeInfo(exchange);
+  if (!fee) throw new Error(`Trading fee not configured or invalid: ${exchange}`);
   return fee;
 }
 
@@ -85,6 +92,9 @@ export function calculatePaperTakerFee(params: {
   readonly quoteAsset: string;
 }): FeeCharge {
   const fee = params.feeInfo ?? getTakerFeeInfo(params.exchange);
+  if (!validTakerFee(params.exchange.toLowerCase(), fee)) {
+    throw new Error(`Invalid paper fee configuration for ${params.exchange}.`);
+  }
   const rate = new Decimal(String(fee.taker));
   const quantity = new Decimal(params.quantity);
   const notional = new Decimal(params.notional);
