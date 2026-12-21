@@ -290,3 +290,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added fixture-only OKX enrollment, instrument-specific market-rule evidence and a versioned fee estimate. Reused the existing shared lot grid, ranking, guarded executor, and SQLite schema. Verified partial exposure and hold retention at reopen, followed by durable reconciliation. The monitor displays up to six route observations on its existing scoped read.
 - On the worktree based on `07bbcb4`, 50 focused engine and 9 dashboard cases passed serially, and both packages typechecked. No launch, dashboard build, exchange request or market trial ran. Operator sessions remain limited to Binance and Bybit. Public OKX eligibility, PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-3-offline-okx)
+
+## 2026-12-21 | Phase 3 OKX BTC/USDT public metadata
+
+- On `bbce5e5`, five bounded REST reads verified live BTC/USDT spot metadata, market cap units, comparable Binance and Bybit quantity rules, and a 45403.3 USDT inventory mark. The observed OKX fee group matched the public regular 0.1000% estimate. No authoritative quote minimum was established.
+- Marked inventory for all six directions exceeds 40 USDT at both current targets. Retained the Binance–Bybit allocation and left OKX ineligible. No source changes, builds, tests, public feeds, automation or trades ran. PAPER-03 execution acceptance and OPS-02 remain pending. [REST evidence and funding](TESTING_AND_ACCEPTANCE.md#phase-3-okx-btcusdt-public-metadata-verification)
