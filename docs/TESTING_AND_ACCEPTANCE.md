@@ -729,3 +729,15 @@ Full status now declares `markets.metadata.configuredVenues`. The dashboard vali
 | `pnpm --filter @arbix/dashboard typecheck` | Passed. |
 
 Verification used mocks and in-process HTTP injection without a listener. No trial rerun, dashboard build or public requests were made. The prior ledger and evidence were preserved. Before another operator-approved ETH trial, prepare the verified dashboard once from the corrected checkout. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Paper Execution Market Economics
+
+Deterministic verification on the worktree based on `7bd119e`. The scoped API returned the same scan's best bid and ask, top-of-book spread, depth-priced amounts, gross profit, both configured fee estimates, signed net, fee-only break-even and signed gap to the 0.01 USDT default net floor. Fixtures exercised funded and unfunded directions, active holds and unavailable wallet data. Quotes expired against the original source book timestamps even after newer books arrived. An unavailable evaluation cleared its directional quote, and Stop retained the best funded estimate until Start reset it. Repeated scoped reads caused no extra depth reads. SQLite `total_changes()` stayed constant through the sampled scan and reads, with zero admissions, cycles and reservations.
+
+| Command | Result |
+| --- | --- |
+| `pnpm --filter @arbix/market-engine exec vitest run src/runtime/market-engine-runtime.test.ts src/arbitrage/arbitrage-scanner.test.ts src/portfolio/capital-allocation-manager.test.ts --testNamePattern 'Market Economics\|read-only quote funding\|observes validated negative\|PAPER-03 uses only\|enforces the global capital cap' --pool=threads --maxWorkers=1 --no-file-parallelism` | Six passed. The initial run caught a fixture asserting expiry from its evaluation clock. The corrected assertion uses the source book timestamp. |
+| `pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism` | Two passed. BTC and ETH responses rendered fresh or stale quotes, unavailable values and the best funded estimate alongside the separate settled result, with one scoped read each. |
+| `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed sequentially. |
+
+The check used fixture books, injected HTTP and a temporary ledger. No public feed, dashboard build or new market trial ran. The earlier sessions did not record this projection. Real-market economics for the new view and market-driven execution acceptance are unobserved. PAPER-03 execution acceptance and OPS-02 remain pending. [Operator runbook](PAPER_03_OPERATOR_RUN.md)

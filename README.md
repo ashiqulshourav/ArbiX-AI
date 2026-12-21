@@ -285,10 +285,12 @@ Stop, Emergency stop and graceful exit cancel pending rechecks. An unresolved or
 Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. It uses one scoped status read per dashboard refresh. The page is read-only. Use the shared Engine Control for Start, Stop, Emergency stop, and reset.
 
 - Follow Binance and Bybit connection and book freshness for the selected PAPER-03 pair, or BTC/USDT in ordinary operation. Review scanner rejection counts and PAPER-01 detection, recheck and executor outcomes. With automation off, the latest existing diagnostic scan can supply rejection counts. Opening the monitor itself does not run a scan.
+- Use **Market Economics** to compare both directions at the scanned size. It shows best prices and gross spread, depth-priced cost and proceeds, gross and signed net estimates, both configured fee estimates, fee-only break-even, and the gap to the configured minimum net. Funding is assessed at evaluation against the paper wallet, current allocations and active holds. The best funded estimate can still be a loss.
+- Each direction has a UTC evaluation time and a freshness label. An evaluation without a validated quote leaves its metrics unavailable. Market Economics receives only the existing opted-in coordinator scans. The latest observations and session best stay in memory through Stop and reset on the next Start or process exit.
 - Compare the candidate estimate with the last finalized session's settled paper P&L. Estimated delayed slippage is the signal gross estimate minus the gross estimate at a qualifying recheck. Fill slippage is unavailable for interactive sessions. Both legs show reported fills, fees and residual base exposure. The view prioritizes active and unresolved cycles and shows up to six cycles and six active capital holds.
 - Read cumulative process CPU time, current RSS, uptime and the reported SQLite availability or write-block reason. SQLite status reflects existing runtime checks.
 
-[Monitor verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-monitor)
+[Monitor verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-monitor) · [Market Economics verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-market-economics)
 
 ### PAPER-03 bounded public-market trial
 

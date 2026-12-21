@@ -105,8 +105,10 @@ export interface ArbitrageScannerConfig {
   maxBookAgeMs?: number;
   now?: number;
   marketMetadataIssue?: (exchange: MarketExchangeId, symbol: string) => MarketMetadataIssue | undefined;
-  onQuote?: (quote: ScannedQuote) => void;
+  onQuote?: ScanQuoteObserver;
 }
+
+export type ScanQuoteObserver = (quote: ScannedQuote, booksValidUntil: number) => void;
 
 export interface ScannedQuote {
   readonly buyExchange: MarketExchangeId;
@@ -377,7 +379,8 @@ function scan<Venue extends MarketExchangeId>(
         }
         config.onQuote?.({ buyExchange, sellExchange, bestAsk: buyAsks[0]!.price, bestBid: sellBids[0]!.price,
           quantity, buyCost: result.buyCost, sellRevenue: result.sellRevenue, buyFee: result.buyFee, sellFee: result.sellFee,
-          grossProfit: result.grossProfit, netProfit: result.netProfit, fees: result.totalFees });
+          grossProfit: result.grossProfit, netProfit: result.netProfit, fees: result.totalFees },
+        Math.min(buyUpdatedAt, sellUpdatedAt) + maxBookAgeMs);
         if (!result.profitable) {
           reject("nonProfitable");
           continue;

@@ -47,6 +47,7 @@ import { VirtualWallet, type InitialWalletBalances } from "../portfolio/virtual-
 import { RiskManager } from "../risk/risk-manager.js";
 import { ExecutionTracker, type ExecutionTrackerStatus } from "./execution-tracker.js";
 import { PaperExecutionCoordinator, type PaperAutomationStatus, type PaperMarketWatch } from "./paper-execution-coordinator.js";
+import { PaperMarketEconomics } from "./paper-market-economics.js";
 
 type Adapter = {
   start(): void;
@@ -401,9 +402,10 @@ export class MarketEngineRuntime {
         submissionLimit: config.paper03 ? PAPER03_SUBMISSION_LIMIT : undefined,
         canObserve: () => this.canScan(),
         canSubmit: () => this.canSubmitAutomatedPaper(),
-        scan: (market, venues) => scanArbitrage({
+        economics: new PaperMarketEconomics(config.paper03?.symbol ?? "BTC/USDT", minNetProfit, this.capitalManager, this.wallet),
+        scan: (market, venues, onQuote) => scanArbitrage({
           markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
-          quantities: this.scanQuantities, marketMetadataIssue: this.scannerMetadataIssue,
+          quantities: this.scanQuantities, marketMetadataIssue: this.scannerMetadataIssue, onQuote,
         }),
         execute: (candidate, market) => this.paperExecutor.execute(candidate, market, undefined, "book-pair"),
       });
@@ -952,6 +954,8 @@ export class MarketEngineRuntime {
           timedOut: this.paper03TimedOut,
         } }),
         books,
+        marketEconomics: this.paperAutomation?.getMarketEconomics(now, this.started && books.every(({ exchange, freshness }) =>
+          freshness === "fresh" && !this.scannerMetadataIssue(exchange, symbol))) ?? null,
         automation: this.paperAutomation?.getTelemetry() ?? null,
         diagnosticObservation: research?.lastObservation ?? null,
         diagnosticEstimate: research?.diagnosticEstimate ?? null,

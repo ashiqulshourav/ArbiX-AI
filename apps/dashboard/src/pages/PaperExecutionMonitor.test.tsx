@@ -20,6 +20,10 @@ it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates d
     evaluatedDirections: 0, rejectedDirections: 2, skippedMarkets: 0, positiveCandidates: 0 };
   const buyLeg = { exchange: "binance", status: "filled", filledAmount: "0.1", filledQuoteAmount: "10",
     residualBaseExposure: "0.1", feeAsset: "USDT", feeAmount: "0.01", feeQuoteValue: "0.01", reason: null };
+  const economicsQuote = { buyExchange: "binance", sellExchange: "bybit", evaluatedAt: now - 42,
+    bestAsk: "100", bestBid: "100.15", quantity: "0.1", buyCost: "10.01", sellRevenue: "10.015",
+    grossProfit: "0.005", buyFee: "0.01001", sellFee: "0.010015", netProfit: "-0.015025", topOfBookSpreadBps: "15",
+    feeBreakEvenSpreadBps: "20.02002002002002002", minimumNetShortfall: "0.025025", funding: "funded" };
   const response = {
     status: "running", masterState: "RUNNING", mode: "paper-only", executionReady: false, activeExecutionCount: 0,
     unresolvedExecutionCount: 1, paperAutomation: { state: "paused", submissions: 1,
@@ -28,6 +32,11 @@ it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates d
       sampledAt: now,
       trial: { symbol, fundedDirection: { buyExchange: "binance", sellExchange: "bybit" },
         referenceMark: "100", quantity: "0.1", windowSeconds: 90, submissionLimit: 1, endsAt: now + 60_000, timedOut: false },
+      marketEconomics: { minimumNetProfit: "0.01", directions: [
+        { buyExchange: "binance", sellExchange: "bybit", lastEvaluatedAt: now - 42,
+          freshness: baseAsset === "ETH" ? "stale" : "fresh", quote: economicsQuote },
+        { buyExchange: "bybit", sellExchange: "binance", lastEvaluatedAt: now - 42, freshness: "unavailable", quote: null },
+      ], bestFundedQuote: economicsQuote },
       books: [
         { exchange: "binance", symbol, connection: "connected", updatedAt: now - 42, ageMs: 42, freshness: "fresh" },
         { exchange: "bybit", symbol, connection: "disconnected", updatedAt: now - 3000, ageMs: 3000, freshness: "unavailable" },
@@ -65,6 +74,19 @@ it.each(["BTC", "ETH"])("reads one scoped status snapshot for %s and separates d
   const pane = within(screen.getByRole("region", { name: "Paper execution status" }));
   expect(pane.getByText("0.08")).toBeTruthy();
   expect(pane.getByText("-0.017")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Market Economics" })).toBeTruthy();
+  const economicCells = (row: string) => within(screen.getByRole("row", { name: new RegExp(`^${row}`) }))
+    .getAllByRole("cell").map((cell) => cell.textContent);
+  expect(economicCells("Estimated gross profit")).toEqual(["0.005 USDT", "Unavailable", "0.005 USDT"]);
+  expect(economicCells("Estimated net P&L")).toEqual(["-0.015025 USDT", "Unavailable", "-0.015025 USDT"]);
+  expect(economicCells("Estimated buy fee")[0]).toBe("0.01001 USDT");
+  expect(economicCells("Estimated sell fee")[0]).toBe("0.010015 USDT");
+  expect(economicCells("Fee-only break-even spread")[0]).toBe("20.02 bps");
+  expect(economicCells("Minimum-net shortfall")[0]).toBe("0.025025 USDT");
+  expect(economicCells("Funding at evaluation")).toEqual(["Funded", "Unknown", "Funded"]);
+  expect(economicCells("Last evaluation")[0]).toBe(new Date(now - 42).toISOString());
+  expect(screen.getByText(baseAsset === "ETH" ? "Stale quote" : "Fresh quote")).toBeTruthy();
+  expect(screen.getByText("Best funded this session")).toBeTruthy();
   expect(screen.getByText("disconnected")).toBeTruthy();
   expect(screen.getByText("42 ms")).toBeTruthy();
   expect(screen.getByText("stale order book (2)")).toBeTruthy();

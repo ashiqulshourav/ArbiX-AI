@@ -220,6 +220,85 @@ describe("MarketEngineRuntime lifecycle", () => {
       expect(cycleCount()).toBe(1);
     });
 
+    it("retains signed Market Economics from the existing scan and serves it without scanning or writing on read", async () => {
+      const paper03 = createPaper03Profile("100");
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      const binance = orderBookManager.get("binance", "BTC/USDT")!;
+      binance.loadSnapshot({ updateId: 2, bids: [{ price: "99.90", quantity: "1" }],
+        asks: [{ price: "100", quantity: "0.1" }, { price: "100.20", quantity: "1" }] });
+      setBybit(2, "100.15", "100.25");
+      const asks = vi.spyOn(binance, "getAsks");
+      const totalChanges = () => database.connection.prepare("SELECT total_changes()").pluck().get();
+      const app = buildApiApp(runtime);
+      const monitor = async () => (await app.inject("/status?view=paper-execution"))
+        .json<ReturnType<MarketEngineRuntime["getPaperExecutionMonitor"]>>();
+      try {
+        await runtime.start();
+        const changes = totalChanges();
+        expect((await monitor()).paperMonitor.marketEconomics?.directions).toMatchObject([
+          { freshness: "unavailable", lastEvaluatedAt: null, quote: null },
+          { freshness: "unavailable", lastEvaluatedAt: null, quote: null },
+        ]);
+        expect(asks).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        const snapshot = await monitor();
+        const { directions, bestFundedQuote, minimumNetProfit } = snapshot.paperMonitor.marketEconomics!;
+        expect(minimumNetProfit).toBe("0.01");
+        expect(directions).toMatchObject([
+          { buyExchange: "binance", sellExchange: "bybit", freshness: "fresh", lastEvaluatedAt: expect.any(Number),
+            quote: { bestAsk: "100", bestBid: "100.15", topOfBookSpreadBps: "15", quantity: "0.15", buyCost: "15.01",
+              sellRevenue: "15.0225", grossProfit: "0.0125", buyFee: "0.01501", sellFee: "0.0150225", netProfit: "-0.0175325",
+              feeBreakEvenSpreadBps: "20.02002002002002002", minimumNetShortfall: "0.0275325", funding: "funded" } },
+          { buyExchange: "bybit", sellExchange: "binance", freshness: "fresh", quote: { netProfit: "-0.0825225", funding: "unfunded" } },
+        ]);
+        expect(directions[0]?.quote?.evaluatedAt).toBe(directions[0]?.lastEvaluatedAt);
+        expect(bestFundedQuote).toEqual(directions[0]?.quote);
+        expect(snapshot.paperAutomation?.submissions).toBe(0);
+        expect((await monitor()).paperMonitor.marketEconomics).toEqual(snapshot.paperMonitor.marketEconomics);
+        expect(asks).toHaveBeenCalledOnce();
+        expect(totalChanges()).toBe(changes);
+        expect(cycleCount()).toBe(0);
+        expect(runtime.getCapitalStatus().reservations).toEqual([]);
+      } finally {
+        await app.close();
+      }
+    });
+
+    it("expires Market Economics with the sampled books and resets the session best only on Start", async () => {
+      const paper03 = createPaper03Profile("100");
+      runtime = makeRuntime({ paper03, capital: paper03.capital, initialBalances: paper03.initialBalances });
+      const binance = orderBookManager.get("binance", "BTC/USDT")!;
+      const binanceBook = { updateId: 2, bids: [{ price: "99.9", quantity: "1" }], asks: [{ price: "100", quantity: "1" }] };
+      binance.loadSnapshot(binanceBook, Date.now() - 1_500);
+      setBybit(2, "100.15", "100.25");
+      const economics = () => runtime.getPaperExecutionMonitor().paperMonitor.marketEconomics!;
+      await runtime.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const best = economics().bestFundedQuote;
+      expect(best).toMatchObject({ funding: "funded", netProfit: "-0.0075225" });
+
+      vi.setSystemTime(Date.now() + 501);
+      binance.loadSnapshot({ ...binanceBook, updateId: 3 });
+      setBybit(3, "100.10", "100.25");
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.books.map(({ freshness }) => freshness)).toEqual(["fresh", "fresh"]);
+      expect(economics().directions.map(({ freshness }) => freshness)).toEqual(["stale", "stale"]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(economics().directions[0]).toMatchObject({ freshness: "fresh", quote: { netProfit: "-0.015015" } });
+      expect(economics().bestFundedQuote).toEqual(best);
+
+      binance.invalidate();
+      expect(economics().directions[0]?.freshness).toBe("stale");
+      setBybit(4, "100.10", "100.25");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(economics().directions[0]).toMatchObject({ freshness: "unavailable", quote: null, lastEvaluatedAt: expect.any(Number) });
+      expect(economics().bestFundedQuote).toEqual(best);
+      await runtime.stop();
+      expect(economics().bestFundedQuote).toEqual(best);
+      await runtime.start();
+      expect(economics().bestFundedQuote).toBeNull();
+      expect(economics().directions.map(({ lastEvaluatedAt }) => lastEvaluatedAt)).toEqual([null, null]);
+    });
+
     it("PAPER-03 enrolls only ETH on Binance and Bybit and reports its rule-sized quantity and book freshness", async () => {
       const paper03 = createPaper03Profile("2500", "50", "ETH/USDT");
       const btc = sharedMarketDiscovery();

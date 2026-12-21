@@ -1,9 +1,11 @@
 import { Decimal } from "decimal.js";
-import { describeScannerObservation, type ArbitrageOpportunity, type ArbitrageScanResult } from "../arbitrage/arbitrage-scanner.js";
+import { describeScannerObservation, type ArbitrageOpportunity, type ArbitrageScanResult,
+  type ScanQuoteObserver } from "../arbitrage/arbitrage-scanner.js";
 import type { ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import type { OrderBook } from "../orderbook/order-book.js";
 import type { PaperTradeExecutionResult } from "../portfolio/paper-trade-executor.js";
+import type { PaperMarketEconomics } from "./paper-market-economics.js";
 
 const DISCOVERY_INTERVAL_MS = 1_000;
 const RECHECK_DELAY_MS = 250;
@@ -52,7 +54,8 @@ interface CoordinatorDependencies {
   submissionLimit?: number;
   canObserve: () => boolean;
   canSubmit: () => boolean;
-  scan: (market: MappedMarket, venues: readonly ExchangeId[]) => ArbitrageScanResult;
+  economics: PaperMarketEconomics;
+  scan: (market: MappedMarket, venues: readonly ExchangeId[], onQuote?: ScanQuoteObserver) => ArbitrageScanResult;
   execute: (candidate: ArbitrageOpportunity, market: MappedMarket) => PaperTradeExecutionResult;
 }
 
@@ -83,6 +86,7 @@ export class PaperExecutionCoordinator {
     this.status = { state: "watching", submissions: 0, lastEstimatedNetProfit: null, lastOutcome: null };
     this.lastObservation = null;
     this.lastCandidate = null;
+    this.dependencies.economics.reset();
     if (watches.length === 0) {
       this.pause("No enrolled USDT market has a scan size and two approved paper venues.");
       return;
@@ -115,6 +119,10 @@ export class PaperExecutionCoordinator {
 
   getTelemetry() {
     return { lastObservation: this.lastObservation, lastCandidate: this.lastCandidate };
+  }
+
+  getMarketEconomics(now: number, booksFresh: boolean) {
+    return this.dependencies.economics.getSnapshot(now, booksFresh);
   }
 
   private schedule(): void {
@@ -228,7 +236,8 @@ export class PaperExecutionCoordinator {
 
   private scan(market: MappedMarket, venues: readonly ExchangeId[], stage: "discovery" | "recheck") {
     const observedAt = Date.now();
-    const result = this.dependencies.scan(market, venues);
+    const onQuote = this.dependencies.economics.observeScan(market, venues, observedAt);
+    const result = this.dependencies.scan(market, venues, onQuote);
     this.lastObservation = { ...describeScannerObservation(result, observedAt, market.symbol), stage };
     return result;
   }

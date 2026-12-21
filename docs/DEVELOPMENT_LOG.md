@@ -255,3 +255,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Reproduced the reported OKX response-shape error in the dashboard's decoder for both BTC and ETH. The engine already sent a two-venue PAPER-03 metadata projection before ETH selection. Full lifecycle responses now declare their configured venue scope, and the dashboard validates every required row within it. Ordinary OKX validation is preserved.
 - On the worktree based on `465b13f`, five engine and six dashboard serial cases passed. Dashboard typecheck passed. Both required venue corruption fixtures blocked Start before feed creation. Existing trial files were preserved. No public run or dashboard build was performed. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#paper-03-scoped-metadata-start-response)
+
+## 2026-12-21 | Paper Execution Monitor market economics
+
+- Added timed Binance–Bybit directional quotes and the best funded session estimate to the existing read-only status view. The feature reuses the coordinator's scan and the capital manager's validation. Quotes are bounded in memory, with gross, signed net and both configured fees shown separately from ledger P&L.
+- On the worktree based on `7bd119e`, six engine and two dashboard cases passed serially, and both package typechecks passed. The scoped status test found zero added scans or SQLite writes. No build or market trial was run. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#paper-execution-market-economics)

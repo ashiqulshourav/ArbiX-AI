@@ -638,6 +638,49 @@ function decodeMonitorLeg(value: unknown) {
   };
 }
 
+function decodeEconomicsQuote(value: unknown) {
+  const quote = requireRecord(value, "observed market quote");
+  return {
+    buyExchange: requireExchange(quote.buyExchange),
+    sellExchange: requireExchange(quote.sellExchange),
+    evaluatedAt: requireTimestamp(quote.evaluatedAt, "quote evaluation time"),
+    bestBid: requirePositiveNumericString(quote.bestBid, "best bid"),
+    bestAsk: requirePositiveNumericString(quote.bestAsk, "best ask"),
+    quantity: requirePositiveNumericString(quote.quantity, "priced quantity"),
+    buyCost: requirePositiveNumericString(quote.buyCost, "depth-weighted buy cost"),
+    sellRevenue: requirePositiveNumericString(quote.sellRevenue, "depth-weighted sell proceeds"),
+    grossProfit: requireNumericString(quote.grossProfit, "gross estimated profit"),
+    buyFee: requireNonNegativeNumericString(quote.buyFee, "estimated buy fee"),
+    sellFee: requireNonNegativeNumericString(quote.sellFee, "estimated sell fee"),
+    netProfit: requireNumericString(quote.netProfit, "net estimated profit"),
+    topOfBookSpreadBps: requireNumericString(quote.topOfBookSpreadBps, "top-of-book spread"),
+    feeBreakEvenSpreadBps: allowNull(quote.feeBreakEvenSpreadBps, requireNonNegativeNumericString, "fee-only break-even spread"),
+    minimumNetShortfall: requireNumericString(quote.minimumNetShortfall, "minimum-net shortfall"),
+    funding: requireOneOf(quote.funding, ["funded", "unfunded", "unknown"] as const, "observed funding"),
+  };
+}
+
+function decodeMarketEconomics(value: unknown) {
+  const economics = requireRecord(value, "market economics");
+  if (!Array.isArray(economics.directions) || economics.directions.length !== 2) {
+    throw new Error("Unexpected market economics directions.");
+  }
+  return {
+    minimumNetProfit: requireNonNegativeNumericString(economics.minimumNetProfit, "minimum net profit"),
+    directions: economics.directions.map((item: unknown) => {
+      const row = requireRecord(item, "market economics direction");
+      return {
+        buyExchange: requireExchange(row.buyExchange),
+        sellExchange: requireExchange(row.sellExchange),
+        lastEvaluatedAt: allowNull(row.lastEvaluatedAt, requireTimestamp, "last direction evaluation time"),
+        freshness: requireOneOf(row.freshness, ["fresh", "stale", "unavailable"] as const, "quote freshness"),
+        quote: allowNull(row.quote, decodeEconomicsQuote, "latest market quote"),
+      };
+    }),
+    bestFundedQuote: allowNull(economics.bestFundedQuote, decodeEconomicsQuote, "best funded quote"),
+  };
+}
+
 function decodePaperMonitor(value: unknown) {
   const view = requireRecord(value, "paper execution monitor");
   const trial = view.trial === undefined ? null : requireRecord(view.trial, "PAPER-03 trial");
@@ -681,6 +724,7 @@ function decodePaperMonitor(value: unknown) {
         freshness: requireOneOf(book.freshness, ["fresh", "stale", "invalid", "unavailable"] as const, "book freshness"),
       };
     }),
+    marketEconomics: view.marketEconomics === undefined ? null : allowNull(view.marketEconomics, decodeMarketEconomics, "market economics"),
     candidate: automation && allowNull(automation.lastCandidate, decodeMonitorCandidate, "latest candidate"),
     automationObservation: observation && { ...decodeMonitorObservation(observation),
       stage: requireOneOf(observation.stage, ["discovery", "recheck"] as const, "scan stage") },

@@ -43,6 +43,18 @@ function reserveId(
 }
 
 describe("CapitalAllocationManager", () => {
+  it("reports read-only quote funding under active holds without allocating capital", () => {
+    const manager = createManager();
+    const wallet = createWallet();
+    expect(manager.getFundingStatus(reservation(), wallet)).toBe("funded");
+    expect(manager.getReservations()).toEqual([]);
+    reserveId(manager, wallet, reservation("15"));
+    const held = manager.getStatus();
+    expect(manager.getFundingStatus(reservation(), wallet)).toBe("unfunded");
+    expect(manager.getFundingStatus(reservation(), { getBalance: () => { throw new Error("Wallet unavailable"); } })).toBe("unknown");
+    expect(manager.getStatus()).toEqual(held);
+  });
+
   it("enforces the global capital cap", () => {
     const manager = new CapitalAllocationManager({
       globalMaxCapitalAllocation: "50",

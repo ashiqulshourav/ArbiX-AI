@@ -8,9 +8,63 @@ const automationLabel = {
   disabled: "Disabled", idle: "Enabled for this launch", watching: "Watching books", rechecking: "Awaiting recheck", paused: "Paused",
 };
 const storageLabel = { blocked: "Blocked", unavailable: "Unavailable", "file-backed": "File-backed", "in-memory": "In memory" };
+const fundingLabel = { funded: "Funded", unfunded: "Unfunded", unknown: "Unknown" };
+const quoteLabel = { fresh: "Fresh quote", stale: "Stale quote", unavailable: "Unavailable" };
+const bpsFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
 
 function display(value: string | number | null | undefined, unit = ""): string {
   return value === null || value === undefined ? "Unavailable" : `${value}${unit ? ` ${unit}` : ""}`;
+}
+
+type Economics = NonNullable<PaperMonitorPayload["marketEconomics"]>;
+type EconomicsQuote = Economics["bestFundedQuote"];
+
+function MarketEconomics({ economics, baseAsset }: { economics: Economics | null; baseAsset: string }) {
+  if (!economics) return <SectionCard title="Market Economics"><p>Quote economics unavailable.</p></SectionCard>;
+
+  const best = economics.bestFundedQuote;
+  const route = ({ buyExchange, sellExchange }: NonNullable<EconomicsQuote> | Economics["directions"][number]) =>
+    `${exchangeLabel[buyExchange]} buy → ${exchangeLabel[sellExchange]} sell`;
+  const time = (timestamp: number | null) => timestamp === null ? "Unavailable" : new Date(timestamp).toISOString();
+  const bps = (value: string | null | undefined) => display(value == null ? null : bpsFormat.format(Number(value)), "bps");
+  const usdt = (value: string | undefined) => display(value, "USDT");
+  const metrics: Array<[string, (quote: EconomicsQuote) => string]> = [
+    ["Best ask", (quote) => usdt(quote?.bestAsk)],
+    ["Best bid", (quote) => usdt(quote?.bestBid)],
+    ["Top-of-book spread", (quote) => bps(quote?.topOfBookSpreadBps)],
+    ["Priced quantity", (quote) => display(quote?.quantity, baseAsset)],
+    ["Depth-weighted buy cost", (quote) => usdt(quote?.buyCost)],
+    ["Depth-weighted sell proceeds", (quote) => usdt(quote?.sellRevenue)],
+    ["Estimated gross profit", (quote) => usdt(quote?.grossProfit)],
+    ["Estimated buy fee", (quote) => usdt(quote?.buyFee)],
+    ["Estimated sell fee", (quote) => usdt(quote?.sellFee)],
+    ["Estimated net P&L", (quote) => usdt(quote?.netProfit)],
+    ["Fee-only break-even spread", (quote) => bps(quote?.feeBreakEvenSpreadBps)],
+    ["Minimum-net shortfall", (quote) => usdt(quote?.minimumNetShortfall)],
+    ["Funding at evaluation", (quote) => fundingLabel[quote?.funding ?? "unknown"]],
+  ];
+
+  return <SectionCard title="Market Economics"
+    subtitle={`Estimated quotes at the evaluated size. Positive shortfall is below the ${economics.minimumNetProfit} USDT minimum net.`}>
+    <div className="scanner-table-scroll"><table className="data-table">
+      <thead><tr><th scope="col">Metric</th>
+        {economics.directions.map((direction) => <th scope="col" key={direction.buyExchange}>
+          {route(direction)}<br /><small>{quoteLabel[direction.freshness]}</small>
+        </th>)}
+        <th scope="col">Best funded this session{best && <><br /><small>{route(best)}</small></>}</th>
+      </tr></thead>
+      <tbody>
+        <tr><th scope="row">Last evaluation (UTC)</th>
+          {economics.directions.map((direction) => <td key={direction.buyExchange}>{time(direction.lastEvaluatedAt)}</td>)}
+          <td>{time(best?.evaluatedAt ?? null)}</td>
+        </tr>
+        {metrics.map(([label, value]) => <tr key={label}><th scope="row">{label}</th>
+          {economics.directions.map((direction) => <td key={direction.buyExchange}>{value(direction.quote)}</td>)}
+          <td>{value(best)}</td>
+        </tr>)}
+      </tbody>
+    </table></div>
+  </SectionCard>;
 }
 
 function Observation({ view }: { view: PaperMonitorPayload }) {
@@ -98,6 +152,8 @@ export function PaperExecutionMonitor() {
             </tr>)}</tbody>
           </table></div>
         </SectionCard>
+
+        <MarketEconomics economics={view.marketEconomics} baseAsset={baseAsset} />
 
         <SectionCard title="Candidate and recheck" subtitle="Positive delayed slippage means the gross estimate worsened at recheck."
           action={automation && <StatusBadge>{automationLabel[automation.state]}</StatusBadge>}>

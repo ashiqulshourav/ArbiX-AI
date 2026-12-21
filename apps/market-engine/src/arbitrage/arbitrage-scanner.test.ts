@@ -141,6 +141,7 @@ describe("scanArbitrage", () => {
 
   it("observes validated negative quotes for research without returning them as opportunities", () => {
     const manager = createManager({ bybitBid: "98", bybitAsk: "99" });
+    const oldestBookAt = Math.min(manager.get("binance", SYMBOL)!.getLastUpdatedAt(), manager.get("bybit", SYMBOL)!.getLastUpdatedAt());
     const onQuote = vi.fn();
     const result = scanArbitrage({ ...createConfig(manager, now), onQuote });
     expect(result.opportunities).toHaveLength(0);
@@ -148,7 +149,7 @@ describe("scanArbitrage", () => {
     expect(onQuote).toHaveBeenCalledTimes(2);
     expect(onQuote).toHaveBeenCalledWith(expect.objectContaining({
       buyExchange: "binance", sellExchange: "bybit", fees: "0.197", netProfit: "-1.197",
-    }));
+    }), oldestBookAt + 2_000);
   });
 
   it("reuses the same book depth and decision time across all research quantities", () => {

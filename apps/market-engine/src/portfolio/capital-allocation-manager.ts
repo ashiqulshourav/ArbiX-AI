@@ -132,6 +132,11 @@ export type CapitalCheckResult =
     }
   | { readonly allowed: false; readonly reason: string };
 
+type ReservationValidation =
+  | { allowed: true; amount: Decimal; quantity: Decimal; quoteAsset: string; quantityAsset: string;
+      buyQuoteRequired: Decimal; sellBaseRequired: Decimal }
+  | { allowed: false; reason: string; funding: "unfunded" | "unknown" };
+
 interface ExposureSnapshot {
   readonly global: Decimal;
   readonly exchanges: Map<ExchangeId, Decimal>;
@@ -245,88 +250,9 @@ export class CapitalAllocationManager {
     reservation: CapitalReservation,
     wallet: Pick<VirtualWallet, "getBalance">,
   ): CapitalCheckResult {
-    const blocked = this.getMutationBlockReason();
-    if (blocked !== null) return { allowed: false, reason: blocked };
-    if (this.committingConfiguration) {
-      return { allowed: false, reason: "A capital configuration update is committing." };
-    }
-    let amount: Decimal;
-    let quantity: Decimal;
-    let quoteAsset: string;
-    let quantityAsset: string;
-    let buyQuoteRequired: Decimal;
-    let sellBaseRequired: Decimal;
-
-    try {
-      amount = parsePositive(reservation.amount, "reservation amount");
-      quantity = parsePositive(reservation.quantity, "reservation quantity");
-      quoteAsset = this.parseAsset(reservation.quoteAsset, "quote asset");
-      quantityAsset = this.parseAsset(reservation.quantityAsset, "quantity asset");
-      if (quoteAsset !== "USDT") throw new Error("Paper capital reservations require a USDT quote.");
-      buyQuoteRequired = parsePositive(reservation.buyQuoteRequired ?? reservation.amount, "buy quote requirement");
-      sellBaseRequired = parsePositive(reservation.sellBaseRequired ?? reservation.quantity, "sell base requirement");
-      if (buyQuoteRequired.gt(amount) || sellBaseRequired.lt(quantity)) {
-        throw new Error("Wallet requirements do not match the capital reservation.");
-      }
-    } catch (error) {
-      return {
-        allowed: false,
-        reason: error instanceof Error ? error.message : "Invalid capital reservation.",
-      };
-    }
-
-    if (reservation.buyExchange === reservation.sellExchange) {
-      return { allowed: false, reason: "Buy and sell exchanges must be different." };
-    }
-    if (
-      reservation.executionId !== undefined &&
-      (typeof reservation.executionId !== "string" || !reservation.executionId.trim())
-    ) {
-      return { allowed: false, reason: "Invalid execution ID." };
-    }
-
-    const buyAllocation = this.exchangeAllocations.get(reservation.buyExchange);
-    const sellAllocation = this.exchangeAllocations.get(reservation.sellExchange);
-    if (!buyAllocation || buyAllocation.lte(0) || !sellAllocation || sellAllocation.lte(0)) {
-      return {
-        allowed: false,
-        reason: "Per-exchange capital allocation is missing or zero.",
-      };
-    }
-
-    let buyBalance: Decimal;
-    let sellBalance: Decimal;
-    try {
-      buyBalance = new Decimal(wallet.getBalance(reservation.buyExchange, quoteAsset));
-      sellBalance = new Decimal(wallet.getBalance(reservation.sellExchange, quantityAsset));
-    } catch {
-      return { allowed: false, reason: "Unable to validate available wallet balances." };
-    }
-    if (!buyBalance.isFinite() ||
-        this.getReservedWalletBalance(reservation.buyExchange, quoteAsset).plus(buyQuoteRequired).gt(buyBalance)) {
-      return {
-        allowed: false,
-        reason: `Insufficient available ${quoteAsset} balance on ${reservation.buyExchange}.`,
-      };
-    }
-    if (!sellBalance.isFinite() ||
-        this.getReservedWalletBalance(reservation.sellExchange, quantityAsset).plus(sellBaseRequired).gt(sellBalance)) {
-      return {
-        allowed: false,
-        reason: `Insufficient available ${quantityAsset} balance on ${reservation.sellExchange}.`,
-      };
-    }
-
-    const exposures = this.getActiveExposureSnapshot();
-    const buyExposure = exposures.exchanges.get(reservation.buyExchange) ?? new ExposureDecimal(0);
-    const sellExposure = exposures.exchanges.get(reservation.sellExchange) ?? new ExposureDecimal(0);
-    if (exposures.global.plus(new ExposureDecimal(amount).mul(2)).gt(this.activeGlobalCapitalLimit) ||
-        buyExposure.plus(amount).gt(buyAllocation) || sellExposure.plus(amount).gt(sellAllocation)) {
-      return {
-        allowed: false,
-        reason: "Effective usable capital is below the requested paired-cycle amount.",
-      };
-    }
+    const validation = this.validateReservation(reservation, wallet);
+    if (!validation.allowed) return { allowed: false, reason: validation.reason };
+    const { amount, quantity, quoteAsset, quantityAsset, buyQuoteRequired, sellBaseRequired } = validation;
 
     let reservationId: string;
     try {
@@ -361,6 +287,106 @@ export class CapitalAllocationManager {
       effectiveAmount: amount.toString(),
       reservationId,
     };
+  }
+
+  getFundingStatus(reservation: CapitalReservation, wallet: Pick<VirtualWallet, "getBalance">): "funded" | "unfunded" | "unknown" {
+    const result = this.validateReservation(reservation, wallet);
+    return result.allowed ? "funded" : result.funding;
+  }
+
+  private validateReservation(
+    reservation: CapitalReservation,
+    wallet: Pick<VirtualWallet, "getBalance">,
+  ): ReservationValidation {
+    const blocked = this.getMutationBlockReason();
+    if (blocked !== null) return { allowed: false, reason: blocked, funding: "unknown" };
+    if (this.committingConfiguration) {
+      return { allowed: false, reason: "A capital configuration update is committing.", funding: "unknown" };
+    }
+    let amount: Decimal;
+    let quantity: Decimal;
+    let quoteAsset: string;
+    let quantityAsset: string;
+    let buyQuoteRequired: Decimal;
+    let sellBaseRequired: Decimal;
+
+    try {
+      amount = parsePositive(reservation.amount, "reservation amount");
+      quantity = parsePositive(reservation.quantity, "reservation quantity");
+      quoteAsset = this.parseAsset(reservation.quoteAsset, "quote asset");
+      quantityAsset = this.parseAsset(reservation.quantityAsset, "quantity asset");
+      if (quoteAsset !== "USDT") throw new Error("Paper capital reservations require a USDT quote.");
+      buyQuoteRequired = parsePositive(reservation.buyQuoteRequired ?? reservation.amount, "buy quote requirement");
+      sellBaseRequired = parsePositive(reservation.sellBaseRequired ?? reservation.quantity, "sell base requirement");
+      if (buyQuoteRequired.gt(amount) || sellBaseRequired.lt(quantity)) {
+        throw new Error("Wallet requirements do not match the capital reservation.");
+      }
+    } catch (error) {
+      return {
+        allowed: false,
+        reason: error instanceof Error ? error.message : "Invalid capital reservation.",
+        funding: "unknown",
+      };
+    }
+
+    if (reservation.buyExchange === reservation.sellExchange) {
+      return { allowed: false, reason: "Buy and sell exchanges must be different.", funding: "unknown" };
+    }
+    if (
+      reservation.executionId !== undefined &&
+      (typeof reservation.executionId !== "string" || !reservation.executionId.trim())
+    ) {
+      return { allowed: false, reason: "Invalid execution ID.", funding: "unknown" };
+    }
+
+    const buyAllocation = this.exchangeAllocations.get(reservation.buyExchange);
+    const sellAllocation = this.exchangeAllocations.get(reservation.sellExchange);
+    if (!buyAllocation || buyAllocation.lte(0) || !sellAllocation || sellAllocation.lte(0)) {
+      return {
+        allowed: false,
+        reason: "Per-exchange capital allocation is missing or zero.",
+        funding: "unfunded",
+      };
+    }
+
+    let buyBalance: Decimal;
+    let sellBalance: Decimal;
+    try {
+      buyBalance = new Decimal(wallet.getBalance(reservation.buyExchange, quoteAsset));
+      sellBalance = new Decimal(wallet.getBalance(reservation.sellExchange, quantityAsset));
+    } catch {
+      return { allowed: false, reason: "Unable to validate available wallet balances.", funding: "unknown" };
+    }
+    if (!buyBalance.isFinite() ||
+        this.getReservedWalletBalance(reservation.buyExchange, quoteAsset).plus(buyQuoteRequired).gt(buyBalance)) {
+      return {
+        allowed: false,
+        reason: `Insufficient available ${quoteAsset} balance on ${reservation.buyExchange}.`,
+        funding: buyBalance.isFinite() ? "unfunded" : "unknown",
+      };
+    }
+    if (!sellBalance.isFinite() ||
+        this.getReservedWalletBalance(reservation.sellExchange, quantityAsset).plus(sellBaseRequired).gt(sellBalance)) {
+      return {
+        allowed: false,
+        reason: `Insufficient available ${quantityAsset} balance on ${reservation.sellExchange}.`,
+        funding: sellBalance.isFinite() ? "unfunded" : "unknown",
+      };
+    }
+
+    const exposures = this.getActiveExposureSnapshot();
+    const buyExposure = exposures.exchanges.get(reservation.buyExchange) ?? new ExposureDecimal(0);
+    const sellExposure = exposures.exchanges.get(reservation.sellExchange) ?? new ExposureDecimal(0);
+    if (exposures.global.plus(new ExposureDecimal(amount).mul(2)).gt(this.activeGlobalCapitalLimit) ||
+        buyExposure.plus(amount).gt(buyAllocation) || sellExposure.plus(amount).gt(sellAllocation)) {
+      return {
+        allowed: false,
+        reason: "Effective usable capital is below the requested paired-cycle amount.",
+        funding: "unfunded",
+      };
+    }
+
+    return { allowed: true, amount, quantity, quoteAsset, quantityAsset, buyQuoteRequired, sellBaseRequired };
   }
 
   associateExecution(
