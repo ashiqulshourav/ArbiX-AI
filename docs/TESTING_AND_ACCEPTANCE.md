@@ -929,3 +929,42 @@ pnpm --filter @arbix/dashboard typecheck
 ```
 
 No exchange API requests, public WebSockets, application launch, dashboard build, or market trial ran. PAPER-03 execution acceptance and OPS-02 remain pending. The Binance–Bybit bidirectional profile requires a separately approved trial for market-driven verification. [Operator runbook](PAPER_03_OPERATOR_RUN.md#launch-and-check-stopped-after-operator-approval)
+
+## Bidirectional PAPER-03 operator preflight
+
+On 2026-12-22 UTC, the approved BTC/USDT bidirectional trial was held at preflight on `339d8bf`. The operator required the dashboard to display the legal candidate sizes before Start. The current runtime initializes those sizes empty and selects them during Start after reading the current rules. It checks both wallets and allocations before creating feed adapters. The STOPPED dashboard therefore shows that sizes will be set from venue rules at Start. The read-only source check reproduced this sequence. No Start request was sent. [Runtime sizing](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [Monitor display](../apps/dashboard/src/pages/PaperExecutionMonitor.tsx) · [Operator runbook](PAPER_03_OPERATOR_RUN.md#launch-and-check-stopped-after-operator-approval)
+
+| Result | Check | Evidence |
+| --- | --- | --- |
+| PASS | Static venue and cap guards | The trial profile is scoped to Binance and Bybit. The protected trial limit is 40 USDT or lower, and the capital manager enforces the USD 50 hard ceiling. |
+| PASS | Idle resource sample | At 08:46:53.161 UTC the Windows counters in a one-second sample reported approximately 3.117 GiB available and 6.4% CPU. This was an idle spot check. |
+| FAIL | Display legal sizes before Start | The fresh session publishes an empty quantity list until Start runs rule discovery and sizing. |
+| FAIL | Reuse current prebuild | The current input fingerprint differs from the existing receipt. A read-only local hash check at 08:46:51.321 UTC matched the checkout, receipt version, output files and asset references. The regular TypeScript verifier's loader returned `uv_os_get_passwd ENOMEM` in the restricted shell before it reached verification. No replacement build was prepared while the dashboard gate was unresolved. |
+| NOT OBSERVED | Real trial and recovery | No reference was fetched and no isolated trial ledger or listener was opened. Feed coverage, runtime resource use, directional economics, ranking, recheck, settlement, timed Stop and reopen remain unobserved for this trial. |
+
+PAPER-03 execution acceptance and OPS-02 remain pending. Existing trial evidence and latches were left intact.
+
+## Bidirectional PAPER-03 public REST sizing preflight
+
+The operator approved separate REST verification before Start and dashboard verification after Start. Five sequential BTC/USDT public reads returned HTTP 200 between 08:51:03.997 and 08:51:09.489 UTC on 2026-12-22, on the worktree based on `339d8bf`. The documented Binance last-price endpoint returned 45,466.86 USDT, used as the paper inventory mark. Binance's separate notional-filter reference was 45,492.32180924 USDT. Bybit's last was 45,466.1 USDT and its bid and ask were 45,465.0 and 45,465.1 USDT. Server times and the matching spot symbols were checked at capture. [REST receipts](../tmp/paper-03-bidirectional-preflight-550e79373159446a9056da6e3e3f2c03/rest-receipts.json) · [Binance market filters](https://developers.binance.com/en/docs/products/spot/filters#notional) · [Bybit spot instruments](https://bybit-exchange.github.io/docs/v5/market/instrument)
+
+Binance BTCUSDT was `TRADING` with spot market orders enabled, lot step and minimum 0.00001 BTC, 0.01 USDT tick, 281.70199479 BTC market size maximum and a market-applicable 5 USDT minimum. Its market-specific quantity step and minimum were zero. Bybit BTCUSDT was `Trading` with base precision 0.000001 BTC, 0.1 USDT tick, 70 BTC market size maximum and a 5 USDT minimum. The replay fed only the captured instruments to the existing normalizers and re-used the actual shared-grid selector, Decimal fee model, in-memory wallet and capital manager. The shared grid was 0.00001 BTC. Each selected quantity passed the captured Binance filter reference and Bybit side-price checks in both directions. At 0.00011 BTC the Bybit bid yields 5.00115 USDT, so the smallest size can fall below the floor on a slight price move. [Replay used](../tmp/paper-03-bidirectional-preflight-550e79373159446a9056da6e3e3f2c03/check-sizing.mts) · [Exact sizing evidence](../tmp/paper-03-bidirectional-preflight-550e79373159446a9056da6e3e3f2c03/sizing-result.json)
+
+The funding estimates use the common Binance mark and the 0.1% received-asset paper fee convention. Both directions have the same values at that common mark. Sell inventory required is the gross BTC quantity in each row. The buy fee is deducted from the BTC received and the sell fee from USDT proceeds. The exposure guard includes both fee-inclusive reservations.
+
+| Gross BTC | Buyer quote debit (USDT) | Buy fee (BTC) | Sell fee (USDT) | Hold per venue (USDT) | Combined hold (USDT) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.00011 | 5.00135460 | 0.00000011 | 0.00500136 | 5.00635596 | 10.01271192 |
+| 0.00016 | 7.27469760 | 0.00000016 | 0.00727470 | 7.28197230 | 14.56394460 |
+| 0.00021 | 9.54804060 | 0.00000021 | 0.00954805 | 9.55758865 | 19.11517730 |
+
+The proposed fresh-ledger seed is 10 USDT and 0.00021554 BTC at each venue, worth 39.5998540088 USDT marked in total. The proposed active limit is 40 USDT with a 20 USDT allocation per venue and zero OKX allocation. These are calculations using the proposed seed and empty in-memory holds. Actual persisted balances, reservations, and venue allocations remain unobserved.
+
+| Result | Check | Evidence |
+| --- | --- | --- |
+| PASS | Public REST and reference sizing | Three sizes qualified for both directions at the captured references under the proposed seed and limits. The runtime still needs to validate current rules and actual ledger funding before opening feeds. |
+| PASS | Resource sample before preparation | At 08:52:40.399 UTC, available RAM was 2.327 GiB and sampled CPU was 21.38%. [Sample](../tmp/paper-03-bidirectional-preflight-550e79373159446a9056da6e3e3f2c03/before-build-resource.json) |
+| FAIL | Publish verified dashboard | Used the existing preparation command once. Vite completed compilation in 361 ms. Windows refused the rename from the staging build into `tmp/arbix-paper-03-dashboard` with `EPERM`. The command exited 1 at 08:52:58.565 UTC. The preparation cleanup removed staging and the verified output and receipt were absent afterward. The failed publication was not retried. [Preparation log](../tmp/paper-03-bidirectional-preflight-550e79373159446a9056da6e3e3f2c03/dashboard-preparation.log) · [Timing](../tmp/paper-03-bidirectional-preflight-550e79373159446a9056da6e3e3f2c03/dashboard-build-timing.json) |
+| NOT OBSERVED | Runtime trial | No application, trial ledger, Start, feed, automation or trade ran. Actual selected sizes and funding, recheck, timed Stop, settlement and reopen remain unobserved. |
+
+The approved 90-second trial remains unused. A verified dashboard prebuild and explicit operator confirmation of the preflight are required before launch. PAPER-03 execution acceptance and OPS-02 remain pending.
