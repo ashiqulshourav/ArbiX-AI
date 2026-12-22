@@ -299,7 +299,26 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 
 Open **Trading Terminal** from the legacy dashboard. The portfolio is at `/terminal` and the Positions page is at `/terminal/positions`. Both are labeled **DEMO DATA** and work with the engine STOPPED. Use the [read-only preview procedure](docs/PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off) for an isolated preview after preparing and verifying the current dashboard bundle.
 
-The portfolio shows separate Binance Spot and USDⓈ-M Futures balances and P&L, plus a consolidated valuation when marks are available. Positions are paginated and virtualized. The 100 rows are demonstration data. Select a position to view its fixture candlesticks with entry, exit, stop-loss and take-profit overlays. The terminal reads one bounded projection around once per second while visible. [Phase 1 verification](docs/TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)
+The fixture portfolio shows separate Binance Spot and USDⓈ-M Futures balances and P&L, plus a consolidated valuation when marks are available. Positions are paginated and virtualized. The 100 rows are demonstration data. Select a fixture position to view its candlesticks with entry, exit, stop-loss and take-profit overlays. The terminal reads one bounded projection around once per second while visible. [Phase 1 verification](docs/TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)
+
+### Binance Spot paper profile
+
+The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and a guarded experimental trend strategy. Futures execution is inactive. The existing dashboard remains the legacy arbitrage entry point. On the terminal, paper cash, capital allocated to positions, marked equity, estimated unrealized P&L, settled P&L and fees come from the Spot ledger and current marks. The Positions page shows guarded fills, strategy, protection and accounting details. Dark mode is the default and Light mode is remembered for the terminal.
+
+Use a new PowerShell terminal from the checkout root after closing the earlier launcher. Prepare the verified dashboard once for the new checkout using the documented builder. The following opens an empty, isolated development Spot paper ledger while the engine is STOPPED and automation is off.
+
+```powershell
+pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts
+$env:ARBIX_SPOT_PAPER = '1'
+$env:ARBIX_SPOT_PAPER_AUTOMATION = '0'
+$env:ARBIX_SPOT_PAPER_DB = Join-Path $PWD.Path ('tmp\spot-paper-' + [guid]::NewGuid().ToString('N') + '\spot.sqlite')
+$env:ARBIX_SPOT_FEES = 'standard-estimate'
+.\scripts\Start-Arbix.ps1
+```
+
+Open [Trading Terminal](http://127.0.0.1:5173/terminal) or [Positions](http://127.0.0.1:5173/terminal/positions). For an enforced read-only preview, close the STOPPED launcher with Enter, keep the same paper database path, set `$env:ARBIX_READ_ONLY_PREVIEW = '1'` and run the same launcher. This requires an existing Spot ledger and disables all Spot lifecycle mutations, including direct Start. To preview the fixture chart and populated demo grid, use the original isolated [fixture preview profile](docs/PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off) with all Spot paper profile variables unset.
+
+Only a separately supervised Spot session should opt into the strategy using `ARBIX_SPOT_PAPER_AUTOMATION=1` with the preview flag unset. Start is always explicit. Use one or two base symbols in `ARBIX_MARKET_SYMBOLS` with matching [fee configuration](docs/SPOT_FEE_CONFIGURATION.md). Stop with retained inventory latches the session. **Recover open inventory** explicitly opens only the required public books for guarded exits. An off-grid or below-minimum remainder stays in the ledger and blocks reset. Use a fresh development ledger or fixture backend for experimentation. Preserve ledgers and evidence as separate files and leave production deployment gated. [Spot architecture and limits](docs/architecture.md#binance-spot-paper-phase-2)
 
 ### Read-only dashboard preview
 

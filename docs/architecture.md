@@ -182,6 +182,18 @@ The standalone Futures Risk and Leverage Manager evaluates a supplied position s
 
 ## Configuration and operational limits
 
+### Binance Spot paper Phase 2
+
+`ARBIX_SPOT_PAPER=1` selects the Spot profile at the API entry point. The existing checkout lock excludes the legacy runtime. The profile opens an explicit Spot SQLite file with its own application ID and migrations using the existing writer lock and durability machinery. Each simulated immediate-or-cancel fill commits its inventory, accounting and execution row together. An unfilled remainder expires in that callback. Quote fees debit cash or proceeds. Base fees reduce received inventory or add to inventory debited. Exits release cost basis in proportion to the actual base debited. The last legal full exit releases remaining basis. The Spot wallet never contains Futures or legacy balances.
+
+Discovery reuses the Binance USDT catalogue, rule validator and metadata expiry. Explicit enrollment starts with up to two instruments with complete rules and fee configuration. A single existing adapter instance owns the shared book for each selected instrument. Book events drive hard stops, take-profit and previously recorded exit intent. A bounded one-second rolling mid window computes trend, volatility and liquidity for the strategy. True trade volume is unavailable in this profile. Strategy metadata describes all six supported families, with an experimental trend evaluator registered initially. A conditional target must clear the fee-inclusive minimum and the stressed stop must fit the loss budget. The terminal has no price-signal controls or order endpoint.
+
+Position count is bounded by the currently enrolled instruments, one open position per instrument, legal lots, settled cash, the existing USD 50 ceiling and lower configured budget, and available RAM and event-loop capacity. Portfolio admission charges the larger of current valuation or remaining basis for each open position. UI pagination is independent of admission. The updated terminal shows current Spot paper accounting on the same bounded request channel as Phase 1. Fixture chart data stays in the fixture profile.
+
+Start records an armed marker before adapters open. Stop closes admission and awaits socket teardown. Stop with open inventory, emergency Stop and interrupted sessions retain inventory and require explicit reconciliation. Recovery starts only markets needed for guarded exits using each position's recorded fee schedule. Stale books, unavailable rules, or an unsellable residual retain the exit intent. The operator cannot reset a latch with open inventory. The preview rejects controls server-side.
+
+Development and supervised paper sessions use isolated ledgers and an explicit verified prebuild. Production deployment and Futures remain outside this phase. The legacy arbitrage scanner, executor, persistence, PAPER-03 and research tools remain callable from their current entry points. They are prospective cleanup candidates only after their caller graph, recovery history, safety obligations and rollback path have been reviewed. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper)
+
 | Setting | Owner and current behavior |
 | --- | --- |
 | `API_HOST`, `API_PORT` | API startup, loopback and default port 3001 |

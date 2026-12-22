@@ -29,6 +29,7 @@ const SQLITE_APPLICATION_ID = 1_095_918_168;
 export interface EngineDatabaseOptions {
   readonly path?: string;
   readonly busyTimeoutMs?: number;
+  readonly schema?: { readonly applicationId: number; readonly migrations: readonly SchemaMigration[] };
 }
 
 export interface SchemaMigration {
@@ -554,6 +555,7 @@ export class EngineDatabase {
 
   constructor(options: EngineDatabaseOptions = {}) {
     const path = resolveDatabasePath(options.path);
+    const applicationId = options.schema?.applicationId ?? SQLITE_APPLICATION_ID;
     const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
     if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
       throw new Error("Database busy timeout must be a non-negative integer.");
@@ -578,8 +580,7 @@ export class EngineDatabase {
             "Existing database has no schema_migrations table; refusing to initialize it.",
           );
         }
-        const applicationId = database.pragma("application_id", { simple: true });
-        if (applicationId !== SQLITE_APPLICATION_ID) {
+        if (database.pragma("application_id", { simple: true }) !== applicationId) {
           throw new Error("Existing SQLite database belongs to another application; refusing to open it.");
         }
       }
@@ -595,7 +596,7 @@ export class EngineDatabase {
         throw new Error("SQLite foreign-key enforcement could not be enabled.");
       }
 
-      runMigrations(database, ENGINE_DATABASE_MIGRATIONS, !existedBeforeOpen);
+      runMigrations(database, options.schema?.migrations ?? ENGINE_DATABASE_MIGRATIONS, !existedBeforeOpen);
       verifyDatabaseIntegrity(database);
     } catch (error) {
       let closedCleanly = database === null;

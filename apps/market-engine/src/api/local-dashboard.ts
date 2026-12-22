@@ -170,12 +170,12 @@ export async function preparePaper03Dashboard(repositoryPath = repository): Prom
 
 export async function loadLocalDashboard(environment = process.env, repositoryPath = repository): Promise<string> {
   const preview = readOnlyPreviewEnabled(environment);
-  if (preview || resolvePaper03Selection(environment)) {
+  if (preview || environment.ARBIX_SPOT_PAPER === "1" || resolvePaper03Selection(environment)) {
     try {
       return verifyPaper03Dashboard(repositoryPath);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      const mode = preview ? "Read-only preview" : "PAPER-03";
+      const mode = preview ? "Read-only preview" : environment.ARBIX_SPOT_PAPER === "1" ? "Spot paper" : "PAPER-03";
       throw new Error(`${mode} requires a verified prebuilt dashboard. ${reason} Close other ArbiX sessions, then run separately from the repository root: ${preparationCommand}`, { cause: error });
     }
   }

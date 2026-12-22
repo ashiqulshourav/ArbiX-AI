@@ -1,0 +1,234 @@
+import { Decimal } from "decimal.js";
+import type { SpotFeeRecord } from "../config/spot-fee-config.js";
+import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { EngineDatabase } from "../persistence/database.js";
+
+const applicationId = 1_095_918_169;
+const schema = { applicationId, migrations: [{
+  version: 1, name: "spot_paper_positions", up(database: EngineDatabase["connection"]) {
+    database.pragma(`application_id = ${applicationId}`);
+    database.exec(`
+      CREATE TABLE spot_account (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        budget TEXT NOT NULL, cash TEXT NOT NULL, realized TEXT NOT NULL, fees TEXT NOT NULL,
+        control TEXT NOT NULL CHECK(control IN ('stopped', 'armed', 'latched'))
+      ) STRICT;
+      CREATE TABLE spot_positions (
+        id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, open INTEGER NOT NULL CHECK(open IN (0, 1)),
+        payload TEXT NOT NULL CHECK(json_valid(payload))
+      ) STRICT;
+      CREATE UNIQUE INDEX open_spot_instrument ON spot_positions(symbol) WHERE open = 1;
+      CREATE TABLE spot_fills (
+        id INTEGER PRIMARY KEY, position_id INTEGER NOT NULL REFERENCES spot_positions(id),
+        side TEXT NOT NULL CHECK(side IN ('buy', 'sell')), observed_at INTEGER NOT NULL,
+        book_update INTEGER NOT NULL, book_session TEXT NOT NULL, quantity TEXT NOT NULL, notional TEXT NOT NULL,
+        fee_asset TEXT NOT NULL, fee_amount TEXT NOT NULL, fee_quote TEXT NOT NULL, reason TEXT NOT NULL,
+        UNIQUE(position_id, side, book_session, book_update)
+      ) STRICT;
+    `);
+  },
+}] };
+
+export interface SpotPosition {
+  id: number;
+  symbol: string;
+  strategyId: string;
+  strategyName: string;
+  strategyVersion: string;
+  fee: SpotFeeRecord;
+  entryPrice: string;
+  quantity: string;
+  costBasis: string;
+  entryCost: string;
+  proceeds: string;
+  realized: string;
+  fees: string;
+  stopLoss: string;
+  takeProfit: string;
+  enteredAt: number;
+  exitedAt: number | null;
+  expiresAt: number;
+  exitReason: string | null;
+}
+
+export interface SpotFill {
+  side: "buy" | "sell";
+  quantity: string;
+  notional: string;
+  fee: { asset: string; amount: string; quoteValue: string };
+  time: number;
+  update: number;
+  session: string;
+  reason: string;
+}
+
+export interface SpotState { budget: string; cash: string; realized: string; fees: string; control: "stopped" | "armed" | "latched" }
+
+export function openSpotPaperDatabase(path: string): EngineDatabase {
+  if (!path.trim() || path.trim() === ":memory:") throw new Error("Spot paper requires an isolated file-backed ledger.");
+  return new EngineDatabase({ path, schema });
+}
+
+export class SpotPaperLedger {
+  private readonly active = new Map<string, SpotPosition>();
+  private state: SpotState;
+  private total: number;
+
+  constructor(private readonly database: EngineDatabase, budget: string, readOnly = false) {
+    const amount = validateMaximumSafetyCapitalLimit(budget).toFixed();
+    const existing = database.connection.prepare("SELECT budget, cash, realized, fees, control FROM spot_account").get() as SpotState | undefined;
+    if (!existing && readOnly) throw new Error("Spot paper ledger has no existing account to preview.");
+    if (!existing) {
+      database.connection.prepare("INSERT INTO spot_account VALUES (1, ?, ?, '0', '0', 'stopped')").run(amount, amount);
+    }
+    this.state = existing ?? { budget: amount, cash: amount, realized: "0", fees: "0", control: "stopped" };
+    if (this.state.budget !== amount) throw new Error("Spot paper budget must match the existing ledger.");
+    let cash = new Decimal(amount);
+    let realized = new Decimal(0);
+    let fees = new Decimal(0);
+    let count = 0;
+    const fillHistory = database.connection.prepare(`SELECT side, quantity, notional, fee_asset, fee_amount, fee_quote, observed_at
+      FROM spot_fills WHERE position_id = ? ORDER BY id`);
+    for (const raw of database.connection.prepare("SELECT id, symbol, open, payload FROM spot_positions").iterate() as Iterable<{
+      id: number; symbol: string; open: number; payload: string;
+    }>) {
+      const position = JSON.parse(raw.payload) as SpotPosition;
+      const { quantity, costBasis, entryCost, proceeds, enteredAt, exitedAt, exitReason, stopLoss, takeProfit } = position;
+      if (raw.id !== position.id || raw.symbol !== position.symbol || !Number.isSafeInteger(enteredAt) || enteredAt <= 0 ||
+          !Number.isSafeInteger(position.expiresAt) || position.expiresAt <= enteredAt || !new Decimal(entryCost).gt(0) ||
+          !new Decimal(stopLoss).gt(0) || !new Decimal(takeProfit).gt(stopLoss) ||
+          ![quantity, costBasis, entryCost, proceeds, position.realized, position.fees].every((value) => new Decimal(value).isFinite()) ||
+          new Decimal(quantity).lt(0) || new Decimal(costBasis).lt(0) || new Decimal(proceeds).lt(0) || new Decimal(position.fees).lt(0) ||
+          new Decimal(costBasis).gt(entryCost) || !new Decimal(proceeds).minus(new Decimal(entryCost).minus(costBasis)).eq(position.realized) ||
+          Boolean(raw.open) !== new Decimal(quantity).gt(0) ||
+          (raw.open ? exitedAt !== null || !new Decimal(costBasis).gt(0) :
+            !Number.isSafeInteger(exitedAt) || exitedAt! < enteredAt || !exitReason || !new Decimal(costBasis).isZero())) {
+        throw new Error("Spot position accounting failed restart validation.");
+      }
+      restoreBinanceSpotFee(position.fee, position.symbol);
+      const base = position.symbol.split("/")[0];
+      let inventory = new Decimal(0);
+      let debit = new Decimal(0);
+      let credits = new Decimal(0);
+      let feeTotal = new Decimal(0);
+      let priorTime = 0;
+      for (const fill of fillHistory.iterate(raw.id) as Iterable<{
+        side: "buy" | "sell"; quantity: string; notional: string; fee_asset: string; fee_amount: string; fee_quote: string; observed_at: number;
+      }>) {
+        const buy = fill.side === "buy";
+        const feeAsset = (buy ? position.fee.buy : position.fee.sell).asset === "base" ? base : "USDT";
+        const lot = new Decimal(fill.quantity);
+        const value = new Decimal(fill.notional);
+        const charge = new Decimal(fill.fee_amount);
+        const quotedFee = new Decimal(fill.fee_quote);
+        if (buy !== (priorTime === 0) || !lot.isFinite() || !lot.gt(0) || !value.isFinite() || !value.gt(0) ||
+            !charge.isFinite() || charge.lt(0) || !quotedFee.isFinite() || quotedFee.lt(0) || fill.fee_asset !== feeAsset ||
+            (feeAsset === "USDT" && !charge.eq(quotedFee)) || !Number.isSafeInteger(fill.observed_at) ||
+            (buy ? fill.observed_at !== enteredAt : fill.observed_at < priorTime)) throw new Error("Spot fill history failed restart validation.");
+        priorTime = fill.observed_at;
+        feeTotal = feeTotal.plus(quotedFee);
+        const baseFee = feeAsset === base ? charge : 0;
+        const quoteFee = feeAsset === "USDT" ? charge : 0;
+        if (buy) {
+          debit = value.plus(quoteFee);
+          inventory = lot.minus(baseFee);
+        } else {
+          credits = credits.plus(value.minus(quoteFee));
+          inventory = inventory.minus(lot).minus(baseFee);
+        }
+        if (inventory.lt(0)) throw new Error("Spot fill history overdraws inventory.");
+      }
+      if (!debit.eq(entryCost) || !credits.eq(proceeds) || !feeTotal.eq(position.fees) || !inventory.eq(quantity) ||
+          (exitedAt !== null && priorTime !== exitedAt)) throw new Error("Spot fills and position accounting disagree on restart.");
+      if (raw.open) this.active.set(position.symbol, position);
+      cash = cash.minus(entryCost).plus(proceeds);
+      realized = realized.plus(position.realized);
+      fees = fees.plus(position.fees);
+      count++;
+    }
+    if (cash.lt(0) || !cash.eq(this.state.cash) || !realized.eq(this.state.realized) || !fees.eq(this.state.fees)) {
+      throw new Error("Spot account failed restart reconciliation.");
+    }
+    this.total = count;
+  }
+
+  account(): Readonly<SpotState> { return this.state; }
+  get(symbol: string): SpotPosition | undefined { return this.active.get(symbol); }
+  openPositions(): Iterable<SpotPosition> { return this.active.values(); }
+  get openCount(): number { return this.active.size; }
+  get count(): number { return this.total; }
+
+  saveControl(control: SpotState["control"]): void {
+    if (control === this.state.control) return;
+    this.database.connection.prepare("UPDATE spot_account SET control = ? WHERE id = 1").run(control);
+    this.state = { ...this.state, control };
+  }
+
+  requestExit(position: SpotPosition, reason: string): SpotPosition {
+    if (position.exitReason) return position;
+    const next = { ...position, exitReason: reason };
+    this.database.connection.prepare("UPDATE spot_positions SET payload = ? WHERE id = ? AND open = 1")
+      .run(JSON.stringify(next), position.id);
+    this.active.set(next.symbol, next);
+    return next;
+  }
+
+  page(offset: number, limit: number): SpotPosition[] {
+    return (this.database.connection.prepare("SELECT payload FROM spot_positions ORDER BY id DESC LIMIT ? OFFSET ?")
+      .all(limit, offset) as { payload: string }[]).map(({ payload }) => JSON.parse(payload) as SpotPosition);
+  }
+
+  enter(position: Omit<SpotPosition, "id">, fill: SpotFill, exposure: Decimal): void {
+    let committed = new Decimal(position.entryCost);
+    for (const { costBasis } of this.active.values()) committed = committed.plus(costBasis);
+    if (fill.side !== "buy" || this.state.control !== "armed" || this.active.has(position.symbol) ||
+        committed.gt(this.state.budget) || exposure.gt(this.state.budget) || new Decimal(position.entryCost).gt(this.state.cash)) {
+      throw new Error("Spot entry exceeded its durable account or exposure budget.");
+    }
+    this.commit({ ...position, id: 0 }, fill, new Decimal(position.entryCost).neg());
+  }
+
+  exit(position: SpotPosition, fill: SpotFill): void {
+    if (fill.side !== "sell" || this.state.control === "stopped" || this.active.get(position.symbol)?.id !== position.id) {
+      throw new Error("Spot exit requires the current open position and active protection.");
+    }
+    const base = position.symbol.split("/")[0];
+    const sold = new Decimal(fill.quantity).plus(fill.fee.asset === base ? fill.fee.amount : "0");
+    const before = new Decimal(position.quantity);
+    const remaining = before.minus(sold);
+    const proceeds = new Decimal(fill.notional).minus(fill.fee.asset === "USDT" ? fill.fee.amount : "0");
+    if (sold.lte(0) || remaining.lt(0) || proceeds.lte(0)) throw new Error("Spot exit would overdraw inventory or receive no proceeds.");
+    const basis = new Decimal(position.costBasis);
+    const basisUsed = remaining.isZero() ? basis : basis.mul(sold).div(before).toDecimalPlaces(12, Decimal.ROUND_DOWN);
+    this.commit({ ...position, quantity: remaining.toFixed(), costBasis: basis.minus(basisUsed).toFixed(),
+      proceeds: new Decimal(position.proceeds).plus(proceeds).toFixed(),
+      realized: new Decimal(position.realized).plus(proceeds).minus(basisUsed).toFixed(),
+      fees: new Decimal(position.fees).plus(fill.fee.quoteValue).toFixed(),
+      exitReason: fill.reason, exitedAt: remaining.isZero() ? fill.time : null,
+    }, fill, proceeds, proceeds.minus(basisUsed));
+  }
+
+  private commit(position: SpotPosition, fill: SpotFill, cashDelta: Decimal, pnl = new Decimal(0)): void {
+    const open = new Decimal(position.quantity).gt(0);
+    const isEntry = position.id === 0;
+    const next = { ...this.state, cash: new Decimal(this.state.cash).plus(cashDelta).toFixed(),
+      realized: new Decimal(this.state.realized).plus(pnl).toFixed(), fees: new Decimal(this.state.fees).plus(fill.fee.quoteValue).toFixed() };
+    const saved = this.database.transaction((db) => {
+      if (isEntry) {
+        position.id = Number(db.prepare("INSERT INTO spot_positions(symbol, open, payload) VALUES (?, 1, '{}')").run(position.symbol).lastInsertRowid);
+      }
+      db.prepare("UPDATE spot_positions SET open = ?, payload = ? WHERE id = ?").run(Number(open), JSON.stringify(position), position.id);
+      db.prepare(`INSERT INTO spot_fills (position_id, side, observed_at, book_update, book_session, quantity, notional,
+        fee_asset, fee_amount, fee_quote, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(position.id, fill.side, fill.time, fill.update, fill.session, fill.quantity, fill.notional,
+          fill.fee.asset, fill.fee.amount, fill.fee.quoteValue, fill.reason);
+      db.prepare("UPDATE spot_account SET cash = ?, realized = ?, fees = ? WHERE id = 1").run(next.cash, next.realized, next.fees);
+      return position;
+    });
+    this.state = next;
+    if (open) this.active.set(saved.symbol, saved);
+    else this.active.delete(saved.symbol);
+    if (isEntry) this.total++;
+  }
+}

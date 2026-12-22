@@ -1,0 +1,391 @@
+import { randomUUID } from "node:crypto";
+import { Decimal } from "decimal.js";
+import { TERMINAL_PAGE_SIZE, terminalInstrumentId, type TerminalPosition, type TerminalProjection } from "@arbix/shared-types";
+import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
+import type { SpotFeeLookup } from "../config/spot-fee-config.js";
+import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
+import { fetchBinanceMarkets, type SpotMarket } from "../market/market-discovery.js";
+import { canReplaceMarketRules, MARKET_METADATA_MAX_AGE_MS, MARKET_METADATA_REFRESH_MS } from "../market/market-rule-metadata.js";
+import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
+import type { PriceLevel } from "../orderbook/order-book.js";
+import { minimumSpotNet, priceSpotFill, spotFee } from "./spot-paper-pricing.js";
+import { type SpotPaperLedger, type SpotPosition } from "./spot-paper-ledger.js";
+import { spotRegime, type SpotStrategyRegistry } from "./strategies.js";
+
+const watchLimit = 2;
+const bookAge = 2_000;
+const sampleInterval = 1_000;
+const sampleWindow = 12;
+const minimumSamples = 8;
+const maximumEntryLoss = new Decimal("0.30");
+
+interface SpotFeed { start(): void; stop(): Promise<void> }
+interface SpotOptions {
+  readOnly: boolean;
+  automation: boolean;
+  symbols: readonly string[];
+  fees: SpotFeeLookup;
+  strategies: SpotStrategyRegistry;
+  manager?: typeof orderBookManager;
+  discover?: typeof fetchBinanceMarkets;
+  feed?: (markets: readonly SpotMarket[]) => SpotFeed;
+  resourceAvailable?: () => boolean;
+}
+interface MarketState {
+  samples: Decimal[];
+  sampled: number;
+  processed: number | null;
+  bid?: { value: Decimal; time: number };
+}
+
+export class SpotPaperRuntime {
+  private readonly manager;
+  private readonly states = new Map<string, MarketState>();
+  private readonly markets = new Map<string, SpotMarket>();
+  private readonly detach: (() => void)[] = [];
+  private controller?: AbortController;
+  private adapter?: SpotFeed;
+  private startup?: Promise<void>;
+  private stopping?: Promise<void>;
+  private metadataTask?: Promise<void>;
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private rulesAt = 0;
+  private sessionId = "";
+  private mode: "stopped" | "starting" | "running" | "recovering" = "stopped";
+  private issue: string | null = null;
+  private writeFailed = false;
+  private teardownFailed = false;
+  private readonly exitBlocked = new Map<string, string>();
+
+  constructor(private readonly ledger: SpotPaperLedger, private readonly options: SpotOptions) {
+    this.manager = options.manager ?? orderBookManager;
+    if (!options.symbols.length || options.symbols.length > watchLimit || new Set(options.symbols).size !== options.symbols.length) {
+      throw new Error("Select one or two distinct Binance Spot base symbols.");
+    }
+    if (ledger.account().control === "armed" || ledger.openCount > 0 && ledger.account().control === "stopped") {
+      this.issue = "Interrupted or unattended inventory requires explicit recovery.";
+    }
+  }
+
+  get status() {
+    const control = this.ledger.account().control;
+    const stopped = this.mode === "stopped" && !this.stopping;
+    return { mode: this.mode, readOnly: this.options.readOnly, automation: !this.options.readOnly && this.options.automation,
+      latched: control === "latched" || stopped && control === "armed", issue: this.issue,
+      canStart: stopped && !this.options.readOnly && control === "stopped" && this.ledger.openCount === 0 && !this.writeFailed && !this.teardownFailed,
+      canRecover: stopped && !this.options.readOnly && control !== "stopped" && this.ledger.openCount > 0 && !this.writeFailed && !this.teardownFailed,
+      canReset: stopped && !this.options.readOnly && control !== "stopped" && this.ledger.openCount === 0 && !this.writeFailed && !this.teardownFailed,
+      openPositions: this.ledger.openCount };
+  }
+
+  start(recover = false): Promise<void> {
+    const status = this.status;
+    if (recover ? !status.canRecover : !status.canStart) return Promise.reject(new Error("Spot paper Start is blocked by lifecycle or recovery state."));
+    this.mode = "starting";
+    this.issue = null;
+    const controller = new AbortController();
+    this.controller = controller;
+    this.startup = this.open(controller, recover);
+    return this.startup;
+  }
+
+  private async open(controller: AbortController, recover: boolean): Promise<void> {
+    try {
+      const { signal } = controller;
+      const catalog = await (this.options.discover ?? fetchBinanceMarkets)(signal);
+      signal.throwIfAborted();
+      const wanted = recover ? new Set([...this.ledger.openPositions()].map(({ symbol }) => symbol))
+        : new Set(this.options.symbols.map((asset) => `${asset}/USDT`));
+      const selected = catalog.filter((market) => wanted.has(market.symbol) && market.exchange === "binance" &&
+        market.quoteAsset === "USDT" && market.symbol === `${market.baseAsset}/USDT` && market.exchangeSymbol === `${market.baseAsset}USDT` &&
+        market.priceTickSize && market.minNotional && market.minQuantity && market.quantityStepSize && canReplaceMarketRules(market, market) &&
+        (recover ? this.ledger.get(market.symbol) : this.options.fees("binance", market.symbol)));
+      if (!selected.length || selected.length > watchLimit || new Set(selected.map(({ symbol }) => symbol)).size !== selected.length ||
+          recover && selected.length !== wanted.size) throw new Error("No complete, uniquely scoped Binance Spot rules and fees for the paper watchlist.");
+      this.rulesAt = performance.now();
+      this.sessionId = randomUUID();
+      for (const market of selected) {
+        this.markets.set(market.symbol, market);
+        this.states.set(market.symbol, { samples: [], sampled: 0, processed: null });
+      }
+      this.ledger.saveControl(recover ? "latched" : "armed");
+      const feed = this.options.feed ?? ((markets) => new BinanceOrderBookClient([...markets]));
+      this.adapter = feed(selected);
+      for (const { symbol } of selected) {
+        const book = this.manager.get("binance", symbol);
+        if (!book) throw new Error(`Missing shared Binance order book for ${symbol}.`);
+        this.detach.push(book.onUpdate(() => this.onBook(symbol)));
+      }
+      this.mode = recover ? "recovering" : "running";
+      this.adapter.start();
+      this.scheduleRefresh(signal);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        this.issue = error instanceof Error ? error.message : String(error);
+        try { await this.stopFeed(); } catch { this.teardownFailed = true; }
+        this.mode = "stopped";
+        if (this.ledger.account().control === "armed") this.latch();
+      }
+      throw error;
+    }
+  }
+
+  private scheduleRefresh(signal: AbortSignal): void {
+    this.refreshTimer = setTimeout(() => {
+      this.metadataTask = this.refreshRules(signal).finally(() => {
+        if (!signal.aborted) this.scheduleRefresh(signal);
+      });
+    }, MARKET_METADATA_REFRESH_MS);
+  }
+
+  private async refreshRules(signal: AbortSignal): Promise<void> {
+    try {
+      const catalog = await (this.options.discover ?? fetchBinanceMarkets)(signal);
+      if (signal.aborted) return;
+      for (const [symbol, market] of this.markets) {
+        const matches = catalog.filter((candidate) => candidate.symbol === symbol);
+        const next = matches[0];
+        if (matches.length === 1 && next?.exchange === "binance" && next.exchangeSymbol === market.exchangeSymbol &&
+            next.baseAsset === market.baseAsset && next.quoteAsset === market.quoteAsset && canReplaceMarketRules(market, next)) {
+          this.markets.set(symbol, next);
+        } else {
+          this.markets.delete(symbol);
+          this.issue = `Current trading rules unavailable for ${symbol}.`;
+        }
+      }
+      this.rulesAt = performance.now();
+    } catch {
+      if (!signal.aborted) this.issue = "Binance rule refresh failed. Retained rules still expire.";
+    }
+  }
+
+  private onBook(symbol: string): void {
+    if (this.mode !== "running" && this.mode !== "recovering") return;
+    const book = this.manager.get("binance", symbol);
+    const state = this.states.get(symbol);
+    if (!book?.isValid() || !state || this.manager.getConnectionState("binance", symbol) !== "connected") return;
+    const now = Date.now();
+    const observed = book.getLastUpdatedAt();
+    if (observed > now || now - observed > bookAge) return;
+    const position = this.ledger.get(symbol);
+    const sample = now - state.sampled >= sampleInterval;
+    if (!sample && !position) return;
+    const bestBid = book.getBestBid();
+    const bestAsk = book.getBestAsk();
+    if (!bestBid || !bestAsk) return;
+    const bid = new Decimal(bestBid.price);
+    const ask = new Decimal(bestAsk.price);
+    if (bid.gte(ask)) return;
+    state.bid = { value: bid, time: observed };
+    const market = this.markets.get(symbol);
+    const update = book.getUpdateId();
+    if (state.processed === update) return;
+    try {
+      let features;
+      let asks: PriceLevel[] | undefined;
+      let bids: PriceLevel[] | undefined;
+      if (sample && this.mode === "running") {
+        if (now - state.sampled > bookAge * 2) state.samples.length = 0;
+        const mid = ask.plus(bid).div(2);
+        state.sampled = now;
+        state.samples.push(mid);
+        if (state.samples.length > sampleWindow) state.samples.shift();
+        if (state.samples.length >= minimumSamples) {
+          asks = book.getAsks(12);
+          bids = book.getBids(12);
+          const quoteDepth = (levels: readonly PriceLevel[]) =>
+            levels.reduce((sum, level) => sum.plus(new Decimal(level.price).mul(level.quantity)), new Decimal(0));
+          features = spotRegime(state.samples, ask.minus(bid).div(mid).mul(10_000),
+            Decimal.min(quoteDepth(asks), quoteDepth(bids)));
+        }
+      }
+      if (position) {
+        const strategy = this.options.strategies.get(position.strategyId, position.strategyVersion);
+        let reason = position.exitReason;
+        if (this.mode === "recovering") reason ??= "operator recovery";
+        if (bid.lte(position.stopLoss)) reason ??= "hard stop-loss";
+        if (bid.gte(position.takeProfit)) reason ??= "take-profit";
+        if (now >= position.expiresAt) reason ??= "maximum holding time";
+        if (features && !reason && strategy) {
+          try { if (!strategy.hold(Object.freeze(features))) reason = "strategy exit"; } catch { this.issue = "Spot strategy evaluation failed."; }
+        }
+        if (reason) {
+          state.processed = update;
+          const protectedPosition = this.ledger.requestExit(position, reason);
+          if (!market || performance.now() - this.rulesAt > MARKET_METADATA_MAX_AGE_MS) {
+            this.exitBlocked.set(symbol, "exit blocked · trading rules unavailable");
+            return;
+          }
+          const fee = restoreBinanceSpotFee(protectedPosition.fee, symbol);
+          const fill = priceSpotFill("sell", market, fee, bids ?? book.getBids(12), new Decimal(protectedPosition.quantity));
+          if (!fill) {
+            this.exitBlocked.set(symbol, "exit blocked · depth or sellable lot");
+            return;
+          }
+          this.ledger.exit(protectedPosition, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(),
+            fee: fill.fee, time: now, update, session: this.sessionId, reason });
+          this.exitBlocked.delete(symbol);
+        }
+        return;
+      }
+      if (!features || !market || this.mode !== "running" || !this.options.automation ||
+          !this.options.resourceAvailable?.() || performance.now() - this.rulesAt > MARKET_METADATA_MAX_AGE_MS) return;
+      const fee = this.options.fees("binance", symbol);
+      if (!fee) return;
+      const account = this.ledger.account();
+      let exposure = new Decimal(0);
+      for (const open of this.ledger.openPositions()) {
+        const mark = this.states.get(open.symbol)?.bid;
+        if (!mark || now - mark.time > bookAge || this.manager.getConnectionState("binance", open.symbol) !== "connected") return;
+        exposure = exposure.plus(Decimal.max(open.costBasis, mark.value.mul(open.quantity)));
+      }
+      for (const strategy of this.options.strategies.entries(symbol, sampleInterval, features)) {
+        const available = Decimal.min(account.cash, new Decimal(account.budget).minus(exposure), strategy.risk.budget);
+        const fill = priceSpotFill("buy", market, fee, asks ?? book.getAsks(12), available);
+        if (!fill) continue;
+        const quantity = fill.quantity.minus(fill.fee.asset === market.baseAsset ? fill.fee.amount : "0");
+        const stop = fill.average.mul(new Decimal(1).minus(new Decimal(strategy.risk.stopBps).div(10_000)));
+        const target = fill.average.mul(new Decimal(1).plus(new Decimal(strategy.risk.targetBps).div(10_000)));
+        // Apply the same adverse price allowance and lot rules to the theoretical target and stop.
+        const tick = new Decimal(market.priceTickSize!);
+        const exitAt = (price: Decimal) => priceSpotFill("sell", market, fee,
+          [{ price: price.mul("0.998").div(tick).floor().mul(tick).toFixed(), quantity: quantity.toFixed() }], quantity);
+        const estimated = exitAt(target);
+        const stressed = exitAt(stop);
+        const currentExit = priceSpotFill("sell", market, fee, bids ?? book.getBids(12), quantity);
+        const proceeds = (leg: NonNullable<typeof estimated>) => leg.notional.minus(leg.fee.asset === "USDT" ? leg.fee.amount : "0");
+        if (!estimated || !stressed || !currentExit || currentExit.partial ||
+            proceeds(estimated).minus(fill.input).lt(minimumSpotNet) ||
+            fill.input.minus(proceeds(currentExit)).gt(maximumEntryLoss) ||
+            fill.input.minus(proceeds(stressed)).gt(maximumEntryLoss)) continue;
+        const entryCost = fill.input.toFixed();
+        state.processed = update;
+        this.ledger.enter({
+          symbol, strategyId: strategy.id, strategyName: strategy.name, strategyVersion: strategy.version, fee: fee.record,
+          entryPrice: fill.average.toFixed(), quantity: quantity.toFixed(), costBasis: entryCost, entryCost,
+          proceeds: "0", realized: "0", fees: fill.fee.quoteValue, stopLoss: stop.toFixed(), takeProfit: target.toFixed(),
+          enteredAt: now, expiresAt: now + strategy.risk.maxHoldMs, exitedAt: null, exitReason: null,
+        }, { side: "buy", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
+          time: now, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry" },
+        exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));
+        break;
+      }
+    } catch (error) {
+      this.issue = error instanceof Error ? error.message : "Spot processing failed.";
+      this.writeFailed = true;
+      // Leave the durable armed marker if the latch cannot be written.
+      this.latch();
+      void this.stop().catch(() => undefined);
+    }
+  }
+
+  private latch(): void {
+    try { this.ledger.saveControl("latched"); } catch { this.writeFailed = true; }
+  }
+
+  private async stopFeed(): Promise<void> {
+    for (const detach of this.detach.splice(0)) detach();
+    if (this.adapter) await this.adapter.stop();
+    this.adapter = undefined;
+  }
+
+  stop(emergency = false): Promise<void> {
+    if (this.options.readOnly) return Promise.reject(new Error("Spot paper preview is read-only."));
+    if (emergency) this.latch();
+    if (this.stopping) return this.stopping;
+    this.mode = "stopped";
+    this.controller?.abort();
+    clearTimeout(this.refreshTimer);
+    this.stopping = Promise.resolve().then(async () => {
+      await this.startup?.catch(() => undefined);
+      await this.metadataTask;
+      try { await this.stopFeed(); } catch (error) {
+        this.teardownFailed = true;
+        this.latch();
+        throw error;
+      }
+      if (this.ledger.openCount > 0) {
+        this.issue = "Open inventory is retained. Explicit recovery is required.";
+        this.latch();
+      }
+      if (!this.writeFailed && !this.teardownFailed && this.ledger.account().control === "armed") this.ledger.saveControl("stopped");
+      if (this.writeFailed) throw new Error("Spot ledger writes are blocked.");
+    }).finally(() => { this.stopping = undefined; });
+    return this.stopping;
+  }
+
+  reset(): void {
+    if (!this.status.canReset) throw new Error("Reset requires a stopped, healthy Spot ledger without open inventory.");
+    this.ledger.saveControl("stopped");
+    this.issue = null;
+  }
+
+  async stopForProcessExit() {
+    if (!this.options.readOnly) await this.stop();
+    const status = this.status;
+    return { state: status.latched || status.openPositions || this.writeFailed || this.teardownFailed ? "ERROR" : "STOPPED",
+      reason: status.issue, unresolvedExecutionCount: status.openPositions };
+  }
+
+  projection(now: number, offset?: number): TerminalProjection {
+    const account = this.ledger.account();
+    let marked = new Decimal(0);
+    let estimated = new Decimal(0);
+    let missing = false;
+    let missingEstimate = false;
+    let stale = false;
+    let reserved = new Decimal(0);
+    for (const position of this.ledger.openPositions()) {
+      const value = this.value(position, now);
+      reserved = reserved.plus(position.costBasis);
+      if (value.exposure === null) missing = true;
+      else {
+        marked = marked.plus(value.exposure);
+        if (value.unrealizedPnl === null) missingEstimate = true;
+        else estimated = estimated.plus(value.unrealizedPnl);
+      }
+      stale ||= value.freshness === "stale";
+    }
+    const equity = missing ? null : new Decimal(account.cash).plus(marked).toFixed();
+    const unrealizedPnl = missing || missingEstimate ? null : estimated.toFixed();
+    const freshness = missing ? "unavailable" : stale ? "stale" : "fresh";
+    return {
+      source: "spot-paper", asOf: now, spotControl: this.status,
+      total: { equity, unrealizedPnl, realizedPnl: account.realized, freshness },
+      spot: { equity, unrealizedPnl, realizedPnl: account.realized, balance: account.cash, tradingFees: account.fees,
+        fundingPnl: "0", availableMargin: null, freshness, reservedCapital: reserved.toFixed() },
+      futures: null,
+      positions: offset === undefined ? null : {
+        total: this.ledger.count, offset, nextOffset: offset + TERMINAL_PAGE_SIZE < this.ledger.count ? offset + TERMINAL_PAGE_SIZE : null,
+        rows: this.ledger.page(offset, TERMINAL_PAGE_SIZE).map((position) => this.value(position, now)),
+      },
+    };
+  }
+
+  private value(position: SpotPosition, now: number): TerminalPosition {
+    const closed = position.exitedAt !== null;
+    const mark = closed ? undefined : this.states.get(position.symbol)?.bid;
+    const freshness = !mark ? "unavailable" : this.mode === "stopped" || now - mark.time > bookAge ||
+      this.manager.getConnectionState("binance", position.symbol) !== "connected" ? "stale" : "fresh";
+    const value = mark?.value.mul(position.quantity);
+    const market = this.markets.get(position.symbol);
+    let estimated: string | null = null;
+    if (market && value) {
+      try {
+        const fee = spotFee("sell", market, restoreBinanceSpotFee(position.fee, position.symbol),
+          new Decimal(position.quantity), value);
+        estimated = value.minus(position.costBasis).minus(fee.quoteValue).toFixed();
+      } catch { /* A rounded fee can prevent a meaningful estimate for dust. */ }
+    }
+    return {
+      id: `spot-${position.id}`, instrumentId: terminalInstrumentId("spot", position.symbol.replace("/", "")),
+      product: "spot", symbol: position.symbol.replace("/", ""), side: "LONG", entry: position.entryPrice, mark: mark?.value.toFixed() ?? null,
+      quantity: position.quantity, exposure: value?.toFixed() ?? null,
+      unrealizedPnl: estimated,
+      stopLoss: position.stopLoss, takeProfit: position.takeProfit, liquidationPrice: null, freshness,
+      paper: { costBasis: position.costBasis, realizedPnl: position.realized, fees: position.fees, strategy: position.strategyName,
+        state: closed ? "closed" : position.exitReason ? "exit pending" : "open", enteredAt: position.enteredAt, exitedAt: position.exitedAt,
+        detail: this.exitBlocked.get(position.symbol) ?? position.exitReason },
+    };
+  }
+}

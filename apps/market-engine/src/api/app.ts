@@ -2,10 +2,12 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { mountLocalDashboard } from "./local-dashboard.js";
 import { terminalFixture } from "./terminal-fixture.js";
+import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
   dashboardDirectory?: string,
+  spot?: SpotPaperRuntime,
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -18,7 +20,32 @@ export function buildApiApp(
         (chart !== undefined && !/^fixture-\d{1,12}$/.test(chart))) {
       return reply.code(400).send({ error: "Invalid terminal page or chart." });
     }
-    return reply.header("Cache-Control", "no-store").send(terminalFixture(Date.now(), offset === undefined ? undefined : Number(offset), chart));
+    const page = offset === undefined ? undefined : Number(offset);
+    return reply.header("Cache-Control", "no-store")
+      .send(spot ? spot.projection(Date.now(), page) : terminalFixture(Date.now(), page, chart));
+  });
+
+  app.post<{ Params: { action: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
+    if (!spot) return reply.code(404).send({ error: "Spot paper controls are unavailable in this profile." });
+    const host = request.headers.host ?? "";
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||
+        (request.headers.origin && request.headers.origin !== `http://${host}`) ||
+        request.headers["content-type"] !== "application/json") {
+      return reply.code(403).send({ error: "Spot paper controls require a same-origin loopback JSON request." });
+    }
+    try {
+      switch (request.params.action) {
+        case "start": await spot.start(); break;
+        case "recover": await spot.start(true); break;
+        case "stop": await spot.stop(); break;
+        case "emergency-stop": await spot.stop(true); break;
+        case "reset": spot.reset(); break;
+        default: return reply.code(404).send({ error: "Unknown Spot paper control." });
+      }
+      return spot.status;
+    } catch (error) {
+      return reply.code(409).send({ error: error instanceof Error ? error.message : "Spot paper control failed." });
+    }
   });
 
   app.get(`${prefix}/health`, async () => ({

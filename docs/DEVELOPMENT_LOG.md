@@ -320,3 +320,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added product-qualified instrument IDs, a fixture portfolio projection and a separate terminal. The Positions page uses 30-row API pages and a 12-row rendered window. The selected candle chart reads through the same one-second channel. The legacy runtime and ledger retain their existing entry points.
 - Added a standalone, read-only Futures risk policy evaluator for NORMAL, MEDIUM and scoped HIGH decisions. Durability and admission integration remain future work. On the worktree based on `e370f8c`, 13 engine and 16 dashboard cases passed serially. Phase 2, PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)
+
+## 2026-12-22 | Binance Spot paper Phase 2
+
+- Added the separate Spot ledger, versioned strategy registry and guarded Binance Spot lifecycle. IOC fills commit atomically. Partial exits retain inventory and cost basis. Stops, recovery intents and the fee basis persist across reopen. Extended the existing trading terminal with ledger-backed positions, separate estimate and settlement fields, Spot controls and a saved theme.
+- On the worktree based on `20e602b`, verified isolated SQLite lifecycle, strategy and UI fixtures with serial tests and sequential typechecks. The existing listener prevented refreshing the local browser preview during this task. Legacy acceptance, production deployment and Futures execution remain pending. [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper)

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { terminalFixture } from "../../../market-engine/src/api/terminal-fixture";
+import type { TerminalProjection } from "../../../../packages/shared-types/src/terminal";
 import { TradingTerminal } from "./TradingTerminal";
 
 afterEach(() => {
@@ -11,6 +12,38 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  localStorage.clear();
+});
+
+it("shows read-only Spot paper positions, settled amounts and the selected terminal theme", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const baseline = terminalFixture(16_000, 0);
+  const projection: TerminalProjection = {
+    ...baseline, source: "spot-paper", futures: null,
+    spotControl: { mode: "stopped", readOnly: true, automation: false, latched: true, issue: null,
+      canStart: false, canRecover: false, canReset: false, openPositions: 1 },
+    positions: { total: 1, offset: 0, nextOffset: null, rows: [{
+      ...baseline.positions!.rows[0]!, id: "spot-1", mark: null, exposure: null, unrealizedPnl: null, freshness: "unavailable",
+      paper: { costBasis: "10", realizedPnl: "-0.12", fees: "0.02", strategy: "Spot trend following",
+        state: "exit pending", enteredAt: Date.UTC(2026, 11, 22, 12), exitedAt: null, detail: "hard stop-loss" },
+    }] },
+  };
+  const fetcher = vi.fn(async (_path: string) => Response.json(projection));
+  vi.stubGlobal("fetch", fetcher);
+  open("/terminal/positions");
+  const row = within(await screen.findByRole("table")).getAllByRole("row")[1]!;
+  expect(within(row).getByText("Spot trend following")).toBeTruthy();
+  expect(within(row).getByText("-0.12")).toBeTruthy();
+  expect(within(row).getByText("0.02")).toBeTruthy();
+  expect(within(row).getByText("2026-12-22 12:00:00")).toBeTruthy();
+  expect(within(row).getByText("exit pending").getAttribute("title")).toBe("hard stop-loss");
+  expect(screen.getByText("Read-only preview")).toBeTruthy();
+  expect(screen.getByText(/Futures inactive/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start Spot" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Light mode" }));
+  expect(screen.getByRole("button", { name: "Dark mode" })).toBeTruthy();
+  expect(localStorage.getItem("arbix-terminal-theme")).toBe("light");
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal?offset=0"]);
 });
 
 function fixtureBackend() {

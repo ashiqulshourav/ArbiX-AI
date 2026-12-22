@@ -1,0 +1,51 @@
+import { existsSync } from "node:fs";
+import { freemem } from "node:os";
+import { performance } from "node:perf_hooks";
+import { readOnlyPreviewEnabled, resolveMarketSymbols } from "../api/server-config.js";
+import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
+import { resolvePaper03Selection } from "../ops/paper03-profile.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
+import { SpotPaperRuntime } from "./spot-paper-runtime.js";
+import { createSpotStrategies } from "./strategies.js";
+
+export function createSpotPaperSession(environment: NodeJS.ProcessEnv) {
+  if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
+  if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
+  if (resolvePaper03Selection(environment) || environment.ARBIX_ENABLE_PAPER_AUTOMATION === "1" ||
+      environment.ARBIX_DATABASE_PATH !== undefined || environment.ARBIX_CAPITAL_ALLOCATIONS !== undefined ||
+      environment.ARBIX_PAPER_WALLET_BASELINE !== undefined) throw new Error("Launch Spot paper in a separate session from legacy arbitrage.");
+  const readOnly = readOnlyPreviewEnabled(environment);
+  const path = environment.ARBIX_SPOT_PAPER_DB;
+  if (!path || readOnly && !existsSync(path)) throw new Error("Specify an isolated Spot paper ledger. Preview requires an existing ledger.");
+  const optIn = environment.ARBIX_SPOT_PAPER_AUTOMATION;
+  if (optIn !== undefined && optIn !== "0" && optIn !== "1") throw new Error("ARBIX_SPOT_PAPER_AUTOMATION must be 0 or 1.");
+  const fees = loadSpotFeeConfig(environment);
+  const symbols = resolveMarketSymbols(environment.ARBIX_MARKET_SYMBOLS) ?? ["BTC"];
+  if (symbols.length > 2) throw new Error("The initial Spot paper session supports up to two enrolled instruments.");
+  const budget = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50").toFixed();
+  const database = openSpotPaperDatabase(path);
+  try {
+    const ledger = new SpotPaperLedger(database, budget, readOnly);
+    let loop = performance.eventLoopUtilization();
+    let checkedAt = -Infinity;
+    let capacity = false;
+    const spotRuntime = new SpotPaperRuntime(ledger, {
+      readOnly, automation: !readOnly && optIn === "1", symbols, fees, strategies: createSpotStrategies(),
+      resourceAvailable: () => {
+        const now = performance.now();
+        if (now - checkedAt >= 1_000) {
+          const sample = performance.eventLoopUtilization();
+          capacity = freemem() >= 1.5 * 1024 ** 3 && performance.eventLoopUtilization(sample, loop).utilization <= 0.85;
+          checkedAt = now;
+          loop = sample;
+        }
+        return capacity;
+      },
+    });
+    return { spotRuntime, engineDatabase: database };
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}

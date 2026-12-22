@@ -1057,3 +1057,27 @@ pnpm --filter @arbix/shared-types typecheck
 ```
 
 An initial dashboard test exposed pagination controls being remounted during page changes. The controls now remain mounted during loading. An initial engine typecheck exposed a fixture test inference error and passed after the annotation fix. No application or exchange connection was opened, and no build or financial write ran. Browser paint performance and live-feed scale were outside this verification. The leverage evaluator has no application admission hook or durable decision writer. Phase 2 requires separate approval. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Phase 2 Binance Spot paper
+
+Verified offline on the worktree based on `20e602b`. Book updates and fee data in the tests are fixtures. All Spot financial writes ran inside isolated test ledgers.
+
+| Check | Result |
+| --- | --- |
+| Spot paper engine | **10 focused serial cases passed.** Covered fee-inclusive grid bounds, base and quote fees, partial entry and exit, cash and cost basis, take-profit and hard stop, continuation and regime exit, off-grid dust, reopen and guarded recovery, settlement, write rollback, capacity gates, strategy isolation, and preview and ledger separation. |
+| Affected Phase 1/API paths | **9 existing cases passed serially** for terminal fixture data and prebuilt artifact handling. |
+| Trading Terminal | **3 focused serial cases passed** including real Spot projection decoding from a fixture response, realized versus estimated fields, trade timestamps, missing marks, preserved fixture chart and pagination, read-only behavior and theme switching. |
+| Typechecks | Market engine, dashboard and shared types passed sequentially. |
+
+```powershell
+pnpm --filter @arbix/market-engine exec vitest run src/spot/spot-paper-runtime.test.ts src/api/terminal-fixture.test.ts src/api/local-dashboard.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/dashboard exec vitest run src/pages/TradingTerminal.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/market-engine exec vitest run src/spot/spot-paper-runtime.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/market-engine typecheck
+pnpm --filter @arbix/dashboard typecheck
+pnpm --filter @arbix/shared-types typecheck
+```
+
+An initial focused case found that top-level liquidity filtering made partial entries unreachable with the small strategy budget. The regime now measures bounded visible depth and the separate execution impact check still limits eligible asks. Typechecking caught a nullable fixture type and a book-depth helper inference issue which were corrected.
+
+No public feed, order, production change or build ran. The existing loopback listener held port 5173. The source routes were verified in fixtures. Public rule parity, live-book fill realism, real resource load and strategy profitability remain unverified. The initial profile enrolls up to two fee-configured instruments. Simulated fills validate the existing normalized market rules against displayed book prices. Venue reference-price and queue parity need supervised evidence. A fee-created below-lot remainder stays visible and can block clean recovery. There is no write-off, transfer or automatic restart. Legacy PAPER-03 execution acceptance and OPS-02 remain pending.

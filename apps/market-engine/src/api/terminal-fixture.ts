@@ -99,7 +99,9 @@ function makeFrame(frame: number) {
 let currentFrame: ReturnType<typeof makeFrame> | undefined;
 let currentSecond: number | undefined;
 
-export function terminalFixture(now: number, offset?: number, chartId?: string): TerminalProjection {
+export function terminalFixture(now: number, offset?: number, chartId?: string): TerminalProjection & {
+  futures: TerminalAccountProjection;
+} {
   const second = Math.floor(now / 1_000);
   if (!currentFrame || currentSecond !== second) {
     currentFrame = makeFrame(second % 16);

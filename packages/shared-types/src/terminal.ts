@@ -24,6 +24,10 @@ export interface TerminalPosition {
   takeProfit: string;
   liquidationPrice: string | null;
   freshness: TerminalFreshness;
+  paper?: {
+    costBasis: string; realizedPnl: string; fees: string; strategy: string;
+    state: "open" | "exit pending" | "closed"; enteredAt: number; exitedAt: number | null; detail: string | null;
+  };
 }
 
 export interface TerminalAccountProjection {
@@ -35,6 +39,7 @@ export interface TerminalAccountProjection {
   fundingPnl: string;
   availableMargin: string | null;
   freshness: TerminalFreshness;
+  reservedCapital?: string;
 }
 
 export interface TerminalCandle {
@@ -53,10 +58,15 @@ export interface TerminalChart {
 }
 
 export interface TerminalProjection {
-  source: "fixture";
+  source: "fixture" | "spot-paper";
   asOf: number;
   spot: TerminalAccountProjection;
-  futures: TerminalAccountProjection;
+  futures: TerminalAccountProjection | null;
+  spotControl?: {
+    mode: "stopped" | "starting" | "running" | "recovering";
+    readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;
+    canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
+  };
   total: {
     equity: string | null;
     realizedPnl: string;

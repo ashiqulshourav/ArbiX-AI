@@ -18,7 +18,7 @@ type QuantityRules = Pick<SpotMarket, "quantityStepSize" | "marketQuantityStepSi
   "marketMinQuantity" | "maxQuantity" | "marketMaxQuantity">;
 
 export function sharedQuantityGrid(rules: readonly (QuantityRules | undefined)[]) {
-  if (rules.length < 2 || rules.some((rule) => !rule?.quantityStepSize)) return null;
+  if (!rules.length || rules.some((rule) => !rule?.quantityStepSize)) return null;
   const steps = rules.flatMap((rule) => [rule?.quantityStepSize, rule?.marketQuantityStepSize])
     .filter((step): step is string => step !== undefined).map((step) => new Decimal(step));
   if (steps.some((step) => !step.isFinite() || !step.gt(0))) return null;

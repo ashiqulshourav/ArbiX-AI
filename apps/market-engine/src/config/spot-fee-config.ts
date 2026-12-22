@@ -123,3 +123,9 @@ export function restoreExecutionFees(value: unknown, symbol: string, buyVenue: s
   }
   return { buy, sell };
 }
+
+export function restoreBinanceSpotFee(value: unknown, symbol: string): ConfiguredSpotFee {
+  const fee = readFee(value);
+  if (fee.record.venue !== "binance" || fee.record.symbol !== symbol) throw new Error("Persisted Binance Spot fees do not match the instrument.");
+  return fee;
+}

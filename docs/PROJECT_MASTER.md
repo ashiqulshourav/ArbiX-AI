@@ -42,7 +42,7 @@ Use **source-confirmed** for statements inspected in code, **reported** for past
 
 ## Implemented capabilities and remaining work
 
-- The Binance-only trading terminal has a read-only Phase 1 fixture foundation with product-scoped Spot and USDⓈ-M Futures instruments, separate account views, one bounded update channel, and a virtualized positions page. Its separate leverage policy evaluator is offline. The legacy arbitrage workflow and acceptance record remain available. [Architecture](ARCHITECTURE.md#binance-trading-terminal-foundation) · [Phase 1 verification](TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)
+- The Binance-only terminal has a fixture foundation and an opt-in Binance Spot paper profile. Separate Spot accounting, fee-inclusive position management and protective recovery use their own SQLite ledger. Futures execution stays inactive and its leverage policy remains offline. The legacy arbitrage workflow and acceptance record remain available. [Architecture](ARCHITECTURE.md#binance-spot-paper-phase-2) · [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper)
 
 - Public spot discovery, market normalization, sequence-aware book clients, rule validation, executable-depth scanning, and reasons for rejected opportunities.
 - Opt-in Gate.io public spot discovery, books and scanner diagnostics.

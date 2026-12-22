@@ -6,6 +6,7 @@ import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
 import { resolveApiHost } from "./server-config.js";
 import { createApiRuntime } from "./server-runtime.js";
+import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
 
 const local = process.argv.includes("--local-dashboard");
 const port = local ? LOCAL_DASHBOARD_PORT : Number(process.env.API_PORT ?? 3001);
@@ -20,13 +21,15 @@ if (local && resolveDatabasePath() === ":memory:") {
 
 let session: ReturnType<typeof acquireLocalSession> | undefined;
 let runtime: ReturnType<typeof createApiRuntime>["runtime"] | undefined;
+let spotRuntime: NonNullable<ReturnType<typeof createSpotPaperSession>>["spotRuntime"] | undefined;
 let engineDatabase: ReturnType<typeof createApiRuntime>["engineDatabase"];
 let app: ReturnType<typeof buildApiApp> | undefined;
 let preparation: ReturnType<typeof loadLocalDashboard> | undefined;
 let terminal: Interface | undefined;
 let shutdownTask: Promise<void> | undefined;
 
-const finishShutdown = createServerShutdown(async () => runtime ? runtime.stopForProcessExit() : { state: "STOPPED" }, async () => {
+const finishShutdown = createServerShutdown(async () => spotRuntime ? spotRuntime.stopForProcessExit()
+  : runtime ? runtime.stopForProcessExit() : { state: "STOPPED" }, async () => {
   try {
     // Retain the startup guard until a cancelled build stops writing its assets.
     await preparation?.catch(() => undefined);
@@ -78,15 +81,18 @@ try {
     await shutdownTask;
   } else {
     const environment = local ? { ...process.env, ARBIX_MARKET_SYMBOLS: process.env.ARBIX_MARKET_SYMBOLS ?? "BTC" } : process.env;
-    ({ runtime, engineDatabase } = createApiRuntime(environment));
-    app = buildApiApp(runtime, dashboardDirectory);
+    const spot = createSpotPaperSession(environment);
+    if (spot) ({ spotRuntime, engineDatabase } = spot);
+    else ({ runtime, engineDatabase } = createApiRuntime(environment));
+    app = buildApiApp(runtime, dashboardDirectory, spotRuntime);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX ${local ? "dashboard and API" : "API"} listening on http://${host}:${port}`);
-      const status = runtime.getStatus();
-      if (status.startupError) console.error(status.startupError);
-      if (status.emergencyStop) console.warn(status.shutdownReason);
-      if (status.masterState === "STOPPED" && status.canStart) console.info("Paper engine is stopped. Use Start to connect public feeds.");
+      const status = runtime?.getStatus();
+      if (status?.startupError) console.error(status.startupError);
+      if (status?.emergencyStop) console.warn(status.shutdownReason);
+      if (status?.masterState === "STOPPED" && status.canStart) console.info("Paper engine is stopped. Use Start to connect public feeds.");
+      if (spotRuntime) console.info(`Spot paper is stopped. Open http://${host}:${port}/terminal.`);
       if (local && process.stdin.isTTY) {
         console.info("Press Enter in this terminal to close the local session.");
         terminal = createInterface({ input: process.stdin, terminal: false });

@@ -1,4 +1,26 @@
 .terminal-shell { min-height: 100vh; }
+.terminal-shell--light {
+  color-scheme: light;
+  --surface: #ffffff;
+  --surface-raised: #edf1f6;
+  --surface-soft: #edf1f6;
+  --line: #d0d9e4;
+  --line-strong: #aebac9;
+  --text: #14202b;
+  --muted: #46566a;
+  --text-secondary: #46566a;
+  --text-tertiary: #46566a;
+  color: var(--text);
+  background: #f3f6fa;
+}
+.terminal-shell--light .terminal-title p,
+.terminal-shell--light .terminal-brand span { color: #866200; }
+.terminal-shell--light .metric-card,
+.terminal-shell--light .section-card { background: var(--surface); border-color: var(--line); }
+.terminal-shell--light .metric-card__value,
+.terminal-shell--light .section-card__header h2 { color: var(--text); }
+.terminal-shell--light .refresh-button { background: var(--surface-raised); color: var(--text); border-color: var(--line); }
+.terminal-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .terminal-header {
   min-height: 62px;
@@ -37,6 +59,8 @@
   scrollbar-gutter: stable;
 }
 .terminal-table { min-width: 1120px; font-variant-numeric: tabular-nums; }
+.terminal-table--spot { min-width: 1530px; }
+.terminal-table--spot .terminal-row { grid-template-columns: 150px repeat(9, minmax(84px, 1fr)) 140px 108px 140px 140px; }
 .terminal-row {
   display: grid;
   grid-template-columns: 145px 74px repeat(8, minmax(86px, 1fr)) 100px;

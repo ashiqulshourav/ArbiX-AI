@@ -22,6 +22,7 @@ Use one delivery status and a separate evidence status.
 | --- | --- | --- | --- |
 | Read-only portfolio, positions and chart | IMPLEMENTED for fixtures | TESTED offline | [Phase 1 verification](TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal) |
 | Futures Risk and Leverage Manager | IMPLEMENTED as a standalone policy evaluator | TESTED with deterministic inputs | Runtime admission, durable stops and decisions, and account-specific margin validation remain pending. [Architecture](ARCHITECTURE.md#binance-trading-terminal-foundation) |
+| Binance Spot paper lifecycle and strategies | IMPLEMENTED as an opt-in, isolated development profile | TESTED with deterministic books and SQLite | Shared books, bounded strategy evaluation, transactional partial fills and protective recovery. Public market operation, account-exact execution rules and strategy profitability remain unverified. [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper) |
 
 | ID | Feature and purpose | Delivery | Evidence | Source | Tests | Dependencies | Limits and remaining work | Last verified commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
