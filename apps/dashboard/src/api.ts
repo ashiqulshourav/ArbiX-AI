@@ -1,6 +1,7 @@
 import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
-  type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalProjection,
+  type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPaperControl, type TerminalPaperOverview,
+  type TerminalPosition, type TerminalProjection,
 } from "../../../packages/shared-types/src/terminal";
 import {
   BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_REASONS, binanceInstrumentId,
@@ -528,11 +529,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       availableMargin: allowNull(row.availableMargin, requireNumericString, "available margin"),
       ...(row.reservedCapital === undefined ? {} : { reservedCapital: requireNonNegativeNumericString(row.reservedCapital, "reserved capital") }) };
   };
-  const page = allowNull(snapshot.positions, requireRecord, "terminal positions");
-  const rows: TerminalPosition[] = [];
-  if (page) {
-    if (!Array.isArray(page.rows) || page.rows.length > TERMINAL_PAGE_SIZE) throw new Error("Invalid terminal page.");
-    for (const value of page.rows) {
+  const readPosition = (value: unknown): TerminalPosition => {
       const row = requireRecord(value, "position");
       const product = requireOneOf(row.product, ["spot", "usdm"] as const, "market type");
       const symbol = requireString(row.symbol, "position symbol");
@@ -540,7 +537,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       const paper = row.paper === undefined ? null : requireRecord(row.paper, "paper position accounting");
       const details = row.details === undefined ? null : requireRecord(row.details, "position details");
       if (row.instrumentId !== instrumentId) throw new Error("Invalid position instrument.");
-      rows.push({
+      return {
         id: requireNonEmptyString(row.id, "position id"), instrumentId, product, symbol,
         side: requireOneOf(row.side, ["LONG", "SHORT"] as const, "position side"),
         entry: requirePositiveNumericString(row.entry, "entry price"), mark: allowNull(row.mark, requirePositiveNumericString, "mark"),
@@ -552,6 +549,9 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
         ...(details && { details: {
           strategy: requireNonEmptyString(details.strategy, "strategy"), enteredAt: requireTimestamp(details.enteredAt, "entry time"),
           ...(details.leverage === undefined ? {} : { leverage: requirePositiveNumericString(details.leverage, "leverage") }),
+          ...(details.leverageTier === undefined ? {} : {
+            leverageTier: requireOneOf(details.leverageTier, ["NORMAL", "MEDIUM", "HIGH"] as const, "leverage tier"),
+          }),
           ...(details.margin === undefined ? {} : { margin: requireNonNegativeNumericString(details.margin, "margin") }),
           ...(details.executablePrice === undefined ? {} : {
             executablePrice: allowNull(details.executablePrice, requirePositiveNumericString, "executable price"),
@@ -565,9 +565,48 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
           enteredAt: requireTimestamp(paper.enteredAt, "entry time"), exitedAt: allowNull(paper.exitedAt, requireTimestamp, "exit time"),
           detail: allowNull(paper.detail, requireString, "position detail"),
         } }),
-      });
-    }
-  }
+      };
+  };
+  const list = (value: unknown, maximum: number): unknown[] => {
+    if (!Array.isArray(value) || value.length > maximum) throw new Error("Invalid terminal page or overview.");
+    return value;
+  };
+  const page = allowNull(snapshot.positions, requireRecord, "terminal positions");
+  const rows = page ? list(page.rows, TERMINAL_PAGE_SIZE).map(readPosition) : [];
+  const overview = (value: unknown): TerminalPaperOverview => {
+    const row = requireRecord(value, "paper portfolio overview");
+    const risk = allowNull(row.risk, requireRecord, "combined risk");
+    return { equity: list(row.equity, 240).map((item) => {
+      const point = requireRecord(item, "equity sample");
+      return { at: requireTimestamp(point.at, "equity time"), value: requireNumericString(point.value, "observed equity") };
+    }), open: list(row.open, 24).map(readPosition),
+    recent: list(row.recent, 12).map((item) => {
+      const fill = requireRecord(item, "paper receipt");
+      const id = requireString(fill.instrumentId, "receipt instrument").split(":");
+      const instrumentId = terminalInstrumentId(requireOneOf(id[1], ["spot", "usdm"] as const, "receipt product"), id[2] ?? "");
+      if (fill.instrumentId !== instrumentId) throw new Error("Invalid receipt instrument.");
+      return { positionId: requireNonEmptyString(fill.positionId, "receipt position"), instrumentId, at: requireTimestamp(fill.at, "receipt time"),
+        kind: requireNonEmptyString(fill.kind, "receipt type"), quantity: requirePositiveNumericString(fill.quantity, "receipt size"),
+        net: allowNull(fill.net, requireNumericString, "receipt net") };
+    }), watchlist: list(row.watchlist, 26).map((item) => {
+      const signal = requireRecord(item, "paper opportunity");
+      const side = requireOneOf(signal.side, ["BUY", "SELL", "LONG", "SHORT"] as const, "opportunity side");
+      const id = requireString(signal.instrumentId, "opportunity instrument").split(":");
+      const instrumentId = terminalInstrumentId(side === "BUY" || side === "SELL" ? "spot" : "usdm", id[2] ?? "");
+      if (signal.instrumentId !== instrumentId) throw new Error("Invalid opportunity instrument.");
+      return { instrumentId, side, entryLevel: allowNull(signal.entryLevel, requirePositiveNumericString, "conditional entry"),
+        strategy: requireNonEmptyString(signal.strategy, "strategy name"), evidence: allowNull(signal.evidence, requireString, "strategy evidence"),
+        observedAt: allowNull(signal.observedAt, requireTimestamp, "opportunity time"), reason: requireNonEmptyString(signal.reason, "decision reason") };
+    }), risk: risk && { budget: requireNonNegativeNumericString(risk.budget, "portfolio budget"),
+      gross: allowNull(risk.gross, requireNonNegativeNumericString, "gross exposure"),
+      correlated: allowNull(risk.correlated, requireNonNegativeNumericString, "correlated exposure"),
+      ...(risk.correlatedLimit === undefined ? {} : { correlatedLimit: requirePositiveNumericString(risk.correlatedLimit, "correlated limit") }),
+      reserved: requireNonNegativeNumericString(risk.reserved, "portfolio reserves"),
+      available: requireNonNegativeNumericString(risk.available, "available capital"),
+      drawdown: allowNull(risk.drawdown, requireNonNegativeNumericString, "portfolio drawdown"),
+      remainingLoss: allowNull(risk.remainingLoss, requireNonNegativeNumericString, "remaining loss budget"),
+      issue: allowNull(risk.issue, requireString, "portfolio risk issue") } };
+  };
   const readChart = (value: unknown): TerminalChart => {
     const chart = requireRecord(value, "terminal chart");
     if (!Array.isArray(chart.candles) || chart.candles.length > TERMINAL_CANDLE_LIMIT || !Array.isArray(chart.overlays) ||
@@ -595,13 +634,20 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       }),
     };
   };
-  const control = snapshot.spotControl === undefined ? null : requireRecord(snapshot.spotControl, "Spot paper control");
-  const source = requireOneOf(snapshot.source, ["fixture", "spot-paper"] as const, "terminal source");
-  const daily = source === "spot-paper" && snapshot.daily != null ? requireRecord(snapshot.daily, "daily activity") : null;
-  const open = source === "spot-paper" && snapshot.openSummary != null ? requireRecord(snapshot.openSummary, "open positions summary") : null;
+  const readControl = (input: unknown): TerminalPaperControl => {
+    const control = requireRecord(input, "paper control");
+    return { mode: requireOneOf(control.mode, ["stopped", "starting", "running", "recovering"] as const, "paper mode"),
+      readOnly: requireBoolean(control.readOnly, "read-only preview"), automation: requireBoolean(control.automation, "automation"),
+      latched: requireBoolean(control.latched, "latch"), canStart: requireBoolean(control.canStart, "start"),
+      canRecover: requireBoolean(control.canRecover, "recovery"), canReset: requireBoolean(control.canReset, "reset"),
+      issue: allowNull(control.issue, requireString, "control issue"), openPositions: requireCount(control.openPositions, "open positions") };
+  };
+  const source = requireOneOf(snapshot.source, ["fixture", "spot-paper", "portfolio-paper"] as const, "terminal source");
+  const daily = source !== "fixture" && snapshot.daily != null ? requireRecord(snapshot.daily, "daily activity") : null;
+  const open = source !== "fixture" && snapshot.openSummary != null ? requireRecord(snapshot.openSummary, "open positions summary") : null;
   return {
     source, asOf: requireTimestamp(snapshot.asOf, "update time"),
-    spot: account(snapshot.spot), futures: allowNull(snapshot.futures, account, "Futures"), total: summary(snapshot.total),
+    spot: allowNull(snapshot.spot, account, "Spot"), futures: allowNull(snapshot.futures, account, "Futures"), total: summary(snapshot.total),
     daily: daily && {
       utcDate: requireNonEmptyString(daily.utcDate, "activity date"), total: requireCount(daily.total, "closed trades"),
       profitable: requireCount(daily.profitable, "profitable trades"), losing: requireCount(daily.losing, "losing trades"),
@@ -612,13 +658,9 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       count: requireCount(open.count, "open positions"), exitPending: requireCount(open.exitPending, "pending exits"),
       exposure: allowNull(open.exposure, requireNonNegativeNumericString, "open exposure"),
     },
-    ...(control && { spotControl: {
-      mode: requireOneOf(control.mode, ["stopped", "starting", "running", "recovering"] as const, "Spot paper mode"),
-      readOnly: requireBoolean(control.readOnly, "read-only preview"), automation: requireBoolean(control.automation, "Spot automation"),
-      latched: requireBoolean(control.latched, "Spot latch"), canStart: requireBoolean(control.canStart, "Spot start"),
-      canRecover: requireBoolean(control.canRecover, "Spot recovery"), canReset: requireBoolean(control.canReset, "Spot reset"),
-      issue: allowNull(control.issue, requireString, "Spot issue"), openPositions: requireCount(control.openPositions, "open Spot positions"),
-    } }),
+    ...(snapshot.spotControl === undefined ? {} : { spotControl: readControl(snapshot.spotControl) }),
+    ...(snapshot.futuresControl === undefined ? {} : { futuresControl: readControl(snapshot.futuresControl) }),
+    ...(source === "fixture" || snapshot.paperOverview === undefined ? {} : { paperOverview: overview(snapshot.paperOverview) }),
     positions: page && { rows, offset: requireCount(page.offset, "page offset"), total: requireCount(page.total, "position count"),
       nextOffset: allowNull(page.nextOffset, requireCount, "next page") },
     ...(snapshot.chart === undefined ? {} : { chart: allowNull(snapshot.chart, readChart, "terminal chart") }),
@@ -633,12 +675,12 @@ export function loadTerminalProjection(offset: number | undefined, chartId: stri
   return getApiJson(`/terminal${query.size ? `?${query}` : ""}`, decodeTerminalProjection, signal);
 }
 
-export async function postSpotPaperControl(action: "start" | "stop" | "emergency-stop" | "recover" | "reset"): Promise<void> {
-  const response = await fetch(`${API_BASE}/terminal/control/${action}`, {
+export async function postSpotPaperControl(action: "start" | "stop" | "emergency-stop" | "recover" | "reset", product: "spot" | "usdm" = "spot"): Promise<void> {
+  const response = await fetch(`${API_BASE}/terminal/control/${action}${product === "usdm" ? "?product=usdm" : ""}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
   });
   if (!response.ok) {
     const problem: unknown = await response.json();
-    throw new Error(isRecord(problem) && typeof problem.error === "string" ? problem.error : "Spot paper control failed.");
+    throw new Error(isRecord(problem) && typeof problem.error === "string" ? problem.error : "Paper control failed.");
   }
 }

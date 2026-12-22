@@ -114,8 +114,9 @@ export function DashboardShell() {
             </div>
           </div>
           <div className="topbar__right">
-            {projection?.spotControl ? <SpotEngineControl control={projection.spotControl} stale={!!terminal.error} />
-              : projection?.source === "fixture" && <StatusBadge>Read-only · STOPPED</StatusBadge>}
+            {projection?.spotControl ? <SpotEngineControl control={projection.spotControl} stale={!!terminal.error} shared={!!projection.futuresControl} />
+              : projection?.futuresControl ? <SpotEngineControl product="usdm" control={projection.futuresControl} stale={!!terminal.error} />
+                : projection?.source === "fixture" && <StatusBadge>Read-only · STOPPED</StatusBadge>}
             <StatusBadge tone={projection?.source === "fixture" ? "warning" : "teal"}>
               {projection?.source === "fixture" ? "DEMO DATA" : "PAPER MODE"}
             </StatusBadge>

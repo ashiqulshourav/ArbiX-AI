@@ -38,7 +38,8 @@ export interface TerminalPosition {
   takeProfit: string;
   liquidationPrice: string | null;
   freshness: TerminalFreshness;
-  details?: { strategy: string; enteredAt: number; leverage?: string; margin?: string; executablePrice?: string | null };
+  details?: { strategy: string; enteredAt: number; leverage?: string; leverageTier?: "NORMAL" | "MEDIUM" | "HIGH";
+    margin?: string; executablePrice?: string | null };
   paper?: {
     costBasis: string; realizedPnl: string; fees: string; strategy: string;
     state: "open" | "exit pending" | "closed"; enteredAt: number; exitedAt: number | null; detail: string | null;
@@ -88,18 +89,43 @@ export interface TerminalDailyActivity {
   winRate: string | null;
 }
 
+export interface TerminalPaperControl {
+  mode: "stopped" | "starting" | "running" | "recovering";
+  readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;
+  canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
+}
+
+export interface TerminalOpportunity {
+  instrumentId: TerminalInstrumentId;
+  side: "BUY" | "SELL" | "LONG" | "SHORT";
+  entryLevel: string | null;
+  strategy: string;
+  evidence: string | null;
+  observedAt: number | null;
+  reason: string;
+}
+
+export interface TerminalPaperOverview {
+  equity: readonly { at: number; value: string }[];
+  open: readonly TerminalPosition[];
+  recent: readonly { positionId: string; instrumentId: TerminalInstrumentId; at: number; kind: string; quantity: string; net: string | null }[];
+  watchlist: readonly TerminalOpportunity[];
+  risk: {
+    budget: string; gross: string | null; correlated: string | null; correlatedLimit?: string; reserved: string;
+    available: string; drawdown: string | null; remainingLoss: string | null; issue: string | null;
+  } | null;
+}
+
 export interface TerminalProjection {
-  source: "fixture" | "spot-paper";
+  source: "fixture" | "spot-paper" | "portfolio-paper";
   asOf: number;
-  spot: TerminalAccountProjection;
+  spot: TerminalAccountProjection | null;
   futures: TerminalAccountProjection | null;
   daily?: TerminalDailyActivity | null;
   openSummary?: { count: number; exitPending: number; exposure: string | null } | null;
-  spotControl?: {
-    mode: "stopped" | "starting" | "running" | "recovering";
-    readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;
-    canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
-  };
+  spotControl?: TerminalPaperControl;
+  futuresControl?: TerminalPaperControl;
+  paperOverview?: TerminalPaperOverview;
   total: {
     equity: string | null;
     realizedPnl: string;

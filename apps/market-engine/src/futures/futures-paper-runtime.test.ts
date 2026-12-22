@@ -1,0 +1,316 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Decimal } from "decimal.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildApiApp } from "../api/app.js";
+import { terminalLaunchEnvironment } from "../api/server-config.js";
+import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
+import { openSpotPaperDatabase, SpotPaperLedger } from "../spot/spot-paper-ledger.js";
+import { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
+import { createSpotStrategies } from "../spot/strategies.js";
+import { binanceFuturesPaperData } from "./futures-paper-data.js";
+import { FuturesPaperLedger, openFuturesPaperDatabase } from "./futures-paper-ledger.js";
+import { liquidationPrice, type FundingReceipt, type FuturesMarket, type FuturesPlan, type FuturesTerms } from "./futures-paper-model.js";
+import { FuturesPaperRuntime, type PaperPeerRisk } from "./futures-paper-runtime.js";
+import { createFuturesPaperSession, paperRiskPolicy } from "./create-futures-paper-session.js";
+
+const start = Date.UTC(2026, 11, 22, 12);
+const interval = 3_600_000;
+const fundingAt = start + 20_000;
+let directory: string;
+let path: string;
+let database: ReturnType<typeof openFuturesPaperDatabase>;
+let ledger: FuturesPaperLedger;
+let now: number;
+let revision: number;
+let mark: string;
+let bid: string;
+let ask: string;
+let bidSize: string;
+let askSize: string;
+let history: FundingReceipt[];
+let peer: PaperPeerRisk & { drawdown: string | null };
+let runtime: FuturesPaperRuntime | undefined;
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "arbix-futures-paper-"));
+  path = join(directory, "futures.sqlite");
+  database = openFuturesPaperDatabase(path);
+  ledger = new FuturesPaperLedger(database, "20");
+  now = start;
+  revision = 0;
+  mark = "100";
+  bid = "99.9";
+  ask = "100";
+  bidSize = "1";
+  askSize = "1";
+  history = [];
+  peer = { gross: "0", loss: "0", equity: "0", realized: "0", drawdown: "0", blocked: false };
+});
+
+afterEach(async () => {
+  await runtime?.stop().catch(() => undefined);
+  runtime = undefined;
+  database.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+const plan = (side: "LONG" | "SHORT" = "LONG"): FuturesPlan => ({ id: `intent-${side}`, symbol: "SOLUSDT", side, strategy: "validated-fixture",
+  entry: side === "LONG" ? "100" : "99.9", stop: side === "LONG" ? "98" : "102", takeProfit: side === "LONG" ? "105" : "95",
+  notional: "12", stressBps: "10", maxFundingRate: "0.001", maxHoldingMs: 120_000,
+  evidence: { version: "fixture-v1", observedAt: start,
+    backtest: { samples: 250, netAfterCosts: "12" }, outOfSample: { samples: 100, netAfterCosts: "9" }, paper: { samples: 50, netAfterCosts: "3" } } });
+const terms: FuturesTerms = { observedAt: start, revision: "rules-fixture", step: "0.001", minQuantity: "0.001", maxQuantity: "12",
+  minNotional: "5", maxNotional: "50", tick: "0.01", fee: "0.001", maintenance: "0.005", maxLeverage: 6, fundingIntervalMs: interval };
+
+function engine(settings: Partial<ConstructorParameters<typeof FuturesPaperRuntime>[1]> = {}) {
+  const market = vi.fn(async (symbol: string) => ({
+    market: { symbol, revision: String(revision), observedAt: now, mark, markAt: now, indicativeFundingRate: "0.0001",
+      nextFundingAt: now < fundingAt ? fundingAt : fundingAt + interval,
+      bids: [{ price: bid, quantity: bidSize }], asks: [{ price: ask, quantity: askSize }] } satisfies FuturesMarket, terms,
+  }));
+  const funding = vi.fn(async () => history);
+  runtime = new FuturesPaperRuntime(ledger, { plans: [plan()], data: { market, funding }, automation: true,
+    capacity: () => true, policy: paperRiskPolicy("50", "2"), now: () => now, intervalMs: null, portfolio: () => peer, ...settings });
+  return { runtime, market, funding };
+}
+
+async function sample(fresh = true) {
+  now += 1_000;
+  if (fresh) revision++;
+  await runtime!.refresh();
+}
+
+async function warm() { await sample(); await sample(); await sample(); }
+const position = () => [...ledger.openPositions()][0]!;
+
+it("requires explicit Start, honors default-off automation and rejects missing strategy evidence or combined headroom", async () => {
+  const { runtime, market } = engine({ automation: false });
+  await runtime.refresh();
+  expect(market).not.toHaveBeenCalled();
+  runtime.start();
+  await warm();
+  expect(ledger.openCount).toBe(0);
+  expect(runtime.watchlist()[0]?.reason).toMatch(/off/);
+  await runtime.stop();
+  const second = engine({ plans: [{ ...plan(), evidence: undefined }] }).runtime;
+  second.start();
+  await warm();
+  expect(second.watchlist()[0]?.reason).toMatch(/evidence/);
+  await second.stop();
+  const third = engine().runtime;
+  peer.gross = "49";
+  third.start();
+  await warm();
+  expect(ledger.openCount).toBe(0);
+  expect(third.watchlist()[0]?.reason).toMatch(/minimum|budget/);
+});
+
+it("sizes a fee-inclusive LONG IOC and performs deduplicated partial reduce-only stop exits", async () => {
+  const { runtime } = engine();
+  askSize = "0.06";
+  runtime.start();
+  await warm();
+  const entry = position();
+  expect(entry).toMatchObject({ side: "LONG", quantity: "0.06", initialMargin: "6", fees: "0.006",
+    stop: "98", takeProfit: "105", decision: { tier: "NORMAL", leverage: 1 } });
+  expect(runtime.risk(now).reserved).toBe("6.0063");
+  expect(runtime.watchlist()[0]?.reason).toMatch(/Partial IOC/);
+  mark = "97";
+  bid = "96.9";
+  ask = "97.1";
+  bidSize = "0.02";
+  await sample();
+  expect(position()).toMatchObject({ quantity: "0.04", exitReason: "hard stop-loss" });
+  await sample(false);
+  expect(position().quantity).toBe("0.04");
+  bidSize = "1";
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.position(entry.id)?.realized).toBe("-0.197814");
+  await sample();
+  expect(ledger.count).toBe(1);
+  expect(ledger.dailyActivity(now)).toMatchObject({ total: 1, losing: 1 });
+});
+
+it("uses SHORT mark and ask, accounts for authoritative funding once, and reconciles after a restart", async () => {
+  const { runtime: first } = engine({ plans: [plan("SHORT")] });
+  first.start();
+  await warm();
+  const entry = position();
+  expect(entry.side).toBe("SHORT");
+  const preserved = first.risk(now).reserved;
+  await first.stop();
+  database.close();
+  database = openFuturesPaperDatabase(path);
+  ledger = new FuturesPaperLedger(database, "20");
+  const { runtime: next } = engine({ plans: [plan("SHORT")] });
+  expect(next.status).toMatchObject({ canStart: false, latched: true, canRecover: true });
+  expect(next.risk(now).reserved).toBe(preserved);
+  expect(() => next.reset()).toThrow(/flat/);
+  next.start(true);
+  now = fundingAt;
+  mark = "95";
+  ask = "95.1";
+  bid = "94.9";
+  await sample();
+  expect(position()).toMatchObject({ nextFundingAt: fundingAt, exitReason: "operator recovery" });
+  history = [{ time: fundingAt, rate: "0.001", mark: "100" }];
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  const charge = new Decimal(entry.quantity).mul("0.1").toFixed();
+  expect(ledger.account().funding).toBe(charge);
+  expect(ledger.dailyActivity(now)).toMatchObject({ total: 1, profitable: 1 });
+  expect(ledger.recent().find(({ kind }) => kind === "funding")?.net).toBe(charge);
+  await next.stop();
+  next.reset();
+  expect(ledger.account().control).toBe("stopped");
+});
+
+it("enforces adaptive requirements and a scoped HIGH approval using integer leverage scenarios", async () => {
+  const policy = paperRiskPolicy("50", "2");
+  const medium = { ...plan(), requestedTier: "MEDIUM" as const };
+  const holder = new FuturesPaperLedger(database, "20");
+  // Preserve the same wallet, and cap the policy's NORMAL band at 1 for this sizing case.
+  policy.tiers.NORMAL.maxLeverage = 1;
+  policy.tiers.MEDIUM.maxLeverage = 2;
+  policy.tiers.HIGH.maxLeverage = 4;
+  const combined = { ...medium, notional: "12", requestedTier: "HIGH" as const, highApproval: {
+    id: "other-instrument", policyVersion: policy.version, instrumentId: "binance:usdm:ETHUSDT" as const,
+    strategyId: medium.strategy, expiresAt: start + 100_000,
+  } };
+  // A larger wallet permits NORMAL, which takes priority over every higher tier.
+  const { runtime } = engine({ policy, plans: [combined] });
+  runtime.start();
+  await warm();
+  expect(position().decision).toMatchObject({ tier: "NORMAL", leverage: 1, audit: { highApprovalId: null, eligibleTiers: ["NORMAL", "MEDIUM"] } });
+  expect(holder.account().wallet).toBe(ledger.account().wallet);
+});
+
+it("admits MEDIUM and explicitly approved HIGH only when the lower leverage cannot fund the protected position", async () => {
+  bid = "99.95";
+  for (const [budget, tier, expected] of [["8", "MEDIUM", 2], ["4", "HIGH", 4]] as const) {
+    database.close();
+    database = openFuturesPaperDatabase(join(directory, `${tier}.sqlite`));
+    ledger = new FuturesPaperLedger(database, budget);
+    const policy = paperRiskPolicy("50", "2");
+    policy.tiers.NORMAL.maxLeverage = 1;
+    policy.tiers.MEDIUM.maxLeverage = 2;
+    policy.tiers.HIGH.maxLeverage = 4;
+    const intent = { ...plan(), requestedTier: tier, highApproval: { id: "operator-approval", policyVersion: policy.version,
+      instrumentId: "binance:usdm:SOLUSDT" as const, strategyId: plan().strategy, expiresAt: start + 100_000 } };
+    const { runtime } = engine({ policy, plans: [intent] });
+    runtime.start();
+    await warm();
+    expect(runtime.watchlist()[0]?.reason).toBe("Paper entry settled.");
+    expect(position()?.decision).toMatchObject({ tier, leverage: expected,
+      audit: { highApprovalId: tier === "HIGH" ? "operator-approval" : null } });
+    await runtime.stop();
+  }
+});
+
+it("uses take-profit and measured portfolio loss protection as independent exit triggers", async () => {
+  const first = engine().runtime;
+  first.start();
+  await warm();
+  mark = "105";
+  bid = "104.9";
+  ask = "105.1";
+  await sample();
+  expect(ledger.position(1)).toMatchObject({ exitReason: "take-profit", closedAt: now });
+  await first.stop();
+  mark = "100";
+  bid = "99.9";
+  ask = "100";
+  const second = engine({ plans: [{ ...plan(), id: "intent-second" }] }).runtime;
+  second.start();
+  await warm();
+  peer.drawdown = "2";
+  await sample();
+  expect(ledger.position(2)).toMatchObject({ exitReason: "portfolio maximum loss", closedAt: now });
+});
+
+it("enforces shared capital partition, conservative correlation limit and original ledger binding", () => {
+  expect(() => createFuturesPaperSession({ ARBIX_FUTURES_PAPER: "1", ARBIX_FUTURES_PAPER_DB: path,
+    ARBIX_FUTURES_PAPER_MANIFEST: "unused.json", ARBIX_FUTURES_PAPER_BUDGET: "21" }, "30",
+  { portfolio: () => peer, onSample: () => undefined })).toThrow(/combined/i);
+  const { runtime: futures } = engine();
+  const spotDb = openSpotPaperDatabase(join(directory, "spot.sqlite"));
+  try {
+    const spot = new SpotPaperRuntime(new SpotPaperLedger(spotDb, "30"), {
+      readOnly: false, automation: false, symbols: ["SOL"], fees: () => undefined, strategies: createSpotStrategies(),
+    });
+    const portfolio = new PaperTerminalPortfolio(spot, futures, database, "50", "2", spotDb, "25");
+    expect(portfolio.projection(now).paperOverview?.risk).toMatchObject({ budget: "50", correlatedLimit: "25", available: "50" });
+    expect(portfolio.guardSpot("24", "0.1", now)).toBeNull();
+    expect(portfolio.guardSpot("26", "0.1", now)).toMatch(/exposure/i);
+    expect(() => new PaperTerminalPortfolio(undefined, futures, database, "50", "2", undefined)).toThrow(/original portfolio/);
+  } finally { spotDb.close(); }
+});
+
+it("projects isolated liquidation and preserves a bounded debit in an adverse SHORT move", async () => {
+  const { runtime } = engine({ plans: [plan("SHORT")] });
+  runtime.start();
+  await warm();
+  expect(liquidationPrice("LONG", new Decimal(100), new Decimal("0.1"), new Decimal(10), "0.005", "0.001")).toBeNull();
+  expect(runtime.value(position(), now).liquidationPrice).toBeTruthy();
+  mark = "400";
+  bid = "399";
+  ask = "401";
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.recent()[0]?.kind).toBe("liquidation");
+  expect(new Decimal(ledger.account().wallet).gt(0)).toBe(true);
+});
+
+it("exposes real ledger data and protected lifecycle through the existing API, including flat equity and limits", async () => {
+  const { runtime, market } = engine();
+  const portfolio = new PaperTerminalPortfolio(undefined, runtime, database, "50", "2", undefined);
+  const app = buildApiApp(undefined, undefined, undefined, true, undefined, undefined, portfolio);
+  try {
+    expect(terminalLaunchEnvironment({ ARBIX_FUTURES_PAPER: "1" }, true).ARBIX_FUTURES_PAPER).toBe("0");
+    expect((await app.inject("/terminal")).json()).toMatchObject({ spot: null, futures: { balance: "20" },
+      futuresControl: { mode: "stopped" }, paperOverview: { equity: [], risk: { budget: "20" } } });
+    const start = { method: "POST" as const, url: "/terminal/control/start?product=usdm", payload: {} };
+    expect((await app.inject({ ...start, headers: { host: "outside.test" } })).statusCode).toBe(403);
+    expect(market).not.toHaveBeenCalled();
+    expect((await app.inject({ ...start, headers: { host: "127.0.0.1:5173" } })).statusCode).toBe(200);
+    await warm();
+    portfolio.observe(now);
+    const projection = portfolio.projection(now, 0);
+    expect(projection.paperOverview?.equity).toHaveLength(1);
+    expect(projection.positions?.rows[0]).toMatchObject({ product: "usdm", side: "LONG", quantity: "0.12" });
+    const stop = await app.inject({ method: "POST", url: "/terminal/control/emergency-stop?product=usdm", payload: {},
+      headers: { host: "127.0.0.1:5173" } });
+    expect(stop.json()).toMatchObject({ latched: true, openPositions: 1 });
+    expect(await portfolio.close()).toMatchObject({ state: "ERROR", unresolvedExecutionCount: 1 });
+  } finally { await app.close(); }
+});
+
+it("normalizes public REST depth and mark without private requests and validates settled funding", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(start);
+  try {
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      expect(url.host).toBe("fapi.binance.com");
+      if (url.pathname.endsWith("/exchangeInfo")) return Response.json({ symbols: [{ symbol: "SOLUSDT", baseAsset: "SOL",
+        quoteAsset: "USDT", marginAsset: "USDT", status: "TRADING", contractType: "PERPETUAL", orderTypes: ["MARKET"], filters: [
+          { filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "5000", tickSize: "0.01" },
+          ...["LOT_SIZE", "MARKET_LOT_SIZE"].map((filterType) => ({ filterType, minQty: "0.001", maxQty: "12", stepSize: "0.001" })),
+          { filterType: "MIN_NOTIONAL", notional: "5" },
+        ] }] });
+      if (url.pathname.endsWith("/depth")) return Response.json({ T: start, lastUpdateId: 20, bids: [["99.90", "1"]], asks: [["100.00", "1"]] });
+      if (url.pathname.endsWith("/premiumIndex")) return Response.json({ symbol: "SOLUSDT", time: start, markPrice: "100",
+        lastFundingRate: "0.001", nextFundingTime: fundingAt });
+      return Response.json([{ symbol: "SOLUSDT", fundingTime: start, fundingRate: "0.001", markPrice: "99" }]);
+    });
+    const data = binanceFuturesPaperData(new Map([["SOLUSDT", { symbol: "SOLUSDT", source: "reviewed fixture",
+      observedAt: start, maxNotional: "50", fee: "0.001", maintenance: "0.005", maxLeverage: 6, fundingIntervalMs: interval }]]), fetcher);
+    const { signal } = new AbortController();
+    expect(await data.market("SOLUSDT", signal)).toMatchObject({ market: { mark: "100", revision: "20" }, terms: { step: "0.001" } });
+    expect(await data.funding("SOLUSDT", start, signal)).toEqual([{ time: start, rate: "0.001", mark: "99" }]);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  } finally { vi.useRealTimers(); }
+});

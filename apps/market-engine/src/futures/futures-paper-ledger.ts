@@ -1,0 +1,287 @@
+import { Decimal } from "decimal.js";
+import type { TerminalDailyActivity, TerminalPaperOverview } from "@arbix/shared-types";
+import { EngineDatabase } from "../persistence/database.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { closePnl, paperAmount, positionCollateral, sideSign, type FundingReceipt, type FuturesFill, type FuturesPosition } from "./futures-paper-model.js";
+
+const applicationId = 1_095_918_170;
+export function openFuturesPaperDatabase(path: string) {
+  return new EngineDatabase({ path, schema: { applicationId, migrations: [{
+    version: 1, name: "isolated_futures_paper", up(db) {
+      db.pragma(`application_id = ${applicationId}`);
+      db.exec(`
+        CREATE TABLE futures_account (id INTEGER PRIMARY KEY CHECK(id = 1), payload TEXT NOT NULL CHECK(json_valid(payload))) STRICT;
+        CREATE TABLE futures_positions (
+          id INTEGER PRIMARY KEY, plan TEXT NOT NULL UNIQUE, symbol TEXT NOT NULL, open INTEGER NOT NULL CHECK(open IN (0,1)),
+          payload TEXT NOT NULL CHECK(json_valid(payload))
+        ) STRICT;
+        CREATE UNIQUE INDEX futures_one_open_instrument ON futures_positions(symbol) WHERE open = 1;
+        CREATE TABLE futures_receipts (
+          key TEXT PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('entry','exit','liquidation','funding')),
+          position_id INTEGER NOT NULL REFERENCES futures_positions(id), quantity TEXT NOT NULL, net TEXT NOT NULL,
+          fee TEXT NOT NULL, price TEXT NOT NULL, closed_pnl TEXT, evidence TEXT
+        ) STRICT;
+        CREATE INDEX futures_receipt_time ON futures_receipts(at);
+        CREATE INDEX futures_receipt_position ON futures_receipts(position_id, at);
+      `);
+    },
+  }] } });
+}
+
+interface Account {
+  budget: string;
+  wallet: string;
+  realized: string;
+  fees: string;
+  funding: string;
+  control: "stopped" | "armed" | "latched";
+}
+type Receipt = {
+  key: string; at: number; kind: "entry" | "exit" | "liquidation" | "funding";
+  quantity: string; net: string; fee: string; price: string; closedPnl?: string; evidence?: string;
+};
+
+export class FuturesPaperLedger {
+  constructor(readonly database: EngineDatabase, budget: string) {
+    const verified = validateMaximumSafetyCapitalLimit(budget).toFixed();
+    const initial: Account = { budget: verified, wallet: verified, realized: "0", fees: "0", funding: "0", control: "stopped" };
+    this.db.prepare("INSERT OR IGNORE INTO futures_account VALUES(1, ?)").run(JSON.stringify(initial));
+    const state = this.account();
+    if (state.budget !== verified || !["stopped", "armed", "latched"].includes(state.control) ||
+        !paperAmount(state.budget).plus(paperAmount(state.realized)).eq(paperAmount(state.wallet)) || paperAmount(state.wallet).lt(0) ||
+        paperAmount(state.fees).lt(0)) throw new Error("Futures ledger balance, budget or lifecycle is inconsistent.");
+    paperAmount(state.funding);
+    this.reconcileReceipts(state);
+    let reserved = new Decimal(0);
+    for (const position of this.openPositions()) {
+      if (paperAmount(position.quantity).lte(0) || paperAmount(position.initialMargin).lte(0) ||
+          paperAmount(position.exitReserve).lt(0) || position.closedAt !== null ||
+          position.decision.audit.stopProtectionId !== position.planId || position.decision.audit.stopPrice !== position.stop ||
+          !Number.isSafeInteger(position.nextFundingAt) || position.nextFundingAt <= position.enteredAt ||
+          position.instrumentId !== `binance:usdm:${position.symbol}` ||
+          !["LONG", "SHORT"].includes(position.side) ||
+          position.side === "LONG" && !(new Decimal(position.stop).lt(position.entry) && new Decimal(position.takeProfit).gt(position.entry)) ||
+          position.side === "SHORT" && !(new Decimal(position.stop).gt(position.entry) && new Decimal(position.takeProfit).lt(position.entry))) {
+        throw new Error("Futures ledger position or durable protection is inconsistent.");
+      }
+      reserved = reserved.plus(positionCollateral(position)).plus(position.exitReserve);
+    }
+    if (reserved.gt(state.wallet)) throw new Error("Futures ledger reservations exceed the wallet.");
+  }
+
+  private reconcileReceipts(state: Account): void {
+    type Totals = { quantity: Decimal; entry: boolean; net: Decimal; fees: Decimal; fundingAt: number | null };
+    const totals = new Map<number, Totals>();
+    let realized = new Decimal(0), fees = new Decimal(0), funding = new Decimal(0);
+    for (const row of this.db.prepare("SELECT position_id,at,kind,quantity,net,fee FROM futures_receipts ORDER BY rowid")
+      .iterate() as Iterable<{ position_id: number; at: number; kind: Receipt["kind"]; quantity: string; net: string; fee: string }>) {
+      const sum = totals.get(row.position_id) ?? { quantity: new Decimal(0), entry: false,
+        net: new Decimal(0), fees: new Decimal(0), fundingAt: null };
+      const quantity = paperAmount(row.quantity);
+      const net = paperAmount(row.net);
+      const fee = paperAmount(row.fee);
+      if (quantity.lte(0) || fee.lt(0) || (row.kind === "entry") === sum.entry) {
+        throw new Error("Futures receipt ordering does not reconcile.");
+      }
+      if (row.kind === "entry") sum.quantity = quantity;
+      else if (row.kind !== "funding") sum.quantity = sum.quantity.minus(quantity);
+      else {
+        if (sum.fundingAt !== null && row.at <= sum.fundingAt) throw new Error("Futures funding is out of sequence.");
+        sum.fundingAt = row.at;
+        funding = funding.plus(net);
+      }
+      if (sum.quantity.lt(0)) throw new Error("Futures receipts exceed the position quantity.");
+      sum.entry = true;
+      sum.net = sum.net.plus(net);
+      sum.fees = sum.fees.plus(fee);
+      totals.set(row.position_id, sum);
+      realized = realized.plus(net);
+      fees = fees.plus(fee);
+    }
+    for (const row of this.db.prepare("SELECT id,payload,open FROM futures_positions").iterate() as Iterable<{ id: number; payload: string; open: number }>) {
+      const position = this.unpack(row);
+      const sum = totals.get(row.id);
+      if (!sum || !sum.quantity.eq(position.quantity) || !sum.net.eq(position.realized) || !sum.fees.eq(position.fees) ||
+          !!row.open !== sum.quantity.gt(0) || (position.closedAt === null) !== !!row.open ||
+          sum.fundingAt !== null && position.nextFundingAt !== sum.fundingAt + position.terms.fundingIntervalMs) {
+        throw new Error("Futures receipts and persisted position disagree.");
+      }
+      totals.delete(row.id);
+    }
+    if (totals.size || !realized.eq(state.realized) || !fees.eq(state.fees) || !funding.eq(state.funding)) {
+      throw new Error("Futures receipts and persisted wallet disagree.");
+    }
+  }
+
+  private get db() { return this.database.connection; }
+  private unpack(row: { id: number; payload: string }): FuturesPosition {
+    return { ...JSON.parse(row.payload) as FuturesPosition, id: row.id };
+  }
+
+  account(): Account {
+    const row = this.db.prepare("SELECT payload FROM futures_account WHERE id=1").get() as { payload: string };
+    return JSON.parse(row.payload) as Account;
+  }
+
+  saveControl(control: Account["control"]): void {
+    this.writeAccount({ ...this.account(), control });
+  }
+
+  get count(): number {
+    return (this.db.prepare("SELECT count(*) AS total FROM futures_positions").get() as { total: number }).total;
+  }
+
+  get openCount(): number {
+    return (this.db.prepare("SELECT count(*) AS total FROM futures_positions WHERE open=1").get() as { total: number }).total;
+  }
+
+  *openPositions(): Iterable<FuturesPosition> {
+    for (const row of this.db.prepare("SELECT id,payload FROM futures_positions WHERE open=1 ORDER BY id").iterate() as Iterable<{ id: number; payload: string }>) {
+      yield this.unpack(row);
+    }
+  }
+
+  position(id: number): FuturesPosition | undefined {
+    const row = this.db.prepare("SELECT id,payload FROM futures_positions WHERE id=?").get(id) as { id: number; payload: string } | undefined;
+    return row && this.unpack(row);
+  }
+
+  page(offset: number, limit: number): FuturesPosition[] {
+    return (this.db.prepare("SELECT id,payload FROM futures_positions ORDER BY id DESC LIMIT ? OFFSET ?")
+      .all(limit, offset) as { id: number; payload: string }[]).map((row) => this.unpack(row));
+  }
+
+  consumed(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM futures_positions WHERE plan=?").get(id);
+  }
+
+  reduced(id: number, revision: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM futures_receipts WHERE key=?").get(`reduce:${id}:${revision}`);
+  }
+
+  exitMarkers(id: number, limit: number) {
+    return (this.db.prepare("SELECT at,price FROM futures_receipts WHERE position_id=? AND kind IN ('exit','liquidation') ORDER BY at DESC LIMIT ?")
+      .all(id, limit) as { at: number; price: string }[]).map((row) => ({ kind: "exit" as const, time: row.at, price: row.price }));
+  }
+
+  private writeAccount(account: Account) {
+    this.db.prepare("UPDATE futures_account SET payload=? WHERE id=1").run(JSON.stringify(account));
+  }
+
+  private writeReceipt(position: number, receipt: Receipt) {
+    this.db.prepare("INSERT INTO futures_receipts VALUES(?,?,?,?,?,?,?,?,?,?)").run(receipt.key, receipt.at, receipt.kind, position,
+      receipt.quantity, receipt.net, receipt.fee, receipt.price, receipt.closedPnl ?? null, receipt.evidence ?? null);
+  }
+
+  private accountDelta(account: Account, net: Decimal, fee: Decimal, funding = new Decimal(0)) {
+    this.writeAccount({ ...account, wallet: new Decimal(account.wallet).plus(net).toFixed(),
+      realized: new Decimal(account.realized).plus(net).toFixed(), fees: new Decimal(account.fees).plus(fee).toFixed(),
+      funding: new Decimal(account.funding).plus(funding).toFixed() });
+  }
+
+  enter(next: Omit<FuturesPosition, "id">, fill: FuturesFill, fee: Decimal): FuturesPosition {
+    return this.db.transaction(() => {
+      const account = this.account();
+      if (account.control !== "armed") throw new Error("Futures entry requires an armed session.");
+      let reserved = new Decimal(0);
+      for (const position of this.openPositions()) reserved = reserved.plus(positionCollateral(position)).plus(position.exitReserve);
+      const total = reserved.plus(next.initialMargin).plus(next.exitReserve).plus(fee);
+      if (total.gt(Decimal.min(account.budget, account.wallet))) throw new Error("Insufficient fee-inclusive Futures capital.");
+      const inserted = this.db.prepare("INSERT INTO futures_positions(plan,symbol,open,payload) VALUES(?,?,1,?)")
+        .run(next.planId, next.symbol, JSON.stringify(next));
+      const id = Number(inserted.lastInsertRowid);
+      this.writeReceipt(id, { key: `entry:${next.planId}`, at: next.enteredAt, kind: "entry", quantity: next.quantity,
+        price: fill.price.toFixed(), fee: fee.toFixed(), net: fee.neg().toFixed() });
+      this.accountDelta(account, fee.neg(), fee);
+      return { ...next, id };
+    }).immediate();
+  }
+
+  requestExit(position: FuturesPosition, reason: string): FuturesPosition {
+    if (position.exitReason) return position;
+    const next = { ...position, exitReason: reason };
+    this.replace(next);
+    return next;
+  }
+
+  private replace(next: FuturesPosition): void {
+    const result = this.db.prepare("UPDATE futures_positions SET open=?,payload=? WHERE id=? AND open=1")
+      .run(next.closedAt === null ? 1 : 0, JSON.stringify(next), next.id);
+    if (result.changes !== 1) throw new Error("Futures position is no longer open.");
+  }
+
+  fund(id: number, receipt: FundingReceipt): FuturesPosition {
+    return this.db.transaction(() => {
+      const position = this.position(id);
+      if (!position || position.closedAt !== null) throw new Error("Funding requires an open position.");
+      if (receipt.time !== position.nextFundingAt) throw new Error("Funding receipt is missing or out of sequence.");
+      const theoretical = paperAmount(receipt.rate).mul(paperAmount(receipt.mark)).mul(position.quantity).mul(-sideSign(position.side));
+      const charge = Decimal.max(theoretical.toDecimalPlaces(12, Decimal.ROUND_DOWN), positionCollateral(position).neg());
+      const next = { ...position, funding: new Decimal(position.funding).plus(charge).toFixed(),
+        realized: new Decimal(position.realized).plus(charge).toFixed(), nextFundingAt: receipt.time + position.terms.fundingIntervalMs };
+      this.writeReceipt(id, { key: `funding:${id}:${receipt.time}`, at: receipt.time, kind: "funding",
+        quantity: position.quantity, net: charge.toFixed(), fee: "0", price: receipt.mark, evidence: JSON.stringify(receipt) });
+      this.replace(next);
+      this.accountDelta(this.account(), charge, new Decimal(0), charge);
+      return next;
+    }).immediate();
+  }
+
+  reduce(id: number, fill: FuturesFill, at: number, revision: string, liquidation: boolean): FuturesPosition {
+    return this.db.transaction(() => {
+      const position = this.position(id);
+      if (!position || position.closedAt !== null || !position.exitReason || at >= position.nextFundingAt ||
+          fill.quantity.lte(0) || fill.quantity.gt(position.quantity) || !fill.quantity.mod(position.terms.step).isZero()) {
+        throw new Error("Futures exit must reduce protected, funding-reconciled exposure.");
+      }
+      const remaining = new Decimal(position.quantity).minus(fill.quantity);
+      const fraction = remaining.div(position.quantity);
+      const initial = new Decimal(position.initialMargin).mul(fraction).toDecimalPlaces(12, Decimal.ROUND_DOWN);
+      const funding = new Decimal(position.funding).mul(fraction).toDecimalPlaces(12, Decimal.ROUND_DOWN);
+      const reserve = new Decimal(position.exitReserve).mul(fraction).toDecimalPlaces(12, Decimal.ROUND_DOWN);
+      const cap = positionCollateral(position).plus(position.exitReserve).minus(Decimal.max(0, initial.plus(funding))).minus(reserve);
+      const pnl = Decimal.max(closePnl(position.side, position.entry, fill.price, fill.quantity).toDecimalPlaces(12, Decimal.ROUND_DOWN), cap.neg());
+      const fee = Decimal.min(fill.notional.mul(position.terms.fee).toDecimalPlaces(12, Decimal.ROUND_UP), pnl.plus(cap));
+      const net = pnl.minus(fee);
+      const next = { ...position, quantity: remaining.toFixed(), closedAt: remaining.isZero() ? at : null,
+        initialMargin: initial.toFixed(), exitReserve: reserve.toFixed(), funding: funding.toFixed(),
+        fees: new Decimal(position.fees).plus(fee).toFixed(), realized: new Decimal(position.realized).plus(net).toFixed() };
+      this.writeReceipt(id, { key: `reduce:${id}:${revision}`, at, kind: liquidation ? "liquidation" : "exit",
+        quantity: fill.quantity.toFixed(), net: net.toFixed(), fee: fee.toFixed(), price: fill.price.toFixed(),
+        closedPnl: remaining.isZero() ? next.realized : undefined, evidence: position.exitReason });
+      this.replace(next);
+      this.accountDelta(this.account(), net, fee);
+      return next;
+    }).immediate();
+  }
+
+  recent(limit = 12): TerminalPaperOverview["recent"] {
+    return (this.db.prepare(`SELECT r.position_id,r.at,r.kind,r.quantity,r.net,p.symbol
+      FROM futures_receipts r JOIN futures_positions p ON p.id=r.position_id ORDER BY r.at DESC LIMIT ?`)
+      .all(limit) as { position_id: number; at: number; kind: string; quantity: string; net: string; symbol: string }[])
+      .map(({ position_id, symbol, ...row }) => ({ ...row, positionId: `future-${position_id}`, instrumentId: `binance:usdm:${symbol}` }));
+  }
+
+  private daily?: TerminalDailyActivity & { revision: number };
+
+  dailyActivity(now: number): TerminalDailyActivity {
+    const start = Math.floor(now / 86_400_000) * 86_400_000;
+    const utcDate = new Date(start).toISOString().slice(0, 10);
+    const revision = (this.db.prepare("SELECT COALESCE(MAX(rowid),0) AS revision FROM futures_receipts").get() as { revision: number }).revision;
+    if (this.daily?.utcDate === utcDate && this.daily.revision === revision) return this.daily;
+    let total = 0, profitable = 0, losing = 0;
+    let net = new Decimal(0);
+    for (const row of this.db.prepare("SELECT net,closed_pnl FROM futures_receipts WHERE at>=? AND at<?")
+      .iterate(start, start + 86_400_000) as Iterable<{ net: string; closed_pnl: string | null }>) {
+      net = net.plus(row.net);
+      if (row.closed_pnl === null) continue;
+      total++;
+      const pnl = new Decimal(row.closed_pnl);
+      if (pnl.gt(0)) profitable++;
+      if (pnl.lt(0)) losing++;
+    }
+    this.daily = { revision, utcDate, total, profitable, losing, realizedNetPnl: net.toFixed(),
+      winRate: total ? new Decimal(profitable).mul(100).div(total).toFixed(2) : null };
+    return this.daily;
+  }
+}

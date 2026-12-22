@@ -1,5 +1,36 @@
 # Testing and acceptance
 
+## Consolidated Task 1 Binance Futures paper and portfolio risk
+
+**Implemented and offline-verified** on the uncommitted worktree based on clean `10ae833`. The tests used isolated temporary SQLite ledgers, mocked public responses and in-process API injection. They opened no live feeds, API listeners or exchange sessions.
+
+| Check | Result |
+| --- | --- |
+| Futures lifecycle | **10 focused tests passed serially.** Covered explicit Start and automation off, missing evidence and exposure denial, a fee-inclusive partial LONG entry, successive reduce-only fills, duplicate book rejection, SHORT funding and durable reopen, MEDIUM and scoped HIGH admission, take-profit and drawdown exits, isolated liquidation, portfolio scope binding and an in-process control test. Public market-data parsing used mocked responses. |
+| Existing engine paths | **35 directly affected or reused cases passed serially** across the leverage policy, Spot runtime, server configuration and terminal fixture suites. |
+| Dashboard | **10 focused tests passed serially.** Verified paper equity and signed P&L, opportunity provenance, combined risk, Futures control routing, position/chart behavior, canonical navigation and demo separation. |
+| Typechecks | Shared types, market engine and dashboard passed sequentially. |
+| Operations | No new listener, dashboard build, private API request or real order ran. Supervised Binance market observation, fee and bracket parity, strategy acceptance and operator visual review are pending. |
+
+The first higher-leverage fixture used a 10 bps spread and correctly failed HIGH's 8 bps spread gate. The successful HIGH scenario now uses a 5 bps fixture. Fixture account typing was narrowed after the typechecker identified two paper profiles may have different products enabled.
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/futures/futures-paper-runtime.test.ts src/risk/futures-risk-and-leverage-manager.test.ts src/spot/spot-paper-runtime.test.ts src/api/server-config.test.ts src/api/terminal-fixture.test.ts --maxWorkers=1 --no-file-parallelism
+node ./node_modules/vitest/vitest.mjs run src/futures/futures-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+The working limits use a reviewed single maintenance bracket, conservative fully correlated exposure and sampled IOC fills. Liquidation is a paper approximation. Missing funding receipts or legal depth leave exposure unresolved. Real exchange protection and disconnect recovery are outside this acceptance. [Operator guide](FUTURES_PAPER_RUNBOOK.md) · [Architecture](architecture.md#consolidated-task-1-futures-paper-and-portfolio-risk)
+
 ## Phase 6C complete SMC foundation
 
 **Implemented and offline-verified** on the uncommitted worktree based on clean `f17eb95`.

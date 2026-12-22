@@ -10,6 +10,7 @@ import { BinanceMarketIntelligence } from "../market/binance-market-intelligence
 import { readIndicatorPeriods } from "../market/technical-indicators.js";
 import { readRegimeContext, readRegimeThresholds } from "../market/market-regime.js";
 import { readStructureSettings } from "../market/market-structure.js";
+import type { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
@@ -18,6 +19,7 @@ export function buildApiApp(
   terminalOnly = false,
   catalogue = spot ? createBinanceCatalogue() : binanceCatalogueFixture,
   intelligence = new BinanceMarketIntelligence(catalogue),
+  paper?: PaperTerminalPortfolio,
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -27,24 +29,29 @@ export function buildApiApp(
   app.get<{ Querystring: { offset?: string; chart?: string; interval?: string } }>(`${prefix}/terminal`, async (request, reply) => {
     const { offset, chart, interval } = request.query;
     const frame = TERMINAL_INTERVALS.find((value) => value === (interval ?? "1m"));
-    const futures = TERMINAL_FUTURES_CHART_SYMBOLS.some((symbol) => chart === `usdm-${symbol}`);
+    const futures = TERMINAL_FUTURES_CHART_SYMBOLS.some((symbol) => chart === `usdm-${symbol}`) ||
+      typeof chart === "string" && chart.startsWith("usdm-") && paper?.futures?.acceptsContract(chart.slice(5));
     if ((offset !== undefined && (!/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
         !frame || (chart !== undefined && (typeof chart !== "string" ||
-          !(spot ? /^spot-\d{1,12}$/.test(chart) || futures : /^fixture-\d{1,12}$/.test(chart))))) {
+          !(paper || spot ? /^spot-\d{1,12}$/.test(chart) || futures || !!paper?.futures && /^future-\d{1,12}$/.test(chart)
+            : /^fixture-\d{1,12}$/.test(chart))))) {
       return reply.code(400).send({ error: "Invalid terminal page or chart." });
     }
     const page = offset === undefined ? undefined : Number(offset);
     const periods = chart === undefined ? undefined : readIndicatorPeriods(new URL(request.url, "http://localhost").searchParams);
     if (periods === null) return reply.code(400).send({ error: "Invalid indicator periods." });
-    const selected = chart && spot ? await spot.chart(chart, frame, periods) : undefined;
-    return reply.header("Cache-Control", "no-store").send(spot
-      ? { ...spot.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
+    const selected = chart && (paper || spot) ? await (paper ?? spot)!.chart(chart, frame, periods) : undefined;
+    return reply.header("Cache-Control", "no-store").send(paper || spot
+      ? { ...(paper ?? spot)!.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
       : terminalFixture(Date.now(), page, chart, frame, periods));
   });
 
-  app.post<{ Params: { action: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
-    if (terminalOnly && !spot) return reply.code(409).send({ error: "The demo profile is read-only." });
-    if (!spot) return reply.code(404).send({ error: "Spot paper controls are unavailable in this profile." });
+  app.post<{ Params: { action: string }; Querystring: { product?: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
+    if (terminalOnly && !spot && !paper) return reply.code(409).send({ error: "The demo profile is read-only." });
+    const product = request.query.product ?? "spot";
+    if (product !== "spot" && product !== "usdm") return reply.code(400).send({ error: "Invalid paper control product." });
+    const engine = product === "usdm" ? paper?.futures : spot;
+    if (!engine) return reply.code(404).send({ error: "Paper controls are unavailable for this product." });
     const host = request.headers.host ?? "";
     if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||
         (request.headers.origin && request.headers.origin !== `http://${host}`) ||
@@ -53,14 +60,14 @@ export function buildApiApp(
     }
     try {
       switch (request.params.action) {
-        case "start": await spot.start(); break;
-        case "recover": await spot.start(true); break;
-        case "stop": await spot.stop(); break;
-        case "emergency-stop": await spot.stop(true); break;
-        case "reset": spot.reset(); break;
+        case "start": await engine.start(); break;
+        case "recover": await engine.start(true); break;
+        case "stop": await (paper ?? engine).stop(); break;
+        case "emergency-stop": await (paper ?? engine).stop(true); break;
+        case "reset": engine.reset(); break;
         default: return reply.code(404).send({ error: "Unknown Spot paper control." });
       }
-      return spot.status;
+      return engine.status;
     } catch (error) {
       return reply.code(409).send({ error: error instanceof Error ? error.message : "Spot paper control failed." });
     }

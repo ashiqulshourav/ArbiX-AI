@@ -54,7 +54,7 @@ export interface FuturesRiskInput {
     rulesVersion: string; observedAt: number; maxLeverage: number; minNotional: string; maxNotional: string;
     quantityStep: string; minQuantity: string; maxQuantity: string;
     /** Projected from the supplied instrument and margin rules for this exact size. */
-    scenarios: readonly { leverage: number; initialMargin: string; maintenanceMargin: string; liquidationPrice: string }[];
+    scenarios: readonly { leverage: number; initialMargin: string; maintenanceMargin: string; liquidationPrice: string | null }[];
   };
   portfolio: {
     revision: string; observedAt: number; availableMargin: string; grossExposure: string; correlatedExposure: string;
@@ -195,7 +195,8 @@ export class FuturesRiskAndLeverageManager {
         if (!tier || !eligibleTiers.includes(tier)) continue;
         const initial = amount(scenario.initialMargin, true);
         const maintenance = amount(scenario.maintenanceMargin, true);
-        const liquidation = amount(scenario.liquidationPrice, true);
+        if (scenario.liquidationPrice === null && (input.side !== "LONG" || initial.lt(notional))) continue;
+        const liquidation = scenario.liquidationPrice === null ? new Decimal(0) : amount(scenario.liquidationPrice, true);
         const stopBufferBps = stop.minus(liquidation).mul(sign).div(entry).mul(10_000);
         if (initial.mul(scenario.leverage).lt(notional) || initial.plus(charges).gt(available) ||
             initial.minus(stressedLoss).lte(maintenance) ||

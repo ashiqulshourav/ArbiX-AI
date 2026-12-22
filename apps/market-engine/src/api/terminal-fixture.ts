@@ -110,6 +110,7 @@ let currentSecond: number | undefined;
 
 export function terminalFixture(now: number, offset?: number, chartId?: string, interval: TerminalInterval = "1m",
   periods?: IndicatorPeriods): TerminalProjection & {
+  spot: TerminalAccountProjection;
   futures: TerminalAccountProjection;
 } {
   const second = Math.floor(now / 1_000);

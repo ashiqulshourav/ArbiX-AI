@@ -9,7 +9,9 @@ import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { createSpotStrategies } from "./strategies.js";
 
-export function createSpotPaperSession(environment: NodeJS.ProcessEnv) {
+export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
+  hooks: { entryGuard?: (exposure: string, loss: string, now: number) => string | null;
+    exitProtection?: (now: number) => boolean; onSample?: (now: number) => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
   if (resolvePaper03Selection(environment) || environment.ARBIX_ENABLE_PAPER_AUTOMATION === "1" ||
@@ -23,7 +25,9 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv) {
   const fees = loadSpotFeeConfig(environment);
   const symbols = resolveMarketSymbols(environment.ARBIX_MARKET_SYMBOLS) ?? ["BTC"];
   if (symbols.length > 2) throw new Error("The initial Spot paper session supports up to two enrolled instruments.");
-  const budget = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50").toFixed();
+  const ceiling = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50");
+  const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_SPOT_PAPER_BUDGET ?? ceiling.toFixed()).toFixed();
+  if (ceiling.lt(budget)) throw new Error("Spot allocation exceeds the configured hard ceiling.");
   const database = openSpotPaperDatabase(path);
   try {
     const ledger = new SpotPaperLedger(database, budget, readOnly);
@@ -31,7 +35,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv) {
     let checkedAt = -Infinity;
     let capacity = false;
     const spotRuntime = new SpotPaperRuntime(ledger, {
-      readOnly, automation: !readOnly && optIn === "1", symbols, fees, strategies: createSpotStrategies(),
+      ...hooks, readOnly, automation: !readOnly && optIn === "1", symbols, fees, strategies: createSpotStrategies(),
       resourceAvailable: () => {
         const now = performance.now();
         if (now - checkedAt >= 1_000) {

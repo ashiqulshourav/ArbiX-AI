@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
 import { TERMINAL_FILL_MARKER_LIMIT, TERMINAL_PAGE_SIZE, terminalInstrumentId, type TerminalChart,
-  type TerminalInterval, type TerminalPosition, type TerminalProjection } from "@arbix/shared-types";
+  type TerminalInterval, type TerminalOpportunity, type TerminalPosition, type TerminalProjection } from "@arbix/shared-types";
 import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
 import type { SpotFeeLookup } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
@@ -35,6 +35,9 @@ interface SpotOptions {
   feed?: (markets: readonly SpotMarket[]) => SpotFeed;
   resourceAvailable?: () => boolean;
   chartData?: BinanceChartData;
+  entryGuard?: (exposure: string, loss: string, now: number) => string | null;
+  exitProtection?: (now: number) => boolean;
+  onSample?: (now: number) => void;
 }
 interface MarketState {
   samples: Decimal[];
@@ -62,6 +65,7 @@ export class SpotPaperRuntime {
   private writeFailed = false;
   private teardownFailed = false;
   private readonly exitBlocked = new Map<string, string>();
+  private readonly watch = new Map<string, TerminalOpportunity>();
 
   constructor(private readonly ledger: SpotPaperLedger, private readonly options: SpotOptions) {
     this.manager = options.manager ?? orderBookManager;
@@ -187,6 +191,10 @@ export class SpotPaperRuntime {
     const market = this.markets.get(symbol);
     const update = book.getUpdateId();
     if (state.processed === update) return;
+    const watch = (side: TerminalOpportunity["side"], price: string | null, strategy: string, evidence: string | null, reason: string) => {
+      this.watch.set(symbol, { instrumentId: terminalInstrumentId("spot", symbol.replace("/", "")), side,
+        entryLevel: price, strategy, evidence, observedAt: observed, reason });
+    };
     try {
       let features;
       let asks: PriceLevel[] | undefined;
@@ -207,9 +215,12 @@ export class SpotPaperRuntime {
         }
       }
       if (position) {
+        if (sample || !this.watch.has(symbol)) watch("SELL", position.stopLoss, position.strategyName, "Persisted stop-loss",
+          position.exitReason ?? "Waiting for a protected exit.");
         const strategy = this.options.strategies.get(position.strategyId, position.strategyVersion);
         let reason = position.exitReason;
         if (this.mode === "recovering") reason ??= "operator recovery";
+        if (this.options.exitProtection?.(now)) reason ??= "portfolio maximum loss";
         if (bid.lte(position.stopLoss)) reason ??= "hard stop-loss";
         if (bid.gte(position.takeProfit)) reason ??= "take-profit";
         if (now >= position.expiresAt) reason ??= "maximum holding time";
@@ -237,8 +248,12 @@ export class SpotPaperRuntime {
       }
       if (!features || !market || this.mode !== "running" || !this.options.automation ||
           !this.options.resourceAvailable?.() || performance.now() - this.rulesAt > MARKET_METADATA_MAX_AGE_MS) return;
+      watch("BUY", null, "Spot trend following", null, "No configured strategy accepted this observation.");
       const fee = this.options.fees("binance", symbol);
-      if (!fee) return;
+      if (!fee) {
+        watch("BUY", null, "Spot trend following", null, "Fee configuration unavailable.");
+        return;
+      }
       const account = this.ledger.account();
       let exposure = new Decimal(0);
       for (const open of this.ledger.openPositions()) {
@@ -247,6 +262,7 @@ export class SpotPaperRuntime {
         exposure = exposure.plus(Decimal.max(open.costBasis, mark.value.mul(open.quantity)));
       }
       for (const strategy of this.options.strategies.entries(symbol, sampleInterval, features)) {
+        watch("BUY", ask.toFixed(), strategy.name, `${strategy.id} v${strategy.version}`, "Waiting for a legal, profitable fill.");
         const available = Decimal.min(account.cash, new Decimal(account.budget).minus(exposure), strategy.risk.budget);
         const fill = priceSpotFill("buy", market, fee, asks ?? book.getAsks(12), available);
         if (!fill) continue;
@@ -266,6 +282,11 @@ export class SpotPaperRuntime {
             fill.input.minus(proceeds(currentExit)).gt(maximumEntryLoss) ||
             fill.input.minus(proceeds(stressed)).gt(maximumEntryLoss)) continue;
         const entryCost = fill.input.toFixed();
+        const gate = this.options.entryGuard?.(entryCost, fill.input.minus(proceeds(stressed)).toFixed(), now);
+        if (gate) {
+          watch("BUY", ask.toFixed(), strategy.name, `${strategy.id} v${strategy.version}`, gate);
+          continue;
+        }
         state.processed = update;
         this.ledger.enter({
           symbol, strategyId: strategy.id, strategyName: strategy.name, strategyVersion: strategy.version, fee: fee.record,
@@ -275,6 +296,7 @@ export class SpotPaperRuntime {
         }, { side: "buy", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
           time: now, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry" },
         exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));
+        watch("BUY", ask.toFixed(), strategy.name, `${strategy.id} v${strategy.version}`, "Paper entry settled.");
         break;
       }
     } catch (error) {
@@ -283,7 +305,32 @@ export class SpotPaperRuntime {
       // Leave the durable armed marker if the latch cannot be written.
       this.latch();
       void this.stop().catch(() => undefined);
+    } finally {
+      if (sample) this.options.onSample?.(now);
     }
+  }
+
+  availableRisk(now: number) {
+    let gross = new Decimal(0);
+    let loss = new Decimal(0);
+    let marked = new Decimal(0);
+    for (const position of this.ledger.openPositions()) {
+      const row = this.value(position, now);
+      if (row.freshness !== "fresh" || row.exposure === null) return { gross: null, loss: null, equity: null,
+        realized: this.ledger.account().realized, blocked: true };
+      gross = gross.plus(Decimal.max(position.costBasis, row.exposure));
+      marked = marked.plus(row.exposure);
+      loss = loss.plus(maximumEntryLoss);
+    }
+    const account = this.ledger.account();
+    return { gross: gross.toFixed(), loss: loss.toFixed(), equity: marked.plus(account.cash).toFixed(),
+      realized: account.realized, blocked: this.status.latched || this.mode === "recovering" };
+  }
+
+  journal(now: number) {
+    return { budget: this.ledger.account().budget, count: this.ledger.count, recent: this.ledger.recent(),
+      open: [...this.ledger.openPositions()].slice(0, TERMINAL_PAGE_SIZE).map((position) => this.value(position, now)),
+      watchlist: [...this.watch.values()].map((item) => this.mode === "stopped" ? { ...item, reason: "Spot engine stopped." } : item) };
   }
 
   private latch(): void {
@@ -335,7 +382,7 @@ export class SpotPaperRuntime {
       reason: status.issue, unresolvedExecutionCount: status.openPositions };
   }
 
-  projection(now: number, offset?: number): TerminalProjection {
+  projection(now: number, offset?: number): TerminalProjection & { spot: NonNullable<TerminalProjection["spot"]> } {
     const account = this.ledger.account();
     let marked = new Decimal(0);
     let estimated = new Decimal(0);

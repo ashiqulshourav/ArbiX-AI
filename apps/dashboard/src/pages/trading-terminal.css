@@ -83,6 +83,11 @@
 .terminal-candle span { position: absolute; display: block; left: 50%; width: clamp(3px, 1.2vw, 9px); min-height: 2px; transform: translateX(-50%); background: currentColor; }
 .terminal-candle--up, .terminal-overlay--tp { color: #2ebd85; }
 .terminal-candle--down, .terminal-overlay--sl { color: #f6465d; }
+.paper-pnl { transition: color 140ms ease; }
+.paper-pnl--gain { color: #2ebd85; }
+.paper-pnl--loss { color: #f6465d; }
+.paper-equity-line { color: var(--muted); display: block; width: 100%; height: 135px; }
+@media (prefers-reduced-motion: reduce) { .paper-pnl { transition: none; } }
 .terminal-overlay { position: absolute; right: 0; border-top: 1px dashed currentColor; display: flex; justify-content: flex-end; }
 .terminal-overlay--entry { color: #7da6ff; }
 .terminal-overlay--exit { color: #f0b90b; }

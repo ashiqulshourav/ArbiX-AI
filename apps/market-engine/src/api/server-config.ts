@@ -6,7 +6,8 @@ export const READ_ONLY_PREVIEW_ENV = "ARBIX_READ_ONLY_PREVIEW";
 export function terminalLaunchEnvironment(environment: NodeJS.ProcessEnv, fixturePreview: boolean): NodeJS.ProcessEnv {
   if (!fixturePreview) return environment;
   return { ...environment, [READ_ONLY_PREVIEW_ENV]: "1", ARBIX_SPOT_PAPER: "0",
-    ARBIX_SPOT_PAPER_AUTOMATION: "0", ARBIX_BINANCE_CATALOGUE_PATH: undefined, ARBIX_MARKET_INTELLIGENCE_PUBLIC: "0" };
+    ARBIX_SPOT_PAPER_AUTOMATION: "0", ARBIX_FUTURES_PAPER: "0", ARBIX_FUTURES_PAPER_AUTOMATION: "0",
+    ARBIX_BINANCE_CATALOGUE_PATH: undefined, ARBIX_MARKET_INTELLIGENCE_PUBLIC: "0" };
 }
 
 export function assertTerminalProductEnvironment(environment: NodeJS.ProcessEnv): void {

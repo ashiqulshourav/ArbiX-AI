@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import type { TerminalDailyActivity } from "@arbix/shared-types";
+import type { TerminalDailyActivity, TerminalPaperOverview } from "@arbix/shared-types";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
@@ -192,6 +192,14 @@ export class SpotPaperLedger {
   page(offset: number, limit: number): SpotPosition[] {
     return (this.database.connection.prepare("SELECT payload FROM spot_positions ORDER BY id DESC LIMIT ? OFFSET ?")
       .all(limit, offset) as { payload: string }[]).map(({ payload }) => JSON.parse(payload) as SpotPosition);
+  }
+
+  recent(limit = 12): TerminalPaperOverview["recent"] {
+    return (this.database.connection.prepare(`SELECT f.position_id,f.observed_at,f.side,f.quantity,p.symbol
+      FROM spot_fills f JOIN spot_positions p ON p.id=f.position_id ORDER BY f.id DESC LIMIT ?`)
+      .all(limit) as { position_id: number; observed_at: number; side: string; quantity: string; symbol: string }[])
+      .map((row) => ({ positionId: `spot-${row.position_id}`, instrumentId: `binance:spot:${row.symbol.replace("/", "")}`,
+        at: row.observed_at, kind: row.side, quantity: row.quantity, net: null }));
   }
 
   position(id: number): SpotPosition | undefined {

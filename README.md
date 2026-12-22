@@ -1,13 +1,13 @@
 # ArbiX-AI
 
-ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under development. The current scope is a local read-only demo and opt-in Spot paper trading. Futures provides on-demand BTCUSDT and ETHUSDT market charts. Live orders and real account access are pending separate approval and acceptance.
+ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under development. The local terminal serves a read-only demo and separately opted-in Spot and isolated Futures paper profiles. Live orders and real account access require separate approval and acceptance.
 
 ## Product direction
 
 - Cover all eligible Binance Spot and USDⓈ-M Futures instruments, subject to trading rules, liquidity, known fees, data quality and the host's resource budget.
 - Combine technical indicators, candlestick patterns, Smart Money Concepts (SMC), market structure, volume, volatility, order books, market regimes, crypto news and relevant public social statements. Evaluate these inputs as timestamped evidence.
 - Use a modular strategy registry and require backtesting, walk-forward validation and live paper evaluation for evidence-based selection.
-- Support planned Futures LONG/SHORT paper positions with adaptive NORMAL, MEDIUM and HIGH leverage, margin and funding accounting, liquidation protection and mandatory stop-losses.
+- Support Futures LONG/SHORT paper positions with adaptive NORMAL, MEDIUM and HIGH leverage, margin and funding accounting, liquidation protection and mandatory stop-losses.
 - Show separate Spot and Futures ledgers, live P&L, detailed position management and combined portfolio risk. Position capacity follows risk limits, market conditions and measured resource limits.
 - Keep Development and Production in separate folders. Use versioned releases, consistent backups and a verified rollback procedure before deployment.
 
@@ -15,7 +15,7 @@ The [project master](docs/PROJECT_MASTER.md) defines the product and evidence le
 
 ## Trading Terminal fixture preview
 
-**One local application** serves the dashboard, API and optional Spot engine on `127.0.0.1:5173`. Use the unified sidebar for Home, Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management and Settings. Theme selection is available in the header and Settings.
+**One local application** serves the dashboard, API and optional Spot and Futures engines on `127.0.0.1:5173`. Use the unified sidebar for Home, Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management and Settings. Theme selection is available in the header and Settings.
 
 For a DEMO DATA preview, use the same launcher with `-Preview`. It forces Spot and automation off for that process, rejects direct lifecycle controls and opens no financial ledger. The default launch also uses a read-only demo unless you explicitly select Spot paper. [Windows cutover procedure](docs/CENTRAL_APPLICATION_RUNBOOK.md)
 
@@ -33,9 +33,13 @@ The product catalogue accepts an offline snapshot via `ARBIX_BINANCE_CATALOGUE_P
 
 ## Binance Spot paper profile
 
-The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and a guarded experimental trend strategy. Home counts each fully closed position once on its UTC exit day. Breakeven positions count toward the denominator of win rate. Today's realized net P&L includes the fee-net portion of every persisted exit fill that day, including partial exits. Position marks and unrealized P&L show freshness separately. The Futures balance is unavailable.
+The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and a guarded experimental trend strategy. Home counts each fully closed position once on its UTC exit day. Breakeven positions count toward the denominator of win rate. Spot realized net P&L includes the fee-net portion of every persisted exit fill that day, including partial exits. Position marks and unrealized P&L show freshness separately.
 
-Select a persisted Spot position for Binance OHLCV and up to 12 recent durable exit markers. During an explicitly started Spot session, the Futures page offers on-demand BTCUSDT and ETHUSDT trade candles and a separately labeled Binance mark snapshot. The last traded price comes from OHLCV. Executable Futures quotes are unavailable. Use **Refresh chart** for another snapshot after the cache ages. Candle refresh opens no WebSocket and adds no polling loop. [Binance Spot market data](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints) · [Binance USDⓈ-M Futures market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)
+Select a persisted position for on-demand Binance OHLCV, its protection levels, and up to 12 durable exit markers. The active Futures paper profile distinguishes the mark from executable bid or ask. Use **Refresh chart** for another snapshot after the cache ages. [Binance Spot market data](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints) · [Binance USDⓈ-M Futures market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)
+
+### Binance Futures paper profile
+
+Futures stays disabled by default. An enabled profile requires its own ledger and reviewed local manifest. The combined Spot and Futures allocation must fit the USD 50 paper ceiling before either can trade. The operator can start or recover each product explicitly. Stop and Emergency Stop apply across both configured products. Home shows recorded equity history, settled UTC activity, open positions, and evaluated conditional paper intents with their rejection reasons. [Futures operating procedure](docs/FUTURES_PAPER_RUNBOOK.md)
 
 Use a new PowerShell terminal from the checkout root after closing the earlier launcher. Prepare the verified dashboard once for the new checkout using the documented builder. The following opens an empty, isolated development Spot paper ledger while the engine is STOPPED and automation is off.
 
@@ -54,6 +58,6 @@ Only a separately supervised Spot session should opt into the strategy using `AR
 
 ## Acceptance and historical evidence
 
-The terminal and guarded Spot paper workflow have offline evidence. Supervised public-data verification of this terminal and its Spot profile is pending. Futures execution, broad instrument enrollment, the research and validation pipeline, combined risk admission and production deployment are planned. The USD 50 paper hard cap, emergency Stop and durable recovery continue to apply. [Safety](docs/SAFETY_INVARIANTS.md) · [Acceptance](docs/TESTING_AND_ACCEPTANCE.md)
+The terminal, guarded Spot and Futures paper workflows, and combined risk admission have offline evidence. Supervised public-data acceptance, broad enrollment, strategy evidence replay, live execution infrastructure and Production deployment remain pending. The USD 50 paper hard cap, emergency Stop and durable recovery apply. [Safety](docs/SAFETY_INVARIANTS.md) · [Acceptance](docs/TESTING_AND_ACCEPTANCE.md)
 
 The cross-exchange feature and acceptance gates have been superseded for the current product. Prior PAPER-03, OPS-02 and recovery evidence remains in the [archived operator reference](docs/LEGACY_ARBITRAGE_REFERENCE.md). The current launcher does not serve the retired arbitrage product.

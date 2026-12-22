@@ -8,6 +8,8 @@ import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
 import { loadBinanceCatalogue } from "../market/load-binance-catalogue.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
+import { createFuturesPaperSession, paperPortfolioLimits } from "../futures/create-futures-paper-session.js";
+import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
@@ -18,17 +20,20 @@ let session: ReturnType<typeof acquireLocalSession> | undefined;
 type SpotSession = NonNullable<ReturnType<typeof createSpotPaperSession>>;
 let spotRuntime: SpotSession["spotRuntime"] | undefined;
 let engineDatabase: SpotSession["engineDatabase"] | undefined;
+let futuresSession: ReturnType<typeof createFuturesPaperSession>;
+let portfolio: PaperTerminalPortfolio | undefined;
 let app: ReturnType<typeof buildApiApp> | undefined;
 let terminal: Interface | undefined;
 let shutdownTask: Promise<void> | undefined;
 
-const finishShutdown = createServerShutdown(async () => spotRuntime ? spotRuntime.stopForProcessExit()
-  : { state: "STOPPED" }, async () => {
+const finishShutdown = createServerShutdown(async () => portfolio ? portfolio.close() : spotRuntime ? spotRuntime.stopForProcessExit()
+  : futuresSession ? (await futuresSession.runtime.stop(), { state: futuresSession.runtime.status.latched ? "ERROR" : "STOPPED",
+    unresolvedExecutionCount: futuresSession.runtime.status.openPositions }) : { state: "STOPPED" }, async () => {
   try {
     await app?.close();
   } finally {
     try {
-      engineDatabase?.close();
+      try { futuresSession?.database.close(); } finally { engineDatabase?.close(); }
     } finally {
       session?.close();
     }
@@ -42,7 +47,7 @@ async function shutdown(startupFailed = false): Promise<void> {
   }
   process.exitCode = startupFailed ? 1 : result.exitCode;
   if (result.exitCode === 0 && !startupFailed && app) {
-    console.info(engineDatabase ? "ArbiX API and paper database closed." : "ArbiX API closed. No paper ledger was opened.");
+    console.info(engineDatabase || futuresSession ? "ArbiX API and paper database closed." : "ArbiX API closed. No paper ledger was opened.");
   }
   if (process.connected) process.disconnect?.();
 }
@@ -69,21 +74,38 @@ try {
   if (shutdownTask) {
     await shutdownTask;
   } else {
-    const spot = createSpotPaperSession(environment);
+    const spot = createSpotPaperSession(environment, {
+      entryGuard: (gross, loss, now) => portfolio?.guardSpot(gross, loss, now) ?? null,
+      exitProtection: (now) => portfolio?.lossLimitReached(now) ?? false,
+      onSample: (now) => portfolio?.observe(now),
+    });
     if (spot) ({ spotRuntime, engineDatabase } = spot);
+    futuresSession = createFuturesPaperSession(environment, spotRuntime?.journal(Date.now()).budget ?? "0", {
+      portfolio: () => portfolio?.forFutures(Date.now()) ??
+        { gross: null, loss: null, equity: null, realized: "0", blocked: true, drawdown: null },
+      onSample: (now) => portfolio?.observe(now),
+    });
+    const productDatabase = futuresSession?.database ?? engineDatabase;
+    if (productDatabase) {
+      const limits = paperPortfolioLimits(environment);
+      portfolio = new PaperTerminalPortfolio(spotRuntime, futuresSession?.runtime, productDatabase,
+        limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated);
+    }
     const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
-    const catalogue = cataloguePath === undefined && !spotRuntime ? binanceCatalogueFixture : loadBinanceCatalogue(cataloguePath);
+    const catalogue = cataloguePath === undefined && !portfolio ? binanceCatalogueFixture : loadBinanceCatalogue(cataloguePath);
     const intelligence = new BinanceMarketIntelligence(catalogue, {
       publicReads: environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1" && !readOnlyPreviewEnabled(environment),
       charts: spotRuntime?.marketChartCache(),
-      sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`) : undefined,
-      openPositions: () => spotRuntime?.marketWatchPositions() ?? [],
+      sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`)
+        : futuresSession?.runtime.marketBook(row.symbol),
+      openPositions: () => [...(spotRuntime?.marketWatchPositions() ?? []),
+        ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)],
     });
-    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence);
+    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence, portfolio);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);
-      if (spotRuntime) console.info("Spot paper is stopped.");
+      if (portfolio) console.info("Paper engines are stopped.");
       else console.info("Read-only demo. Paper automation and exchange feeds are disabled.");
       if (process.stdin.isTTY) {
         console.info("Press Enter in this terminal to close the local session.");

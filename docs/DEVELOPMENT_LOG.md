@@ -384,3 +384,9 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Finished the read-only SMC projection with order blocks, fair value gaps, equal-swing liquidity, dealing ranges, explicit zone lifecycle and optional same-product higher-timeframe context. Markets shows confirmation evidence and independently switchable chart layers.
 - On base `f17eb95`, 36 engine and 19 dashboard tests passed serially, with all affected typechecks passing. Browser review, real-market calibration and strategy acceptance remain open. The next task is causal strategy evidence replay. [Verification](TESTING_AND_ACCEPTANCE.md#phase-6c-complete-smc-foundation)
+
+## 2026-12-22 | Consolidated Task 1 Futures paper and portfolio risk
+
+- Added a separately authorized isolated Futures paper runtime with adaptive leverage, partial IOC entries, protective exits, funding and liquidation simulation and durable recovery. Spot and Futures share aggregate admission limits and observed drawdown while retaining separate ledgers.
+- Home now shows recorded equity samples, settled UTC activity and conditional intent decisions. Futures, Positions, Markets and Risk use the existing terminal data channel. No preview build or public market session ran.
+- On base `10ae833`, 45 distinct focused engine cases, 10 dashboard tests and the three affected typechecks passed. Supervised market acceptance and broker-side protection remain pending. Task 2 starts with confirmation-time replay. [Verification](TESTING_AND_ACCEPTANCE.md#consolidated-task-1-binance-futures-paper-and-portfolio-risk)

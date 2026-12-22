@@ -1,6 +1,6 @@
 # Safety invariants
 
-These rules govern the Binance-only terminal and opt-in Spot paper profile. Separate product acceptance applies to the planned USDⓈ-M Futures execution and portfolio risk layer. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Current handoff](CURRENT_HANDOFF.md)
+These rules govern the Binance-only terminal and opt-in Spot and USDⓈ-M Futures paper profiles. Supervised market acceptance and live execution require separate approval. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Current handoff](CURRENT_HANDOFF.md)
 
 ## Financial and operational boundaries
 
@@ -8,7 +8,7 @@ The Binance terminal uses a separate, opt-in Spot paper ledger. The central laun
 
 - **Current Spot boundary.** The enabled budget may be lower than the USD 50 paper hard cap. Admission accounts for existing holdings, committed capital, valid rules, fee-inclusive cash, available depth and fresh data. Automation requires explicit opt-in and Start. Emergency Stop, interrupted sessions and unsellable exposure retain the ledger and block unsafe reset or new entries. Recovery exits use the recorded fee and cost basis. [Spot lifecycle](architecture.md#binance-spot-paper-phase-2)
 - **Reporting boundary.** UTC trade statistics and realized P&L come from recognized durable records. Demo, estimated, stale and unavailable values preserve their provenance. Display pagination has no bearing on trade admission. [Current verification](TESTING_AND_ACCEPTANCE.md#binance-terminal-ui-consolidation)
-- **Planned Futures and combined risk gate.** Keep independent Spot and Futures balances and ownership. LONG and SHORT admission must include initial and maintenance margin, funding, fees, stressed stop loss, liquidation buffers, market freshness, correlation and aggregate exposure. Require a durable position-level stop-loss and auditable leverage decision before admission, with NORMAL as the default, evidence for MEDIUM, and explicit approval and hard loss bounds for HIGH. Verify Stop, restart and ledger reconciliation before accepting execution. [Product roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+- **Futures and combined risk gate.** Independent ledgers own their balances, reserves and receipts. Simulated LONG and SHORT entries commit protection and the leverage decision with the fill. Initial and maintenance margin, fees, funding, stressed loss, mark freshness, aggregate exposure and a fully correlated exposure bound gate admission. The two original allocations cannot exceed the paper ceiling. Realized profits do not raise that ceiling. NORMAL is the default and HIGH requires scoped approval and qualifying evidence. Stop aborts public reads and retains unresolved exposure for explicit reduce-only recovery. [Task 1 architecture](architecture.md#consolidated-task-1-futures-paper-and-portfolio-risk)
 - **Planned release gate.** Separate Development and Production files, backups, lock ownership and operator configuration. Require tested backup, restore and rollback with relevant schema and exposure checks before deployment. Live orders and credentials remain separately gated. [Target architecture](architecture.md#target-binance-architecture)
 
 ## Archived cross-exchange safeguards and acceptance

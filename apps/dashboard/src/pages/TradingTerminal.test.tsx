@@ -71,6 +71,40 @@ it("keeps the Spot emergency control in the global header without sending legacy
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal", "/api/terminal/control/emergency-stop"]);
 });
 
+it("shows recorded portfolio evidence and uses the existing loopback control path for Futures Start", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const at = Date.UTC(2026, 11, 22, 12);
+  const baseline = terminalFixture(at, 0);
+  const row = { ...baseline.positions!.rows.find((item) => item.product === "usdm")!, id: "future-4",
+    paper: { costBasis: "5", realizedPnl: "-0.01", fees: "0.01", strategy: "Reviewed conditional entry", state: "open" as const,
+      enteredAt: at, exitedAt: null, detail: null } };
+  const projection: TerminalProjection = {
+    ...baseline, source: "portfolio-paper", positions: { ...baseline.positions!, total: 1, rows: [row] },
+    total: { equity: "29", realizedPnl: "-1", unrealizedPnl: "0.1", freshness: "fresh" },
+    futuresControl: { mode: "stopped", readOnly: false, automation: false, latched: false, issue: null,
+      canStart: true, canRecover: false, canReset: false, openPositions: 0 },
+    paperOverview: {
+      equity: [{ at: at - 30000, value: "30" }, { at, value: "29" }], open: [row],
+      recent: [{ positionId: row.id, instrumentId: row.instrumentId, at, kind: "funding", quantity: "0.1", net: "-0.01" }],
+      watchlist: [{ instrumentId: row.instrumentId, side: "SHORT", entryLevel: "100", strategy: "Reviewed conditional entry",
+        evidence: "Fixture review v1", observedAt: at, reason: "Paper automation is off." }],
+      risk: { budget: "30", gross: "10", correlated: "10", reserved: "5", available: "25", drawdown: "1", remainingLoss: "1", issue: null },
+    },
+  };
+  const fetcher = vi.fn(async (path: string) => path.startsWith("/api/terminal/control") ? Response.json({}) : Response.json(projection));
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  expect(await screen.findByRole("img", { name: "Recorded portfolio equity over time" })).toBeTruthy();
+  expect(screen.getAllByText("-1.00").some((part) => part.classList.contains("paper-pnl--loss"))).toBe(true);
+  expect(screen.getAllByText("0.10").some((part) => part.classList.contains("paper-pnl--gain"))).toBe(true);
+  expect(screen.getByText("Paper automation is off.")).toBeTruthy();
+  expect(screen.queryByText("DEMO DATA")).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Start Futures" })); });
+  expect(fetcher.mock.calls.map(([path]) => path)).toContain("/api/terminal/control/start?product=usdm");
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("link", { name: "Risk Management" }));
+  expect(await screen.findByText("Correlated exposure")).toBeTruthy();
+});
+
 function fixtureBackend() {
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const day = Date.UTC(2026, 0, 12);

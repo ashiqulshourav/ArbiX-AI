@@ -8,6 +8,7 @@ import { loadTerminalProjection, postSpotPaperControl } from "../api";
 import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "../components/ui";
 import { BinanceMarkets } from "./BinanceMarkets";
 import { CandleChart } from "./CandleChart";
+import { PaperActivity, PaperEquity, PaperPnl, PaperRisk, PaperWatchlist } from "./PaperEvidence";
 import { display, formatTime } from "./terminal-format";
 import "./trading-terminal.css";
 
@@ -67,21 +68,21 @@ function Portfolio({ projection, stale, product }: { projection: TerminalProject
   return <>
     {!product && <div className="terminal-metrics">
       <MetricCard label="Total portfolio equity · USDT" value={display(projection.total.equity)} note={valuation} icon="wallet" />
-      <MetricCard label="Lifetime realized P&L · USDT" value={display(projection.total.realizedPnl)} note="Settled fills" icon="activity" tone="green" />
-      <MetricCard label="Unrealized P&L · USDT" value={display(projection.total.unrealizedPnl)} note={valuation} icon="spark" tone="amber" />
+      <MetricCard label="Lifetime realized P&L · USDT" value={<PaperPnl value={projection.total.realizedPnl} />} note="Settled records" icon="activity" />
+      <MetricCard label="Unrealized P&L · USDT" value={<PaperPnl value={projection.total.unrealizedPnl} />} note={valuation} icon="spark" />
     </div>}
     <div className="terminal-accounts">
       {([["Spot", projection.spot, "spot"], ["USDⓈ-M Futures", projection.futures, "usdm"]] as const)
-        .filter(([, , market]) => !product || product === market).map(([title, account]) => account ?
+        .filter(([, , market]) => !product || product === market).map(([title, account, market]) => account ?
         <SectionCard key={title} title={title} action={<StatusBadge tone={account.freshness === "fresh" && !stale ? "teal" : "warning"}>
           {stale ? "Stale" : markLabel[account.freshness]}
         </StatusBadge>}>
           <dl className="terminal-account">
-            <div><dt>{account.reservedCapital === undefined ? "Balance" : "Available USDT"}</dt><dd>{display(account.balance)} USDT</dd></div>
+            <div><dt>{market === "usdm" || account.reservedCapital === undefined ? "Wallet balance" : "Available USDT"}</dt><dd>{display(account.balance)} USDT</dd></div>
             {account.reservedCapital !== undefined && <div><dt>Capital in open positions</dt><dd>{display(account.reservedCapital)} USDT</dd></div>}
             <div><dt>Marked equity</dt><dd>{display(account.equity)}</dd></div>
-            <div><dt>Realized P&L</dt><dd>{display(account.realizedPnl)}</dd></div>
-            <div><dt>Unrealized P&L</dt><dd>{display(account.unrealizedPnl)}</dd></div>
+            <div><dt>Realized P&L</dt><dd><PaperPnl value={account.realizedPnl} /></dd></div>
+            <div><dt>Unrealized P&L</dt><dd><PaperPnl value={account.unrealizedPnl} /></dd></div>
             <div><dt>Trading fees</dt><dd>{display(account.tradingFees)}</dd></div>
             {title === "USDⓈ-M Futures" && <>
               <div><dt>Funding P&L</dt><dd>{display(account.fundingPnl)}</dd></div>
@@ -105,7 +106,7 @@ function HomeActivity({ projection, stale }: { projection: TerminalProjection; s
       <div><dt>Total trades</dt><dd>{daily?.total ?? "Unavailable"}</dd></div>
       <div><dt>Profitable trades</dt><dd>{daily?.profitable ?? "Unavailable"}</dd></div>
       <div><dt>Losing trades</dt><dd>{daily?.losing ?? "Unavailable"}</dd></div>
-      <div><dt>Realized net P&L · USDT</dt><dd>{display(daily?.realizedNetPnl)}</dd></div>
+      <div><dt>Realized net P&L · USDT</dt><dd><PaperPnl value={daily?.realizedNetPnl} /></dd></div>
       <div><dt>Win rate</dt><dd>{daily?.winRate == null ? "Unavailable" : `${daily.winRate}%`}</dd></div>
     </dl>
     <h3 className="terminal-subheading">Active positions</h3>
@@ -122,7 +123,7 @@ const ROW_HEIGHT = 44;
 const WINDOW_ROWS = 12;
 const positionColumns = ["Instrument", "Side", "Entry", "Current / mark", "Quantity", "Exposure", "Est. unrealized", "Stop-loss", "Take-profit"];
 const demoColumns = [...positionColumns, "Liquidation", "Freshness"];
-const paperColumns = [...positionColumns, "Cost basis", "Settled P&L", "Fees (USDT)", "Strategy", "Status", "Entry time (UTC)", "Exit time (UTC)"];
+const paperColumns = [...positionColumns, "Basis / initial margin", "Settled P&L", "Fees (USDT)", "Strategy", "Status", "Entry time (UTC)", "Exit time (UTC)"];
 
 function PositionTable({ rows, total, offset, chartId, select, paper }: {
   rows: readonly TerminalPosition[]; total: number; offset: number; chartId?: string; select: (id: string) => void; paper: boolean;
@@ -152,7 +153,7 @@ function PositionTable({ rows, total, offset, chartId, select, paper }: {
               <div role="cell" key={positionColumns[column + 2]} title={column === 1 ? markLabel[position.freshness] : undefined}>{display(value)}</div>)}
             {position.paper ? <>
               <div role="cell">{display(position.paper.costBasis)}</div>
-              <div role="cell">{display(position.paper.realizedPnl)}</div>
+              <div role="cell"><PaperPnl value={position.paper.realizedPnl} /></div>
               <div role="cell">{display(position.paper.fees)}</div>
               <div role="cell">{position.paper.strategy}</div>
               <div role="cell" title={position.paper.detail ?? undefined}>{position.paper.state}</div>
@@ -180,8 +181,8 @@ function PositionDetails({ position, stale }: { position: TerminalPosition; stal
       {position.product === "usdm" && <div><dt>Executable price</dt><dd>{display(details?.executablePrice)}</dd></div>}
       <div><dt>Quantity</dt><dd>{display(position.quantity)}</dd></div>
       <div><dt>Position size · USDT</dt><dd>{display(position.exposure)}</dd></div>
-      <div><dt>Estimated unrealized P&L · USDT</dt><dd>{display(position.unrealizedPnl)}</dd></div>
-      {paper && <div><dt>Settled P&L · USDT</dt><dd>{display(paper.realizedPnl)}</dd></div>}
+      <div><dt>Estimated unrealized P&L · USDT</dt><dd><PaperPnl value={position.unrealizedPnl} /></dd></div>
+      {paper && <div><dt>Settled P&L · USDT</dt><dd><PaperPnl value={paper.realizedPnl} /></dd></div>}
       <div><dt>Stop-loss</dt><dd>{display(position.stopLoss)}</dd></div>
       <div><dt>Take-profit</dt><dd>{display(position.takeProfit)}</dd></div>
       <div><dt>Strategy</dt><dd>{paper?.strategy ?? details?.strategy ?? "Unavailable"}</dd></div>
@@ -192,6 +193,7 @@ function PositionDetails({ position, stale }: { position: TerminalPosition; stal
       </>}
       {position.product === "usdm" && <>
         <div><dt>Leverage</dt><dd>{details?.leverage ? `${details.leverage}×` : "Unavailable"}</dd></div>
+        {details?.leverageTier && <div><dt>Leverage tier</dt><dd>{details.leverageTier}</dd></div>}
         <div><dt>Margin · USDT</dt><dd>{display(details?.margin)}</dd></div>
         <div><dt>Liquidation price</dt><dd>{display(position.liquidationPrice)}</dd></div>
       </>}
@@ -199,41 +201,44 @@ function PositionDetails({ position, stale }: { position: TerminalPosition; stal
   </SectionCard>;
 }
 
-export function SpotEngineControl({ control, stale }: { control: NonNullable<TerminalProjection["spotControl"]>; stale: boolean }) {
+export function SpotEngineControl({ control, stale, product = "spot", shared = false }: {
+  control: NonNullable<TerminalProjection["spotControl"]>; stale: boolean; product?: "spot" | "usdm"; shared?: boolean;
+}) {
+  const productName = product === "spot" ? "Spot" : "Futures";
   const [pending, setPending] = useState(false);
   const [controlError, setControlError] = useState<string>();
   const request = async (action: Parameters<typeof postSpotPaperControl>[0]) => {
     if (action === "recover" && !window.confirm("Start Binance public data for guarded exits of retained paper inventory?")) return;
     setPending(true);
     setControlError(undefined);
-    try { await postSpotPaperControl(action); }
-    catch (error) { setControlError(error instanceof Error ? error.message : "Spot paper control failed."); }
+    try { await postSpotPaperControl(action, product); }
+    catch (error) { setControlError(error instanceof Error ? error.message : "Paper control failed."); }
     finally { setPending(false); }
   };
-  return <section className="engine-control" aria-label="Spot paper control">
+  return <section className="engine-control" aria-label={`${productName} paper control`}>
     <div className="engine-control__summary">
       <div className="engine-control__state">
-        <span className="engine-control__label">Spot paper</span><strong>{control.mode.toUpperCase()}</strong>
+        <span className="engine-control__label">{productName} paper</span><strong>{control.mode.toUpperCase()}</strong>
         {control.readOnly && <StatusBadge tone="warning">Read-only preview</StatusBadge>}
       </div>
       <div className="engine-control__metrics">
         <span>{control.automation ? "Strategy automation opted in" : "Strategy automation off"}</span>
-        <span>{control.openPositions} open</span><span>Futures inactive</span>
+        <span>{control.openPositions} open</span>{product === "spot" && !shared && <span>Futures inactive</span>}
       </div>
       {control.latched && <div className="engine-control__shutdown">Emergency or restart latch active</div>}
       {(controlError ?? control.issue) && <div className="engine-control__error" role="status">{controlError ?? control.issue}</div>}
     </div>
     {!control.readOnly && <div className="engine-control__actions">
       <button type="button" className="engine-control__button engine-control__button--start"
-        disabled={stale || pending || !control.canStart} onClick={() => void request("start")}>Start Spot</button>
+        disabled={stale || pending || !control.canStart} onClick={() => void request("start")}>Start {productName}</button>
       <button type="button" className="engine-control__button engine-control__button--stop"
-        disabled={!stale && control.mode === "stopped"} onClick={() => void request("stop")}>Stop Spot</button>
+        disabled={!shared && !stale && control.mode === "stopped"} onClick={() => void request("stop")}>Stop {shared ? "paper engines" : productName}</button>
       <button type="button" className="engine-control__button engine-control__button--emergency"
         onClick={() => void request("emergency-stop")}>Emergency stop</button>
       {control.canRecover && <button type="button" className="engine-control__button" disabled={stale || pending}
         onClick={() => void request("recover")}>Recover open inventory</button>}
       {control.canReset && <button type="button" className="engine-control__button" disabled={stale || pending}
-        onClick={() => void request("reset")}>Reset Spot latch</button>}
+        onClick={() => void request("reset")}>Reset {productName} latch</button>}
     </div>}
   </section>;
 }
@@ -255,7 +260,10 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
     interval, setInterval, refreshChart } = useOutletContext<TerminalOutlet>();
   const page = projection?.positions;
   const pageReady = page?.offset === offset;
-  const isPaper = projection?.source === "spot-paper";
+  const isPaper = projection?.source === "spot-paper" || projection?.source === "portfolio-paper";
+  const paper = projection?.paperOverview;
+  const contracts = paper?.watchlist.filter((item) => item.side === "LONG" || item.side === "SHORT")
+    .map((item) => item.instrumentId.split(":")[2]!) ?? [];
   const demo = projection?.source === "fixture";
   const positions = section === "positions";
   const selected = pageReady ? page?.rows.find((row) => row.id === chartId) : undefined;
@@ -276,24 +284,32 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
       {projection && (section === "home" || section === "performance") && <Portfolio projection={projection} stale={!!error} />}
       {projection && section === "home" && <HomeActivity projection={projection} stale={!!error} />}
+      {section === "home" && <>
+        <PaperEquity points={paper?.equity} />
+        <PaperActivity overview={paper} />
+        <PaperWatchlist entries={paper?.watchlist} />
+      </>}
       {projection && section === "spot" && <Portfolio projection={projection} stale={!!error} product="spot" />}
       {section === "futures" && <>
-        <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
+        {projection?.futuresControl ? <SectionCard title="Futures paper execution">
+          <SpotEngineControl control={projection.futuresControl} product="usdm" shared={!!projection.spotControl} stale={!!error} />
+        </SectionCard> : <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
           <p>USDⓈ-M execution and leverage controls are unavailable. Fixture balances illustrate the Futures layout.</p>
-        </SectionCard>
-        {demo && <Portfolio projection={projection} stale={!!error} product="usdm" />}
+        </SectionCard>}
+        {projection && (demo || projection.futuresControl) && <Portfolio projection={projection} stale={!!error} product="usdm" />}
+        {projection?.futuresControl && <PaperWatchlist entries={paper?.watchlist} futuresOnly />}
         {isPaper && <SectionCard title="Futures market chart" subtitle="Binance public OHLCV · On request">
           <div className="terminal-intervals" aria-label="Futures instrument">
-            {TERMINAL_FUTURES_CHART_SYMBOLS.map((symbol) => <button className="refresh-button" key={symbol} type="button"
+            {(projection.futuresControl ? contracts : TERMINAL_FUTURES_CHART_SYMBOLS).map((symbol) => <button className="refresh-button" key={symbol} type="button"
               aria-pressed={chartId === `usdm-${symbol}`} onClick={() => selectChart(`usdm-${symbol}`)}>{symbol}</button>)}
           </div>
           {chartId && intervalControls}
           {chart && chart.positionId === chartId && chart.interval === interval
             ? <CandleChart chart={chart} now={projection.asOf} staleSnapshot={!!error} />
-            : <p>{!chartId ? "Select a contract during a running Spot paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
+            : <p>{!chartId ? "Select a contract during an active paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
         </SectionCard>}
       </>}
-      {section === "markets" && <BinanceMarkets />}
+      {section === "markets" && <><BinanceMarkets /><PaperWatchlist entries={paper?.watchlist} /></>}
       {section === "strategies" && <SectionCard title="Spot trend following"
         subtitle="Experimental paper strategy · v1" action={<StatusBadge>{projection?.spotControl?.automation ? "Opted in" : "Automation off"}</StatusBadge>}>
         <dl className="terminal-account">
@@ -306,18 +322,18 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {section === "backtesting" && <SectionCard title="Backtesting workspace">
         <p>Binance directional backtest results are unavailable.</p><Link to="/performance">View paper performance</Link>
       </SectionCard>}
-      {section === "risk" && <SectionCard title="Spot paper exposure">
+      {section === "risk" && (paper ? <PaperRisk risk={paper.risk} /> : <SectionCard title="Spot paper exposure">
         <dl className="terminal-account">
-          <div><dt>Available cash</dt><dd>{isPaper ? `${display(projection.spot.balance)} USDT` : "Unavailable"}</dd></div>
-          <div><dt>Capital in open positions</dt><dd>{isPaper ? `${display(projection.spot.reservedCapital)} USDT` : "Unavailable"}</dd></div>
+          <div><dt>Available cash</dt><dd>{projection?.spotControl ? `${display(projection.spot?.balance)} USDT` : "Unavailable"}</dd></div>
+          <div><dt>Capital in open positions</dt><dd>{projection?.spotControl ? `${display(projection.spot?.reservedCapital)} USDT` : "Unavailable"}</dd></div>
           <div><dt>Emergency or restart latch</dt><dd>{projection?.spotControl ? projection.spotControl.latched ? "Active" : "Clear" : "See Engine Control"}</dd></div>
         </dl>
-      </SectionCard>}
+      </SectionCard>)}
       {section === "settings" && <SectionCard title="Appearance" subtitle="Stored on this browser">
         <button type="button" className="refresh-button" onClick={toggleTheme}>{light ? "Switch to dark mode" : "Switch to light mode"}</button>
       </SectionCard>}
       {positions && page && <>
-        <SectionCard title={isPaper ? "Spot positions" : "Open positions"} action={<span className="terminal-count">{page.total} {isPaper ? "in paper ledger" : "in fixture"}</span>}>
+        <SectionCard title={projection?.source === "portfolio-paper" ? "Spot and Futures positions" : isPaper ? "Spot positions" : "Open positions"} action={<span className="terminal-count">{page.total} {isPaper ? "in paper ledger" : "in fixture"}</span>}>
           {pageReady ? <PositionTable key={offset} rows={page.rows} total={page.total} offset={offset} select={selectChart} chartId={chartId} paper={isPaper} />
             : <div className="terminal-scroll"><LoadingState label="Loading positions page" /></div>}
           <div className="terminal-pagination">
@@ -340,7 +356,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
           </div>
         </SectionCard>
         {selected && <PositionDetails position={selected} stale={!!error} />}
-        <SectionCard title="Instrument chart" subtitle={demo ? "DEMO DATA · Simulated OHLCV" : "Binance Spot OHLCV · On request"}>
+        <SectionCard title="Instrument chart" subtitle={demo ? "DEMO DATA · Simulated OHLCV" : "Binance public OHLCV · On request"}>
           {selected && intervalControls}
           {selected && chart && chart.positionId === selected.id && chart.interval === interval
             ? <CandleChart chart={chart} position={selected} now={projection.asOf} staleSnapshot={!!error} />
