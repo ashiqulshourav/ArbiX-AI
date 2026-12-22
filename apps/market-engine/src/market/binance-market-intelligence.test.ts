@@ -3,6 +3,7 @@ import { TERMINAL_INTERVALS, type TerminalInterval } from "@arbix/shared-types";
 import { buildApiApp } from "../api/app.js";
 import { createBinanceCatalogue } from "./binance-catalogue.js";
 import { binanceCatalogueFixture } from "./binance-catalogue-fixture.js";
+import { BinanceChartData } from "./binance-chart-data.js";
 import { BinanceMarketIntelligence, marketDepthSelection } from "./binance-market-intelligence.js";
 import { marketCandleStart, summarizeBook, summarizeCandles } from "./market-features.js";
 import { OrderBook } from "../orderbook/order-book.js";
@@ -127,7 +128,50 @@ it("serves product-qualified demo intelligence through the existing terminal rou
       version: 1, id: "binance:usdm:SOLUSDT", series: { source: "demo", interval: "1M" }, book: { source: "demo" },
     });
     expect((await app.inject(endpoint + "&interval=2m")).statusCode).toBe(400);
+    const regime = await app.inject(endpoint + "&interval=1h&context=4h&highAtrBps=100&lowAtrBps=30");
+    expect(regime.json()).toMatchObject({ regime: { thresholds: { highAtrBps: "100", lowAtrBps: "30" },
+      primary: { interval: "1h", source: "demo", evidence: { emaSlopeBps: expect.any(String) } },
+      context: { interval: "4h", source: "demo" } } });
+    expect((await app.inject(endpoint + "&interval=1h&context=5m")).statusCode).toBe(400);
+    expect((await app.inject(endpoint + "&interval=1h&context=4h&context=1d")).statusCode).toBe(400);
+    expect((await app.inject(endpoint + "&lowAtrBps=150&highAtrBps=150")).statusCode).toBe(400);
     expect((await app.inject("/terminal/intelligence?id=unknown")).statusCode).toBe(404);
     expect((await app.inject("/terminal/catalogue?q=SOL")).json().rows[0].market.source).toBe("demo");
   } finally { await app.close(); }
+});
+
+it("uses only same-product cached context, adds no retrieval and expires the overview", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    const interval = url.searchParams.get("interval") as TerminalInterval;
+    const futures = url.pathname.startsWith("/fapi");
+    const bars = Array.from({ length: 24 }, (_, i) => {
+      const bar = candle(interval, i - 24, futures ? "90" : "100");
+      return [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime];
+    });
+    return Response.json(bars);
+  });
+  const charts = new BinanceChartData(fetcher);
+  const signal = new AbortController().signal;
+  await charts.get(base.symbol, "1h", now, signal, "spot", false);
+  await charts.get(base.symbol, "4h", now, signal, "spot", false);
+  await charts.get(base.symbol, "1h", now, signal, "usdm", false);
+  const service = new BinanceMarketIntelligence(catalogue, { charts, request: fetcher, publicReads: false });
+  try {
+    expect(await service.detail(spotId, "1h", undefined, { context: "4h" })).toMatchObject({ regime: {
+      primary: { id: spotId, evidence: { closedPrice: "100" } },
+      context: { id: spotId, interval: "4h", evidence: { closedPrice: "100" } },
+    } });
+    expect(await service.detail(futuresId, "1h", undefined, { context: "4h" })).toMatchObject({ regime: {
+      primary: { id: futuresId, evidence: { closedPrice: "90" } },
+      context: { id: futuresId, interval: "4h", source: "unavailable", regime: "UNKNOWN" }, alignment: "unavailable",
+    } });
+    expect((await service.screen(catalogue(query, now), "all", false)).rows.map((row) => row.regime?.id)).toEqual([spotId, futuresId]);
+    vi.setSystemTime(now + 30_000);
+    expect((await service.screen(catalogue(query, now), "all", false)).rows.map((row) => row.regime?.reason))
+      .toEqual(["stale-candles", "stale-candles"]);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally { await service.close(); }
 });

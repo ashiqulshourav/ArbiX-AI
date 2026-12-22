@@ -9,6 +9,8 @@ import {
 import { MARKET_INTELLIGENCE_VERSION, type MarketBook, type MarketIntelligence, type MarketObservation,
   type MarketTicker } from "../../../packages/shared-types/src/market-intelligence";
 import { INDICATOR_PERIOD_LIMIT, type IndicatorPeriods, type TechnicalIndicators } from "../../../packages/shared-types/src/technical-indicators";
+import { MARKET_REGIMES, MARKET_REGIME_VERSION, REGIME_ALIGNMENTS, REGIME_REASONS,
+  type MarketRegime, type RegimeFrame, type RegimeOptions } from "../../../packages/shared-types/src/market-regime";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -169,6 +171,43 @@ function decodeTechnicalIndicators(value: unknown): TechnicalIndicators {
   };
 }
 
+function decodeRegimeFrame(value: unknown, id: RegimeFrame["id"]): RegimeFrame {
+  const row = requireRecord(value, "regime frame");
+  if (row.id !== id) throw new Error("Unexpected regime instrument.");
+  const evidence = allowNull(row.evidence, requireRecord, "regime evidence");
+  return { ...decodeObservation(row), id, interval: requireOneOf(row.interval, TERMINAL_INTERVALS, "regime timeframe"),
+    regime: requireOneOf(row.regime, MARKET_REGIMES, "market regime"), reason: requireOneOf(row.reason, REGIME_REASONS, "regime reason"),
+    direction: allowNull(row.direction, (item, field) => requireOneOf(item, ["bullish", "bearish", "neutral"] as const, field), "regime direction"),
+    closedThrough: allowNull(row.closedThrough, requireTimestamp, "regime candle time"),
+    expiresAt: allowNull(row.expiresAt, requireTimestamp, "regime expiry"),
+    evidence: evidence && { closedPrice: requirePositiveNumericString(evidence.closedPrice, "regime close"),
+      sma: requirePositiveNumericString(evidence.sma, "regime SMA"), ema: requirePositiveNumericString(evidence.ema, "regime EMA"),
+      previousEma: requirePositiveNumericString(evidence.previousEma, "prior EMA"),
+      emaGapBps: requireNumericString(evidence.emaGapBps, "EMA/SMA gap"), emaSlopeBps: requireNumericString(evidence.emaSlopeBps, "EMA slope"),
+      atrBps: requireNonNegativeNumericString(evidence.atrBps, "ATR relative to price"),
+      relativeVolume: requireNonNegativeNumericString(evidence.relativeVolume, "regime relative volume"),
+      emaDirection: requireOneOf(evidence.emaDirection, ["up", "down", "flat"] as const, "EMA direction") },
+  };
+}
+
+function decodeMarketRegime(value: unknown, id: RegimeFrame["id"], interval: TerminalInterval): MarketRegime {
+  const row = requireRecord(value, "regime projection");
+  if (row.version !== MARKET_REGIME_VERSION) throw new Error("Unknown market regime version.");
+  const limits = requireRecord(row.thresholds, "regime thresholds");
+  const primary = decodeRegimeFrame(row.primary, id);
+  const context = allowNull(row.context, (item) => decodeRegimeFrame(item, id), "regime context");
+  if (primary.interval !== interval || context && TERMINAL_INTERVALS.indexOf(context.interval) <= TERMINAL_INTERVALS.indexOf(interval)) {
+    throw new Error("Unexpected regime timeframe.");
+  }
+  return { version: MARKET_REGIME_VERSION, primary, context, alignment: requireOneOf(row.alignment, REGIME_ALIGNMENTS, "regime alignment"),
+    thresholds: { trendGapBps: requirePositiveNumericString(limits.trendGapBps, "trend gap threshold"),
+      trendSlopeBps: requirePositiveNumericString(limits.trendSlopeBps, "trend slope threshold"),
+      highAtrBps: requirePositiveNumericString(limits.highAtrBps, "high ATR threshold"),
+      lowAtrBps: requireNonNegativeNumericString(limits.lowAtrBps, "low ATR threshold"),
+      minRelativeVolume: requirePositiveNumericString(limits.minRelativeVolume, "relative volume threshold") },
+  };
+}
+
 function decodeCandle(value: unknown) {
   const bar = requireRecord(value, "candle");
   return { time: requireTimestamp(bar.time, "candle time"), open: requirePositiveNumericString(bar.open, "open"),
@@ -186,10 +225,15 @@ function decodeMarketBook(value: unknown): MarketBook {
     liquidity: requireOneOf(row.liquidity, ["sufficient", "insufficient", "unavailable"] as const, "market liquidity") };
 }
 
-export function loadMarketIntelligence(id: string, interval: TerminalInterval, signal: AbortSignal, periods?: IndicatorPeriods) {
+export function loadMarketIntelligence(id: RegimeFrame["id"], interval: TerminalInterval, signal: AbortSignal,
+  periods?: IndicatorPeriods, regimeOptions?: RegimeOptions) {
   const params = new URLSearchParams({ id, interval });
   if (periods) {
     for (const [key, value] of Object.entries(periods)) params.set(key, String(value));
+  }
+  if (regimeOptions?.context) params.set("context", regimeOptions.context);
+  if (regimeOptions?.thresholds) {
+    for (const [key, value] of Object.entries(regimeOptions.thresholds)) params.set(key, value);
   }
   return getApiJson(`/terminal/intelligence?${params}`, (value): MarketIntelligence => {
     const row = requireRecord(value, "market intelligence");
@@ -197,7 +241,7 @@ export function loadMarketIntelligence(id: string, interval: TerminalInterval, s
     const frame = requireOneOf(series.interval, TERMINAL_INTERVALS, "market timeframe");
     if (row.version !== MARKET_INTELLIGENCE_VERSION || row.id !== id || frame !== interval ||
         !Array.isArray(series.candles) || series.candles.length > TERMINAL_CANDLE_LIMIT) throw new Error("Invalid market intelligence response.");
-    return { version: MARKET_INTELLIGENCE_VERSION, id: row.id as MarketIntelligence["id"], openPosition: requireBoolean(row.openPosition, "position watch"),
+    return { version: MARKET_INTELLIGENCE_VERSION, id, openPosition: requireBoolean(row.openPosition, "position watch"),
       book: decodeMarketBook(row.book), ticker: allowNull(row.ticker, decodeMarketTicker, "market ticker"),
       series: { ...decodeObservation(series), interval: frame, candles: series.candles.map(decodeCandle),
         forming: requireBoolean(series.forming, "forming candle"), missingIntervals: allowNull(series.missingIntervals, requireCount, "missing intervals"),
@@ -205,6 +249,7 @@ export function loadMarketIntelligence(id: string, interval: TerminalInterval, s
         movementPercent: allowNull(series.movementPercent, requireNumericString, "market movement"),
         volatilityPercent: allowNull(series.volatilityPercent, requireNonNegativeNumericString, "market volatility"),
         ...(series.indicators === undefined ? {} : { indicators: decodeTechnicalIndicators(series.indicators) }) },
+      ...(row.regime === undefined ? {} : { regime: decodeMarketRegime(row.regime, id, interval) }),
     };
   }, signal);
 }
@@ -246,6 +291,7 @@ function decodeBinanceCatalogue(value: unknown): BinanceCataloguePage {
           sellTaker: requireNonNegativeNumericString(fee.sellTaker, "sell taker fee") },
         reasons: row.reasons.map((reason) => requireOneOf(reason, BINANCE_CATALOGUE_REASONS, "eligibility reason")),
         ...(row.market === undefined ? {} : { market: decodeMarketTicker(row.market) }),
+        ...(row.regime === undefined ? {} : { regime: decodeRegimeFrame(row.regime, id) }),
       };
     }),
   };

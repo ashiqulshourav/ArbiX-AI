@@ -1,9 +1,12 @@
 import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
-import { MARKET_INTELLIGENCE_VERSION, type BinanceCatalogueInstrument, type BinanceCataloguePage,
-  type BinanceInstrumentId, type IndicatorPeriods, type MarketIntelligence, type MarketTicker, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
+import { MARKET_INTELLIGENCE_VERSION, regimeFrameAt, type BinanceCatalogueInstrument, type BinanceCataloguePage,
+  type BinanceInstrumentId, type IndicatorPeriods, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
+  type TechnicalIndicators, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
 import { OrderBook, type OrderBookSnapshot } from "../orderbook/order-book.js";
 import { BinanceChartData } from "./binance-chart-data.js";
+import { classifyMarketRegime } from "./market-regime.js";
+import { summarizeIndicators } from "./technical-indicators.js";
 import type { createBinanceCatalogue } from "./binance-catalogue.js";
 import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK_MAX_AGE_MS,
   SHARED_BOOK_MAX_AGE_MS, spreadMetrics, summarizeBook, summarizeCandles } from "./market-features.js";
@@ -21,6 +24,7 @@ const products = ["spot", "usdm"] as const;
 const tickerCooldown = 60_000;
 const tickerMaxAge = 2 * tickerCooldown;
 const depthCacheLimit = 8;
+const regimeOverviewLimit = 8;
 const maxTickerRows = 10_000;
 const maximumResponseBytes = 4 * 1024 * 1024;
 const decimal = /^\d{1,30}(\.\d{1,30})?$/;
@@ -64,6 +68,7 @@ export class BinanceMarketIntelligence {
   private readonly tickers = new Map<TerminalProduct, ReadonlyMap<string, MarketTicker>>();
   private readonly attemptedTicker = new Map<TerminalProduct, number>();
   private readonly depth = new Map<BinanceInstrumentId, Depth>();
+  private readonly regimeOverview = new Map<BinanceInstrumentId, RegimeFrame>();
   private readonly request;
   private readonly charts;
   private readonly hasCapacity;
@@ -112,20 +117,25 @@ export class BinanceMarketIntelligence {
     const now = Date.now();
     return { ...page, rows: page.rows.map((row) => {
       const market = this.ticker(row, now, updated.has(row.product));
-      return market ? { ...row, market } : row;
+      const regime = this.regimeOverview.get(row.id);
+      return market || regime ? { ...row, ...(market && { market }), ...(regime && { regime: regimeFrameAt(regime, now) }) } : row;
     }) };
   }
 
-  async detail(id: string, interval: TerminalInterval, periods?: IndicatorPeriods): Promise<MarketIntelligence | null> {
+  async detail(id: string, interval: TerminalInterval, periods?: IndicatorPeriods, regimeOptions?: RegimeOptions): Promise<MarketIntelligence | null> {
     const row = this.catalogue.find(id);
     if (!row) return null;
     const open = this.options.openPositions?.() ?? [];
     const openPosition = open.includes(row.id);
     const quantity = row.rules.marketMinQuantity && row.rules.minQuantity
       ? Decimal.max(row.rules.marketMinQuantity, row.rules.minQuantity).toFixed() : row.rules.minQuantity ?? row.rules.marketMinQuantity;
-    if (this.catalogue.source === "fixture") return this.demo(row, interval, quantity, openPosition, periods);
-
     const now = Date.now();
+    const context = regimeOptions?.context;
+    if (this.catalogue.source === "fixture") {
+      const demo = this.demo(row, interval, quantity, openPosition, now, periods);
+      const higher = context ? summarizeIndicators(this.demoCandles(row, context, now), context, now, now, "demo", periods) : undefined;
+      return this.withRegime(demo, now, regimeOptions, higher);
+    }
     const previous = this.charts.peek(row.symbol, interval, row.product);
     const sharedBefore = this.options.sharedBook?.(row);
     let newDepth: Depth | undefined;
@@ -151,9 +161,21 @@ export class BinanceMarketIntelligence {
       "live", quantity, SHARED_BOOK_MAX_AGE_MS)
       : summarizeBook(cachedDepth?.snapshot ?? null, cachedDepth?.observedAt ?? null, asOf,
         newDepth ? "live" : cachedDepth ? "cached" : "unavailable", quantity);
-    return { version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: this.ticker(row, asOf, false), book, openPosition,
+    const contextCandles = context && this.charts.peek(row.symbol, context, row.product);
+    const higher = context ? summarizeIndicators(contextCandles ? contextCandles.candles : [], context, asOf,
+      contextCandles ? contextCandles.observedAt : null, contextCandles ? "cached" : "unavailable", periods) : undefined;
+    return this.withRegime({ version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: this.ticker(row, asOf, false), book, openPosition,
       series: summarizeCandles(candles?.candles ?? [], interval, asOf, candles?.observedAt ?? null,
-        candles?.candles === previous?.candles ? "cached" : "live", periods) };
+        !candles ? "unavailable" : candles.candles === previous?.candles ? "cached" : "live", periods) }, asOf, regimeOptions, higher);
+  }
+
+  private withRegime(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: TechnicalIndicators): MarketIntelligence {
+    const regime = classifyMarketRegime(result.id, result.series.interval, result.series.indicators, now, options?.thresholds,
+      options?.context ? { interval: options.context, indicators: higher } : undefined);
+    this.regimeOverview.delete(result.id);
+    this.regimeOverview.set(result.id, regime.primary);
+    if (this.regimeOverview.size > regimeOverviewLimit) this.regimeOverview.delete(this.regimeOverview.keys().next().value!);
+    return { ...result, regime };
   }
 
   private ticker(row: BinanceCatalogueInstrument, now: number, updated: boolean): MarketTicker | null {
@@ -226,20 +248,23 @@ export class BinanceMarketIntelligence {
     return { observedAt: now, snapshot: book.getSnapshot(MARKET_DEPTH_LEVELS) };
   }
 
-  private demo(row: BinanceCatalogueInstrument, interval: TerminalInterval, quantity: string | null, openPosition: boolean,
-    periods?: IndicatorPeriods): MarketIntelligence {
-    const now = Date.now();
+  private demoCandles(row: BinanceCatalogueInstrument, interval: TerminalInterval, now: number) {
     const base = demoPrice(row);
-    const candles = Array.from({ length: 24 }, (_, index) => {
+    return Array.from({ length: 24 }, (_, index) => {
       const time = marketCandleStart(now, interval, index - 23);
       const open = base.mul(new Decimal(1).plus(new Decimal(index % 7).div(1_000)));
       const close = open.mul(index % 3 ? "1.001" : "0.998");
       return { time, closeTime: marketCandleStart(now, interval, index - 22) - 1, open: open.toFixed(), close: close.toFixed(),
         high: Decimal.max(open, close).mul("1.002").toFixed(), low: Decimal.min(open, close).mul("0.998").toFixed(), volume: String(125 + index * 3) };
     });
+  }
+
+  private demo(row: BinanceCatalogueInstrument, interval: TerminalInterval, quantity: string | null, openPosition: boolean,
+    now: number, periods?: IndicatorPeriods): MarketIntelligence {
+    const base = demoPrice(row);
     const book = summarizeBook({ updateId: 1, bids: [{ price: base.mul("0.999").toFixed(), quantity: "30" }],
       asks: [{ price: base.mul("1.001").toFixed(), quantity: "22" }] }, now, now, "demo", quantity);
     return { version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: demoTicker(row, now), book, openPosition,
-      series: summarizeCandles(candles, interval, now, now, "demo", periods) };
+      series: summarizeCandles(this.demoCandles(row, interval, now), interval, now, now, "demo", periods) };
   }
 }

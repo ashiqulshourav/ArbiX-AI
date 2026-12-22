@@ -364,3 +364,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added SMA, EMA, Wilder ATR/RSI, and rolling volume indicators on the shared closed-candle window. Reused candle cache identity across the two market products and exposed the values, warm-up status, source and expiry through the existing chart interfaces.
 - On base `a2cb47f`, 39 engine and 13 dashboard cases passed serially, along with the shared, engine and dashboard typechecks. The existing preview stayed on PID 9392. Operator visual review and real-market evidence remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#phase-4-technical-indicator-foundation)
+
+## 2026-12-22 | Phase 5 Market Regime Detection
+
+- Added an explainable closed-candle classifier with versioned thresholds, EMA slope and direction, ATR relative to price, and relative-volume confirmation. Markets shows timestamps, evidence and unavailable reasons. Optional higher-timeframe context reuses same-product cached candles and reports conflicts independently of the primary regime.
+- On base `af2b495`, 27 engine and 15 dashboard tests passed serially, alongside shared-types, engine and dashboard typechecks. The port 5173 preview kept PID 9392. Browser review and real-market evidence remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#phase-5-market-regime-detection)

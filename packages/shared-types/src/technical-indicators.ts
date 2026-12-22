@@ -11,6 +11,8 @@ export interface TechnicalIndicators extends MarketObservation {
   closedThrough: number | null;
   closedCandles: number;
   expiresAt: number | null;
+  closedPrice?: string | null;
+  previousEma?: string | null;
   status: "ready" | "insufficient-history" | "missing" | "stale" | "invalid";
   values: IndicatorValues;
 }

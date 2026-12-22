@@ -1,5 +1,36 @@
 # Testing and acceptance
 
+## Phase 5 market regime detection
+
+**Implemented and offline-verified.** The uncommitted working tree was tested on clean base `af2b495` with deterministic candles, mocked REST responses and in-process API injection.
+
+| Check | Result |
+| --- | --- |
+| Engine | **27 focused serial tests passed.** Covered all six regimes, exact inclusive thresholds, volume confirmation, missing and stale data, forming-candle exclusion across all eight timeframes, price and EMA evidence, deterministic results, timeframe conflict, and Spot/Futures isolation. Verified cached context adds no retrieval and the existing router rejects invalid thresholds and timeframe requests. Included dashboard artifact fingerprint coverage. |
+| Dashboard | **15 focused serial tests passed.** Covered the selected regime and row summary, explicit context and threshold inputs, conflict, local expiry without fetching, and existing Markets and terminal chart behavior. |
+| Typechecks | Shared types, market engine and dashboard passed sequentially. |
+| Existing preview | Port 5173 remained on PID 9392. Browser visual review and real-market regime observations remain pending. |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/market/market-regime.test.ts src/market/technical-indicators.test.ts src/market/binance-market-intelligence.test.ts src/api/local-dashboard.test.ts --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/market-engine
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+No market connection, strategy execution, live order, browser launch or build ran. The tests check reproducibility and data handling. The thresholds have no public-market calibration or profitability acceptance evidence. [Thresholds and context](architecture.md#phase-5-market-regime-detection) · [Preview procedure](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
 ## Phase 4 technical indicator foundation
 
 Verified on the uncommitted working tree based on clean `a2cb47f`. Tests used deterministic OHLCV fixtures and mocked chart responses. No exchange requests, feeds, strategy execution, build or listener start ran.

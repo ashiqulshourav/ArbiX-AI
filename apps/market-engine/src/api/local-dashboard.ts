@@ -27,6 +27,7 @@ const dashboardInputs = [
   "packages/shared-types/src/binance-catalogue.ts",
   "packages/shared-types/src/market-intelligence.ts",
   "packages/shared-types/src/technical-indicators.ts",
+  "packages/shared-types/src/market-regime.ts",
 ];
 
 function dashboardDirectory(root: string, create: boolean, ...parts: string[]): string {

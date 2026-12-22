@@ -32,7 +32,7 @@ flowchart LR
     Data --> Terminal
 ```
 
-The offline catalogue supports a full supplied Binance Spot or USDⓈ-M symbol list. Market acquisition and active enrollment remain separate work. Product-qualified identities separate the same symbol across markets. Shared market data feeds planned indicators, candle patterns, Smart Money Concepts (SMC), structure, volume, volatility, depth and market regime analysis. External news and public statements carry timestamps, source and quality flags. The registry supports reproducible backtests, walk-forward validation and live paper evaluation before promotion.
+The offline catalogue supports a full supplied Binance Spot or USDⓈ-M symbol list. Market acquisition and active enrollment remain separate work. Product-qualified identities separate the same symbol across markets. The shared market-data layer supplies candle, depth, volume, volatility, indicator and regime projections. Candle patterns, Smart Money Concepts (SMC), structure and timestamped external news and public statements are planned inputs. Strategy promotion requires reproducible backtests, walk-forward validation and live paper evaluation.
 
 Separate product ledgers own their balances, fills, funding, positions and recovery. The planned aggregate risk layer uses shared capital, exposure, strategy and correlation budgets. Futures LONG and SHORT require margin and liquidation checks, fee and funding assumptions, and a durable mandatory stop-loss. The implemented leverage policy evaluator defaults to NORMAL and chooses the lowest eligible leverage. Integration, MEDIUM/HIGH operation and combined admission remain pending. The production design requires independent approval for HIGH and hard loss and liquidation buffers at every level. [Safety invariants](SAFETY_INVARIANTS.md)
 
@@ -260,6 +260,22 @@ Indicators are a read-only field on the existing market intelligence series and 
 Use at most the existing 90-bar window. UTC continuity covers the week and calendar-month boundaries as well as fixed intervals. A bar is eligible only if its close precedes the observation time. Public snapshots use request start as a conservative cutoff because a response can outlast the candle it captured. A cached forming bar cannot become final without a new snapshot. A gap, an invalid sequence or a stale observation clears indicator values. With valid but short history, each indicator remains unavailable until it reaches its own warm-up. Values use Decimal arithmetic with 12 significant digits at output.
 
 The existing candle cache remains scoped by product, symbol and timeframe. Window validation and indicator calculations are reused by cached candle-array identity and period selection. An explicit chart read after rollover can refresh the snapshot even inside the 30-second cache lifetime. The chart also expires values locally at the next close or the 30-second limit, without polling. No indicator participates in execution, strategy selection or admission. [Verification](TESTING_AND_ACCEPTANCE.md#phase-4-technical-indicator-foundation)
+
+#### Phase 5 market regime detection
+
+The existing market detail endpoint returns a versioned `regime` with the product-qualified ID, timeframe, observation and last closed candle timestamps, expiration, source, classification, confirmed direction, reason and evidence. The cached Phase 4 EMA pass supplies both current and previous EMA plus the latest closed price. A regime needs `max(SMA, EMA + 1, ATR + 1, volume + 1)` contiguous closed candles and a nonzero volume baseline. Missing, invalid, stale or insufficient evidence yields `UNKNOWN` without numeric evidence. No forming candle participates.
+
+| Setting | Default | Evidence |
+| --- | --- | --- |
+| `trendGapBps` | 15 bps | `(EMA − SMA) / closed price × 10,000` |
+| `trendSlopeBps` | 4 bps | `(EMA − previous EMA) / previous EMA × 10,000` |
+| `highAtrBps` | 250 bps | Wilder ATR divided by closed price, in bps |
+| `lowAtrBps` | 60 bps | Wilder ATR divided by closed price, in bps |
+| `minRelativeVolume` | 0.8× | Latest closed volume divided by the preceding closed-volume average |
+
+Threshold comparisons are inclusive. High ATR takes precedence and retains any confirmed bullish or bearish direction as separate evidence. A trend requires both signed gap and signed slope to reach their bounds in the same direction and relative volume to meet its threshold. Without a confirmed trend, ATR at or below the low bound yields `LOW_VOLATILITY`, and the remaining valid cases yield `SIDEWAYS`. The API accepts up to six decimal places, bps values up to 10,000 and relative volume up to 100. Values must be positive except that the low ATR bound may be zero. The low bound must be below the high bound.
+
+Markets offers a higher-timeframe selector and threshold inputs on selected detail. The optional `context` query compares two frames for the same instrument using existing cached candles or deterministic preview fixtures. It never fetches a second timeframe. Opposite confirmed directions are flagged as conflicting, neutral evidence produces a mixed comparison, and inadequate inputs leave context unavailable. The primary regime is independent of that comparison. The overview holds at most eight latest selected evaluations, and visible results expire locally without polling. No financial writes, feed enrollment, strategy selection or order admission use this projection. [Verification](TESTING_AND_ACCEPTANCE.md#phase-5-market-regime-detection)
 
 The Binance workspace uses `GET /api/terminal` for fixture or Spot paper data. Instrument IDs carry product scope, for example `binance:spot:BTCUSDT` and `binance:usdm:BTCUSDT`. The projection keeps separate account fields. Missing marks make affected totals unavailable and stale marks keep their quality flag. Fixture rows and overlays represent display and accounting scenarios.
 

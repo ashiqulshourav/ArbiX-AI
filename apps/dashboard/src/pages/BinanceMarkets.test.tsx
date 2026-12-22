@@ -5,11 +5,13 @@ import { afterEach, expect, it, vi } from "vitest";
 import { binanceCatalogueFixture } from "../../../market-engine/src/market/binance-catalogue-fixture";
 import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
 import { BinanceMarketIntelligence } from "../../../market-engine/src/market/binance-market-intelligence";
+import { classifyMarketRegime, readRegimeContext, readRegimeThresholds } from "../../../market-engine/src/market/market-regime";
 import { readIndicatorPeriods } from "../../../market-engine/src/market/technical-indicators";
 import { DEFAULT_INDICATOR_PERIODS, type TechnicalIndicators } from "../../../../packages/shared-types/src/technical-indicators";
 import type { TerminalInterval } from "../../../../packages/shared-types/src/terminal";
 import { BinanceMarkets } from "./BinanceMarkets";
 import { IndicatorPanel } from "./IndicatorPanel";
+import { MarketRegimePanel } from "./MarketRegimePanel";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -62,6 +64,65 @@ it("labels cached and live indicators and hides values when their snapshot expir
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   expect(screen.getByText("LIVE · Stale candle data")).toBeTruthy();
   expect(screen.queryByText("1.2×")).toBeNull();
+});
+
+it("shows a selected market regime, updates only that row, and requests context and thresholds explicitly", async () => {
+  const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const fetcher = vi.fn(async (path: string) => {
+    const { pathname, searchParams } = new URL(path, "http://localhost");
+    if (!pathname.endsWith("/intelligence")) return Response.json(binanceCatalogueFixture(readBinanceCatalogueQuery(searchParams)!));
+    const interval = searchParams.get("interval") as TerminalInterval;
+    return Response.json(await demo.detail(searchParams.get("id")!, interval, readIndicatorPeriods(searchParams)!,
+      { context: readRegimeContext(searchParams, interval) ?? undefined, thresholds: readRegimeThresholds(searchParams)! }));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<BinanceMarkets />);
+  const spotButton = await screen.findByRole("button", { name: "SOLUSDT Spot market details" });
+  const spot = within(spotButton.closest("tr")!);
+  const futures = within(screen.getByRole("button", { name: /SOLUSDT .*Futures market details/ }).closest("tr")!);
+  expect(spot.getByText("No evaluated candles")).toBeTruthy();
+  fireEvent.click(spotButton);
+  const detail = within(await screen.findByRole("region", { name: "Market regime" }));
+  expect(detail.getByText("EMA slope")).toBeTruthy();
+  expect(detail.getByText(/Observed .* UTC/)).toBeTruthy();
+  expect(spot.queryByText("No evaluated candles")).toBeNull();
+  expect(futures.getByText("No evaluated candles")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Regime context"), { target: { value: "4h" } });
+  expect(await screen.findByRole("heading", { name: /Higher timeframe .*4h/ })).toBeTruthy();
+  fireEvent.click(screen.getByText("Regime thresholds"));
+  fireEvent.change(screen.getByLabelText("High ATR (bps)"), { target: { value: "100" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply regime thresholds" }));
+  expect(await screen.findByRole("heading", { name: /Higher timeframe .*4h/ })).toBeTruthy();
+  expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path.includes("/intelligence"))).toHaveLength(3);
+  const last = new URL(fetcher.mock.lastCall![0], "http://localhost");
+  expect(last.searchParams.get("context")).toBe("4h");
+  expect(Number(last.searchParams.get("highAtrBps"))).toBe(100);
+  await demo.close();
+});
+
+it("explains conflicting timeframes and clears stale regime evidence without fetching", async () => {
+  vi.useFakeTimers();
+  const now = Date.UTC(2026, 11, 22, 12);
+  vi.setSystemTime(now);
+  const observed: TechnicalIndicators = { periods: DEFAULT_INDICATOR_PERIODS, source: "cached", freshness: "fresh",
+    observedAt: now, closedThrough: now - 1, expiresAt: now + 1000, closedCandles: 24, status: "ready",
+    closedPrice: "100", previousEma: "100",
+    values: { sma: "100", ema: "101", atr: "1", rsi: "60", volumeAverage: "45", relativeVolume: "1.2" } };
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const value = classifyMarketRegime("binance:usdm:SOLUSDT", "1h", observed, now, undefined, {
+    interval: "4h", indicators: { ...observed, values: { ...observed.values, ema: "99" }, expiresAt: now + 2000 },
+  });
+  render(<MarketRegimePanel value={value} />);
+  expect(screen.getByText("BULLISH TREND")).toBeTruthy();
+  expect(screen.getByText("BEARISH TREND")).toBeTruthy();
+  expect(screen.getByText("Timeframes conflict")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.getByText("UNKNOWN")).toBeTruthy();
+  expect(screen.getByText(/Candle observation expired/)).toBeTruthy();
+  expect(screen.getByText("Context comparison unavailable")).toBeTruthy();
+  expect(screen.getByText("BEARISH TREND")).toBeTruthy();
+  expect(fetcher).not.toHaveBeenCalled();
 });
 
 it("shows fixture provenance and lets the operator search and filter by product and decision", async () => {

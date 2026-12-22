@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_SEARCH_LIMIT,
   type BinanceCataloguePage, type BinanceCatalogueQuery, type BinanceCatalogueReason,
 } from "../../../../packages/shared-types/src/binance-catalogue";
+import type { RegimeFrame } from "../../../../packages/shared-types/src/market-regime";
 import { loadBinanceCataloguePage } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { MarketIntelligencePanel } from "./MarketIntelligencePanel";
+import { RegimeSummary, useRegimeClock } from "./MarketRegimePanel";
 import { display, marketSourceLabel } from "./terminal-format";
 
 const initialQuery: BinanceCatalogueQuery = { search: "", product: "all", eligibility: "all", page: 1 };
@@ -39,6 +41,13 @@ export function BinanceMarkets() {
   const [refreshQuery, setRefreshQuery] = useState<BinanceCatalogueQuery>();
   const [selectedId, setSelectedId] = useState<string>();
   const [result, setResult] = useState<{ query: BinanceCatalogueQuery; data?: BinanceCataloguePage; error?: string }>();
+  const updateRegime = useCallback((regime: RegimeFrame) => {
+    setResult((previous) => {
+      if (!previous?.data) return previous;
+      const rows = previous.data.rows.map((row) => row.id === regime.id ? { ...row, regime } : row);
+      return { ...previous, data: { ...previous.data, rows } };
+    });
+  }, []);
   useEffect(() => {
     const request = new AbortController();
     let active = true;
@@ -50,6 +59,7 @@ export function BinanceMarkets() {
   }, [query, refreshQuery]);
   const data = result?.query === query ? result.data : undefined;
   const error = result?.query === query ? result.error : undefined;
+  const regimeNow = useRegimeClock(data?.rows.map((row) => row.regime) ?? []);
   const setFilter = (filter: Partial<BinanceCatalogueQuery>) => setQuery((previous) => ({ ...previous, ...filter, page: 1 }));
   const lastPage = Math.max(1, Math.ceil((data?.total ?? 0) / BINANCE_CATALOGUE_PAGE_SIZE));
   const selected = data?.rows.find(({ id }) => id === selectedId);
@@ -87,10 +97,10 @@ export function BinanceMarkets() {
         : !data.rows.length ? <p>No matching instruments on this page.</p>
         : <div className="table-scroll"><table className="data-table terminal-catalogue-table">
           <thead><tr><th>Instrument</th><th>Price</th><th>24h change</th><th>24h quote volume</th><th>Spread · bps</th>
-            <th>Trading status</th><th>Price tick</th><th>Quantity step</th>
+            <th>Regime</th><th>Trading status</th><th>Price tick</th><th>Quantity step</th>
             <th>Market minimum</th><th>Fee evidence</th><th>Eligibility</th></tr></thead>
           <tbody>{data.rows.map(({ id, product, symbol, baseAsset, quoteAsset, tradingStatus, contractType, marginAsset, orderTypes,
-            rules, fee, market, reasons: rejection }) => <tr key={id}>
+            rules, fee, market, regime, reasons: rejection }) => <tr key={id}>
             <td><button type="button" className="terminal-instrument" onClick={() => setSelectedId(id)} aria-pressed={id === selectedId}
               aria-label={`${symbol} ${productLabel[product]} market details`}><strong>{symbol}</strong></button>
               <small>{productLabel[product]} · {baseAsset}/{quoteAsset}</small>
@@ -111,6 +121,7 @@ export function BinanceMarkets() {
             <td>{market ? `${display(market.change24hPercent)}%` : "Unavailable"}</td>
             <td>{market ? `${display(market.volume24hQuote)} ${quoteAsset}` : "Unavailable"}</td>
             <td>{display(market?.spreadBps)}</td>
+            <td><RegimeSummary frame={regime} now={regimeNow} /></td>
             <td>{tradingStatus ?? "Unavailable"}</td><td>{rules.priceTick ?? "Unavailable"}</td>
             <td>{rules.quantityStep ?? "Unavailable"}</td>
             <td>{rules.marketMinNotional ? `${rules.marketMinNotional} ${quoteAsset}` : "Unavailable"}</td>
@@ -128,5 +139,5 @@ export function BinanceMarkets() {
       <button type="button" className="refresh-button" disabled={!data || query.page >= lastPage}
         onClick={() => setQuery({ ...query, page: query.page + 1 })}>Next</button>
     </div>
-  </SectionCard>{selected && <MarketIntelligencePanel key={selected.id} instrument={selected} />}</>;
+  </SectionCard>{selected && <MarketIntelligencePanel key={selected.id} instrument={selected} onRegime={updateRegime} />}</>;
 }

@@ -1,32 +1,53 @@
 import { useEffect, useState } from "react";
 import type { BinanceCatalogueInstrument } from "../../../../packages/shared-types/src/binance-catalogue";
 import type { MarketIntelligence, MarketObservation } from "../../../../packages/shared-types/src/market-intelligence";
+import { DEFAULT_REGIME_THRESHOLDS, type RegimeFrame, type RegimeThresholds } from "../../../../packages/shared-types/src/market-regime";
 import { DEFAULT_INDICATOR_PERIODS, INDICATOR_PERIOD_LIMIT, type IndicatorPeriods } from "../../../../packages/shared-types/src/technical-indicators";
 import { TERMINAL_INTERVALS, type TerminalInterval } from "../../../../packages/shared-types/src/terminal";
 import { loadMarketIntelligence } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { CandleChart } from "./CandleChart";
+import { MarketRegimePanel } from "./MarketRegimePanel";
 import { display, formatTime, marketSourceLabel } from "./terminal-format";
 
 function label(value: MarketObservation) {
   return `${marketSourceLabel[value.source]} · ${value.freshness}`;
 }
 
-export function MarketIntelligencePanel({ instrument }: { instrument: BinanceCatalogueInstrument }) {
+const thresholdLabels: Record<keyof RegimeThresholds, string> = {
+  trendGapBps: "Trend EMA gap (bps)", trendSlopeBps: "Trend EMA slope (bps)",
+  highAtrBps: "High ATR (bps)", lowAtrBps: "Low ATR (bps)", minRelativeVolume: "Trend relative volume",
+};
+const thresholdNames = Object.keys(thresholdLabels) as (keyof RegimeThresholds)[];
+
+export function MarketIntelligencePanel({ instrument, onRegime }: {
+  instrument: BinanceCatalogueInstrument;
+  onRegime: (frame: RegimeFrame) => void;
+}) {
   const [interval, setInterval] = useState<TerminalInterval>("1h");
   const [revision, setRevision] = useState(0);
   const [periods, setPeriods] = useState<IndicatorPeriods>();
+  const [context, setContext] = useState<TerminalInterval>();
+  const [thresholds, setThresholds] = useState<RegimeThresholds>();
+  const [thresholdError, setThresholdError] = useState<string>();
   const [result, setResult] = useState<{ key: string; value?: MarketIntelligence; error?: string; receivedAt?: number }>();
-  const key = `${instrument.id}:${interval}:${revision}:${periods?.sma ?? ""}:${periods?.ema ?? ""}`;
+  const contextIntervals = TERMINAL_INTERVALS.slice(TERMINAL_INTERVALS.indexOf(interval) + 1);
+  const contextInterval = context && contextIntervals.includes(context) ? context : undefined;
+  const key = `${instrument.id}:${interval}:${revision}:${periods?.sma ?? ""}:${periods?.ema ?? ""}:${contextInterval ?? ""}:${JSON.stringify(thresholds)}`;
   const { id, symbol, quoteAsset } = instrument;
   useEffect(() => {
     const request = new AbortController();
-    loadMarketIntelligence(id, interval, AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]), periods).then(
-      (value) => { if (!request.signal.aborted) setResult({ key, value, receivedAt: Date.now() }); },
+    loadMarketIntelligence(id, interval, AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]), periods,
+      { context: contextInterval, thresholds }).then(
+      (value) => {
+        if (request.signal.aborted) return;
+        setResult({ key, value, receivedAt: Date.now() });
+        if (value.regime) onRegime(value.regime.primary);
+      },
       (error: unknown) => { if (!request.signal.aborted) setResult({ key, error: error instanceof Error ? error.message : "Request failed." }); },
     );
     return () => request.abort();
-  }, [id, interval, key, periods]);
+  }, [id, interval, key, periods, contextInterval, thresholds, onRegime]);
   const current = result?.key === key ? result : undefined;
   const value = current?.value;
   const pct = (amount: string | null) => amount === null ? "Unavailable" : `${display(amount)}%`;
@@ -50,6 +71,38 @@ export function MarketIntelligencePanel({ instrument }: { instrument: BinanceCat
       <label>EMA period <input name="ema" type="number" min={2} max={INDICATOR_PERIOD_LIMIT} required defaultValue={DEFAULT_INDICATOR_PERIODS.ema} /></label>
       <button type="submit" className="refresh-button">Apply periods</button>
     </form>
+    <div className="terminal-catalogue-filters">
+      <label>Regime context <select value={contextInterval ?? ""} disabled={!contextIntervals.length}
+        onChange={(event) => setContext((event.target.value || undefined) as TerminalInterval | undefined)}>
+        <option value="">No higher timeframe</option>
+        {contextIntervals.map((frame) => <option key={frame} value={frame}>{frame.endsWith("m") ? frame : frame.toUpperCase()}</option>)}
+      </select></label>
+    </div>
+    <details>
+      <summary>Regime thresholds</summary>
+      <form className="terminal-catalogue-filters" onSubmit={(event) => {
+        event.preventDefault();
+        const values = new FormData(event.currentTarget);
+        const threshold = (name: keyof RegimeThresholds) => Number(values.get(name)).toFixed(6);
+        const next: RegimeThresholds = {
+          trendGapBps: threshold("trendGapBps"), trendSlopeBps: threshold("trendSlopeBps"),
+          highAtrBps: threshold("highAtrBps"), lowAtrBps: threshold("lowAtrBps"),
+          minRelativeVolume: threshold("minRelativeVolume"),
+        };
+        if (Number(next.lowAtrBps) >= Number(next.highAtrBps)) {
+          setThresholdError("Low ATR must be below high ATR.");
+          return;
+        }
+        setThresholdError(undefined);
+        if (thresholdNames.some((name) => Number(next[name]) !== Number((thresholds ?? DEFAULT_REGIME_THRESHOLDS)[name]))) setThresholds(next);
+      }}>
+        {thresholdNames.map((name) => <label key={name}>{thresholdLabels[name]} <input name={name} type="number"
+          min={name === "lowAtrBps" ? 0 : 0.000001} max={name === "minRelativeVolume" ? 100 : 10_000}
+          step="0.000001" required defaultValue={DEFAULT_REGIME_THRESHOLDS[name]} /></label>)}
+        <button type="submit" className="refresh-button">Apply regime thresholds</button>
+      </form>
+      {thresholdError && <p role="alert">{thresholdError}</p>}
+    </details>
     {!current && <LoadingState label="Loading market intelligence" />}
     {current?.error && <ErrorState title="Market intelligence unavailable" message={current.error} />}
     {value && <>
@@ -73,6 +126,7 @@ export function MarketIntelligencePanel({ instrument }: { instrument: BinanceCat
           <div><dt>Est. buy / sell slippage · bps</dt><dd>{display(value.book.buySlippageBps)} / {display(value.book.sellSlippageBps)}</dd></div>
         </dl>
       </div>
+      {value.regime ? <MarketRegimePanel value={value.regime} /> : <p>Market regime · UNKNOWN · Evidence unavailable</p>}
       <CandleChart now={current.receivedAt ?? Date.now()} staleSnapshot={value.series.freshness !== "fresh"} chart={{
         instrumentId: id, positionId: id, interval, candles: value.series.candles, observedAt: value.series.observedAt, overlays: [],
         source: value.series.source === "demo" ? "fixture" : value.series.source === "unavailable" ? "unavailable" : "binance",

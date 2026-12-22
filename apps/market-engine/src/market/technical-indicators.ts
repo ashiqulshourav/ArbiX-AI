@@ -5,7 +5,8 @@ import { inspectCandleWindow, type ClosedCandle } from "./candle-window.js";
 
 const emptyValues: IndicatorValues = { sma: null, ema: null, atr: null, rsi: null, volumeAverage: null, relativeVolume: null };
 const periodKeys = ["sma", "ema", "atr", "rsi", "volume"] as const;
-const calculations = new WeakMap<readonly ClosedCandle[], { periods: IndicatorPeriods; values: IndicatorValues }>();
+const calculations = new WeakMap<readonly ClosedCandle[], { periods: IndicatorPeriods; values: IndicatorValues; previousEma: string | null }>();
+const number = (value: Decimal | null) => value?.toSignificantDigits(12).toFixed() ?? null;
 
 export function readIndicatorPeriods(params: URLSearchParams): IndicatorPeriods | null {
   const periods: IndicatorPeriods = { ...DEFAULT_INDICATOR_PERIODS };
@@ -25,11 +26,15 @@ function average(candles: readonly ClosedCandle[], field: "close" | "volume", fr
   return total.div(to - from);
 }
 
-function ema(candles: readonly ClosedCandle[], period: number): Decimal {
+function ema(candles: readonly ClosedCandle[], period: number) {
   const alpha = new Decimal(2).div(period + 1);
   let value = average(candles, "close", 0, period);
-  for (let i = period; i < candles.length; i++) value = value.plus(candles[i]!.close.minus(value).mul(alpha));
-  return value;
+  let previous: Decimal | null = null;
+  for (let i = period; i < candles.length; i++) {
+    previous = value;
+    value = value.plus(candles[i]!.close.minus(value).mul(alpha));
+  }
+  return { value, previous };
 }
 
 function atr(candles: readonly ClosedCandle[], period: number): Decimal {
@@ -66,22 +71,23 @@ function rsi(candles: readonly ClosedCandle[], period: number): Decimal {
   return gain.isZero() && loss.isZero() ? new Decimal(50) : gain.mul(100).div(gain.plus(loss));
 }
 
-function calculate(candles: readonly ClosedCandle[], periods: IndicatorPeriods): IndicatorValues {
+function calculate(candles: readonly ClosedCandle[], periods: IndicatorPeriods) {
   const cached = calculations.get(candles);
-  if (cached && periodKeys.every((key) => cached.periods[key] === periods[key])) return cached.values;
+  if (cached && periodKeys.every((key) => cached.periods[key] === periods[key])) return cached;
   const size = candles.length;
   const volume = size > periods.volume ? average(candles, "volume", size - periods.volume - 1, size - 1) : null;
-  const number = (value: Decimal | null) => value?.toSignificantDigits(12).toFixed() ?? null;
+  const averageEma = size >= periods.ema ? ema(candles, periods.ema) : null;
   const values = {
     sma: number(size >= periods.sma ? average(candles, "close", size - periods.sma, size) : null),
-    ema: number(size >= periods.ema ? ema(candles, periods.ema) : null),
+    ema: number(averageEma?.value ?? null),
     atr: number(size > periods.atr ? atr(candles, periods.atr) : null),
     rsi: number(size > periods.rsi ? rsi(candles, periods.rsi) : null),
     volumeAverage: number(volume),
     relativeVolume: number(volume?.gt(0) ? candles[size - 1]!.volume.div(volume) : null),
   };
-  calculations.set(candles, { periods: { ...periods }, values });
-  return values;
+  const result = { periods: { ...periods }, values, previousEma: number(averageEma?.previous ?? null) };
+  calculations.set(candles, result);
+  return result;
 }
 
 export function summarizeIndicators(candles: readonly TerminalCandle[], interval: TerminalInterval, now: number,
@@ -89,10 +95,12 @@ export function summarizeIndicators(candles: readonly TerminalCandle[], interval
   if (!candles.length || observedAt === null) return { source: "unavailable", observedAt: null, freshness: "missing",
     periods, closedThrough: null, closedCandles: 0, expiresAt: null, status: "missing", values: emptyValues };
   const { window, freshness, latest, expiresAt } = inspectCandleWindow(candles, interval, now, observedAt);
-  const values = freshness === "fresh" ? calculate(window.closed, periods) : emptyValues;
+  const result = freshness === "fresh" ? calculate(window.closed, periods) : null;
+  const values = result?.values ?? emptyValues;
   const status = freshness !== "fresh" ? freshness
     : values.sma === null || values.ema === null || values.atr === null || values.rsi === null || values.volumeAverage === null
       ? "insufficient-history" : "ready";
   return { source, observedAt, freshness, periods, closedThrough: latest?.closeTime ?? null,
-    closedCandles: window.closed.length, expiresAt, status, values };
+    closedCandles: window.closed.length, expiresAt, status, values,
+    closedPrice: freshness === "fresh" ? number(latest?.close ?? null) : null, previousEma: result?.previousEma ?? null };
 }
