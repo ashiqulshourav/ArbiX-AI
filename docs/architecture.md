@@ -213,7 +213,7 @@ The selected chart request shares the terminal HTTP route. Eight intervals use u
 
 The read-only `GET /api/terminal/catalogue` serves 25 rows per page. Use `q`, `product=all|spot|usdm`, `eligibility=all|eligible|rejected` and a one-based `page`. The catalogue normalizes and sorts once at launch. A query scans the loaded records and returns only the requested page. The Markets page fetches on navigation, search, filter and page changes.
 
-Set `ARBIX_BINANCE_CATALOGUE_PATH` to an offline JSON file up to 16 MiB. It is read once at launch. Without that setting, the fixture profile serves demo entries and the Spot profile reports unavailable. A missing or unusable configured file is unavailable. Either product capture can be absent. The file shape below uses placeholders for supplied data.
+Set `ARBIX_BINANCE_CATALOGUE_PATH` to an offline JSON file up to 16 MiB. The launcher reads it once, and the operator can reload a reviewed replacement from the same path. A rejected replacement preserves the last accepted snapshot and its original expiry. Without the setting, the fixture profile serves demo entries and the paper profile reports unavailable. A missing or unusable configured file is unavailable. Either product capture can be absent on initial load. The file shape below uses placeholders for supplied data.
 
 ```text
 {
@@ -343,6 +343,12 @@ The central API coordinates the configured product runtimes while keeping their 
 Stop closes admission synchronously and uses the existing protective exit paths while DRAINING. Disconnect, unresolved drain and emergency stop durably latch admitted products and preserve exposure. Explicit recovery opens only retained positions for reduction. The dashboard reads session status through its existing terminal projection. UTC equity, P&L, closed trade counts and funding remain ledger data.
 
 The live gate is hard locked. Binance request contracts accept a fixture transport and an opaque vault reference. A separate fixture journal commits intent IDs before any mock order submission. Terminal IOC status, actual trade quantities and independently queried protective orders determine receipt state. Spot protects net received inventory with an OCO. One-way isolated Futures uses separate quantity-scoped stop and target algo orders with reduce-only and mark triggers. An uncertain order, rejected protection, unsupported mode or incomplete teardown requires reconciliation. [Runbook and remaining acceptance](TRADING_SESSION_RUNBOOK.md)
+
+### Consolidated Task 4 release boundaries
+
+Home uses a dedicated fixture projection for illustrative equity and activity, and sources paper equity and activity from the durable portfolio journal. Session controls and mark freshness continue through the one terminal status read. An explicit catalogue reload verifies the local replacement against timestamp and product scope and clears prior candidate frames. It does not enroll new execution venues or move funds. The signed Binance request and account reconciliation code accepts an injected provider and dispatcher for offline verification. Private runtime connectivity and real protection acceptance remain gated.
+
+The Windows release candidate ships the verified user interface, transpiled application graph, resolved runtime dependencies and a single foreground launcher. The launcher checks the manifest, installed Node ABI and native SQLite. An independent Production state directory owns the session guard, configuration, databases, logs and backups. The unused auto-restarting development watcher was removed. Archived venue adapters and research entry points have no active release entry. Historical evidence and shared accounting, depth and recovery functions remain in the repository. [Production procedure](PRODUCTION_RELEASE_RUNBOOK.md)
 
 ## Configuration and operational limits
 

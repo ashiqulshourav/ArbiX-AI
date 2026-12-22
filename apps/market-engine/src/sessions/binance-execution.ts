@@ -66,6 +66,8 @@ interface Receipt {
   status: Status;
   quantity: string | null;
   issue: string | null;
+  protectionAttempted?: boolean;
+  repairAttempted?: boolean;
 }
 
 /** Separate journal. Only deterministic fixtures open it in this release. */
@@ -88,8 +90,9 @@ export class BinanceExecutionJournal {
     return receipt;
   }
 
-  store(previous: Receipt, status: Status, quantity: string | null, issue: string | null = null): Receipt {
-    const next = { ...previous, status, quantity, issue };
+  store(previous: Receipt, status: Status, quantity: string | null, issue: string | null = null,
+    attempt?: "protectionAttempted" | "repairAttempted"): Receipt {
+    const next = { ...previous, status, quantity, issue, ...(attempt && { [attempt]: true }) };
     if (this.storage.connection.prepare("UPDATE binance_execution_intents SET active = ?, receipt = ? WHERE id = ? AND receipt = ?")
       .run(status === "FLAT" ? 0 : 1, JSON.stringify(next), next.intent.id, JSON.stringify(previous)).changes !== 1) {
       throw new Error("Execution journal changed before reconciliation.");
@@ -228,7 +231,7 @@ export class BinanceExecutionAdapter {
       if (!size.eq(current.account.netEntry) || current.account.openProtectionIds.length) throw new Error("Unexpected exchange exposure before protection.");
       validateSize(intent, current.rules, size);
       this.protectionLevels(intent, current.rules);
-      receipt = this.journal.store(receipt, "PROTECTION_PENDING", size.toFixed());
+      receipt = this.journal.store(receipt, "PROTECTION_PENDING", size.toFixed(), null, "protectionAttempted");
       await this.protect(intent, size.toFixed(), signal);
       const verified = await this.evidence(intent, signal);
       if (!this.reconciledQuantity(intent, filled, verified.account).eq(size)) throw new Error("Exposure changed while protection was staged.");
@@ -257,7 +260,7 @@ export class BinanceExecutionAdapter {
     return actual;
   }
 
-  private async protect(intent: BinanceExecutionIntent, quantity: string, signal: AbortSignal) {
+  private async protect(intent: BinanceExecutionIntent, quantity: string, signal: AbortSignal, onlyTarget = false) {
     const { id, symbol, stop, target } = intent;
     if (intent.product === "spot") {
       const receipt = await this.call(intent, "POST", spotOrders.bracket, { symbol, side: "SELL", quantity, aboveType: "LIMIT_MAKER",
@@ -269,6 +272,7 @@ export class BinanceExecutionAdapter {
       return;
     }
     for (const [kind, type, triggerPrice] of [["sl", "STOP_MARKET", stop], ["tp", "TAKE_PROFIT_MARKET", target]] as const) {
+      if (onlyTarget && kind === "sl") continue;
       const receipt = await this.call(intent, "POST", futuresOrders.conditional, { symbol, side: reverse(intent.side), positionSide: "BOTH",
         algoType: "CONDITIONAL", type, triggerPrice, workingType: "MARK_PRICE", quantity, reduceOnly: "true", clientAlgoId: key(id, kind) }, signal);
       this.verifyConditional(intent, receipt, key(id, kind), new Decimal(quantity), type, triggerPrice);
@@ -336,6 +340,50 @@ export class BinanceExecutionAdapter {
     } catch {
       this.disconnected = true;
       return this.journal.store(previous, "RECOVERY_REQUIRED", previous.quantity, "Exposure or protective orders still need reconciliation.");
+    } finally { this.active = false; }
+  }
+
+  /** Explicit repair in the offline contract. Preserve any valid existing stop. */
+  async repair(id: string): Promise<Receipt> {
+    const initial = this.journal.get(id);
+    if (this.active || initial?.status !== "RECOVERY_REQUIRED" || initial.repairAttempted) {
+      throw new Error("Protection repair requires an idle, unresolved intent without a prior repair.");
+    }
+    let receipt = initial;
+    const { intent } = receipt;
+    this.active = true;
+    this.controller = new AbortController();
+    const signal = this.controller.signal;
+    try {
+      const filled = await this.entryQuantity(intent, signal);
+      const { account, rules } = await this.evidence(intent, signal);
+      const size = this.reconciledQuantity(intent, filled, account);
+      if (!account.canTrade || size.isZero() || amount(account.netExit).gt(0) || intent.product === "spot" && !rules.ocoAllowed) {
+        throw new Error("Partial protective fills or absent exposure require operator reconciliation.");
+      }
+      validateSize(intent, rules, size);
+      this.protectionLevels(intent, rules);
+      const stopId = key(id, "sl");
+      const onlyTarget = intent.product === "usdm" && account.openProtectionIds.length === 1 && account.openProtectionIds[0] === stopId;
+      if (onlyTarget) {
+        const stop = await this.call(intent, "GET", futuresOrders.conditional, { clientAlgoId: stopId }, signal);
+        this.verifyConditional(intent, stop, stopId, size, "STOP_MARKET", intent.stop);
+        // A previous target request can still be in flight. A transport error cannot prove absence.
+        const priorTarget = await this.call(intent, "GET", futuresOrders.conditional, { clientAlgoId: key(id, "tp") }, signal);
+        if (priorTarget.clientAlgoId !== key(id, "tp") || priorTarget.symbol !== intent.symbol || priorTarget.algoStatus !== "REJECTED" ||
+            priorTarget.actualOrderId !== "") throw new Error("Target rejection is not known with certainty.");
+      } else if (initial.protectionAttempted || account.openProtectionIds.length) {
+        throw new Error("Protection outcome is unknown. Retain the existing orders and reconcile.");
+      }
+      receipt = this.journal.store(receipt, "PROTECTION_PENDING", size.toFixed(), null, "repairAttempted");
+      await this.protect(intent, size.toFixed(), signal, onlyTarget);
+      const confirmed = await this.evidence(intent, signal);
+      if (!this.reconciledQuantity(intent, filled, confirmed.account).eq(size)) throw new Error("Exposure changed while repair was staged.");
+      await this.confirmProtection(intent, size, confirmed.account, signal);
+      return this.journal.store(receipt, "PROTECTED", size.toFixed());
+    } catch {
+      this.disconnected = true;
+      return this.journal.store(receipt, "RECOVERY_REQUIRED", receipt.quantity, "Protection repair could not confirm the remaining order state.");
     } finally { this.active = false; }
   }
 }

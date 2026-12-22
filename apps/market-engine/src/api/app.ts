@@ -97,6 +97,8 @@ export function buildApiApp(
   }));
 
   if (terminalOnly) {
+    const catalogueRefresh = new AbortController();
+    app.addHook("preClose", async () => { catalogueRefresh.abort(); });
     app.addHook("onClose", async () => { await Promise.all([intelligence.close(), research.close()]); });
     app.post<{ Params: { action: string } }>(`${prefix}/terminal/session/:action`, async (request, reply) => {
       if (!tradingSession) return reply.code(409).send({ error: "Trading sessions are unavailable in the read-only profile." });
@@ -130,6 +132,13 @@ export function buildApiApp(
       }
       try {
         switch (request.params.action) {
+          case "catalogue":
+            if (!("refresh" in catalogue) || typeof catalogue.refresh !== "function") {
+              return reply.code(409).send({ error: "Configure a local authoritative catalogue file before launch." });
+            }
+            await catalogue.refresh(catalogueRefresh.signal);
+            research.catalogueRefreshed();
+            break;
           case "screen": await research.screen(); break;
           case "news": await research.refreshNews(); break;
           case "replay": research.start(request.body); break;

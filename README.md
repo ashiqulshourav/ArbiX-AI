@@ -58,6 +58,8 @@ Only a separately supervised Spot session should set `ARBIX_SPOT_PAPER_AUTOMATIO
 
 ## Acceptance and historical evidence
 
+The verified dashboard shows demo equity history, positions and scenario levels explicitly labeled **DEMO DATA**. Paper mode uses recorded equity, persisted UTC statistics and guarded position decisions. A self-contained Windows release candidate has a verified manifest and a read-only browser smoke test. Supervised paper, live exchange acceptance and a populated-state rollback drill remain open. [Production procedure](docs/PRODUCTION_RELEASE_RUNBOOK.md) · [Supervised paper procedure](docs/TRADING_SESSION_RUNBOOK.md#bounded-supervised-paper-validation)
+
 The terminal, guarded Spot and Futures paper workflows, combined risk admission and confirmation-time strategy replay have offline evidence. The research workspace adds six rules, attributed news receipts, and held-out and walk-forward comparisons. It runs with both paper profiles disabled and needs independently reviewed inputs for meaningful results. Supervised public-data acceptance, validated strategy performance, live execution infrastructure and Production deployment remain pending. The USD 50 paper hard cap, emergency Stop and durable recovery apply. [Research workspace](docs/RESEARCH_WORKSPACE.md) · [Safety](docs/SAFETY_INVARIANTS.md) · [Acceptance](docs/TESTING_AND_ACCEPTANCE.md)
 
 The cross-exchange feature and acceptance gates have been superseded for the current product. Prior PAPER-03, OPS-02 and recovery evidence remains in the [archived operator reference](docs/LEGACY_ARBITRAGE_REFERENCE.md). The current launcher does not serve the retired arbitrage product.

@@ -35,7 +35,7 @@ const reasons: Record<BinanceCatalogueReason, string> = {
   "resource-budget-denied": "Outside resource budget",
 };
 
-export function BinanceMarkets() {
+export function BinanceMarkets({ catalogueRevision = 0 }: { catalogueRevision?: number }) {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState(initialQuery);
   const [refreshQuery, setRefreshQuery] = useState<BinanceCatalogueQuery>();
@@ -56,7 +56,7 @@ export function BinanceMarkets() {
       (error: unknown) => { if (active) setResult({ query, error: error instanceof Error ? error.message : "Request failed." }); },
     );
     return () => { active = false; request.abort(); };
-  }, [query, refreshQuery]);
+  }, [query, refreshQuery, catalogueRevision]);
   const data = result?.query === query ? result.data : undefined;
   const error = result?.query === query ? result.error : undefined;
   const regimeNow = useMarketEvidenceClock(data?.rows.map((row) => row.regime) ?? []);

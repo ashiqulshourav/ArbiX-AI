@@ -38,6 +38,7 @@ const seeds = Array.from({ length: 100 }, (_, index) => {
 const seedById = new Map(seeds.map((seed) => [seed.id, seed]));
 const chartMoves = [0, -3, -11, -6, -15, -24, -20, -25, -8, 3, -4, 14, 21, 18, 30, 23, 33, 28, 41, 44, 32, 48, 39, 52];
 const frameMoves = ["0.000", "0.0014", "0.0022", "-0.0008"] as const;
+const illustratedEquity = ["32.4", "33.05", "32.7", "34.1", "33.42", "34.72", "34.18", "34.9"];
 
 function fixtureChart(id: string, interval: TerminalInterval, now: number, periods?: IndicatorPeriods): TerminalChart | null {
   const seed = seedById.get(id);
@@ -122,6 +123,19 @@ export function terminalFixture(now: number, offset?: number, chartId?: string, 
   const next = offset === undefined ? 0 : offset + TERMINAL_PAGE_SIZE;
   return {
     source: "fixture", asOf: second * 1_000, spot, futures, total, daily: null, openSummary: null,
+    ...(offset === undefined && chartId === undefined && { demoOverview: {
+      equity: illustratedEquity.map((value, index) => ({ at: (second - (illustratedEquity.length - 1 - index) * 3600) * 1000, value })),
+      open: rows.slice(0, 4),
+      recent: [
+        { positionId: rows[0]!.id, instrumentId: rows[0]!.instrumentId, at: (second - 600) * 1000, kind: "Demo entry", quantity: rows[0]!.quantity, net: null },
+        { positionId: rows[1]!.id, instrumentId: rows[1]!.instrumentId, at: (second - 1500) * 1000, kind: "Demo exit", quantity: rows[1]!.quantity, net: "0.06" },
+        { positionId: rows[2]!.id, instrumentId: rows[2]!.instrumentId, at: (second - 2400) * 1000, kind: "Demo exit", quantity: rows[2]!.quantity, net: "-0.02" },
+      ],
+      watchlist: rows.slice(0, 3).map((row) => ({ instrumentId: row.instrumentId, side: row.product === "spot" ? "BUY" : row.side,
+        entryLevel: row.entry, stopLoss: row.stopLoss, takeProfit: row.takeProfit, strategy: "Demo trend following",
+        evidence: "Fixture entry and protective levels", observedAt: null, reason: "Illustrative setup" })),
+      risk: null,
+    } }),
     positions: offset === undefined ? null : {
       total: rows.length, offset, nextOffset: next < rows.length ? next : null,
       rows: rows.slice(offset, next),

@@ -9,7 +9,6 @@ import { basename, dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { TERMINAL_PAGE_PATHS } from "@arbix/shared-types";
-import { resolvePaper03Selection } from "../ops/paper03-profile.js";
 import { readOnlyPreviewEnabled } from "./server-config.js";
 
 export const LOCAL_DASHBOARD_PORT = 5173;
@@ -176,16 +175,24 @@ export async function preparePaper03Dashboard(repositoryPath = repository): Prom
 }
 
 export async function loadLocalDashboard(environment = process.env, repositoryPath = repository): Promise<string> {
+  const release = join(repositoryPath, "production-release.json");
+  if (lstatSync(release, { throwIfNoEntry: false })) {
+    const receipt = JSON.parse(readFileSync(release, "utf8")) as { format?: number; dashboard?: string };
+    const directory = dashboardDirectory(realpathSync(repositoryPath), false, "dashboard");
+    if (receipt.format !== 1 || receipt.dashboard !== outputFingerprint(directory)) throw new Error("Production dashboard verification failed.");
+    return directory;
+  }
   const preview = readOnlyPreviewEnabled(environment);
-  const selection = resolvePaper03Selection(environment);
   try {
     return verifyPaper03Dashboard(repositoryPath);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    const mode = preview ? "Read-only preview" : environment.ARBIX_SPOT_PAPER === "1" ? "Spot paper" : selection ? "PAPER-03" : "ArbiX";
+    const mode = preview ? "Read-only preview" : environment.ARBIX_SPOT_PAPER === "1" ? "Spot paper" : "ArbiX";
     throw new Error(`${mode} requires a verified prebuilt dashboard. ${reason} Close other ArbiX sessions, then run separately from the repository root: ${preparationCommand}`, { cause: error });
   }
 }
+
+export function dashboardReleaseFingerprint(path: string): string { return outputFingerprint(path); }
 
 function sendFile(reply: FastifyReply, path: string, type: string, cache: string) {
   const metadata = lstatSync(path, { throwIfNoEntry: false });

@@ -116,6 +116,8 @@ export interface TerminalOpportunity {
   instrumentId: TerminalInstrumentId;
   side: "BUY" | "SELL" | "LONG" | "SHORT";
   entryLevel: string | null;
+  stopLoss?: string | null;
+  takeProfit?: string | null;
   strategy: string;
   evidence: string | null;
   observedAt: number | null;
@@ -143,6 +145,7 @@ export interface TerminalProjection {
   spotControl?: TerminalPaperControl;
   futuresControl?: TerminalPaperControl;
   paperOverview?: TerminalPaperOverview;
+  demoOverview?: TerminalPaperOverview;
   research?: ResearchHomeSummary;
   session?: TradingSessionView;
   total: {

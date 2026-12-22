@@ -15,6 +15,16 @@
 .terminal-metrics, .terminal-accounts { display: grid; gap: 16px; }
 .terminal-metrics { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
 .terminal-accounts { grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); }
+.terminal-home-lead { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.6fr) minmax(250px, 1fr); }
+.terminal-home-lead .paper-equity-line { height: clamp(168px, 17vw, 245px); color: var(--teal); }
+.terminal-home-lead .terminal-account div { padding: 6px 0; }
+.overview-page .section-card__action a, .terminal-account a {
+  color: var(--teal);
+  text-underline-offset: .2em;
+}
+.portfolio-equity-guide { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.portfolio-equity-fill { fill: currentColor; opacity: .13; }
+@media (max-width: 1020px) { .terminal-home-lead { grid-template-columns: minmax(0, 1fr); } }
 .terminal-account { margin: 0; }
 .terminal-account div { display: flex; gap: 16px; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .terminal-account div:last-child { border-bottom: 0; }

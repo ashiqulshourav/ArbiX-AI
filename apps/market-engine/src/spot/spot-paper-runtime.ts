@@ -206,9 +206,10 @@ export class SpotPaperRuntime {
     const market = this.markets.get(symbol);
     const update = book.getUpdateId();
     if (state.processed === update) return;
-    const watch = (side: TerminalOpportunity["side"], price: string | null, strategy: string, evidence: string | null, reason: string) => {
+    const watch = (side: TerminalOpportunity["side"], price: string | null, strategy: string, evidence: string | null, reason: string,
+      stopLoss?: string, takeProfit?: string) => {
       this.watch.set(symbol, { instrumentId: terminalInstrumentId("spot", symbol.replace("/", "")), side,
-        entryLevel: price, strategy, evidence, observedAt: observed, reason });
+        entryLevel: price, strategy, evidence, observedAt: observed, reason, stopLoss, takeProfit });
     };
     try {
       let features;
@@ -231,7 +232,7 @@ export class SpotPaperRuntime {
       }
       if (position) {
         if (sample || !this.watch.has(symbol)) watch("SELL", position.stopLoss, position.strategyName, "Persisted stop-loss",
-          position.exitReason ?? "Waiting for a protected exit.");
+          position.exitReason ?? "Waiting for a protected exit.", position.stopLoss, position.takeProfit);
         const strategy = this.options.strategies.get(position.strategyId, position.strategyVersion);
         let reason = position.exitReason;
         if (this.mode === "recovering") reason ??= "operator recovery";
@@ -304,6 +305,8 @@ export class SpotPaperRuntime {
         const quantity = fill.quantity.minus(fill.fee.asset === market.baseAsset ? fill.fee.amount : "0");
         const stop = fill.average.mul(new Decimal(1).minus(new Decimal(strategy.risk.stopBps).div(10_000)));
         const target = fill.average.mul(new Decimal(1).plus(new Decimal(strategy.risk.targetBps).div(10_000)));
+        const conditional = "limit" in strategy ? strategy.limit : ask.toFixed();
+        watch("BUY", conditional, strategy.name, `${strategy.id} v${strategy.version}`, "Checking exit depth, fees and loss allowance.", stop.toFixed(), target.toFixed());
         // Apply the same adverse price allowance and lot rules to the theoretical target and stop.
         const tick = new Decimal(market.priceTickSize!);
         const exitAt = (price: Decimal) => priceSpotFill("sell", market, fee,
@@ -319,7 +322,7 @@ export class SpotPaperRuntime {
         const entryCost = fill.input.toFixed();
         const gate = this.options.sessionEntry?.(now) ?? this.options.entryGuard?.(entryCost, fill.input.minus(proceeds(stressed)).toFixed(), now);
         if (gate) {
-          watch("BUY", ask.toFixed(), strategy.name, `${strategy.id} v${strategy.version}`, gate);
+          watch("BUY", conditional, strategy.name, `${strategy.id} v${strategy.version}`, gate, stop.toFixed(), target.toFixed());
           continue;
         }
         state.processed = update;
@@ -333,7 +336,7 @@ export class SpotPaperRuntime {
           time: now, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry" },
         exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));
         this.options.onEntry?.();
-        watch("BUY", ask.toFixed(), strategy.name, `${strategy.id} v${strategy.version}`, "Paper entry settled.");
+        watch("BUY", conditional, strategy.name, `${strategy.id} v${strategy.version}`, "Paper entry settled.", stop.toFixed(), target.toFixed());
         break;
       }
     } catch (error) {

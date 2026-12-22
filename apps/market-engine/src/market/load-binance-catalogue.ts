@@ -1,5 +1,8 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { createBinanceCatalogue } from "./binance-catalogue.js";
+import { readResearchFile } from "../research/research-input.js";
+import type { BinanceCatalogueQuery } from "@arbix/shared-types";
+import { MARKET_METADATA_MAX_AGE_MS } from "./market-rule-metadata.js";
 
 const maximumSnapshotBytes = 16 * 1024 * 1024;
 
@@ -27,4 +30,33 @@ export function loadBinanceCatalogue(path: string | undefined) {
   } catch {
     return createBinanceCatalogue();
   }
+}
+
+export function createReloadableBinanceCatalogue(path: string) {
+  let current = loadBinanceCatalogue(path);
+  let pending: Promise<void> | undefined;
+  const products = ["spot", "usdm"] as const;
+  const emptyQuery = { page: 1, search: "", eligibility: "all", product: "all" } as const;
+  const read = (query: BinanceCatalogueQuery, now?: number) => current(query, now);
+  const catalogue = Object.assign(read, {
+    source: current.source,
+    find: (id: string) => current.find(id),
+    isEligible: (id: string, now?: number) => current.isEligible(id, now),
+    refresh(signal: AbortSignal): Promise<void> {
+      return pending ??= (async () => {
+        const next = createBinanceCatalogue({ source: "cached", snapshot: await readResearchFile(path, maximumSnapshotBytes) });
+        signal.throwIfAborted();
+        const now = Date.now();
+        const prior = current(emptyQuery, now);
+        const updated = next(emptyQuery, now);
+        if (updated.source !== "cached" || updated.total === 0 || products.some((product) => {
+          const old = prior.observedAt[product];
+          const at = updated.observedAt[product];
+          return at === null ? old !== null : at > now || now - at >= MARKET_METADATA_MAX_AGE_MS || old !== null && at < old;
+        })) throw new Error("Catalogue refresh requires a current, non-regressive snapshot for every configured product.");
+        current = next;
+      })().finally(() => { pending = undefined; });
+    },
+  });
+  return Object.defineProperty(catalogue, "source", { get: () => current.source });
 }

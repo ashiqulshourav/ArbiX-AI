@@ -1,5 +1,20 @@
 # Testing and acceptance
 
+## Consolidated Task 4 release candidate
+
+**Offline and browser verification on worktree base `c0b6c18`.** Chromium rendered the final self-contained release candidate on `127.0.0.1:5173` at 1440 × 1000. The observed Home page showed the demo equity chart, green and red P&L, the conditional watchlist with stop and target levels, and separate unavailable persisted statistics. Browser navigation covered all eleven pages. The position chart rendered simulated candles, all four overlays and a 5m timeframe selection. Light mode persisted on reload. The verified candidate returned fixture source, no Spot or Futures control and no daily ledger data. HTTP 409 rejected direct preview Start. The retired status route returned 404. The Production database directory remained empty.
+
+| Check | Actual result |
+| --- | --- |
+| Development dashboard preparation from `apps/market-engine` using `node --import tsx src/api/prepare-paper03-dashboard.ts` | Final `tmp/arbix-paper-03-dashboard/build-6KdQsO` passed checkout and artifact verification. An earlier successful browser-review build revealed contrast and refresh presentation changes. One final compilation published the corrected bundle. Restricted tsx initialization had returned a Windows user lookup ENOMEM. Normal Windows permissions let the approved build run. |
+| Browser · `node tmp/task4-browser-check.mjs` | Passed on the final release. Local screenshots are `tmp/task4-home.png`, `tmp/task4-home-light.png` and `tmp/task4-position.png`. |
+| Engine · `node ./node_modules/vitest/vitest.mjs run src/sessions/binance-execution.test.ts src/sessions/binance-private-rest.test.ts src/market/binance-catalogue.test.ts src/api/local-dashboard.test.ts src/spot/spot-paper-runtime.test.ts src/futures/futures-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism` | Initial 48 passed with two outdated fixture expectations. The final affected rerun of `src/api/local-dashboard.test.ts` and `src/sessions/binance-execution.test.ts` passed all 12. Across the six files, 50 distinct cases passed. Covers bounded authenticated request fixtures, signed-byte accuracy, permissions scope, Spot/Futures reconciliation, protection repair, invalid catalogue replacement and durable paper protections. |
+| Dashboard · `node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx src/pages/BinanceMarkets.test.tsx --maxWorkers=1 --no-file-parallelism` | Final 22 passed. The amount assertion was updated for the visible unit label. |
+| Engine and dashboard · `node ./node_modules/typescript/bin/tsc --noEmit` from each package. Shared types · `node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit` | All passed sequentially. |
+| Production stage · `node --import tsx src/api/stage-production.ts 0.1.0-rc.1` from the engine package | Passed after preserving compatible nested dependency versions instead of flattening conflicting `fast-uri` versions. `Start-Arbix.ps1 -Verify` verified 1,415 files and native SQLite from the separate release directory. The packaged `--backup` operation refused while preview held the session lock. The manifest SHA-256 is `99DAAB74FA70247B97A0A3C7DE15BE737F1541EED39A5BD91DB1FBE75AAEA103`. |
+
+No real exchange data, credentials, private sessions, trade or production deployment were used. No populated-ledger backup/restore or rollback drill was performed. The bundle and source do not authorize live execution. Public market runtime, externally provisioned signing credentials, private user-data reconnection and actual protection behavior remain unverified. [Operator procedure](TRADING_SESSION_RUNBOOK.md#bounded-supervised-paper-validation) · [Production runbook](PRODUCTION_RELEASE_RUNBOOK.md)
+
 ## Consolidated Task 3 trading sessions and execution
 
 **Offline evidence on base `30d0c88`.** Run these commands from the indicated package directory. The worker limit is one and test files run serially.

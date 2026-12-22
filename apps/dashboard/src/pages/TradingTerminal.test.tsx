@@ -228,8 +228,9 @@ it("shows combined and separate fixture totals and updates through one scheduled
   try {
     await act(async () => { open("/"); });
     expect(screen.getByText("34.90")).toBeTruthy();
-    expect(screen.getByText("12.00 USDT")).toBeTruthy();
-    expect(screen.getByText("14.00 USDT")).toBeTruthy();
+    expect(screen.getByText("12.00")).toBeTruthy();
+    expect(screen.getByText("14.00")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Demo portfolio equity over time" })).toBeTruthy();
     expect(screen.getAllByText("DEMO DATA")).not.toHaveLength(0);
     expect(screen.getByText("Persisted trading statistics unavailable")).toBeTruthy();
     const projections = () => backend.fetcher.mock.calls.filter(([path]) => path === "/api/terminal");

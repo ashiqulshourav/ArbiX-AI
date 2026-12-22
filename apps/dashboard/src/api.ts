@@ -554,7 +554,7 @@ export function loadResearchWorkspace(signal: AbortSignal) {
   return getApiJson("/terminal/research", decodeResearch, signal);
 }
 
-export function requestResearch(action: "screen" | "news" | "replay" | "cancel", signal: AbortSignal, input: unknown = {}) {
+export function requestResearch(action: "catalogue" | "screen" | "news" | "replay" | "cancel", signal: AbortSignal, input: unknown = {}) {
   return getApiJson(`/terminal/research/${action}`, decodeResearch, signal, (url, init) =>
     fetch(url, { ...init, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
 }
@@ -744,6 +744,8 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       const instrumentId = terminalInstrumentId(side === "BUY" || side === "SELL" ? "spot" : "usdm", id[2] ?? "");
       if (signal.instrumentId !== instrumentId) throw new Error("Invalid opportunity instrument.");
       return { instrumentId, side, entryLevel: allowNull(signal.entryLevel, requirePositiveNumericString, "conditional entry"),
+        stopLoss: signal.stopLoss === undefined ? null : allowNull(signal.stopLoss, requirePositiveNumericString, "conditional stop-loss"),
+        takeProfit: signal.takeProfit === undefined ? null : allowNull(signal.takeProfit, requirePositiveNumericString, "conditional take-profit"),
         strategy: requireNonEmptyString(signal.strategy, "strategy name"), evidence: allowNull(signal.evidence, requireString, "strategy evidence"),
         observedAt: allowNull(signal.observedAt, requireTimestamp, "opportunity time"), reason: requireNonEmptyString(signal.reason, "decision reason") };
     }), risk: risk && { budget: requireNonNegativeNumericString(risk.budget, "portfolio budget"),
@@ -812,6 +814,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
     ...(snapshot.spotControl === undefined ? {} : { spotControl: readControl(snapshot.spotControl) }),
     ...(snapshot.futuresControl === undefined ? {} : { futuresControl: readControl(snapshot.futuresControl) }),
     ...(source === "fixture" || snapshot.paperOverview === undefined ? {} : { paperOverview: overview(snapshot.paperOverview) }),
+    ...(source !== "fixture" || snapshot.demoOverview === undefined ? {} : { demoOverview: overview(snapshot.demoOverview) }),
     positions: page && { rows, offset: requireCount(page.offset, "page offset"), total: requireCount(page.total, "position count"),
       nextOffset: allowNull(page.nextOffset, requireCount, "next page") },
     ...(snapshot.chart === undefined ? {} : { chart: allowNull(snapshot.chart, readChart, "terminal chart") }),

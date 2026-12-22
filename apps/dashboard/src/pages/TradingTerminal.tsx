@@ -259,6 +259,7 @@ const sectionTitles: Record<TerminalSection, string> = {
 };
 
 export function TradingTerminal({ section = "home" }: { section?: TerminalSection }) {
+  const [catalogueRevision, setCatalogueRevision] = useState(0);
   const { terminal: { projection, chart, error }, offset, chartId, selectChart, movePage, light, toggleTheme,
     interval, setInterval, refreshChart } = useOutletContext<TerminalOutlet>();
   const page = projection?.positions;
@@ -285,12 +286,35 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {demo && <div className="terminal-demo-notice"><StatusBadge tone="warning">DEMO DATA</StatusBadge> Fixture prices, positions, and balances are simulated.</div>}
       {error && <ErrorState title={projection ? "Terminal snapshot is stale" : "Terminal data unavailable"} message={error} />}
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
-      {projection && (section === "home" || section === "performance") && <Portfolio projection={projection} stale={!!error} />}
-      {projection && section === "home" && <HomeActivity projection={projection} stale={!!error} />}
+      {projection && section === "performance" && <Portfolio projection={projection} stale={!!error} />}
       {section === "home" && <>
-        <PaperEquity points={paper?.equity} />
-        <PaperActivity overview={paper} />
-        <PaperWatchlist entries={paper?.watchlist} />
+        {projection && <div className="terminal-metrics">
+          <MetricCard label="Portfolio equity · USDT" value={display(projection.total.equity)} note={demo ? "Demo valuation" : markLabel[projection.total.freshness]} icon="wallet" />
+          <MetricCard label="Realized P&L · USDT" value={<PaperPnl value={projection.total.realizedPnl} />} note={demo ? "Demo balance" : "Settled records"} icon="activity" />
+          <MetricCard label="Unrealized P&L · USDT" value={<PaperPnl value={projection.total.unrealizedPnl} />} note={error ? "Stale snapshot" : markLabel[projection.total.freshness]} icon="spark" />
+        </div>}
+        <div className="terminal-home-lead">
+          <PaperEquity points={(demo ? projection.demoOverview : paper)?.equity} demo={demo} />
+          {projection && <HomeActivity projection={projection} stale={!!error} />}
+        </div>
+        <PaperWatchlist entries={(demo ? projection.demoOverview : paper)?.watchlist} demo={demo} />
+        <PaperActivity overview={demo ? projection.demoOverview : paper} demo={demo} />
+        <div className="terminal-accounts">
+          <SectionCard title="Account balances" action={<Link to="/spot">Spot account</Link>}>
+            <dl className="terminal-account">
+              <div><dt>Spot wallet · USDT</dt><dd>{display(projection?.spot?.balance)}</dd></div>
+              <div><dt><Link to="/futures">Futures wallet · USDT</Link></dt><dd>{display(projection?.futures?.balance)}</dd></div>
+            </dl>
+          </SectionCard>
+          <SectionCard title="Session and risk" action={<Link to="/risk">View risk limits</Link>}>
+            <dl className="terminal-account">
+              <div><dt>Session</dt><dd>{projection?.session?.state.replaceAll("_", " ") ?? "Read-only · STOPPED"}</dd></div>
+              <div><dt>Available loss budget</dt><dd>{display(paper?.risk?.remainingLoss)}</dd></div>
+              <div><dt>Live trading</dt><dd>Locked</dd></div>
+            </dl>
+            {(projection?.session?.issue ?? paper?.risk?.issue) && <p role="status">{projection?.session?.issue ?? paper?.risk?.issue}</p>}
+          </SectionCard>
+        </div>
         <SectionCard title="Research decisions" action={<Link to="/markets">Market screen</Link>}>
           <StrategyDecisions entries={projection?.research?.signals} />
           {projection?.research?.summaries.map((summary, index) => <p key={`${summary.strategyId}:${index}`}>
@@ -304,7 +328,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {projection && section === "spot" && <Portfolio projection={projection} stale={!!error} product="spot" />}
       {section === "futures" && <>
         {projection?.futuresControl ? <SectionCard title="Futures paper execution">
-          {!projection.session && <SpotEngineControl control={projection.futuresControl} product="usdm" shared={!!projection.spotControl} stale={!!error} />}
+          {projection.session ? <p>{projection.futuresControl.mode.toUpperCase()} · {projection.futuresControl.automation ? "Automation opted in" : "Automation off"} · {projection.futuresControl.openPositions} open</p>
+            : <SpotEngineControl control={projection.futuresControl} product="usdm" shared={!!projection.spotControl} stale={!!error} />}
         </SectionCard> : <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
           <p>USDⓈ-M execution and leverage controls are unavailable. Fixture balances illustrate the Futures layout.</p>
         </SectionCard>}
@@ -321,9 +346,9 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
             : <p>{!chartId ? "Select a contract during an active paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
         </SectionCard>}
       </>}
-      {section === "markets" && <><BinanceMarkets /><PaperWatchlist entries={paper?.watchlist} /></>}
+      {section === "markets" && <><BinanceMarkets catalogueRevision={catalogueRevision} /><PaperWatchlist entries={paper?.watchlist} /></>}
       {(section === "markets" || section === "strategies" || section === "news" || section === "backtesting" || section === "performance") &&
-        <ResearchSection key={section} page={section} />}
+        <ResearchSection key={section} page={section} onCatalogueReload={() => setCatalogueRevision((revision) => revision + 1)} />}
       {section === "risk" && (paper ? <PaperRisk risk={paper.risk} /> : <SectionCard title="Spot paper exposure">
         <dl className="terminal-account">
           <div><dt>Available cash</dt><dd>{projection?.spotControl ? `${display(projection.spot?.balance)} USDT` : "Unavailable"}</dd></div>
@@ -331,9 +356,12 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
           <div><dt>Emergency or restart latch</dt><dd>{projection?.spotControl ? projection.spotControl.latched ? "Active" : "Clear" : "See Engine Control"}</dd></div>
         </dl>
       </SectionCard>)}
-      {section === "settings" && <SectionCard title="Appearance" subtitle="Stored on this browser">
+      {section === "settings" && <><SectionCard title="Appearance" subtitle="Stored on this browser">
         <button type="button" className="refresh-button" onClick={toggleTheme}>{light ? "Switch to dark mode" : "Switch to light mode"}</button>
-      </SectionCard>}
+      </SectionCard><SectionCard title="Operating profile">
+        <p>{demo ? "Read-only demo" : "Paper trading"} · Live trading locked</p>
+        <p>Spot automation {projection?.spotControl?.automation ? "opted in" : "off"} · Futures automation {projection?.futuresControl?.automation ? "opted in" : "off"}</p>
+      </SectionCard></>}
       {positions && page && <>
         <SectionCard title={projection?.source === "portfolio-paper" ? "Spot and Futures positions" : isPaper ? "Spot positions" : "Open positions"} action={<span className="terminal-count">{page.total} {isPaper ? "in paper ledger" : "in fixture"}</span>}>
           {pageReady ? <PositionTable key={offset} rows={page.rows} total={page.total} offset={offset} select={selectChart} chartId={chartId} paper={isPaper} />

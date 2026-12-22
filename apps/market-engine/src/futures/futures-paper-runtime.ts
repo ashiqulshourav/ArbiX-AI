@@ -435,7 +435,7 @@ export class FuturesPaperRuntime {
 
   watchlist(): TerminalOpportunity[] {
     return [...this.plans.values()].slice(0, 24).map((plan) => ({ instrumentId: terminalInstrumentId("usdm", plan.symbol),
-      side: plan.side, entryLevel: plan.entry, strategy: plan.strategy, evidence: plan.evidence?.version ?? null,
+      side: plan.side, entryLevel: plan.entry, stopLoss: plan.stop, takeProfit: plan.takeProfit, strategy: plan.strategy, evidence: plan.evidence?.version ?? null,
       observedAt: this.quotes.get(plan.symbol)?.market.observedAt ?? null,
       reason: this.reasons.get(plan.symbol) ?? (this.mode === "stopped" ? "Futures engine stopped." : "Waiting for fresh market evidence.") }));
   }

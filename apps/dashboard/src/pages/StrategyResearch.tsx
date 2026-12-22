@@ -146,7 +146,7 @@ function useWorkspace() {
     setError(undefined);
     try {
       const view = await requestResearch(action, AbortSignal.any([parent, AbortSignal.timeout(25_000)]), input);
-      if (!parent.aborted) setValue(view);
+      if (!parent.aborted) { setValue(view); return true; }
     } catch (failure) {
       if (!parent.aborted) setError(failure instanceof Error ? failure.message : "Research action failed.");
     } finally { if (!parent.aborted) setWorking(false); }
@@ -154,14 +154,19 @@ function useWorkspace() {
   return { value, error, working, act };
 }
 
-export function ResearchSection({ page }: { page: "strategies" | "news" | "backtesting" | "performance" | "markets" }) {
+export function ResearchSection({ page, onCatalogueReload }: {
+  page: "strategies" | "news" | "backtesting" | "performance" | "markets"; onCatalogueReload?: () => void;
+}) {
   const { value, error, working, act } = useWorkspace();
   const disabled = !value?.interactive || working;
   if (!value && !error) return <LoadingState label="Loading research workspace" />;
   return <>
     {error && <ErrorState title="Research workspace" message={error} />}
-    {page === "markets" && <SectionCard title="Bounded strategy screen" action={<button type="button" className="refresh-button"
-      disabled={disabled} onClick={() => void act("screen")}>Screen next batch</button>}>
+    {page === "markets" && <SectionCard title="Bounded strategy screen" action={<div className="terminal-intervals">
+      <button type="button" className="refresh-button" disabled={disabled}
+        onClick={() => void act("catalogue").then((ok) => { if (ok) onCatalogueReload?.(); })}>Reload local catalogue</button>
+      <button type="button" className="refresh-button" disabled={disabled} onClick={() => void act("screen")}>Screen next batch</button>
+    </div>}>
       {value?.screen && <p>{value.screen.checked}/{value.screen.eligible} eligibility rows visited · {value.screen.detailed} details in latest batch</p>}
       <StrategyDecisions entries={value?.screen?.signals} />
     </SectionCard>}

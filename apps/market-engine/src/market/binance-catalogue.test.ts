@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { buildApiApp } from "../api/app.js";
 import { createBinanceCatalogue, readBinanceCatalogueQuery } from "./binance-catalogue.js";
 import { binanceCatalogueFixture } from "./binance-catalogue-fixture.js";
-import { loadBinanceCatalogue } from "./load-binance-catalogue.js";
+import { createReloadableBinanceCatalogue, loadBinanceCatalogue } from "./load-binance-catalogue.js";
 import { MARKET_METADATA_MAX_AGE_MS } from "./market-rule-metadata.js";
 
 const observedAt = Date.UTC(2026, 11, 22, 12);
@@ -23,6 +23,31 @@ const spot = {
   ],
 };
 const capture = (symbols: unknown[]) => ({ observedAt, exchangeInfo: { symbols } });
+
+it("reloads a valid replacement snapshot atomically and preserves the current view after rejected changes", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "arbix-catalogue-reload-"));
+  const path = join(directory, "catalogue.json");
+  const now = Date.now();
+  const sameInstrument = "binance:spot:LTCUSDC";
+  const snapshot = (stamp: number, status = "TRADING") => ({ spot: { ...capture([{ ...spot, status }]), observedAt: stamp },
+    evidence: { [sameInstrument]: { ...evidence, liquidity: { ...evidence.liquidity, observedAt: stamp } } } });
+  try {
+    writeFileSync(path, JSON.stringify(snapshot(now - 1000)));
+    const catalogue = createReloadableBinanceCatalogue(path);
+    const signal = new AbortController().signal;
+    expect(catalogue.isEligible(sameInstrument, now)).toBe(true);
+    writeFileSync(path, JSON.stringify(snapshot(now, "BREAK")));
+    await catalogue.refresh(signal);
+    expect(catalogue.isEligible(sameInstrument, now)).toBe(false);
+    expect(catalogue.find(sameInstrument)?.tradingStatus).toBe("BREAK");
+    writeFileSync(path, JSON.stringify(snapshot(now - 1500)));
+    await expect(catalogue.refresh(signal)).rejects.toThrow(/non-regressive/);
+    expect(catalogue.find(sameInstrument)?.tradingStatus).toBe("BREAK");
+    writeFileSync(path, "{");
+    await expect(catalogue.refresh(signal)).rejects.toThrow();
+    expect(catalogue(all).observedAt.spot).toBe(now);
+  } finally { rmSync(path, { force: true }); rmdirSync(directory); }
+});
 
 it("keeps Spot and Futures filters independent and accepts arbitrary assets and delivery symbols", () => {
   const fixture = binanceCatalogueFixture(all);

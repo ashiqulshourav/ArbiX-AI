@@ -147,6 +147,15 @@ export class ResearchWorkspace {
     this.frames.clear();
   }
 
+  catalogueRefreshed(): void {
+    this.clearSessionFrames();
+    this.page = 1;
+    this.checked = 0;
+    this.queue = [];
+    this.signals.clear();
+    this.latestScreen = null;
+  }
+
   paperDecision(key: string, id: BinanceInstrumentId, side: "LONG" | "SHORT", at: number, entered = false,
     interval: TerminalInterval = "1m"): ResearchSignal | "hold" | "exit" | "unavailable" {
     if (!entered && !this.isEligible(id)) return "unavailable";
@@ -179,6 +188,7 @@ export class ResearchWorkspace {
     const query = { search: "", product: "all", eligibility: "eligible", page: this.page } as const;
     const page = await this.settings.market.screen(this.settings.catalogue(query), "all", true);
     this.shutdown.signal.throwIfAborted();
+    if (generation !== this.frameGeneration) return;
     if (!this.queue.length && page.rows.length) {
       this.queue = page.rows.slice().sort((a, b) =>
         Number(b.market?.freshness === "fresh" ? b.market.volume24hQuote : 0) -
@@ -196,6 +206,7 @@ export class ResearchWorkspace {
       this.shutdown.signal.throwIfAborted();
       const detail = await this.settings.market.detail(id, "1m", undefined, { context: "5m" });
       this.shutdown.signal.throwIfAborted();
+      if (generation !== this.frameGeneration) return;
       if (!detail) continue;
       for (const value of this.observe(detail, generation === this.frameGeneration)) {
         if (id !== chosen) continue; // A separately prioritized holding supplies exit context, not new eligibility.

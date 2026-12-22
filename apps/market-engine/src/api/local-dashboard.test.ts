@@ -156,7 +156,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
     await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
     await expect(loadLocalDashboard(ethTrial, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
     await expect(loadLocalDashboard(preview, checkout)).rejects.toThrow("Read-only preview requires a verified prebuilt dashboard");
-    await expect(loadLocalDashboard({ [PAPER03_PAIR_ENV]: "ETH/USDT" }, checkout)).rejects.toThrow("matching reference mark");
+    await expect(loadLocalDashboard({ [PAPER03_PAIR_ENV]: "ETH/USDT" }, checkout)).rejects.toThrow("requires a verified prebuilt dashboard");
     expect(spawnBuild).not.toHaveBeenCalled();
   });
 

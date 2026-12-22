@@ -17,7 +17,7 @@ function fixture(intent: BinanceExecutionIntent) {
   const id = (suffix: string) => `arb-${intent.id}-${suffix}`;
   const protective = new Map<string, object>();
   const simulated = { quantity: "0", netEntry: "0", gross: "0", netExit: "0", timeout: false, rejectTarget: false, lookupFailed: false,
-    fill: "0.06", netSpot: "0.05", stale: false, withdrawalsDisabled: true };
+    fill: "0.06", netSpot: "0.05", stale: false, withdrawalsDisabled: true, targetKnownRejected: false };
   const transport = {
     kind: "deterministic-fixture",
     readEvidence: vi.fn(async () => ({
@@ -57,6 +57,9 @@ function fixture(intent: BinanceExecutionIntent) {
         protective.set(params.clientAlgoId!, order);
         return order;
       }
+      if (params.clientAlgoId === id("tp") && simulated.targetKnownRejected && !protective.has(id("tp"))) return {
+        clientAlgoId: id("tp"), symbol: intent.symbol, algoStatus: "REJECTED", actualOrderId: "",
+      };
       return protective.get(params.origClientOrderId ?? params.clientAlgoId ?? "") ?? {};
     }),
   } satisfies BinanceFixtureTransport;
@@ -101,6 +104,15 @@ it("confirms both Futures mark-price protection legs and retains the reduce-only
       ]);
       expect(data.protective.has("arb-f01-sl")).toBe(true);
       expect(data.protective.has("arb-f01-tp")).toBe(!rejected);
+      if (rejected) {
+        expect(await adapter.repair(futures.id)).toMatchObject({ status: "RECOVERY_REQUIRED" });
+        expect(data.posts()).toHaveLength(3);
+        data.simulated.targetKnownRejected = true;
+        data.simulated.rejectTarget = false;
+        expect(await adapter.repair(futures.id)).toMatchObject({ status: "PROTECTED", quantity: "0.06" });
+        expect(data.posts()).toHaveLength(4);
+        expect(data.posts().at(-1)?.params.type).toBe("TAKE_PROFIT_MARKET");
+      }
     } finally { db.close(); }
   }
 });

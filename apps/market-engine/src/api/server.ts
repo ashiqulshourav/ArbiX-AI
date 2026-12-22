@@ -1,11 +1,13 @@
 import { createInterface, type Interface } from "node:readline";
+import { isAbsolute, join } from "node:path";
+import { existsSync } from "node:fs";
 import { buildApiApp } from "./app.js";
 import { loadLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
 import { assertTerminalProductEnvironment, DEFAULT_API_HOST, readOnlyPreviewEnabled, terminalLaunchEnvironment } from "./server-config.js";
 import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
-import { loadBinanceCatalogue } from "../market/load-binance-catalogue.js";
+import { createReloadableBinanceCatalogue, loadBinanceCatalogue } from "../market/load-binance-catalogue.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
 import { createFuturesPaperSession, paperPortfolioLimits } from "../futures/create-futures-paper-session.js";
@@ -78,7 +80,13 @@ if (process.send) {
 }
 
 try {
-  if (!shutdownTask) session = acquireLocalSession();
+  if (!shutdownTask) {
+    const state = environment.ARBIX_PRODUCTION_STATE;
+    if (state && (!isAbsolute(state) || !existsSync(new URL("../../../../production-release.json", import.meta.url)))) {
+      throw new Error("Only a packaged release can configure a separate Production state path.");
+    }
+    session = acquireLocalSession(state && join(state, ".arbix-local-session.sqlite"));
+  }
   const dashboardDirectory = shutdownTask ? undefined : await loadLocalDashboard(environment);
   const interactive = !readOnlyPreviewEnabled(environment);
   const configuration = shutdownTask ? undefined : await researchConfiguration(environment.ARBIX_RESEARCH_CONFIG, interactive);
@@ -114,7 +122,8 @@ try {
         limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated);
     }
     const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
-    const catalogue = cataloguePath === undefined && !portfolio ? binanceCatalogueFixture : loadBinanceCatalogue(cataloguePath);
+    const catalogue = cataloguePath ? createReloadableBinanceCatalogue(cataloguePath)
+      : portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture;
     const openPositions = () => [...(spotRuntime?.marketWatchPositions() ?? []),
       ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
     const intelligence = new BinanceMarketIntelligence(catalogue, {
