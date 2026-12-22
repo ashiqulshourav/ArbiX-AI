@@ -11,6 +11,7 @@ import { amount, instrument, integer, limited, object, readResearchFile, text } 
 import { relevantNews, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
 import type { loadValidation } from "./validation-progress.js";
+import type { ShadowResearchSession } from "./shadow-session.js";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail">;
@@ -67,6 +68,7 @@ interface Settings {
   approvals?: readonly Approval[];
   approvalProjection?: readonly Approval[] | null;
   validation?: Awaited<ReturnType<typeof loadValidation>>;
+  shadow?: ShadowResearchSession;
   allowRemoteNews?: boolean;
   prioritized?: () => readonly BinanceInstrumentId[];
   clock?: () => number;
@@ -180,6 +182,7 @@ export class ResearchWorkspace {
 
   refreshNews(): Promise<void> {
     this.available();
+    if (this.settings.shadow?.busy()) throw new Error("Stop shadow capture before refreshing news.");
     if (this.newsWork) return this.newsWork;
     if (this.clock() - this.lastNewsRefresh < 60_000) return Promise.resolve();
     this.lastNewsRefresh = this.clock();
@@ -189,6 +192,7 @@ export class ResearchWorkspace {
 
   screen(): Promise<void> {
     this.available();
+    if (this.settings.shadow?.busy()) throw new Error("Stop shadow capture before running a separate screen.");
     if (this.screenWork) return this.screenWork;
     if (this.clock() - this.lastScreen < 1_000) return Promise.resolve();
     this.lastScreen = this.clock();
@@ -238,6 +242,7 @@ export class ResearchWorkspace {
 
   start(input: unknown): void {
     this.available();
+    if (this.settings.shadow?.busy()) throw new Error("Stop shadow capture before starting a replay.");
     if (this.researchWork) throw new Error("One replay may run at a time.");
     const row = object(input);
     const dataset = this.settings.dataset?.find((item) => item.id === row.dataset);
@@ -271,6 +276,19 @@ export class ResearchWorkspace {
 
   cancel(): void { this.job?.abort(); }
 
+  startShadow(input: unknown): void {
+    this.available();
+    if (!this.settings.shadow) throw new Error("Start the dedicated Development shadow research profile.");
+    if (this.researchWork || this.screenWork || this.newsWork) throw new Error("Wait for the current research task to finish.");
+    this.settings.shadow.start(input);
+  }
+
+  stopShadow(): Promise<void> {
+    this.available();
+    if (!this.settings.shadow) throw new Error("Shadow research is unavailable.");
+    return this.settings.shadow.stop();
+  }
+
   snapshot(includeValidation = true): ResearchWorkspaceView {
     const now = this.clock();
     const signals = [...this.signals.values()].map((entry) => {
@@ -281,18 +299,28 @@ export class ResearchWorkspace {
       Number(b.rank !== null) - Number(a.rank !== null) || Number(b.decision === "conditional") - Number(a.decision === "conditional"));
     const validation = includeValidation ? this.settings.validation : undefined;
     const approvals = this.settings.approvalProjection === undefined ? this.settings.approvals ?? [] : this.settings.approvalProjection;
+    const approval = (id: BinanceInstrumentId, strategyId: ResearchStrategyId) => {
+      const matching = approvals?.filter((candidate) => candidate.id === id && candidate.strategy === strategyId);
+      return !matching ? "unavailable" as const : matching.some((candidate) => candidate.expiresAt > now) ? "reviewed" as const :
+        matching.length ? "expired" as const : "unapproved" as const;
+    };
     const validationView: ResearchWorkspaceView["validation"] = validation && ("reason" in validation ? validation : {
-      ...validation, rows: validation.rows.map((row) => {
-        const matching = approvals?.filter((approval) => approval.id === row.instrumentId && approval.strategy === row.strategyId);
-        return { ...row, approval: !matching ? "unavailable" : matching.some((approval) => approval.expiresAt > now) ? "reviewed" :
-          matching.length ? "expired" : "unapproved", catalogueEligible: this.isEligible(row.instrumentId) };
-      }),
+      ...validation, rows: validation.rows.map((row) => ({ ...row, approval: approval(row.instrumentId, row.strategyId),
+        catalogueEligible: this.isEligible(row.instrumentId) })),
     });
+    const shadow = includeValidation ? this.settings.shadow?.view() : undefined;
+    const shadowView: ResearchWorkspaceView["shadow"] = shadow && { ...shadow, results: shadow.results.map((row) => {
+      const historical = validation && !("reason" in validation) && validation.rows.find((item) =>
+        item.instrumentId === row.instrumentId && item.strategyId === row.strategyId)?.heldOut;
+      return { ...row, approval: approval(row.instrumentId, row.strategyId), evidenceReady: Boolean(historical &&
+        historical.closed >= 10 && !historical.unresolved && new Decimal(historical.net).gt(0) &&
+        row.closed >= 5 && !row.open && new Decimal(row.net).gt(0)) };
+    }) };
     return { interactive: this.settings.interactive, strategies: researchStrategies, news: this.news.view(now),
       screen: this.latestScreen && { ...this.latestScreen, signals }, run: this.run,
       datasets: (this.settings.dataset ?? []).map((item) => ({ id: item.id, instrumentId: item.instrumentId, interval: item.interval,
         bars: item.depth.length, source: item.source, trainPercent: item.trainPercent })),
-      comparisons: this.results, ...(validationView && { validation: validationView }) };
+      comparisons: this.results, ...(validationView && { validation: validationView }), ...(shadowView && { shadow: shadowView }) };
   }
 
   home() {
@@ -304,6 +332,6 @@ export class ResearchWorkspace {
 
   async close() {
     this.shutdown.abort();
-    await Promise.allSettled([this.researchWork, this.newsWork, this.screenWork]);
+    await Promise.allSettled([this.researchWork, this.newsWork, this.screenWork, this.settings.shadow?.close()]);
   }
 }

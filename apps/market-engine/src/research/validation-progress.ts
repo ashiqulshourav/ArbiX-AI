@@ -65,7 +65,7 @@ async function optionalReport(path: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 }
 
-function bookedMetrics(input: unknown, fills: unknown) {
+export function bookedMetrics(input: unknown, fills: unknown) {
   const row = object(input);
   const closed = count(row.trades);
   if (typeof row.unresolved !== "boolean") throw new Error("Missing position reconciliation.");

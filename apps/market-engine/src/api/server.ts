@@ -14,6 +14,7 @@ import { createFuturesPaperSession, paperPortfolioLimits } from "../futures/crea
 import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
 import { readApprovalProjection, researchConfiguration, ResearchWorkspace } from "../research/research-workspace.js";
 import { loadValidation } from "../research/validation-progress.js";
+import { ShadowResearchSession } from "../research/shadow-session.js";
 import { PaperSession } from "../sessions/paper-session.js";
 
 const port = LOCAL_DASHBOARD_PORT;
@@ -32,6 +33,7 @@ let tradingSession: PaperSession | undefined;
 let app: ReturnType<typeof buildApiApp> | undefined;
 let terminal: Interface | undefined;
 let shutdownTask: Promise<void> | undefined;
+const startup = new AbortController();
 
 const finishShutdown = createServerShutdown(async () => {
   await tradingSession?.halt(false);
@@ -67,6 +69,7 @@ async function shutdown(startupFailed = false): Promise<void> {
 function requestShutdown(reason: string): void {
   if (shutdownTask) return;
   console.info(`${reason}. Shutting down.`);
+  startup.abort();
   shutdownTask = shutdown();
   terminal?.close();
 }
@@ -90,6 +93,13 @@ try {
   }
   const dashboardDirectory = shutdownTask ? undefined : await loadLocalDashboard(environment);
   const interactive = !readOnlyPreviewEnabled(environment);
+  const shadowDirectory = interactive ? environment.ARBIX_RESEARCH_SHADOW_DIR : undefined;
+  if (shadowDirectory !== undefined && (!isAbsolute(shadowDirectory) || environment.ARBIX_PRODUCTION_STATE !== undefined ||
+      existsSync(new URL("../../../../production-release.json", import.meta.url)) ||
+      [environment.ARBIX_SPOT_PAPER, environment.ARBIX_FUTURES_PAPER, environment.ARBIX_SPOT_PAPER_AUTOMATION,
+        environment.ARBIX_FUTURES_PAPER_AUTOMATION].some((value) => value !== undefined && value !== "0"))) {
+    throw new Error("Shadow capture requires an absolute Development directory with both paper profiles and automation disabled.");
+  }
   const configuration = shutdownTask ? undefined : await researchConfiguration(environment.ARBIX_RESEARCH_CONFIG, interactive);
   const validation = shutdownTask ? undefined : await loadValidation(environment.ARBIX_RESEARCH_VALIDATION_PATH);
   const approvalProjection = validation && !interactive ? await readApprovalProjection(environment.ARBIX_RESEARCH_CONFIG) : undefined;
@@ -130,7 +140,8 @@ try {
     const openPositions = () => [...(spotRuntime?.marketWatchPositions() ?? []),
       ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
     const intelligence = new BinanceMarketIntelligence(catalogue, {
-      publicReads: environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1" && !readOnlyPreviewEnabled(environment),
+      publicReads: !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1" && interactive,
+      shadowReads: Boolean(shadowDirectory),
       charts: spotRuntime?.marketChartCache(),
       sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`)
         : futuresSession?.runtime.marketBook(row.symbol),
@@ -138,7 +149,10 @@ try {
     });
     const prioritized = () => [...new Set([...openPositions(), ...(spotRuntime?.sessionInstruments() ?? []),
       ...(futuresSession?.runtime.sessionInstruments(Date.now()) ?? [])])];
-    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection });
+    const shadow = shadowDirectory ? new ShadowResearchSession(shadowDirectory, intelligence) : undefined;
+    await shadow?.restore(startup.signal);
+    startup.signal.throwIfAborted();
+    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection, shadow });
     if (portfolio && interactive) {
       tradingSession = new PaperSession(spotRuntime, futuresSession?.runtime, (now) => {
         if (spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
@@ -157,6 +171,7 @@ try {
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);
       if (portfolio) console.info("Paper engines are stopped.");
+      else if (shadow) console.info("Development shadow research is idle. No paper ledger is open.");
       else console.info("Read-only demo. Paper automation and exchange feeds are disabled.");
       if (process.stdin.isTTY) {
         console.info("Press Enter in this terminal to close the local session.");

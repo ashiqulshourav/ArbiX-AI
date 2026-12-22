@@ -103,6 +103,20 @@ Trend following, mean reversion, momentum and volatility expansion each had zero
 
 Commands ran from `apps/market-engine` using the shadow CLI modes `capture-history`, `capture-shadow`, `archive-inputs`, `archive`, `shadow` and `index`. Used `node ./node_modules/typescript/bin/tsc --noEmit` from both packages and `node ./node_modules/vitest/vitest.mjs run` with `--maxWorkers=1 --no-file-parallelism`. The engine files were `src/research/validation-progress.test.ts` and `src/research/research.test.ts` with the filter `validation|aggregates|research API`. The dashboard file was `src/pages/StrategyResearch.test.tsx`. Built with `node --import tsx src/api/prepare-paper03-dashboard.ts` and verified with the same command plus `--verify`. [Preview procedure](RESEARCH_WORKSPACE.md#save-a-validation-batch-and-open-the-strategies-preview)
 
+### Dashboard forward shadow session verification
+
+Development base `aa4fef2` with the saved validation index and operator workflow changes. The prior evidence index was preserved. No public Binance request, new market result or guarded order was generated during this implementation.
+
+| Result | Observation |
+| --- | --- |
+| PASS | Nine focused serial engine tests. Mock Binance scope used only scoped public exchange rules and volume plus shared chart and depth reads. Low 24h liquidity was excluded. Captures persisted in an isolated fixture directory, restored idle, absorbed resumed observations without duplicates and discarded pre-Stop pending entries. |
+| PASS | In-process operator route checks verified explicit Start, cancellation and Stop, read-only preview rejection and cross-origin rejection. No API listener or financial ledger was opened by the tests. |
+| PASS | Two focused dashboard tests verified decoding, real approval status separated from simulated results, Start and Stop rendering, active-session gating and the default breakout scope. Market-engine and dashboard typechecks passed. |
+| PASS | The original preview held the checkout lock and initially refused preparation. The operator closed it. The guarded preparer then compiled `build-1n0vCI` once and the separate `--verify` call passed. No new listener was opened. |
+| NOT OBSERVED | The new dashboard capture path against Binance public data, sustained resource use, and Stage 2 acceptance. Fixture results remain offline evidence. |
+
+From each affected package, ran `node ./node_modules/typescript/bin/tsc --noEmit`. From the engine, ran `node ./node_modules/vitest/vitest.mjs run src/research/shadow-session.test.ts src/research/shadow-paper.test.ts src/research/validation-progress.test.ts --maxWorkers=1 --no-file-parallelism`. From the dashboard, ran the same Vitest command with `src/pages/StrategyResearch.test.tsx`. The initial typecheck exposed a fixture timer Promise type mismatch that was corrected before final checks. Bundle preparation used `node --import tsx src/api/prepare-paper03-dashboard.ts`, then the same command with `--verify`. [Operator procedure](RESEARCH_WORKSPACE.md#run-and-resume-shadow-research-from-the-dashboard)
+
 ## Consolidated Task 4 release candidate
 
 **Offline and browser verification on worktree base `c0b6c18`.** Chromium rendered the final self-contained release candidate on `127.0.0.1:5173` at 1440 × 1000. The observed Home page showed the demo equity chart, green and red P&L, the conditional watchlist with stop and target levels, and separate unavailable persisted statistics. Browser navigation covered all eleven pages. The position chart rendered simulated candles, all four overlays and a 5m timeframe selection. Light mode persisted on reload. The verified candidate returned fixture source, no Spot or Futures control and no daily ledger data. HTTP 409 rejected direct preview Start. The retired status route returned 404. The Production database directory remained empty.

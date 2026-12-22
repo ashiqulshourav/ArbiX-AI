@@ -120,7 +120,7 @@ export function buildApiApp(
   app.get(`${prefix}/terminal/research`, async (_request, reply) =>
     reply.header("Cache-Control", "no-store").send(research.snapshot()));
   app.post<{ Params: { action: string } }>(`${prefix}/terminal/research/:action`, async (request, reply) => {
-    if (!research.snapshot().interactive) return reply.code(409).send({ error: "Research actions are disabled in read-only preview." });
+    if (!research.snapshot(false).interactive) return reply.code(409).send({ error: "Research actions are disabled in read-only preview." });
     const host = request.headers.host ?? "";
     if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||
         request.headers.origin && request.headers.origin !== `http://${host}` || request.headers["content-type"] !== "application/json") {
@@ -139,6 +139,8 @@ export function buildApiApp(
         case "news": await research.refreshNews(); break;
         case "replay": research.start(request.body); break;
         case "cancel": research.cancel(); break;
+        case "shadow-start": research.startShadow(request.body); break;
+        case "shadow-stop": await research.stopShadow(); break;
         default: return reply.code(404).send({ error: "Unknown research action." });
       }
       return reply.header("Cache-Control", "no-store").send(research.snapshot());

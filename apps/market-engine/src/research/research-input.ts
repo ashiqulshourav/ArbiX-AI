@@ -1,4 +1,5 @@
-import { open } from "node:fs/promises";
+import { open, rename, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
 import type { BinanceInstrumentId } from "@arbix/shared-types";
 import { binanceInstrumentId } from "@arbix/shared-types";
@@ -18,6 +19,19 @@ export async function readResearchFile(path: string, maximum: number): Promise<u
     if ((await file.stat()).size !== info.size) throw new Error("Research file changed while being read.");
     return JSON.parse(bytes.toString("utf8")) as unknown;
   } finally { await file.close(); }
+}
+
+export async function replaceResearchFile(path: string, value: unknown, maximum: number) {
+  const content = JSON.stringify(value);
+  if (Buffer.byteLength(content) > maximum) throw new Error("Research evidence exceeds its size budget.");
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, { flag: "wx" });
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
 }
 
 export function object(input: unknown): Record<string, unknown> {

@@ -60,6 +60,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     const current = frames[i]!;
     const { step, evidence } = current;
     const now = step.availableAt;
+    if (step.newSession || step.entriesBlocked) pending = undefined;
     const freshBook = step.book && now - step.book.observedAt < researchBookAge && new Decimal(step.book.asks[0]!.price).gt(step.book.bids[0]!.price);
     const mark = futures ? step.mark && now - step.mark.observedAt < researchBookAge ? new Decimal(step.mark.price) : null
       : freshBook ? new Decimal(step.book!.bids[0]!.price) : null;
@@ -165,7 +166,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
       pending = undefined;
     }
     if (pending && step.candle.time >= pending.nextBar) pending = undefined;
-    if (!heldAtStart && !position && !pending && i < end - 1) {
+    if (!step.entriesBlocked && !heldAtStart && !position && !pending && i < end - 1) {
       const candidate = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence);
       if (candidate.entry && candidate.stop && candidate.target && candidate.side !== "SELL") pending = {
         at: now, nextBar: marketCandleStart(step.candle.time, dataset.interval, 1),
@@ -206,6 +207,10 @@ async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNews
   let nextHigher = 0;
   for (const item of tape) {
     signal.throwIfAborted();
+    if (item.warmup) {
+      candles.length = 0;
+      candles.push(...item.warmup);
+    }
     candles.push(item.candle);
     if (candles.length > TERMINAL_CANDLE_LIMIT) candles.shift();
     while (dataset.context && nextHigher < dataset.context.bars.length &&

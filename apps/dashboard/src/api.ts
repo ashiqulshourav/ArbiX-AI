@@ -18,7 +18,7 @@ import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STR
 import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
   type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
 import { RESEARCH_STRATEGIES, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
-  type ResearchSignal, type ResearchWorkspaceView, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
+  type ResearchSignal, type ResearchWorkspaceView, type ShadowResearchView, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -559,6 +559,7 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
       signals: researchList(screen.signals, 36).map(decodeResearchSignal) },
     run: allowNull(row.run, decodeResearchRun, "replay run"), comparisons: researchList(row.comparisons, 12).map(decodeResearchRun),
     ...(row.validation !== undefined && { validation: decodeValidation(row.validation) }),
+    ...(row.shadow !== undefined && { shadow: decodeShadow(row.shadow) }),
     datasets: researchList(row.datasets, 12).map((item) => {
       const data = requireRecord(item, "replay dataset");
       return { id: requireNonEmptyString(data.id, "dataset ID"), instrumentId: researchInstrument(data.instrumentId),
@@ -566,6 +567,30 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
         source: requireOneOf(data.source, ["recorded", "fixture"] as const, "dataset provenance"),
         trainPercent: requireCount(data.trainPercent, "predeclared training percentage") };
     }) };
+}
+
+function decodeShadow(value: unknown): ShadowResearchView {
+  const row = requireRecord(value, "shadow research");
+  return {
+    state: requireOneOf(row.state, ["idle", "running", "stopping", "stopped", "failed"] as const, "shadow state"),
+    startedAt: allowNull(row.startedAt, requireTimestamp, "shadow start time"),
+    endsAt: allowNull(row.endsAt, requireTimestamp, "shadow end time"),
+    attempts: requireCount(row.attempts, "shadow attempts"), saved: requireCount(row.saved, "saved observations"),
+    message: allowNull(row.message, requireString, "shadow status message"),
+    instruments: researchList(row.instruments, 3).map((value) => {
+      const item = requireRecord(value, "shadow instrument");
+      return { symbol: requireNonEmptyString(item.symbol, "shadow symbol"), reason: allowNull(item.reason, requireString, "sample status") };
+    }),
+    results: researchList(row.results, 48).map((value) => {
+      const item = requireRecord(value, "shadow strategy result");
+      return { instrumentId: researchInstrument(item.instrumentId), strategyId: requireOneOf(item.strategyId, RESEARCH_STRATEGIES, "shadow strategy"),
+        samples: requireCount(item.samples, "saved samples"), closed: requireCount(item.closed, "closed trades"),
+        net: requireNumericString(item.net, "closed P&L"), drawdown: requireNumericString(item.drawdown, "sampled drawdown"),
+        open: requireBoolean(item.open, "open shadow position"),
+        approval: requireOneOf(item.approval, ["unapproved", "expired", "reviewed", "unavailable"] as const, "operator review"),
+        evidenceReady: requireBoolean(item.evidenceReady, "research sample status") };
+    }),
+  };
 }
 
 function decodeResearchHome(value: unknown): ResearchHomeSummary {
@@ -583,7 +608,8 @@ export function loadResearchWorkspace(signal: AbortSignal) {
   return getApiJson("/terminal/research", decodeResearch, signal);
 }
 
-export function requestResearch(action: "catalogue" | "screen" | "news" | "replay" | "cancel", signal: AbortSignal, input: unknown = {}) {
+export function requestResearch(action: "catalogue" | "screen" | "news" | "replay" | "cancel" | "shadow-start" | "shadow-stop",
+  signal: AbortSignal, input: unknown = {}) {
   return getApiJson(`/terminal/research/${action}`, decodeResearch, signal, (url, init) =>
     fetch(url, { ...init, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ResearchMetrics, ResearchNewsEvent, ResearchRun, ResearchSignal, ResearchWorkspaceView,
   ValidationMetrics } from "../../../../packages/shared-types/src/strategy-research";
+import { RESEARCH_STRATEGIES } from "../../../../packages/shared-types/src/strategy-research";
 import { loadResearchWorkspace, requestResearch } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { PaperPnl } from "./PaperEvidence";
@@ -64,6 +65,9 @@ function ValidationSample({ value }: { value: ValidationMetrics }) {
       {value.unresolved > 0 && ` · Open in ${value.unresolved}`}</small></>;
 }
 
+const reviewLabels = { unapproved: "No operator approval", expired: "Approval expired",
+  reviewed: "Operator reviewed", unavailable: "Approval evidence unavailable" };
+
 export function SavedValidation({ value }: { value: ResearchWorkspaceView["validation"] }) {
   const [instrument, setInstrument] = useState("");
   if (!value || "reason" in value) return <SectionCard title="Saved strategy validation">
@@ -71,8 +75,6 @@ export function SavedValidation({ value }: { value: ResearchWorkspaceView["valid
   </SectionCard>;
   const instruments = [...new Set(value.rows.map((row) => row.instrumentId))];
   const selected = instruments.find((id) => id === instrument) ?? instruments[0];
-  const approvals = { unapproved: "No operator approval", expired: "Approval expired",
-    reviewed: "Operator reviewed", unavailable: "Approval evidence unavailable" };
   return <SectionCard title="Saved strategy validation" subtitle="Historical replay and forward shadow are simulations. Neither authorizes execution."
     action={<label>Instrument <select value={selected ?? ""} onChange={(event) => setInstrument(event.target.value)}>
       {instruments.map((id) => <option key={id} value={id}>{instrumentLabel(id)}</option>)}
@@ -85,9 +87,60 @@ export function SavedValidation({ value }: { value: ResearchWorkspaceView["valid
         <td>{strategyLabel(row.strategyId)} v1</td><td><ValidationSample value={row.heldOut} /></td>
         <td><ValidationSample value={row.shadow} /></td>
         <td>{row.priorityScore === null ? "Insufficient qualifying evidence" : display(row.priorityScore)}</td>
-        <td>{approvals[row.approval]}<small><br />{row.catalogueEligible ? "Catalogue eligible" : "Catalogue does not allow execution"}</small></td>
+        <td>{reviewLabels[row.approval]}<small><br />{row.catalogueEligible ? "Catalogue eligible" : "Catalogue does not allow execution"}</small></td>
       </tr>)}</tbody>
     </table></div>
+  </SectionCard>;
+}
+
+const shadowActive = (value: ResearchWorkspaceView | undefined) =>
+  value?.shadow?.state === "running" || value?.shadow?.state === "stopping";
+
+export function ForwardShadow({ value, disabled, start, stop }: {
+  value?: ResearchWorkspaceView; disabled: boolean;
+  start: (input: { symbols: string[]; minutes: number }) => void; stop: () => void;
+}) {
+  const [strategy, setStrategy] = useState<string>("breakout");
+  const shadow = value?.shadow;
+  if (!shadow) return <SectionCard title="Forward shadow research">
+    <p>Use the Development shadow profile to collect and resume simulated results.</p>
+  </SectionCard>;
+  const active = shadowActive(value);
+  const duration = shadow.endsAt !== null && shadow.startedAt !== null ? shadow.endsAt - shadow.startedAt : 0;
+  const rows = shadow.results.filter((row) => row.strategyId === strategy);
+  const open = shadow.results.filter((row) => row.open);
+  return <SectionCard title="Forward shadow research" subtitle="Recorded Binance Spot data · Simulated positions"
+    action={<StatusBadge tone={shadow.state === "failed" ? "negative" : "teal"}>{shadow.state}</StatusBadge>}>
+    <form className="terminal-catalogue-filters" onSubmit={(event) => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      start({ symbols: String(data.get("symbols")).split(",").map((symbol) => symbol.trim().toUpperCase()), minutes: Number(data.get("minutes")) });
+    }}>
+      <label>Spot pairs <input name="symbols" defaultValue="BTCUSDT,SOLUSDT,XRPUSDT" required disabled={active} /></label>
+      <label>Minutes <input name="minutes" type="number" min={1} max={4} defaultValue={3} required disabled={active} /></label>
+      <button className="refresh-button" type="submit" disabled={disabled || active || value?.run?.state === "running"}>Start shadow</button>
+      <button className="refresh-button" type="button" disabled={disabled || shadow.state !== "running"} onClick={stop}>Stop shadow</button>
+    </form>
+    {active && duration > 0 && <p><progress aria-label="Shadow window progress" max={duration}
+      value={Math.min(duration, Math.max(0, Date.now() - shadow.startedAt!))} /> Ends {formatTime(shadow.endsAt)} UTC</p>}
+    <p>{shadow.saved} observations saved · {shadow.attempts} capture attempts{shadow.message && ` · ${shadow.message}`}</p>
+    {open.length > 0 && <p>Open simulations · {open.map((row) => `${instrumentLabel(row.instrumentId)} ${strategyLabel(row.strategyId)}`).join(", ")}</p>}
+    {shadow.instruments.some((item) => item.reason !== null) && <ul>
+      {shadow.instruments.flatMap((item) => item.reason ? [<li key={item.symbol}>{item.symbol} · {item.reason}</li>] : [])}
+    </ul>}
+    <label>Result strategy <select value={strategy} onChange={(event) => setStrategy(event.target.value)}>
+      {RESEARCH_STRATEGIES.map((id) => <option key={id} value={id}>{strategyLabel(id)} v1</option>)}
+    </select></label>
+    {rows.length ? <div className="table-scroll"><table className="data-table">
+      <thead><tr><th>Instrument</th><th>Saved observations</th><th>Closed trades</th><th>Closed net</th><th>Sampled drawdown</th>
+        <th>Position</th><th>Approval status</th></tr></thead>
+      <tbody>{rows.map((row) => <tr key={row.instrumentId}>
+        <td>{instrumentLabel(row.instrumentId)}</td><td>{row.samples}</td><td>{row.closed}</td>
+        <td>{row.closed ? <><PaperPnl value={row.net} /> USDT</> : "Unavailable"}</td>
+        <td>{display(row.drawdown)} USDT</td><td>{row.open ? "Open simulation" : "Flat"}</td>
+        <td>{reviewLabels[row.approval]}<small><br />{row.evidenceReady ? "Sample thresholds met for review" : "Sample thresholds unmet"}</small></td>
+      </tr>)}</tbody>
+    </table></div> : <p>No saved observations for this view.</p>}
   </SectionCard>;
 }
 
@@ -156,7 +209,8 @@ function useWorkspace() {
     });
     return () => controller.abort();
   }, []);
-  const running = value?.run?.state === "running";
+  const replayRunning = value?.run?.state === "running";
+  const running = replayRunning || shadowActive(value);
   useEffect(() => {
     if (!running) return;
     const controller = new AbortController();
@@ -167,14 +221,14 @@ function useWorkspace() {
         if (controller.signal.aborted) return;
         setValue(next);
         setError(undefined);
-        if (next.run?.state === "running") timer = window.setTimeout(() => void update(), 800);
+        if (next.run?.state === "running" || shadowActive(next)) timer = window.setTimeout(() => void update(), replayRunning ? 800 : 2_000);
       } catch {
-        if (!controller.signal.aborted) setError("Replay status is unavailable. The server still owns the job.");
+        if (!controller.signal.aborted) setError("Research progress is unavailable. The server still owns the task.");
       }
     };
-    timer = window.setTimeout(() => void update(), 800);
+    timer = window.setTimeout(() => void update(), replayRunning ? 800 : 2_000);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [running]);
+  }, [running, replayRunning]);
   const act = async (action: Action, input?: unknown) => {
     const parent = session.current?.signal;
     if (!parent || parent.aborted) return;
@@ -198,6 +252,8 @@ export function ResearchSection({ page, onCatalogueReload }: {
   if (!value && !error) return <LoadingState label="Loading research workspace" />;
   return <>
     {error && <ErrorState title="Research workspace" message={error} />}
+    {(page === "strategies" || page === "backtesting") && <ForwardShadow value={value} disabled={disabled}
+      start={(input) => void act("shadow-start", input)} stop={() => void act("shadow-stop")} />}
     {page === "markets" && <SectionCard title="Bounded strategy screen" action={<div className="terminal-intervals">
       <button type="button" className="refresh-button" disabled={disabled}
         onClick={() => void act("catalogue").then((ok) => { if (ok) onCatalogueReload?.(); })}>Reload local catalogue</button>
@@ -245,7 +301,7 @@ export function ResearchSection({ page, onCatalogueReload }: {
           </option>)}</select></label>
           <label>Strategy <select name="strategy">{value.strategies.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
           <label>Paper USDT <input name="capital" type="number" min={1} max={50} step="0.01" defaultValue={20} required /></label>
-          <button className="refresh-button" type="submit" disabled={disabled || value.run?.state === "running"}>Run replay</button>
+          <button className="refresh-button" type="submit" disabled={disabled || value.run?.state === "running" || shadowActive(value)}>Run replay</button>
           {value.run?.state === "running" && <button className="refresh-button" type="button" onClick={() => void act("cancel")}>Cancel replay</button>}
         </form> : <p>No recorded dataset is configured.</p>}
       </SectionCard>

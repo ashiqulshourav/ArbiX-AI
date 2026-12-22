@@ -119,6 +119,27 @@ export interface StrategyValidation {
 
 export type SpotReviewStatus = "unapproved" | "expired" | "reviewed" | "unavailable";
 
+export interface ShadowStrategyResult {
+  instrumentId: BinanceInstrumentId;
+  strategyId: ResearchStrategyId;
+  samples: number;
+  closed: number;
+  net: string;
+  drawdown: string;
+  open: boolean;
+}
+
+export interface ShadowResearchView {
+  state: "idle" | "running" | "stopping" | "stopped" | "failed";
+  startedAt: number | null;
+  endsAt: number | null;
+  attempts: number;
+  saved: number;
+  message: string | null;
+  instruments: { symbol: string; reason: string | null }[];
+  results: (ShadowStrategyResult & { approval: SpotReviewStatus; evidenceReady: boolean })[];
+}
+
 export interface ResearchWorkspaceView {
   interactive: boolean;
   strategies: ResearchStrategy[];
@@ -131,6 +152,7 @@ export interface ResearchWorkspaceView {
   validation?: { reason: string } | (Omit<StrategyValidation, "rows"> & {
     rows: (StrategyValidationRow & { approval: SpotReviewStatus; catalogueEligible: boolean })[];
   });
+  shadow?: ShadowResearchView;
 }
 
 export interface ResearchHomeSummary {

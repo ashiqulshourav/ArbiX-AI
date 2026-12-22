@@ -2,19 +2,20 @@ import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { MARKET_INTELLIGENCE_VERSION, regimeFrameAt, type BinanceCatalogueInstrument, type BinanceCataloguePage,
   type BinanceInstrumentId, type IndicatorPeriods, type MarketCandles, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
-  type StructureOptions, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
+  type StructureOptions, type TerminalCandle, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
 import { OrderBook, type OrderBookSnapshot } from "../orderbook/order-book.js";
 import { BinanceChartData } from "./binance-chart-data.js";
 import { marketCandleIndex } from "./candle-window.js";
 import { classifyMarketRegime } from "./market-regime.js";
 import { summarizeMarketStructure } from "./market-structure.js";
-import type { createBinanceCatalogue } from "./binance-catalogue.js";
+import { createBinanceCatalogue } from "./binance-catalogue.js";
 import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK_MAX_AGE_MS,
   SHARED_BOOK_MAX_AGE_MS, spreadMetrics, summarizeBook, summarizeCandles } from "./market-features.js";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 interface Options {
   publicReads?: boolean;
+  shadowReads?: boolean;
   request?: typeof fetch;
   charts?: BinanceChartData;
   sharedBook?: (instrument: BinanceCatalogueInstrument) => OrderBook | undefined;
@@ -65,6 +66,16 @@ function demoTicker(row: BinanceCatalogueInstrument, now: number): MarketTicker 
 }
 
 type Depth = { snapshot: OrderBookSnapshot | null; observedAt: number };
+export interface ShadowMarketSample {
+  candles: TerminalCandle[];
+  book: OrderBookSnapshot & { observedAt: number };
+  availableAt: number;
+}
+interface ShadowMarketScope {
+  observedAt: number;
+  catalogue: Catalogue;
+  liquid: ReadonlySet<string>;
+}
 
 export class BinanceMarketIntelligence {
   private readonly shutdown = new AbortController();
@@ -89,9 +100,9 @@ export class BinanceMarketIntelligence {
       !this.shutdown.signal.aborted && this.hasCapacity();
   }
 
-  private run(key: string, work: () => Promise<void>): Promise<void> {
+  private run(key: string, work: () => Promise<void>, allowed = this.canRead()): Promise<void> {
     if (this.pending) return this.pending.key === key ? this.pending.task : Promise.resolve();
-    if (!this.canRead()) return Promise.resolve();
+    if (!allowed) return Promise.resolve();
     const task = work().finally(() => { this.pending = undefined; });
     this.pending = { key, task };
     return task;
@@ -100,6 +111,68 @@ export class BinanceMarketIntelligence {
   async close(): Promise<void> {
     this.shutdown.abort();
     await this.pending?.task;
+  }
+
+  private canSampleShadow(signal: AbortSignal) {
+    return this.options.shadowReads === true && !signal.aborted && !this.shutdown.signal.aborted && this.hasCapacity();
+  }
+
+  async shadowScope(symbols: readonly string[], signal: AbortSignal): Promise<ShadowMarketScope | undefined> {
+    if (symbols.length < 1 || symbols.length > 3) throw new Error("Shadow preflight accepts one to three Spot pairs.");
+    let scope: ShadowMarketScope | undefined;
+    await this.run("shadow:preflight", async () => {
+      const query = new URLSearchParams({ symbols: JSON.stringify(symbols), showPermissionSets: "false" });
+      const at = Date.now();
+      const exchangeInfo = await this.json(`${host("spot")}/exchangeInfo?${query}`, signal);
+      if (!this.canSampleShadow(signal) || !exchangeInfo) return;
+      const tickerQuery = new URLSearchParams({ symbols: JSON.stringify(symbols), type: "MINI" });
+      const tickers = await this.json(`${host("spot")}/ticker/24hr?${tickerQuery}`, signal);
+      if (!Array.isArray(tickers) || tickers.length > symbols.length || !this.canSampleShadow(signal)) return;
+      const liquid = new Set<string>();
+      const seen = new Set<string>();
+      const now = Date.now();
+      for (const item of tickers) {
+        const row = data(item);
+        if (typeof row?.symbol !== "string" || !symbols.includes(row.symbol) || seen.has(row.symbol)) return;
+        seen.add(row.symbol);
+        if (!positive(row.quoteVolume) ||
+            typeof row.closeTime !== "number" || !Number.isSafeInteger(row.closeTime) ||
+            row.closeTime > now + 5_000 || now - row.closeTime >= tickerMaxAge) continue;
+        if (new Decimal(row.quoteVolume).gte(10_000_000)) liquid.add(row.symbol);
+      }
+      scope = { observedAt: at, catalogue: createBinanceCatalogue({ source: "cached", snapshot: {
+        spot: { observedAt: at, exchangeInfo },
+      } }), liquid };
+    }, this.canSampleShadow(signal));
+    return scope;
+  }
+
+  async sampleShadow(row: BinanceCatalogueInstrument, signal: AbortSignal): Promise<ShadowMarketSample | undefined> {
+    let sample: ShadowMarketSample | undefined;
+    await this.run(`shadow:${row.id}`, async () => {
+      const requestSignal = AbortSignal.any([this.shutdown.signal, signal]);
+      const now = Date.now();
+      if (now < this.detailsAllowedAt) return;
+      this.detailsAllowedAt = now + 1_000;
+      const series = await this.charts.get(row.symbol, "1m", now, requestSignal, "spot", false);
+      if (!series || !this.canSampleShadow(signal)) return;
+      const candles = series.candles.filter((bar) => bar.closeTime < series.observedAt);
+      const latest = candles.at(-1);
+      if (!latest || latest.closeTime !== marketCandleStart(Date.now(), "1m") - 1) return;
+      const stored = this.depth.get(row.id);
+      const requestedAt = Date.now();
+      const depth = stored?.snapshot && requestedAt - stored.observedAt < REST_BOOK_MAX_AGE_MS
+        ? stored : await this.readDepth(row, requestedAt, requestSignal);
+      const availableAt = Date.now();
+      if (!this.canSampleShadow(signal) || !depth.snapshot || depth.observedAt <= latest.closeTime ||
+          availableAt - depth.observedAt >= REST_BOOK_MAX_AGE_MS ||
+          latest.closeTime !== marketCandleStart(availableAt, "1m") - 1) return;
+      const { bids, asks } = depth.snapshot;
+      if (!bids[0] || !asks[0] || !spreadMetrics(bids[0].price, asks[0].price)) return;
+      this.storeDepth(row.id, depth);
+      sample = { candles, book: { ...depth.snapshot, observedAt: depth.observedAt }, availableAt };
+    }, row.product === "spot" && this.canSampleShadow(signal));
+    return sample;
   }
 
   async screen(page: BinanceCataloguePage, product: "all" | TerminalProduct, refresh: boolean): Promise<BinanceCataloguePage> {
@@ -150,9 +223,7 @@ export class BinanceMarketIntelligence {
       if (!sharedBefore && marketDepthSelection(open, row.id).has(row.id) &&
           (!stored || now - stored.observedAt >= REST_BOOK_MAX_AGE_MS)) {
         const depth = await this.readDepth(row, now);
-        this.depth.delete(row.id);
-        this.depth.set(row.id, depth);
-        if (this.depth.size > depthCacheLimit) this.depth.delete(this.depth.keys().next().value!);
+        this.storeDepth(row.id, depth);
         newDepth = depth;
       }
       if (this.canRead()) await this.charts.get(row.symbol, interval, Date.now(), this.shutdown.signal, row.product, false);
@@ -192,10 +263,16 @@ export class BinanceMarketIntelligence {
       freshness: now - value.observedAt! >= tickerMaxAge ? "stale" : "fresh" } : null;
   }
 
-  private async json(url: string): Promise<unknown> {
+  private storeDepth(id: BinanceInstrumentId, depth: Depth) {
+    this.depth.delete(id);
+    this.depth.set(id, depth);
+    if (this.depth.size > depthCacheLimit) this.depth.delete(this.depth.keys().next().value!);
+  }
+
+  private async json(url: string, signal = this.shutdown.signal): Promise<unknown> {
     try {
       const response = await this.request(url, { redirect: "error",
-        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(3_500)]) });
+        signal: AbortSignal.any([this.shutdown.signal, signal, AbortSignal.timeout(3_500)]) });
       if (!response.ok) {
         await response.body?.cancel();
         return undefined;
@@ -238,9 +315,9 @@ export class BinanceMarketIntelligence {
     return result.size ? result : undefined;
   }
 
-  private async readDepth(row: BinanceCatalogueInstrument, now: number): Promise<Depth> {
+  private async readDepth(row: BinanceCatalogueInstrument, now: number, signal?: AbortSignal): Promise<Depth> {
     const params = new URLSearchParams({ symbol: row.symbol, limit: String(MARKET_DEPTH_LEVELS) });
-    const raw = data(await this.json(`${host(row.product)}/depth?${params}`));
+    const raw = data(await this.json(`${host(row.product)}/depth?${params}`, signal));
     const levels = (side: unknown) => Array.isArray(side) && side.length <= MARKET_DEPTH_LEVELS ? side.flatMap((level: unknown) =>
       Array.isArray(level) && positive(level[0]) && positive(level[1]) ? [{ price: level[0], quantity: level[1] }] : []) : undefined;
     const bids = levels(raw?.bids);

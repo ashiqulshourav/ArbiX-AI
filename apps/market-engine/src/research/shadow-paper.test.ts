@@ -104,6 +104,9 @@ it("records a later depth-backed shadow entry and protective exit without a runt
     openPosition: null,
   });
   expect(modeled?.fills[0]).toEqual(open?.fills[0]);
+  const restarted = { ...dataset, depth: dataset.depth.map((bar) => bar.book?.updateId === 202 ? { ...bar, newSession: true as const } : bar) };
+  const afterStop = await spotResearchReplay(restarted, new AbortController().signal, { maximum: "1000", maximumNotional: null });
+  expect(afterStop.results.find(({ strategy }) => strategy === "breakout")?.shadow?.fills).toEqual([]);
 });
 
 it("takes the first usable archived depth after modeled candle release and stops at the bounded window", async () => {

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadResearchWorkspace } from "../api";
-import { SavedValidation } from "./StrategyResearch";
+import { ForwardShadow, SavedValidation } from "./StrategyResearch";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -23,5 +23,26 @@ describe("saved research validation", () => {
     fireEvent.change(screen.getByLabelText("Instrument"), { target: { value: "binance:spot:SOLUSDT" } });
     expect(screen.getByText("Approval expired")).toBeTruthy();
     expect(screen.queryByText("No operator approval")).toBeNull();
+  });
+
+  it("decodes and renders independent shadow controls with breakout as the default result view", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      interactive: true, strategies: [], news: { sources: [], events: [] }, screen: null, run: null, comparisons: [], datasets: [],
+      shadow: { state: "stopped", startedAt: null, endsAt: null, attempts: 0, saved: 0, message: null, instruments: [],
+        results: [{ instrumentId: "binance:spot:BTCUSDT", strategyId: "breakout", samples: 3, closed: 1,
+          net: "0.02", drawdown: "0.1", open: false, approval: "unapproved", evidenceReady: false }] },
+    })));
+    const value = await loadResearchWorkspace(new AbortController().signal);
+    const start = vi.fn();
+    const stop = vi.fn();
+    const { rerender } = render(<ForwardShadow value={value} disabled={false} start={start} stop={stop} />);
+    expect(screen.getByText("BTCUSDT Spot")).toBeTruthy();
+    expect(screen.getByText("No operator approval")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start shadow" }));
+    expect(start).toHaveBeenCalledWith({ symbols: ["BTCUSDT", "SOLUSDT", "XRPUSDT"], minutes: 3 });
+    rerender(<ForwardShadow value={{ ...value, shadow: { ...value.shadow!, state: "running" } }} disabled={false} start={start} stop={stop} />);
+    expect((screen.getByRole("button", { name: "Start shadow" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Stop shadow" }));
+    expect(stop).toHaveBeenCalledOnce();
   });
 });

@@ -117,3 +117,28 @@ $env:ARBIX_RESEARCH_VALIDATION_PATH = (Resolve-Path 'tmp/final-strategy-plan/val
 ```
 
 Open [Strategies](http://127.0.0.1:5173/strategies). The terminal reads the snapshot once on startup. Reindex offline and restart the preview to display a later batch. The configured research manifest, when present, can supply a read-only approval projection in preview. Preview has no trading control or financial ledger. Press **Enter** in the original launcher to close it. The index does not write the approval manifest. The existing approval parser, catalogue gate and runtime controls continue to govern admission.
+
+### Run and resume shadow research from the dashboard
+
+Use a dedicated Development launch and close the previous 5173 launcher first. Verify the current checkout bundle with the preparation command's `--verify` option. If stale, run the documented preparation once after the old launcher releases its checkout lock. Run the profile commands from the checkout root. [Bundle preparation](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
+```powershell
+$env:ARBIX_SPOT_PAPER = '0'
+$env:ARBIX_FUTURES_PAPER = '0'
+$env:ARBIX_SPOT_PAPER_AUTOMATION = '0'
+$env:ARBIX_FUTURES_PAPER_AUTOMATION = '0'
+$env:ARBIX_LIVE_TRADING = '0'
+Remove-Item Env:ARBIX_READ_ONLY_PREVIEW -ErrorAction SilentlyContinue
+$env:ARBIX_RESEARCH_SHADOW_DIR = Join-Path (Get-Location).Path 'tmp\operator-shadow'
+$env:ARBIX_RESEARCH_VALIDATION_PATH = (Resolve-Path 'tmp/final-strategy-plan/validation-index.json').Path
+.\scripts\Start-Arbix.ps1
+```
+
+1. Open [Strategies](http://127.0.0.1:5173/strategies) or [Backtesting](http://127.0.0.1:5173/backtesting). The **Forward shadow research** section starts idle. **Start shadow** is independent of the trading controls. The historical index is optional. Remove its environment variable if there is no saved file.
+2. Leave the default preselected **BTCUSDT, SOLUSDT, XRPUSDT** and choose 1–4 minutes. The default is three minutes. To run a different predeclared scope, enter one to three unique Binance Spot USDT symbols. Choose **Start shadow** once. The bounded public screen requires current tradable Spot rules and at least 10 million USDT in recent 24h quote volume. Each qualifying symbol is sampled serially using fresh closed 1m candles and depth through the existing market reader. [Binance Spot rules](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/general#exchange-information) · [Binance Spot ticker and depth](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/market)
+3. Review **Result strategy**, which defaults to breakout. Every valid observation evaluates all six unchanged v1 strategies, including SMC. Changing the result view does not change the simulation. Closed trades, net, sampled drawdown, open simulations and operator approval use persisted observations. A missing observation is reported without a synthetic fill.
+4. Choose **Stop shadow** or wait for the timer. Stop cancels public reads, blocks new samples and preserves existing simulations. It never forces an exit. When the status is **stopped** or **failed**, press **Enter** in the original launcher to close the API. To resume, use the same directory, select the same instruments and click **Start shadow** explicitly. Open positions and closed results replay from the saved tape. A pending entry from the previous session is discarded. After any gap, closed candles newly received at resume can warm up the indicators. They supply no past depth or synthetic fills.
+
+Each observation and its original depth, rule receipt time and session boundary publish atomically to a separate instrument tape. This dashboard workspace begins its own tapes. Existing CLI reports remain in the preserved validation index and directory. Keep all results and sampled gaps when comparing periods. The limits are eight tapes per workspace and 120 observations per tape. After observation 100, subsequent snapshots only manage existing simulations. At the hard limit or if rules change, retain the tape and review any unresolved position before opening a new research workspace.
+
+The dashboard can show whether the saved historical counts and current same-scope shadow counts meet numeric thresholds for review. Shadow trades remain simulated evidence. A manually reviewed instrument-specific approval and a fresh eligible execution catalogue are still required for Stage 2. The independent Backtesting dataset and chronological holdout split remain controlled by the existing manifest. Historical replay and forward capture cannot run concurrently.

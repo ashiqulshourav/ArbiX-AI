@@ -1,5 +1,5 @@
 import { createBinanceCatalogue } from "../market/binance-catalogue.js";
-import { binanceInstrumentId } from "@arbix/shared-types";
+import { binanceInstrumentId, type BinanceCatalogueInstrument } from "@arbix/shared-types";
 import { marketCandleStart } from "../market/candle-window.js";
 import { MARKET_METADATA_MAX_AGE_MS } from "../market/market-rule-metadata.js";
 import { sharedQuantityGrid } from "../market/quantity-grid.js";
@@ -16,7 +16,7 @@ export const feeAssumptions = {
 } as const;
 export const defaultResearchSymbol = "ETHUSDT";
 const interval = "1m";
-const slippageBps = "3";
+export const shadowSlippageBps = "3";
 const minute = 60_000;
 const timestamp = (value: unknown) => integer(value, 1, 8.64e15);
 
@@ -57,8 +57,13 @@ function readRules(value: unknown, symbol: string) {
     evidence: { [instrumentId]: { fee: { source: feeAssumptions.status, buyTaker: feeAssumptions.buy, sellTaker: feeAssumptions.sell } } },
   } });
   const row = catalogue.find(instrumentId);
+  return { ...researchRules(row, symbol), observedAt: receipt.receivedAt };
+}
+
+export function researchRules(row: BinanceCatalogueInstrument | undefined, symbol: string) {
   if (!row || row.quoteAsset !== "USDT" || `${row.baseAsset}USDT` !== symbol ||
-      row.reasons.some((reason) => reason !== "liquidity-unavailable" && reason !== "resource-budget-unavailable")) {
+      row.product !== "spot" || row.reasons.some((reason) =>
+        reason !== "liquidity-unavailable" && reason !== "resource-budget-unavailable" && reason !== "fee-unavailable")) {
     throw new Error("Required Binance Spot trading rules are unavailable.");
   }
   const { rules } = row;
@@ -67,7 +72,7 @@ function readRules(value: unknown, symbol: string) {
     marketMinQuantity: rules.marketMinQuantity ?? undefined, marketMaxQuantity: rules.marketMaxQuantity ?? undefined }]);
   if (!grid?.maximum || !rules.marketMinNotional) throw new Error("Missing Binance research size bounds.");
   return { rules, step: grid.step.toFixed(), minimum: grid.minimum.toFixed(), maximum: grid.maximum.toFixed(),
-    minNotional: rules.marketMinNotional, observedAt: receipt.receivedAt };
+    minNotional: rules.marketMinNotional };
 }
 
 export function readHistory(value: unknown, symbol = defaultResearchSymbol) {
@@ -107,7 +112,7 @@ export function makeSpotResearchDataset(historyInput: unknown, forwardInputs: re
   const dataset = parseReplayDatasets({ version: 1, datasets: [{ id: "ethusdt-1m-isolated-research",
     source: "recorded", instrumentId: binanceInstrumentId("spot", symbol), interval, trainPercent: 70,
     bars: [...history.bars, ...forward.map(({ bar }) => bar)], step: history.rules.step, minimum: history.rules.minimum,
-    minNotional: history.rules.minNotional, fees: feeAssumptions, slippageBps }] })[0]!;
+    minNotional: history.rules.minNotional, fees: feeAssumptions, slippageBps: shadowSlippageBps }] })[0]!;
   return { dataset, history, forward };
 }
 
@@ -123,5 +128,5 @@ export function makeHistoricalDepthDataset(candleInput: unknown, ruleInput: unkn
   return { rules, dataset: parseReplayDatasets({ version: 1, datasets: [{ id: "spot-1m-depth-history",
     source: "recorded", instrumentId: binanceInstrumentId("spot", symbol), interval, trainPercent: 70,
     bars: items, step: rules.step, minimum: rules.minimum, minNotional: rules.minNotional,
-    fees: feeAssumptions, slippageBps }] })[0]! };
+    fees: feeAssumptions, slippageBps: shadowSlippageBps }] })[0]! };
 }

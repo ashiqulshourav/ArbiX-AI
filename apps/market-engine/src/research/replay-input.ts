@@ -12,6 +12,9 @@ export interface RecordedCandle { candle: TerminalCandle; availableAt: number }
 export interface RecordedStep extends RecordedCandle {
   book: (OrderBookSnapshot & { observedAt: number; availableAt: number }) | null;
   mark: { price: string; observedAt: number; availableAt: number } | null;
+  warmup?: TerminalCandle[];
+  newSession?: true;
+  entriesBlocked?: true;
 }
 export interface ReplayDataset {
   id: string;
@@ -79,7 +82,7 @@ function levels(input: unknown, direction: 1 | -1): PriceLevel[] {
   return result;
 }
 
-function parseStep(input: unknown, interval: TerminalInterval): RecordedStep {
+function parseStep(input: unknown, interval: TerminalInterval, forward: boolean): RecordedStep {
   const value = object(input);
   const step = parseCandle(value, interval);
   const market = value.book === undefined || value.book === null ? null : object(value.book);
@@ -90,12 +93,30 @@ function parseStep(input: unknown, interval: TerminalInterval): RecordedStep {
     if (observedAt > availableAt || availableAt > step.availableAt) throw new Error("Future book or mark data entered a replay step.");
     return { observedAt, availableAt };
   };
+  const warmup = forward && value.warmup !== undefined ? limited(value.warmup, 89, (bar) =>
+    parseCandle({ ...object(bar), availableAt: step.availableAt }, interval).candle) : undefined;
+  if (warmup?.some((bar, index) => marketCandleStart(bar.time, interval, 1) !== (warmup[index + 1]?.time ?? step.candle.time))) {
+    throw new Error("Shadow context must be contiguous and precede its observed closed candle.");
+  }
   return { ...step, book: market && { ...timing(market), bids: levels(market.bids, -1), asks: levels(market.asks, 1),
     updateId: integer(market.updateId, 1, Number.MAX_SAFE_INTEGER) },
-  mark: mark && { ...timing(mark), price: positive(mark.price) } };
+  mark: mark && { ...timing(mark), price: positive(mark.price) },
+    ...(warmup && { warmup }), ...(forward && value.newSession === true && { newSession: true }),
+    ...(forward && value.entriesBlocked === true && { entriesBlocked: true }) };
 }
 
 export function parseReplayDatasets(input: unknown): ReplayDataset[] {
+  return parseDatasets(input, false);
+}
+
+export function parseShadowTape(input: unknown): ReplayDataset {
+  const [dataset] = parseDatasets({ version: 1, datasets: [input] }, true);
+  if (!dataset || !dataset.instrumentId.startsWith("binance:spot:") || dataset.interval !== "1m" ||
+      dataset.source !== "recorded" || dataset.depth.some((bar) => !bar.book)) throw new Error("Invalid recorded Spot shadow tape.");
+  return dataset;
+}
+
+function parseDatasets(input: unknown, forward: boolean): ReplayDataset[] {
   const root = object(input);
   if (root.version !== 1) throw new Error("Invalid replay dataset version.");
   const seen = new Set<string>();
@@ -106,12 +127,13 @@ export function parseReplayDatasets(input: unknown): ReplayDataset[] {
     seen.add(id);
     const instrumentId = instrument(row.instrumentId);
     const interval = intervalOf(row.interval);
-    const depth = ordered(ordered(limited(row.bars, replayLimit, (bar) => parseStep(bar, interval)),
+    const depth = ordered(ordered(limited(row.bars, replayLimit, (bar) => parseStep(bar, interval, forward)),
       (bar) => bar.candle.time), (bar) => bar.availableAt);
     const books = depth.flatMap((bar) => bar.book ? [bar.book] : []);
     ordered(ordered(books, (book) => book.observedAt), (book) => book.updateId);
     ordered(depth.flatMap((bar) => bar.mark ? [bar.mark] : []), (mark) => mark.observedAt);
-    if (depth.length < 60) throw new Error("Replay needs at least 60 recorded bars for chronological evaluation.");
+    if (depth.length < (forward ? 1 : 60)) throw new Error(forward ? "Shadow needs a recorded observation." :
+      "Replay needs at least 60 recorded bars for chronological evaluation.");
     const higher = row.context === undefined || row.context === null ? null : object(row.context);
     const higherInterval = higher ? intervalOf(higher.interval) : null;
     if (higher && (instrument(higher.instrumentId) !== instrumentId || !higherInterval ||
