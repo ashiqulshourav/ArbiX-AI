@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, NavLink, useMatch } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import {
   TERMINAL_PAGE_SIZE, type TerminalProjection, type TerminalChart, type TerminalPosition,
 } from "../../../../packages/shared-types/src/terminal";
@@ -13,12 +13,13 @@ const markLabel = { fresh: "Fresh", stale: "Stale", unavailable: "Unavailable" }
 const productLabel = { spot: "Spot", usdm: "USDⓈ-M Futures" } as const;
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
-function useTerminalProjection(offset: number | undefined, chartId: string | undefined) {
+export function useTerminalProjection(enabled: boolean, offset: number | undefined, chartId: string | undefined) {
   const [state, setState] = useState<{
     projection: TerminalProjection | null; chart?: TerminalChart | null; error?: string;
   }>({ projection: null });
 
   useEffect(() => {
+    if (!enabled) return;
     const session = new AbortController();
     let timer: number | undefined;
     let pendingChart = chartId;
@@ -52,21 +53,22 @@ function useTerminalProjection(offset: number | undefined, chartId: string | und
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [offset, chartId]);
+  }, [enabled, offset, chartId]);
 
   return state;
 }
 
-function Portfolio({ projection, stale }: { projection: TerminalProjection; stale: boolean }) {
+function Portfolio({ projection, stale, product }: { projection: TerminalProjection; stale: boolean; product?: "spot" | "usdm" }) {
   const valuation = stale ? "Stale snapshot" : markLabel[projection.total.freshness];
   return <>
-    <div className="terminal-metrics">
+    {!product && <div className="terminal-metrics">
       <MetricCard label="Total portfolio · USDT" value={display(projection.total.equity)} note={valuation} icon="wallet" />
       <MetricCard label="Realized P&L · USDT" value={display(projection.total.realizedPnl)} note="Closed positions" icon="activity" tone="green" />
       <MetricCard label="Unrealized P&L · USDT" value={display(projection.total.unrealizedPnl)} note={valuation} icon="spark" tone="amber" />
-    </div>
+    </div>}
     <div className="terminal-accounts">
-      {([["Spot", projection.spot], ["USDⓈ-M Futures", projection.futures]] as const).map(([title, account]) => account ?
+      {([["Spot", projection.spot, "spot"], ["USDⓈ-M Futures", projection.futures, "usdm"]] as const)
+        .filter(([, , market]) => !product || product === market).map(([title, account]) => account ?
         <SectionCard key={title} title={title} action={<StatusBadge tone={account.freshness === "fresh" && !stale ? "teal" : "warning"}>
           {stale ? "Stale" : markLabel[account.freshness]}
         </StatusBadge>}>
@@ -168,18 +170,9 @@ function CandleChart({ chart }: { chart: TerminalChart }) {
   </div>;
 }
 
-export function TradingTerminal() {
-  const positions = useMatch("/terminal/positions") !== null;
-  const [offset, setOffset] = useState(0);
-  const [chartId, setChartId] = useState<string>();
-  const { projection, chart, error } = useTerminalProjection(positions ? offset : undefined, positions ? chartId : undefined);
-  const page = projection?.positions;
-  const pageReady = page?.offset === offset;
-  const isPaper = projection?.source === "spot-paper";
-  const [light, setLight] = useState(() => localStorage.getItem("arbix-terminal-theme") === "light");
+export function SpotEngineControl({ control, stale }: { control: NonNullable<TerminalProjection["spotControl"]>; stale: boolean }) {
   const [pending, setPending] = useState(false);
   const [controlError, setControlError] = useState<string>();
-  const control = projection?.spotControl;
   const request = async (action: Parameters<typeof postSpotPaperControl>[0]) => {
     if (action === "recover" && !window.confirm("Start Binance public data for guarded exits of retained paper inventory?")) return;
     setPending(true);
@@ -188,47 +181,104 @@ export function TradingTerminal() {
     catch (error) { setControlError(error instanceof Error ? error.message : "Spot paper control failed."); }
     finally { setPending(false); }
   };
-  const movePage = (next: number) => {
-    setOffset(next);
-    setChartId(undefined);
-  };
-  return <div className={`terminal-shell${light ? " terminal-shell--light" : ""}`}>
-    <header className="terminal-header">
-      <Link to="/" className="terminal-brand">ArbiX<span>AI</span></Link>
-      <nav aria-label="Trading terminal">
-        <NavLink to="/terminal" end>Portfolio</NavLink>
-        <NavLink to="/terminal/positions">Positions</NavLink>
-        <Link to="/">Legacy dashboard</Link>
-      </nav>
-      <button type="button" className="refresh-button" onClick={() => {
-        localStorage.setItem("arbix-terminal-theme", light ? "dark" : "light");
-        setLight(!light);
-      }}>{light ? "Dark mode" : "Light mode"}</button>
-      <StatusBadge tone="warning">{isPaper ? "SPOT PAPER" : projection ? "DEMO DATA" : "TERMINAL"}</StatusBadge>
-    </header>
-    <main className="main-content overview-page">
-      <div className="terminal-title">
-        <div><p>BINANCE / SPOT + USDⓈ-M</p><h1>{positions ? "Positions" : "Trading terminal"}</h1></div>
-        <span>{projection ? `${isPaper ? "Ledger" : "Fixture"} snapshot ${new Date(projection.asOf).toISOString().slice(11, 19)} UTC` : "Waiting for status"}</span>
+  return <section className="engine-control" aria-label="Spot paper control">
+    <div className="engine-control__summary">
+      <div className="engine-control__state">
+        <span className="engine-control__label">Spot paper</span><strong>{control.mode.toUpperCase()}</strong>
+        {control.readOnly && <StatusBadge tone="warning">Read-only preview</StatusBadge>}
       </div>
-      {control && <SectionCard title="Spot paper control" action={<StatusBadge>{control.readOnly ? "Read-only preview" : control.mode.toUpperCase()}</StatusBadge>}>
-        <p>{control.automation ? "Strategy automation opted in" : "Strategy automation off"} · {control.openPositions} open · Futures inactive</p>
-        {control.latched && <p>Emergency or restart latch active.</p>}
-        {(controlError ?? control.issue) && <p role="status">{controlError ?? control.issue}</p>}
-        {!control.readOnly && <div className="terminal-actions">
-          <button type="button" className="refresh-button" disabled={pending || !control.canStart} onClick={() => void request("start")}>Start Spot</button>
-          <button type="button" className="refresh-button" disabled={control.mode === "stopped"} onClick={() => void request("stop")}>Stop Spot</button>
-          <button type="button" className="refresh-button" onClick={() => void request("emergency-stop")}>Emergency stop</button>
-          {control.canRecover && <button type="button" className="refresh-button" disabled={pending} onClick={() => void request("recover")}>Recover open inventory</button>}
-          {control.canReset && <button type="button" className="refresh-button" disabled={pending} onClick={() => void request("reset")}>Reset Spot latch</button>}
-        </div>}
-      </SectionCard>}
+      <div className="engine-control__metrics">
+        <span>{control.automation ? "Strategy automation opted in" : "Strategy automation off"}</span>
+        <span>{control.openPositions} open</span><span>Futures inactive</span>
+      </div>
+      {control.latched && <div className="engine-control__shutdown">Emergency or restart latch active</div>}
+      {(controlError ?? control.issue) && <div className="engine-control__error" role="status">{controlError ?? control.issue}</div>}
+    </div>
+    {!control.readOnly && <div className="engine-control__actions">
+      <button type="button" className="engine-control__button engine-control__button--start"
+        disabled={stale || pending || !control.canStart} onClick={() => void request("start")}>Start Spot</button>
+      <button type="button" className="engine-control__button engine-control__button--stop"
+        disabled={!stale && control.mode === "stopped"} onClick={() => void request("stop")}>Stop Spot</button>
+      <button type="button" className="engine-control__button engine-control__button--emergency"
+        onClick={() => void request("emergency-stop")}>Emergency stop</button>
+      {control.canRecover && <button type="button" className="engine-control__button" disabled={stale || pending}
+        onClick={() => void request("recover")}>Recover open inventory</button>}
+      {control.canReset && <button type="button" className="engine-control__button" disabled={stale || pending}
+        onClick={() => void request("reset")}>Reset Spot latch</button>}
+    </div>}
+  </section>;
+}
+
+export type TerminalSection = "home" | "markets" | "spot" | "futures" | "positions" | "strategies" | "news" | "backtesting" | "performance" | "risk" | "settings";
+export type TerminalOutlet = {
+  terminal: ReturnType<typeof useTerminalProjection>;
+  offset: number; chartId?: string; movePage: (next: number) => void; selectChart: (id: string) => void;
+  light: boolean; toggleTheme: () => void;
+};
+
+const sectionTitles: Record<TerminalSection, string> = {
+  home: "Home", markets: "Markets", spot: "Spot", futures: "USDⓈ-M Futures", positions: "Positions", strategies: "Strategies",
+  news: "News", backtesting: "Backtesting", performance: "Performance", risk: "Risk Management", settings: "Settings",
+};
+
+export function TradingTerminal({ section = "home" }: { section?: TerminalSection }) {
+  const { terminal: { projection, chart, error }, offset, chartId, selectChart, movePage, light, toggleTheme } = useOutletContext<TerminalOutlet>();
+  const page = projection?.positions;
+  const pageReady = page?.offset === offset;
+  const isPaper = projection?.source === "spot-paper";
+  const demo = projection?.source === "fixture";
+  const positions = section === "positions";
+  return <div className="overview-page">
+      <div className="terminal-title">
+        <div><p>BINANCE / SPOT + USDⓈ-M</p><h1>{sectionTitles[section]}</h1></div>
+        {projection && <span>{demo ? "Demo" : "Paper ledger"} snapshot {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
+      </div>
+      {demo && <div className="terminal-demo-notice"><StatusBadge tone="warning">DEMO DATA</StatusBadge> Fixture prices, positions, and balances are simulated.</div>}
       {error && <ErrorState title={projection ? "Terminal snapshot is stale" : "Terminal data unavailable"} message={error} />}
-      {!projection && !error && <LoadingState label="Loading fixture data" />}
-      {projection && !positions && <Portfolio projection={projection} stale={!!error} />}
+      {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
+      {projection && (section === "home" || section === "performance") && <Portfolio projection={projection} stale={!!error} />}
+      {projection && section === "spot" && <Portfolio projection={projection} stale={!!error} product="spot" />}
+      {section === "futures" && <>
+        <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
+          <p>USDⓈ-M execution and leverage controls are unavailable. Fixture balances illustrate the Futures layout.</p>
+        </SectionCard>
+        {demo && <Portfolio projection={projection} stale={!!error} product="usdm" />}
+      </>}
+      {section === "markets" && <SectionCard title="Binance market coverage">
+        <div className="scanner-table-scroll"><table className="data-table">
+          <thead><tr><th>Market</th><th>Scope</th><th>Availability</th></tr></thead>
+          <tbody>
+            <tr><td><Link to="/spot">Spot</Link></td><td>USDT spot instruments</td>
+              <td>{demo ? "BTC/USDT and ETH/USDT fixtures" : "Instrument discovery requires a supervised Spot session"}</td></tr>
+            <tr><td><Link to="/futures">USDⓈ-M Futures</Link></td><td>USDT perpetuals</td><td>Inactive</td></tr>
+          </tbody>
+        </table></div>
+      </SectionCard>}
+      {section === "strategies" && <SectionCard title="Spot trend following"
+        subtitle="Experimental paper strategy · v1" action={<StatusBadge>{projection?.spotControl?.automation ? "Opted in" : "Automation off"}</StatusBadge>}>
+        <dl className="terminal-account">
+          <div><dt>Inputs</dt><dd>Sampled mid-price, volatility, spread and depth</dd></div>
+          <div><dt>Protection</dt><dd>Stop-loss, take-profit and holding-time limit</dd></div>
+          <div><dt>Performance evidence</dt><dd>Unverified</dd></div>
+        </dl>
+      </SectionCard>}
+      {section === "news" && <SectionCard title="News feed unavailable"><p>No news source is configured.</p></SectionCard>}
+      {section === "backtesting" && <SectionCard title="Backtesting workspace">
+        <p>Binance directional backtest results are unavailable.</p><Link to="/performance">View paper performance</Link>
+      </SectionCard>}
+      {section === "risk" && <SectionCard title="Spot paper exposure">
+        <dl className="terminal-account">
+          <div><dt>Available cash</dt><dd>{isPaper ? `${display(projection.spot.balance)} USDT` : "Unavailable"}</dd></div>
+          <div><dt>Capital in open positions</dt><dd>{isPaper ? `${display(projection.spot.reservedCapital)} USDT` : "Unavailable"}</dd></div>
+          <div><dt>Emergency or restart latch</dt><dd>{projection?.spotControl ? projection.spotControl.latched ? "Active" : "Clear" : "See Engine Control"}</dd></div>
+        </dl>
+      </SectionCard>}
+      {section === "settings" && <SectionCard title="Appearance" subtitle="Stored on this browser">
+        <button type="button" className="refresh-button" onClick={toggleTheme}>{light ? "Switch to dark mode" : "Switch to light mode"}</button>
+      </SectionCard>}
       {positions && page && <>
         <SectionCard title={isPaper ? "Spot positions" : "Open positions"} action={<span className="terminal-count">{page.total} {isPaper ? "in paper ledger" : "in fixture"}</span>}>
-          {pageReady ? <PositionTable key={offset} rows={page.rows} total={page.total} offset={offset} select={setChartId} chartId={chartId} paper={isPaper} />
+          {pageReady ? <PositionTable key={offset} rows={page.rows} total={page.total} offset={offset} select={selectChart} chartId={chartId} paper={isPaper} />
             : <div className="terminal-scroll"><LoadingState label="Loading positions page" /></div>}
           <div className="terminal-pagination">
             <span>{pageReady && (page.rows.length ? `${offset + 1}–${offset + page.rows.length} of ${page.total}` : "No positions on this page")}</span>
@@ -244,6 +294,5 @@ export function TradingTerminal() {
             : <p className="terminal-chart-hint">{chart === null ? "Chart unavailable." : chartId ? "Loading chart…" : "Select a position to view its chart."}</p>}
         </SectionCard>}
       </>}
-    </main>
   </div>;
 }

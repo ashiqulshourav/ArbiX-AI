@@ -325,3 +325,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added the separate Spot ledger, versioned strategy registry and guarded Binance Spot lifecycle. IOC fills commit atomically. Partial exits retain inventory and cost basis. Stops, recovery intents and the fee basis persist across reopen. Extended the existing trading terminal with ledger-backed positions, separate estimate and settlement fields, Spot controls and a saved theme.
 - On the worktree based on `20e602b`, verified isolated SQLite lifecycle, strategy and UI fixtures with serial tests and sequential typechecks. The existing listener prevented refreshing the local browser preview during this task. Legacy acceptance, production deployment and Futures execution remain pending. [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper)
+
+## 2026-12-22 | Unified trading terminal navigation
+
+- Moved the Binance terminal into the existing dashboard shell. The shared header uses the current session's existing controls, and Settings persists the shell theme. Kept the arbitrage routes under **Legacy tools**.
+- Added a dashboard-only fixture preview running on loopback port 5174. It has no runtime or upstream API connection, and rejects mutation methods. [Preview and verification](TESTING_AND_ACCEPTANCE.md#unified-trading-terminal-navigation)

@@ -27,6 +27,8 @@ Published phase labels come from Git or the implementation handoff. The roadmap 
 
 **Binance trading terminal Phase 2 is implemented for opt-in Spot paper.** It reuses the Phase 1 terminal and has an isolated position ledger, guarded protection and a versioned strategy registry. A supervised public-book session, live depth and affordability checks, and out-of-sample research remain acceptance work. No production deployment or legacy removal is approved. Futures position, funding and margin integration remains a separately gated milestone. [Architecture](ARCHITECTURE.md#binance-spot-paper-phase-2) · [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper)
 
+The unified Binance sidebar and dashboard-only fixture preview are available for operator design review. News and Backtesting navigation shows unavailable data. Legacy arbitrage tools remain available pending a separate dependency and evidence review. [Preview](../README.md#trading-terminal-fixture-preview)
+
 **OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending.** The latest 30-minute BTC run passed all ten dashboard checkpoints and failed the RSS growth gate at 74.78 MiB against 64 MiB. The earlier runner pass lacks matching dashboard evidence. The proxy pooling fix has offline evidence. Follow the approved preflight and stage sequence. A single `btc30` run must pass the runner and dashboard gates before `btceth2h`, followed by `btcethsol24h` after the 2-hour stage passes. Each stage retains the runbook's freshness, outage, resource, drill, dashboard and teardown criteria. [Latest review](TESTING_AND_ACCEPTANCE.md#ops-02-observer-rss-follow-up) · [Operator runbook](OPS_02_PUBLIC_SOAK.md)
 
 ### What current evidence supports

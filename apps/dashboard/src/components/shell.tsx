@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { NavLink, Outlet, useLocation, useOutletContext } from "react-router-dom";
+import { Link, Outlet, useLocation, useOutletContext } from "react-router-dom";
 import {
   loadOverview,
   postEngineControl,
@@ -11,16 +11,31 @@ import {
 } from "../api";
 import { Icon, type IconName } from "./icons";
 import { ExchangeStatus, StatusBadge } from "./ui";
+import { SpotEngineControl, useTerminalProjection, type TerminalOutlet } from "../pages/TradingTerminal";
 
-const navigation: Array<{ label: string; path: string; icon: IconName }> = [
-  { label: "Overview", path: "/", icon: "overview" },
-  { label: "Trading Terminal", path: "/terminal", icon: "activity" },
+type NavigationItem = { label: string; path: string; icon: IconName };
+const navigation: NavigationItem[] = [
+  { label: "Home", path: "/", icon: "overview" },
   { label: "Markets", path: "/markets", icon: "markets" },
+  { label: "Spot", path: "/spot", icon: "paper" },
+  { label: "Futures", path: "/futures", icon: "activity" },
+  { label: "Positions", path: "/positions", icon: "wallet" },
+  { label: "Strategies", path: "/strategies", icon: "spark" },
+  { label: "News", path: "/news", icon: "books" },
+  { label: "Backtesting", path: "/backtesting", icon: "clock" },
+  { label: "Performance", path: "/performance", icon: "activity" },
+  { label: "Risk Management", path: "/risk", icon: "risk" },
+  { label: "Settings", path: "/settings", icon: "system" },
+];
+
+const legacyNavigation: NavigationItem[] = [
+  { label: "Arbitrage overview", path: "/overview", icon: "overview" },
+  { label: "Exchange markets", path: "/legacy/markets", icon: "markets" },
   { label: "Arbitrage Scanner", path: "/scanner", icon: "scanner" },
   { label: "Order Books", path: "/order-books", icon: "books" },
   { label: "Paper Trading", path: "/paper-trading", icon: "paper" },
   { label: "Paper Execution Monitor", path: "/paper-execution", icon: "activity" },
-  { label: "Risk Management", path: "/risk", icon: "risk" },
+  { label: "Arbitrage risk", path: "/legacy/risk", icon: "risk" },
   { label: "System Monitor", path: "/system", icon: "system" },
 ];
 
@@ -29,7 +44,7 @@ const paperAutomationLabels = {
   disabled: "Disabled", idle: "Enabled for this launch", watching: "Watching books", rechecking: "Rechecking", paused: "Paused",
 };
 
-function useOverviewSnapshot(route: string | undefined, includeOpportunitySummary: boolean) {
+function useOverviewSnapshot(route: string | undefined, includeOpportunitySummary: boolean, enabled: boolean) {
   const [loaded, setLoaded] = useState<{
     route?: string; includeOpportunitySummary: boolean; snapshot: OverviewSnapshot; at: number;
   } | null>(null);
@@ -38,6 +53,7 @@ function useOverviewSnapshot(route: string | undefined, includeOpportunitySummar
   const refreshWaiters = useRef<Array<() => void>>([]);
 
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     let timer: number | undefined;
     const controller = new AbortController();
@@ -58,7 +74,7 @@ function useOverviewSnapshot(route: string | undefined, includeOpportunitySummar
       controller.abort();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [refreshKey, route, includeOpportunitySummary]);
+  }, [refreshKey, route, includeOpportunitySummary, enabled]);
 
   const current = loaded?.route === route && loaded?.includeOpportunitySummary === includeOpportunitySummary ? loaded : null;
   return {
@@ -246,7 +262,7 @@ function EngineControl({
             <button
               type="button"
               className="engine-control__button engine-control__button--emergency"
-              disabled={emergencyPending || engineStatus?.canEmergencyStop === false}
+          disabled={emergencyPending || engineStatus?.status === "not-initialized" || engineStatus?.canEmergencyStop === false}
               onClick={() => void runCommand("emergency-stop")}
             >
               {emergencyPending ? "Engaging..." : "Emergency stop"}
@@ -313,18 +329,50 @@ function EngineControl({
   );
 }
 
-export function DashboardShell() {
+export function DashboardShell({ terminalEnabled = false }: { terminalEnabled?: boolean }) {
   const location = useLocation();
   const path = location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
-  const route = path === "/paper-execution" || import.meta.env.VITE_LIGHTWEIGHT_POLLING === "1" ? path : undefined;
-  const { snapshot, refreshing, lastUpdated, refresh } = useOverviewSnapshot(route, path === "/scanner");
+  const canonical = path === "/terminal" ? "/" : path === "/terminal/positions" ? "/positions" : path;
+  const workspace = terminalEnabled && navigation.some((item) => item.path === canonical);
+  const scopedPath = path === "/overview" ? "/" : path === "/legacy/markets" ? "/markets" : path === "/legacy/risk" ? "/risk" : path;
+  const route = workspace || scopedPath === "/paper-execution" ? "/paper-execution"
+    : import.meta.env.VITE_LIGHTWEIGHT_POLLING === "1" ? scopedPath : undefined;
+  const [profile, setProfile] = useState<"fixture" | "spot-paper">();
+  const [offset, setOffset] = useState(0);
+  const [chartId, setChartId] = useState<string>();
+  const legacyEnabled = !terminalEnabled || (!workspace && profile !== "spot-paper") || profile === "fixture";
+  const { snapshot, refreshing, lastUpdated, refresh } = useOverviewSnapshot(route, path === "/scanner" && legacyEnabled, legacyEnabled);
+  const terminal = useTerminalProjection(terminalEnabled && (workspace || profile === "spot-paper" ||
+    snapshot?.status.data?.status === "not-initialized"), canonical === "/positions" ? offset : undefined,
+  canonical === "/positions" ? chartId : undefined);
+  const projection = terminal.projection;
+  const source = projection?.source;
+  useEffect(() => {
+    if (source) setProfile(source);
+  }, [source]);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [light, setLight] = useState(() => localStorage.getItem("arbix-terminal-theme") === "light");
+  const toggleTheme = () => {
+    localStorage.setItem("arbix-terminal-theme", light ? "dark" : "light");
+    setLight(!light);
+  };
+  const movePage = (next: number) => { setOffset(next); setChartId(undefined); };
 
   useEffect(() => {
     setMobileOpen(false);
   }, [location.pathname]);
 
-  const activePage = navigation.find((item) => item.path === location.pathname);
+  const legacyPage = legacyNavigation.find((item) => item.path === path);
+  const activePage = navigation.find((item) => item.path === canonical) ?? legacyPage;
+  const navLink = (item: NavigationItem) => (
+    <Link key={item.path} to={item.path}
+      className={`nav-link${item.path === canonical ? " nav-link--active" : ""}`}
+      aria-current={item.path === canonical ? "page" : undefined}>
+      <Icon name={item.icon} size={18} />
+      <span>{item.label}</span>
+      <span className="nav-link__active-mark" aria-hidden="true" />
+    </Link>
+  );
   const exchangeDetails = useMemo(() => {
     const bookResource = snapshot?.orderbooks;
     const books = bookResource?.data?.orderBooks ?? null;
@@ -349,7 +397,7 @@ export function DashboardShell() {
   }, [snapshot]);
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${light ? " app-shell--light" : ""}`}>
       {mobileOpen ? (
         <button
           className="mobile-backdrop"
@@ -374,23 +422,15 @@ export function DashboardShell() {
           ) : null}
         </div>
 
-        <div className="sidebar__section-label">WORKSPACE</div>
+        <div className="sidebar__section-label">BINANCE WORKSPACE</div>
         <nav className="primary-nav" aria-label="Main navigation">
-          {navigation.map((item) => (
-            <NavLink
-              key={item.path}
-              to={item.path}
-              end={item.path === "/"}
-              className={({ isActive }) => `nav-link${isActive ? " nav-link--active" : ""}`}
-            >
-              <Icon name={item.icon} size={18} />
-              <span>{item.label}</span>
-              <span className="nav-link__active-mark" aria-hidden="true" />
-            </NavLink>
-          ))}
+          {navigation.map(navLink)}
         </nav>
 
-        <div className="sidebar__spacer" />
+        <details className="sidebar__legacy" open={legacyPage ? true : undefined}>
+          <summary>Legacy tools</summary>
+          <nav className="primary-nav" aria-label="Legacy tools">{legacyNavigation.map(navLink)}</nav>
+        </details>
         <div className="sidebar__paper-card">
           <div className="sidebar__paper-icon"><Icon name="shield" size={17} /></div>
           <div>
@@ -401,7 +441,7 @@ export function DashboardShell() {
         </div>
         <div className="sidebar__footer">
           <span>ARBIX-AI TERMINAL</span>
-          <span>FOUNDATION · 5.1</span>
+          <span>BINANCE SPOT / USDⓈ-M</span>
         </div>
       </aside>
 
@@ -419,11 +459,11 @@ export function DashboardShell() {
             </button>
             <div className="breadcrumbs">
               <span>Terminal</span><span className="breadcrumbs__slash">/</span>
-              <strong>{activePage?.label ?? "Overview"}</strong>
+              <strong>{activePage?.label ?? "Home"}</strong>
             </div>
           </div>
           <div className="topbar__right">
-            <div className="topbar__exchange-status" aria-label="Exchange book status">
+            {!workspace && profile !== "spot-paper" && <div className="topbar__exchange-status" aria-label="Exchange book status">
               {exchangeDetails.map(({ exchange, detail }) => {
                 return (
                   <ExchangeStatus
@@ -435,15 +475,20 @@ export function DashboardShell() {
                   />
                 );
               })}
-            </div>
-            <span className="topbar__divider" />
-            <EngineControl snapshot={snapshot} refresh={refresh} />
-            <StatusBadge tone="teal">PAPER MODE</StatusBadge>
+            </div>}
+            {projection?.spotControl ? <SpotEngineControl control={projection.spotControl} stale={!!terminal.error} />
+              : legacyEnabled && <EngineControl snapshot={snapshot} refresh={refresh} />}
+            <StatusBadge tone={workspace && projection?.source === "fixture" ? "warning" : "teal"}>
+              {workspace && projection?.source === "fixture" ? "DEMO DATA" : "PAPER MODE"}
+            </StatusBadge>
+            <button type="button" className="icon-button topbar__theme" aria-label={light ? "Switch to dark mode" : "Switch to light mode"}
+              title={light ? "Switch to dark mode" : "Switch to light mode"} onClick={toggleTheme}><Icon name={light ? "clock" : "spark"} /></button>
           </div>
         </header>
 
         <main className="main-content">
-          <Outlet context={{ snapshot, refreshing, lastUpdated, refresh }} />
+          <Outlet context={{ snapshot, refreshing, lastUpdated, refresh,
+            terminal, offset, chartId, movePage, selectChart: setChartId, light, toggleTheme } satisfies DashboardOutletContext & TerminalOutlet} />
         </main>
       </div>
     </div>

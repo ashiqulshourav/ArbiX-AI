@@ -1081,3 +1081,17 @@ pnpm --filter @arbix/shared-types typecheck
 An initial focused case found that top-level liquidity filtering made partial entries unreachable with the small strategy budget. The regime now measures bounded visible depth and the separate execution impact check still limits eligible asks. Typechecking caught a nullable fixture type and a book-depth helper inference issue which were corrected.
 
 No public feed, order, production change or build ran. The existing loopback listener held port 5173. The source routes were verified in fixtures. Public rule parity, live-book fill realism, real resource load and strategy profitability remain unverified. The initial profile enrolls up to two fee-configured instruments. Simulated fills validate the existing normalized market rules against displayed book prices. Venue reference-price and queue parity need supervised evidence. A fee-created below-lot remainder stays visible and can block clean recovery. There is no write-off, transfer or automatic restart. Legacy PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Unified trading terminal navigation
+
+On the worktree based on `95c07ca`, 19 focused dashboard tests passed serially, including 14 shell cases and five terminal cases. They verified all 11 primary links, sidebar selection and browser history, legacy route access, fixture identification, paginated positions and chart selection, theme switching, read-only Start, and the Spot emergency action's use of the Spot control route in a mocked session. Dashboard typecheck and `git diff --check` passed. Initial checks exposed Vite fixture module resolution and outdated Home link assertions. Direct fixture imports and updated route assertions resolved those failures.
+
+```powershell
+pnpm --filter @arbix/dashboard exec vitest run src/pages/TradingTerminal.test.tsx src/components/shell.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/dashboard exec vitest run src/components/shell.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/dashboard exec vitest run src/pages/TradingTerminal.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/dashboard typecheck
+pnpm --filter @arbix/dashboard dev --mode terminal-preview
+```
+
+The local preview on port 5174 served Home, Positions, Futures and the App module with HTTP 200. Its terminal response reported 100 fixture positions and returned the selected Futures chart. Scoped status reported STOPPED, zero adapters, Start disabled and automation disabled. A POST to a fixture-only probe returned HTTP 405. The existing listener on port 5173 was left untouched. No build, exchange request, trading runtime or database access occurred for the preview. Browser visual review remains with the operator. PAPER-03 execution acceptance and OPS-02 remain pending.

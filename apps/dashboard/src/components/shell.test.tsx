@@ -143,7 +143,7 @@ describe("DashboardShell engine controls", () => {
     const riskLink = screen.getByRole("link", { name: "Risk Management" });
     expect(riskLink.className).toContain("nav-link--active");
     expect(riskLink.querySelector(".nav-link__active-mark")).not.toBeNull();
-    expect(screen.getByRole("link", { name: "Overview" }).className)
+    expect(screen.getByRole("link", { name: "Home" }).className)
       .not.toContain("nav-link--active");
 
     cleanup();
@@ -152,7 +152,7 @@ describe("DashboardShell engine controls", () => {
     expect(screen.getByRole("link", { name: "Arbitrage Scanner" }).className)
       .toContain("nav-link--active");
     fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
-    expect(screen.getByRole("link", { name: "Overview" }).className)
+    expect(screen.getByRole("link", { name: "Home" }).className)
       .toContain("nav-link--active");
     fireEvent.click(screen.getByRole("button", { name: "Browser forward" }));
     expect(screen.getByRole("link", { name: "Arbitrage Scanner" }).className)

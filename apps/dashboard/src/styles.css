@@ -62,6 +62,41 @@ a:focus-visible {
   min-height: 100vh;
 }
 
+.app-shell--light {
+  color-scheme: light;
+  --surface: #ffffff;
+  --surface-raised: #edf1f6;
+  --surface-soft: #edf1f6;
+  --line: #d0d9e4;
+  --line-strong: #aebac9;
+  --text: #14202b;
+  --muted: #46566a;
+  --subtle: #46566a;
+  --text-secondary: #46566a;
+  --text-tertiary: #46566a;
+  --teal: #866200;
+  --amber: #866200;
+  --green: #116749;
+  --red: #ab3044;
+  --blue: #405e9d;
+  color: var(--text);
+  background: #f3f6fa;
+}
+
+.app-shell--light :is(.sidebar, .topbar, .metric-card, .section-card, .sidebar__paper-card, .engine-control, .engine-control-dialog) {
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.app-shell--light :is(.brand__wordmark, .nav-link, .breadcrumbs strong, .metric-card__value, .section-card__header h2,
+  .sidebar__paper-card strong, .engine-control__state strong, .engine-control-dialog h2) { color: var(--text); }
+.app-shell--light :is(.icon-button, .refresh-button, .engine-control__button) {
+  background: var(--surface-raised);
+  border-color: var(--line);
+  color: var(--text);
+}
+.app-shell--light .engine-control__button--emergency { color: var(--red); border-color: currentColor; }
+
 .sidebar {
   position: fixed;
   inset: 0 auto 0 0;
@@ -73,6 +108,7 @@ a:focus-visible {
   border-right: 1px solid var(--line);
   background: #0B0E11;
   backdrop-filter: blur(18px);
+  overflow-y: auto;
 }
 
 .brand {
@@ -81,7 +117,8 @@ a:focus-visible {
   align-items: center;
   gap: 11px;
   padding: 0 10px;
-  margin-bottom: 48px;
+  margin-bottom: 28px;
+  flex-shrink: 0;
 }
 
 .brand__mark {
@@ -133,6 +170,18 @@ a:focus-visible {
   display: grid;
   gap: 4px;
 }
+
+.sidebar__legacy { margin: 14px 0; }
+.sidebar__legacy summary {
+  padding: 8px 13px;
+  color: var(--text-secondary);
+  font-size: var(--font-small);
+  cursor: pointer;
+}
+.sidebar__legacy .primary-nav { margin-top: 4px; }
+.sidebar__legacy .nav-link { height: 36px; }
+.sidebar__legacy + .sidebar__paper-card { margin-top: auto; }
+.topbar__theme { flex-shrink: 0; }
 
 .nav-link {
   position: relative;

@@ -3,7 +3,7 @@ import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE,
   type TerminalAccountProjection, type TerminalChart, type TerminalFreshness, type TerminalPosition,
   type TerminalProduct, type TerminalProjection,
-} from "@arbix/shared-types";
+} from "../../../../packages/shared-types/src/terminal.js";
 
 const chartEpoch = Date.UTC(2026, 0, 12, 14, 0);
 const accountInputs = {

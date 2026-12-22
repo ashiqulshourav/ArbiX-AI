@@ -297,9 +297,17 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 
 ### Trading Terminal fixture preview
 
-Open **Trading Terminal** from the legacy dashboard. The portfolio is at `/terminal` and the Positions page is at `/terminal/positions`. Both are labeled **DEMO DATA** and work with the engine STOPPED. Use the [read-only preview procedure](docs/PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off) for an isolated preview after preparing and verifying the current dashboard bundle.
+The Binance terminal opens at **Home**. Use its sidebar for Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management, and Settings. **Legacy tools** contains the existing arbitrage overview, market lists, scanner, order books, paper execution monitor, risk, and system tools. Dark is the default theme. Change it from Settings or the header.
 
-The fixture portfolio shows separate Binance Spot and USDⓈ-M Futures balances and P&L, plus a consolidated valuation when marks are available. Positions are paginated and virtualized. The 100 rows are demonstration data. Select a fixture position to view its candlesticks with entry, exit, stop-loss and take-profit overlays. The terminal reads one bounded projection around once per second while visible. [Phase 1 verification](docs/TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)
+To inspect the navigation without launching ArbiX or preparing a build, run the dashboard-only fixture preview.
+
+```powershell
+pnpm --filter @arbix/dashboard dev --mode terminal-preview
+```
+
+Open [the read-only fixture preview](http://127.0.0.1:5174/). Use **Ctrl+C** in its terminal to close it. The preview serves local fixture responses, rejects mutation requests and has no upstream API proxy. Port 5173 and any existing launcher are independent of this preview.
+
+The fixture portfolio shows separate Spot and USDⓈ-M Futures values under **DEMO DATA**. The virtualized [Positions preview](http://127.0.0.1:5174/positions) presents 100 sample rows and selected-instrument candlesticks with entry, exit, stop-loss and take-profit overlays. News and Backtesting show unavailable states. Futures execution stays inactive. [Verification](docs/TESTING_AND_ACCEPTANCE.md#unified-trading-terminal-navigation)
 
 ### Binance Spot paper profile
 

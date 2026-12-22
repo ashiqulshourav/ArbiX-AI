@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { terminalFixture } from "../../../market-engine/src/api/terminal-fixture";
 import type { TerminalProjection } from "../../../../packages/shared-types/src/terminal";
-import { TradingTerminal } from "./TradingTerminal";
+import { DashboardRoutes } from "../App";
 
 afterEach(() => {
   cleanup();
@@ -40,10 +40,30 @@ it("shows read-only Spot paper positions, settled amounts and the selected termi
   expect(screen.getByText("Read-only preview")).toBeTruthy();
   expect(screen.getByText(/Futures inactive/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Start Spot" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Light mode" }));
-  expect(screen.getByRole("button", { name: "Dark mode" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Switch to light mode" }));
+  expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeTruthy();
   expect(localStorage.getItem("arbix-terminal-theme")).toBe("light");
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal?offset=0"]);
+});
+
+it("keeps the Spot emergency control in the global header without sending legacy controls", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const response: TerminalProjection = {
+    ...terminalFixture(16_000), source: "spot-paper", futures: null,
+    spotControl: { mode: "running", readOnly: false, automation: true, latched: false, issue: null,
+      canStart: false, canRecover: false, canReset: false, openPositions: 1 },
+  };
+  const fetcher = vi.fn(async (path: string, input?: RequestInit) => {
+    if (path === "/api/terminal") return Response.json(response);
+    if (path === "/api/terminal/control/emergency-stop" && input?.method === "POST") return Response.json({});
+    throw new Error("Unexpected route.");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open("/news");
+  const control = within(await screen.findByRole("region", { name: "Spot paper control" }));
+  expect(control.getByText("RUNNING")).toBeTruthy();
+  await act(async () => { fireEvent.click(control.getByRole("button", { name: "Emergency stop" })); });
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal", "/api/terminal/control/emergency-stop"]);
 });
 
 function fixtureBackend() {
@@ -51,6 +71,11 @@ function fixtureBackend() {
   let time = 16_000;
   const fetcher = vi.fn(async (path: string) => {
     const url = new URL(path, "http://localhost");
+    if (url.pathname === "/api/status") return Response.json({
+      status: "stopped", masterState: "STOPPED", mode: "paper-only", executionReady: false, readOnlyPreview: true,
+      canStart: false, canEmergencyStop: false,
+      paperAutomation: { state: "disabled", submissions: 0, lastEstimatedNetProfit: null, lastOutcome: null },
+    });
     if (url.pathname !== "/api/terminal") throw new Error("Unexpected read.");
     const offset = url.searchParams.get("offset");
     return Response.json(terminalFixture(time, offset === null ? undefined : Number(offset), url.searchParams.get("chart") ?? undefined));
@@ -61,9 +86,34 @@ function fixtureBackend() {
 
 function open(path: string) {
   return render(<MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-    <TradingTerminal />
+    <DashboardRoutes />
   </MemoryRouter>);
 }
+
+it("uses the shared sidebar for all Binance sections and keeps the legacy routes accessible", async () => {
+  const { fetcher } = fixtureBackend();
+  open("/");
+  const navigation = within(screen.getByRole("navigation", { name: "Main navigation" }));
+  const pages = [
+    ["Home", "Home"], ["Markets", "Markets"], ["Spot", "Spot"], ["Futures", "USDⓈ-M Futures"], ["Positions", "Positions"],
+    ["Strategies", "Strategies"], ["News", "News"], ["Backtesting", "Backtesting"], ["Performance", "Performance"],
+    ["Risk Management", "Risk Management"], ["Settings", "Settings"],
+  ];
+  expect(navigation.getAllByRole("link").map((link) => link.textContent)).toEqual(pages.map(([name]) => name));
+  const controls = within(await screen.findByRole("region", { name: "Engine Control" }));
+  expect((controls.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(await controls.findByText("Read-only preview")).toBeTruthy();
+  expect(screen.queryByRole("navigation", { name: "Trading terminal" })).toBeNull();
+  for (const [name, heading] of pages) {
+    fireEvent.click(navigation.getByRole("link", { name }));
+    expect(await screen.findByRole("heading", { name: heading, level: 1 })).toBeTruthy();
+    expect(navigation.getByRole("link", { name }).getAttribute("aria-current")).toBe("page");
+  }
+  fireEvent.click(screen.getByText("Legacy tools", { selector: "summary" }));
+  expect(screen.getByRole("link", { name: "Paper Execution Monitor" }).getAttribute("href")).toBe("/paper-execution");
+  expect(screen.getByRole("link", { name: "Arbitrage Scanner" }).getAttribute("href")).toBe("/scanner");
+  expect(fetcher.mock.calls.every(([path]) => !path.startsWith("/api/control"))).toBe(true);
+});
 
 it("shows combined and separate fixture totals and updates through one scheduled read", async () => {
   vi.useFakeTimers();
@@ -73,27 +123,28 @@ it("shows combined and separate fixture totals and updates through one scheduled
     expect(screen.getByText("34.90")).toBeTruthy();
     expect(screen.getByText("12.00 USDT")).toBeTruthy();
     expect(screen.getByText("14.00 USDT")).toBeTruthy();
-    expect(screen.getByText("DEMO DATA")).toBeTruthy();
-    expect(backend.fetcher.mock.calls).toEqual([["/api/terminal", expect.any(Object)]]);
+    expect(screen.getAllByText("DEMO DATA")).not.toHaveLength(0);
+    const projections = () => backend.fetcher.mock.calls.filter(([path]) => path === "/api/terminal");
+    expect(projections()).toHaveLength(1);
     backend.setTime(17_000);
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(screen.getAllByText("Stale").length).toBeGreaterThan(0);
     backend.setTime(18_000);
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(0);
-    expect(backend.fetcher).toHaveBeenCalledTimes(3);
+    expect(projections()).toHaveLength(3);
     backend.hidden.mockReturnValue(true);
     fireEvent(document, new Event("visibilitychange"));
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(backend.fetcher).toHaveBeenCalledTimes(3);
+    expect(projections()).toHaveLength(3);
     backend.hidden.mockReturnValue(false);
     await act(async () => { fireEvent(document, new Event("visibilitychange")); });
-    expect(backend.fetcher).toHaveBeenCalledTimes(4);
+    expect(projections()).toHaveLength(4);
   } finally {
     cleanup();
   }
   await vi.advanceTimersByTimeAsync(10_000);
-  expect(backend.fetcher).toHaveBeenCalledTimes(4);
+  expect(backend.fetcher.mock.calls.filter(([path]) => path === "/api/terminal")).toHaveLength(4);
 });
 
 it("virtualizes one positions page, selects the Futures instrument chart, and reaches the final fixture page", async () => {
@@ -117,7 +168,7 @@ it("virtualizes one positions page, selects the Futures instrument chart, and re
   fireEvent.click(future);
   expect(await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:BTCUSDT" })).toBeTruthy();
   for (const label of ["Entry", "Exit", "Stop-loss", "Take-profit"]) expect(screen.getAllByText(label).length).toBeGreaterThan(1);
-  expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+  expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path.startsWith("/api/terminal"))).toEqual([
     "/api/terminal?offset=0", "/api/terminal?offset=30", "/api/terminal?offset=60", "/api/terminal?offset=90",
     "/api/terminal?offset=90&chart=fixture-94",
   ]);
