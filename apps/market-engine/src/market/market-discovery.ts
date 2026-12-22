@@ -26,7 +26,7 @@ export interface SpotMarket {
   okxRuleEvidence?: { readonly source: string; readonly version: string; readonly observedAt: number };
 }
 
-interface BinanceFilter {
+export interface BinanceFilter {
   filterType: string;
   minPrice?: string;
   maxPrice?: string;
@@ -36,6 +36,7 @@ interface BinanceFilter {
   maxQty?: string;
   minNotional?: string;
   maxNotional?: string;
+  notional?: string;
   applyMinToMarket?: boolean | string;
   applyMaxToMarket?: boolean | string;
   applyToMarket?: boolean | string;
@@ -95,11 +96,11 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   return (await response.json()) as T;
 }
 
-function getFilter(filters: BinanceFilter[] | undefined, filterType: string): BinanceFilter | undefined {
+export function getBinanceFilter(filters: readonly BinanceFilter[] | undefined, filterType: string): BinanceFilter | undefined {
   return filters?.find((filter) => filter.filterType === filterType);
 }
 
-function appliesToMarket(flag: boolean | string | undefined): boolean {
+export function appliesToMarket(flag: boolean | string | undefined): boolean {
   return flag === true || flag === "true";
 }
 
@@ -133,11 +134,11 @@ export async function fetchBinanceMarkets(signal?: AbortSignal): Promise<SpotMar
       (item) => item.status === "TRADING" && item.isSpotTradingAllowed === true,
     )
     .map((item) => {
-      const priceFilter = getFilter(item.filters, "PRICE_FILTER");
-      const lotFilter = getFilter(item.filters, "LOT_SIZE");
-      const marketLotFilter = getFilter(item.filters, "MARKET_LOT_SIZE");
-      const notionalFilter = getFilter(item.filters, "NOTIONAL");
-      const minNotionalFilter = getFilter(item.filters, "MIN_NOTIONAL");
+      const priceFilter = getBinanceFilter(item.filters, "PRICE_FILTER");
+      const lotFilter = getBinanceFilter(item.filters, "LOT_SIZE");
+      const marketLotFilter = getBinanceFilter(item.filters, "MARKET_LOT_SIZE");
+      const notionalFilter = getBinanceFilter(item.filters, "NOTIONAL");
+      const minNotionalFilter = getBinanceFilter(item.filters, "MIN_NOTIONAL");
 
       return {
         exchange: "binance" as const,

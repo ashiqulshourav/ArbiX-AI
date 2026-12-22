@@ -1,5 +1,31 @@
 # Testing and acceptance
 
+## Offline Binance instrument eligibility catalogue
+
+Verified on the uncommitted worktree based on clean `692a04a`. Reviewed the official Spot filter and USDⓈ-M exchange-information schemas without querying exchange data endpoints. [Spot filters](https://developers.binance.com/en/docs/products/spot/filters) · [USDⓈ-M market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#exchange-information)
+
+| Check | Result |
+| --- | --- |
+| Engine | **16 tests passed serially** including five catalogue tests and the affected discovery tests. Verified distinct product rules for the same symbol, market-notional flags, grid fields, missing and malformed evidence, stale cached rules and samples, liquidity and resource rejection, 153 generated symbols, one read-only route, and cache loading. An initial test revealed that Windows requires explicit empty-directory cleanup. The test now uses that cleanup. |
+| Dashboard | **11 tests passed serially** in the Markets and Trading Terminal files. Verified fixture, cached and unavailable provenance, product and eligibility filters, search, pagination, rejection reasons and the surrounding navigation. |
+| Typechecks | **Passed** for the engine and dashboard. |
+| Isolated fixture preview | **PASS.** `GET /markets` returned 200. `q=SOL` returned distinct Spot and USDⓈ-M results. The preview reported STOPPED, disabled automation and zero adapters. The mutation probe returned 405. The fixture-only listener on 5175 closed afterward. Existing listeners on 5173 and 5174 kept their original PIDs. |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/market/binance-catalogue.test.ts src/market/market-discovery.test.ts --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+node ./node_modules/vite/bin/vite.js --config vite.catalogue-preview.config.ts
+# Close the fixture preview with Ctrl+C before leaving the directory.
+Pop-Location
+```
+
+Implementation files include shared `binance-catalogue.ts` and its barrel export, the market catalogue, fixture and snapshot loader, the reused discovery helpers, the terminal API and startup wiring, the dashboard API decoder, `BinanceMarkets.tsx` and its terminal and stylesheet integration, the dedicated Vite config and dashboard tsconfig, and the focused tests. The catalogue has no financial mutation caller. Public snapshot acquisition, actual eligible-universe coverage, account fees, supervised paper acceptance and Production deployment remain unverified. No exchange feeds, automation, trades, existing-ledger access or production build ran.
+
 ## Binance terminal UI consolidation
 
 The current check used the uncommitted worktree based on clean `1413e7f`. UI tests use deterministic data. The loopback design preview serves DEMO DATA through Vite. Statement scope and evidence levels follow the [project master](PROJECT_MASTER.md#evidence-boundaries).

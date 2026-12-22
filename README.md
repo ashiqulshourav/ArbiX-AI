@@ -27,6 +27,19 @@ Open [the read-only fixture preview](http://127.0.0.1:5174/). Use **Ctrl+C** in 
 
 The fixture portfolio shows separate Spot and USDⓈ-M Futures values under **DEMO DATA**. Today's trading statistics are unavailable in demo mode. Use the page field to jump within the position journal. Select a row in the virtualized [Positions preview](http://127.0.0.1:5174/positions) to see position details, switch intervals and inspect entry, exit, stop-loss and take-profit overlays. [Verification](docs/TESTING_AND_ACCEPTANCE.md#binance-terminal-ui-consolidation)
 
+### Markets catalogue preview
+
+From the checkout root, use the installed Vite binary to open the dedicated catalogue preview on port 5175. Stop it with **Ctrl+C** in that terminal.
+
+```powershell
+Set-Location apps/dashboard
+node ./node_modules/vite/bin/vite.js --config vite.catalogue-preview.config.ts
+```
+
+Open [Markets](http://127.0.0.1:5175/markets). Search **SOL** to compare Spot and USDⓈ-M, or select **Rejected** to inspect fee, liquidity and rule gaps. This preview uses nine illustrative instruments and has no exchange, ledger or order connection. It leaves the listeners on 5173 and 5174 alone.
+
+The product catalogue accepts an offline snapshot via `ARBIX_BINANCE_CATALOGUE_PATH`. It displays **CACHED DATA** for that input, **DEMO DATA** for fixtures, and **UNAVAILABLE** for a missing or unusable snapshot. Eligible means the supplied record passed catalogue screening. It confers no execution admission. [Snapshot format and rule sources](docs/architecture.md#offline-binance-instrument-catalogue)
+
 ## Binance Spot paper profile
 
 The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and a guarded experimental trend strategy. Home counts each fully closed position once on its UTC exit day. Breakeven positions count toward the denominator of win rate. Today's realized net P&L includes the fee-net portion of every persisted exit fill that day, including partial exits. Position marks and unrealized P&L show freshness separately. The Futures balance is unavailable.

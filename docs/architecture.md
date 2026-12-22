@@ -32,7 +32,7 @@ flowchart LR
     Data --> Terminal
 ```
 
-The planned catalogue covers all eligible Binance Spot and USDⓈ-M instruments. Product-qualified identities separate the same symbol across markets. Trading status, rule validity, known fees, liquidity, freshness and measured host resources determine eligibility and the active working set. Shared market data feeds indicators, candle patterns, Smart Money Concepts (SMC), structure, volume, volatility, depth and market regime analysis. External news and public statements carry timestamps, source and quality flags. The registry supports reproducible backtests, walk-forward validation and live paper evaluation before promotion.
+The offline catalogue supports a full supplied Binance Spot or USDⓈ-M symbol list. Market acquisition and active enrollment remain separate work. Product-qualified identities separate the same symbol across markets. Shared market data feeds planned indicators, candle patterns, Smart Money Concepts (SMC), structure, volume, volatility, depth and market regime analysis. External news and public statements carry timestamps, source and quality flags. The registry supports reproducible backtests, walk-forward validation and live paper evaluation before promotion.
 
 Separate product ledgers own their balances, fills, funding, positions and recovery. The planned aggregate risk layer uses shared capital, exposure, strategy and correlation budgets. Futures LONG and SHORT require margin and liquidation checks, fee and funding assumptions, and a durable mandatory stop-loss. The implemented leverage policy evaluator defaults to NORMAL and chooses the lowest eligible leverage. Integration, MEDIUM/HIGH operation and combined admission remain pending. The production design requires independent approval for HIGH and hard loss and liquidation buffers at every level. [Safety invariants](SAFETY_INVARIANTS.md)
 
@@ -208,6 +208,32 @@ The Binance workspace uses the shared desktop sidebar, mobile navigation and hea
 Home reads cached UTC-day statistics from durable Spot sell receipts. Closed positions count once on the final fill day. Each sell fill realizes only the fee-net proceeds and cost basis attributed to that slice. The report reuses the settlement formula and invalidates its cache after a committed sell or when the UTC date changes. A forward-only Spot migration adds one partial index. Existing fill and balance rows stay intact. Open exposure shares the valuation pass. [Spot ledger](../apps/market-engine/src/spot/spot-paper-ledger.ts)
 
 The selected chart request shares the terminal HTTP route. Eight intervals use up to 90 public Binance OHLCV candles, an eight-series cache, and one in-flight request chain. The BTCUSDT and ETHUSDT Futures charts can read a separate public mark snapshot after the candles. Executable Futures prices and account data remain unavailable. This path requires an explicitly running Spot session. Read-only and stopped profiles can return available in-memory history or an unavailable state without new exchange calls. Stop aborts and drains the request. Position entry, stop and target come from the ledger and recent exit markers from fills. This adds no WebSockets, workers, automatic exchange polling or monitoring writes. [Binance candle reader](../apps/market-engine/src/market/binance-chart-data.ts) · [Terminal acceptance](TESTING_AND_ACCEPTANCE.md#binance-terminal-activity-charts-and-product-cleanup)
+
+#### Offline Binance instrument catalogue
+
+The read-only `GET /api/terminal/catalogue` serves 25 rows per page. Use `q`, `product=all|spot|usdm`, `eligibility=all|eligible|rejected` and a one-based `page`. The catalogue normalizes and sorts once at launch. A query scans the loaded records and returns only the requested page. The Markets page fetches on navigation, search, filter and page changes.
+
+Set `ARBIX_BINANCE_CATALOGUE_PATH` to an offline JSON file up to 16 MiB. It is read once at launch. Without that setting, the fixture profile serves demo entries and the Spot profile reports unavailable. A missing or unusable configured file is unavailable. Either product capture can be absent. The file shape below uses placeholders for supplied data.
+
+```text
+{
+  "spot": { "observedAt": <UTC capture epoch ms>, "exchangeInfo": <Spot exchangeInfo JSON> },
+  "usdm": { "observedAt": <UTC capture epoch ms>, "exchangeInfo": <USDⓈ-M exchangeInfo JSON> },
+  "evidence": {
+    "binance:spot:SYMBOL": {
+      "fee": { "source": <reviewed source label>, "buyTaker": <decimal fraction string>, "sellTaker": <decimal fraction string> },
+      "liquidity": {
+        "observedAt": <UTC sample epoch ms>,
+        "sampledNotional": <smaller sampled executable notional across both sides, in the quote asset, as a string>,
+        "minimumNotional": <reviewed threshold, same quote asset, as a string>
+      },
+      "resourceAllowed": <reviewed boolean>
+    }
+  }
+}
+```
+
+Use the native symbol in the key, including non-USDT quotes and delivery suffixes. Spot rules use market-applicability flags. USDⓈ-M uses its own `MIN_NOTIONAL.notional` field. Both use price and lot filters for the price and quantity grids. Missing or ambiguous rules fail closed. Cached rule observations and liquidity samples expire after five minutes. Fee and resource decisions require explicit evidence per instrument. The catalogue does not collect data, enroll subscriptions or participate in financial admission. [Binance Spot filters](https://developers.binance.com/en/docs/products/spot/filters) · [Binance USDⓈ-M Exchange Information](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#exchange-information)
 
 The Binance workspace uses `GET /api/terminal` for fixture or Spot paper data. Instrument IDs carry product scope, for example `binance:spot:BTCUSDT` and `binance:usdm:BTCUSDT`. The projection keeps separate account fields. Missing marks make affected totals unavailable and stale marks keep their quality flag. Fixture rows and overlays represent display and accounting scenarios.
 

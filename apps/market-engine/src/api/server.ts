@@ -5,6 +5,7 @@ import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
 import { assertTerminalProductEnvironment, resolveApiHost } from "./server-config.js";
 import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
+import { loadBinanceCatalogue } from "../market/load-binance-catalogue.js";
 
 const local = process.argv.includes("--local-dashboard");
 const port = local ? LOCAL_DASHBOARD_PORT : Number(process.env.API_PORT ?? 3001);
@@ -79,7 +80,8 @@ try {
     const environment = local ? { ...process.env, ARBIX_MARKET_SYMBOLS: process.env.ARBIX_MARKET_SYMBOLS ?? "BTC" } : process.env;
     const spot = createSpotPaperSession(environment);
     if (spot) ({ spotRuntime, engineDatabase } = spot);
-    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true);
+    const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
+    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, cataloguePath === undefined ? undefined : loadBinanceCatalogue(cataloguePath));
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX ${local ? "dashboard and API" : "API"} listening on http://${host}:${port}`);

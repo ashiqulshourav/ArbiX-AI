@@ -2,6 +2,10 @@ import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
   type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalProjection,
 } from "../../../packages/shared-types/src/terminal";
+import {
+  BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_REASONS, binanceInstrumentId,
+  type BinanceCatalogueInstrument, type BinanceCataloguePage, type BinanceCatalogueQuery,
+} from "../../../packages/shared-types/src/binance-catalogue";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -123,6 +127,52 @@ export async function getApiJson<T>(
     throw new Error(`${path}: ${body}`);
   }
   return decode(value);
+}
+
+function decodeBinanceCatalogue(value: unknown): BinanceCataloguePage {
+  const body = requireRecord(value, "instrument catalogue");
+  const times = requireRecord(body.observedAt, "catalogue observations");
+  if (!Array.isArray(body.rows) || body.rows.length > BINANCE_CATALOGUE_PAGE_SIZE) throw new Error("Invalid catalogue page.");
+  return {
+    source: requireOneOf(body.source, ["fixture", "cached", "unavailable"] as const, "catalogue source"),
+    observedAt: {
+      spot: allowNull(times.spot, requireTimestamp, "Spot observation"), usdm: allowNull(times.usdm, requireTimestamp, "Futures observation"),
+    },
+    ignoredRows: requireCount(body.ignoredRows, "ignored catalogue rows"),
+    total: requireCount(body.total, "matched instruments"),
+    page: requireCount(body.page, "catalogue page"),
+    rows: body.rows.map((item: unknown): BinanceCatalogueInstrument => {
+      const row = requireRecord(item, "catalogue instrument");
+      const product = requireOneOf(row.product, ["spot", "usdm"] as const, "instrument product");
+      const symbol = requireNonEmptyString(row.symbol, "instrument symbol");
+      const id = binanceInstrumentId(product, symbol);
+      if (row.id !== id || !Array.isArray(row.orderTypes) || !Array.isArray(row.reasons)) throw new Error("Invalid catalogue instrument.");
+      const raw = requireRecord(row.rules, "catalogue rules");
+      const readRule = (key: keyof BinanceCatalogueInstrument["rules"]) => allowNull(raw[key], requirePositiveNumericString, key);
+      const fee = allowNull(row.fee, requireRecord, "catalogue fee");
+      return { id, product, symbol, baseAsset: requireNonEmptyString(row.baseAsset, "base asset"),
+        quoteAsset: requireNonEmptyString(row.quoteAsset, "quote asset"),
+        tradingStatus: allowNull(row.tradingStatus, requireString, "trading status"),
+        marginAsset: allowNull(row.marginAsset, requireString, "margin asset"),
+        contractType: allowNull(row.contractType, requireString, "contract type"),
+        orderTypes: row.orderTypes.map((order) => requireNonEmptyString(order, "order type")),
+        rules: { priceTick: readRule("priceTick"), minPrice: readRule("minPrice"), maxPrice: readRule("maxPrice"),
+          quantityStep: readRule("quantityStep"), minQuantity: readRule("minQuantity"), maxQuantity: readRule("maxQuantity"),
+          marketQuantityStep: readRule("marketQuantityStep"), marketMinQuantity: readRule("marketMinQuantity"),
+          marketMaxQuantity: readRule("marketMaxQuantity"), marketMinNotional: readRule("marketMinNotional"),
+          marketMaxNotional: readRule("marketMaxNotional") },
+        fee: fee && { source: requireNonEmptyString(fee.source, "fee source"),
+          buyTaker: requireNonNegativeNumericString(fee.buyTaker, "buy taker fee"),
+          sellTaker: requireNonNegativeNumericString(fee.sellTaker, "sell taker fee") },
+        reasons: row.reasons.map((reason) => requireOneOf(reason, BINANCE_CATALOGUE_REASONS, "eligibility reason")),
+      };
+    }),
+  };
+}
+
+export function loadBinanceCataloguePage(query: BinanceCatalogueQuery, signal: AbortSignal) {
+  const params = new URLSearchParams({ q: query.search, product: query.product, eligibility: query.eligibility, page: String(query.page) });
+  return getApiJson(`/terminal/catalogue?${params}`, decodeBinanceCatalogue, signal);
 }
 
 const terminalFreshness = ["fresh", "stale", "unavailable"] as const;

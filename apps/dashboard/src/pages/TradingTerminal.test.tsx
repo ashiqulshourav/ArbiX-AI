@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { terminalFixture } from "../../../market-engine/src/api/terminal-fixture";
+import { binanceCatalogueFixture } from "../../../market-engine/src/market/binance-catalogue-fixture";
+import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
 import { TERMINAL_INTERVALS, type TerminalProjection } from "../../../../packages/shared-types/src/terminal";
 import { DashboardRoutes } from "../App";
 
@@ -75,6 +77,7 @@ function fixtureBackend() {
   let time = day + 16_000;
   const fetcher = vi.fn(async (path: string) => {
     const url = new URL(path, "http://localhost");
+    if (url.pathname === "/api/terminal/catalogue") return Response.json(binanceCatalogueFixture(readBinanceCatalogueQuery(url.searchParams)!));
     if (url.pathname === "/api/status") return Response.json({
       status: "stopped", masterState: "STOPPED", mode: "paper-only", executionReady: false, readOnlyPreview: true,
       canStart: false, canEmergencyStop: false,

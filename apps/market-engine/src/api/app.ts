@@ -4,12 +4,15 @@ import type { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { mountLocalDashboard } from "./local-dashboard.js";
 import { terminalFixture } from "./terminal-fixture.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
+import { createBinanceCatalogue, readBinanceCatalogueQuery } from "../market/binance-catalogue.js";
+import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
   dashboardDirectory?: string,
   spot?: SpotPaperRuntime,
   terminalOnly = false,
+  catalogue = spot ? createBinanceCatalogue() : binanceCatalogueFixture,
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -65,6 +68,11 @@ export function buildApiApp(
   }));
 
   if (terminalOnly) {
+    app.get(`${prefix}/terminal/catalogue`, (request, reply) => {
+      const query = readBinanceCatalogueQuery(new URL(request.url, "http://localhost").searchParams);
+      return reply.header("Cache-Control", "no-store").code(query ? 200 : 400)
+        .send(query ? catalogue(query) : { error: "Invalid catalogue page or filters." });
+    });
     if (dashboardDirectory !== undefined) mountLocalDashboard(app, dashboardDirectory);
     return app;
   }

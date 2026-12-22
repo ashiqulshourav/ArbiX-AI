@@ -1,14 +1,14 @@
 # Current handoff
 
-**Current product.** Binance Spot and USDⓈ-M Futures ecosystem in development. The unified terminal and opt-in Spot paper profile have offline evidence. Futures market charts and the leverage policy evaluator are read-only. Futures execution, the full eligibility universe, strategy validation, combined risk admission and Production release work are pending. [Project master](PROJECT_MASTER.md) · [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+**Current product.** Binance Spot and USDⓈ-M Futures ecosystem in development. The unified terminal, opt-in Spot paper profile and instrument eligibility catalogue have offline evidence. Futures execution, observed Binance-wide market coverage, strategy validation, combined risk admission and Production release work are pending. [Project master](PROJECT_MASTER.md) · [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
-**Latest worktree base `1413e7f`.** Home separates persisted UTC-day activity and active-position exposure. Positions offers a page jump beyond the 100-row demo, consistent Spot/Futures summary columns and stale chart and mark labels. Removed three unreferenced legacy feed demo entry points. No engine or existing ledger was opened for this batch. Nine focused dashboard cases and the dashboard typecheck passed. Operator visual review and supervised Binance product validation remain pending. [Current verification](TESTING_AND_ACCEPTANCE.md#binance-terminal-ui-consolidation)
+**Latest worktree base `692a04a`.** Added separate Binance rule normalization, explicit eligibility reasons, a 25-row terminal API, saved-snapshot loading and the Markets UI. The fixture preview has a dedicated config on 5175. Sixteen engine and eleven dashboard checks passed serially, with both typechecks passing. Preview smoke passed and closed. Ports 5173 and 5174 retained their existing listeners. Public acquisition, completeness of actual Binance market coverage and operator visual review remain pending. [Changed files, commands and evidence](TESTING_AND_ACCEPTANCE.md#offline-binance-instrument-eligibility-catalogue)
 
-**Preview.** Open `http://127.0.0.1:5174/` or `http://127.0.0.1:5174/positions`. This loopback dashboard serves only DEMO DATA and opens no ledger or feeds. Press Ctrl+C in its own terminal to close it. Port 5173 was left with its existing session. [Preview commands](../README.md#trading-terminal-fixture-preview)
+**Preview.** Start the separate fixture preview for `http://127.0.0.1:5175/markets` using the documented command. It serves DEMO DATA and opens no ledger or feeds. [Preview commands](../README.md#markets-catalogue-preview)
 
 ## Next implementation task
 
-**Build the offline, read-only Binance instrument eligibility catalogue.** Reuse product-qualified instrument identities and existing market rule normalization. Load Spot and USDⓈ-M fixtures, classify status, order filters, fees, liquidity, freshness and resource limits, and display paginated decision reasons in Markets. Verify same-symbol isolation, rejects and bounded reads with offline fixtures. This task introduces no feed enrollment or trading. [Roadmap and acceptance](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+**Implement bounded offline OHLCV and order-book feature inputs.** Key a versioned projection by catalogue instrument ID. Derive timestamp alignment, freshness, volume, spread, volatility and visible liquidity from deterministic snapshots. Verify product isolation, missing inputs and retention bounds before any data-collection or strategy integration. [Roadmap and acceptance](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
 ## Archived handoff and prior evidence
 

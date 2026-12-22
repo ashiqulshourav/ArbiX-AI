@@ -6,6 +6,7 @@ import {
 } from "../../../../packages/shared-types/src/terminal";
 import { loadTerminalProjection, postSpotPaperControl } from "../api";
 import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "../components/ui";
+import { BinanceMarkets } from "./BinanceMarkets";
 import "./trading-terminal.css";
 
 const formatter = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
@@ -360,16 +361,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
             : <p>{!chartId ? "Select a contract during a running Spot paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
         </SectionCard>}
       </>}
-      {section === "markets" && <SectionCard title="Binance market coverage">
-        <div className="table-scroll"><table className="data-table">
-          <thead><tr><th>Market</th><th>Scope</th><th>Availability</th></tr></thead>
-          <tbody>
-            <tr><td><Link to="/spot">Spot</Link></td><td>USDT spot instruments</td>
-              <td>{demo ? "BTC/USDT and ETH/USDT fixtures" : "Instrument discovery requires a supervised Spot session"}</td></tr>
-            <tr><td><Link to="/futures">USDⓈ-M Futures</Link></td><td>USDT perpetuals</td><td>Inactive</td></tr>
-          </tbody>
-        </table></div>
-      </SectionCard>}
+      {section === "markets" && <BinanceMarkets />}
       {section === "strategies" && <SectionCard title="Spot trend following"
         subtitle="Experimental paper strategy · v1" action={<StatusBadge>{projection?.spotControl?.automation ? "Opted in" : "Automation off"}</StatusBadge>}>
         <dl className="terminal-account">
