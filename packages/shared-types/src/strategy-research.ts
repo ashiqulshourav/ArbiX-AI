@@ -93,6 +93,32 @@ export interface ResearchRun {
   curve: { at: number; equity: string | null }[];
 }
 
+export interface ValidationMetrics {
+  windows: number;
+  closed: number;
+  net: string;
+  expectancy: string | null;
+  worstDrawdown: string | null;
+  unresolved: number;
+}
+
+export interface StrategyValidationRow {
+  instrumentId: BinanceInstrumentId;
+  strategyId: ResearchStrategyId;
+  heldOut: ValidationMetrics;
+  shadow: ValidationMetrics;
+  priorityScore: string | null;
+}
+
+export interface StrategyValidation {
+  asOf: number;
+  windows: { complete: number; planned: number };
+  shadowSessions: { complete: number; planned: number };
+  rows: StrategyValidationRow[];
+}
+
+export type SpotReviewStatus = "unapproved" | "expired" | "reviewed" | "unavailable";
+
 export interface ResearchWorkspaceView {
   interactive: boolean;
   strategies: ResearchStrategy[];
@@ -102,6 +128,9 @@ export interface ResearchWorkspaceView {
     source: ResearchRun["source"]; trainPercent: number }[];
   run: ResearchRun | null;
   comparisons: ResearchRun[];
+  validation?: { reason: string } | (Omit<StrategyValidation, "rows"> & {
+    rows: (StrategyValidationRow & { approval: SpotReviewStatus; catalogueEligible: boolean })[];
+  });
 }
 
 export interface ResearchHomeSummary {

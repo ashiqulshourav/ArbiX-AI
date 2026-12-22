@@ -10,6 +10,7 @@ import { parseReplayDatasets, type ReplayDataset } from "./replay-input.js";
 import { amount, instrument, integer, limited, object, readResearchFile, text } from "./research-input.js";
 import { relevantNews, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
+import type { loadValidation } from "./validation-progress.js";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail">;
@@ -48,6 +49,15 @@ export async function researchConfiguration(path: string | undefined, enabled: b
   return { news, dataset, approvals: limited(row.spotApprovals ?? [], 24, parseApproval), allowRemoteNews: row.allowRemoteNews === true };
 }
 
+export async function readApprovalProjection(path: string | undefined): Promise<Approval[] | null> {
+  if (!path) return [];
+  try {
+    const row = object(await readResearchFile(path, 256 * 1024));
+    if (row.version !== 1) return null;
+    return limited(row.spotApprovals ?? [], 24, parseApproval);
+  } catch { return null; }
+}
+
 interface Settings {
   interactive: boolean;
   market: MarketReader;
@@ -55,6 +65,8 @@ interface Settings {
   news?: readonly NewsSource[];
   dataset?: readonly ReplayDataset[];
   approvals?: readonly Approval[];
+  approvalProjection?: readonly Approval[] | null;
+  validation?: Awaited<ReturnType<typeof loadValidation>>;
   allowRemoteNews?: boolean;
   prioritized?: () => readonly BinanceInstrumentId[];
   clock?: () => number;
@@ -259,7 +271,7 @@ export class ResearchWorkspace {
 
   cancel(): void { this.job?.abort(); }
 
-  snapshot(): ResearchWorkspaceView {
+  snapshot(includeValidation = true): ResearchWorkspaceView {
     const now = this.clock();
     const signals = [...this.signals.values()].map((entry) => {
       if (now - entry.at <= 15_000) return entry;
@@ -267,15 +279,24 @@ export class ResearchWorkspace {
         decision: "abstain" as const, reason: "Detailed evidence expired." };
     }).sort((a, b) => b.rank !== null && a.rank !== null ? new Decimal(b.rank).cmp(a.rank) :
       Number(b.rank !== null) - Number(a.rank !== null) || Number(b.decision === "conditional") - Number(a.decision === "conditional"));
+    const validation = includeValidation ? this.settings.validation : undefined;
+    const approvals = this.settings.approvalProjection === undefined ? this.settings.approvals ?? [] : this.settings.approvalProjection;
+    const validationView: ResearchWorkspaceView["validation"] = validation && ("reason" in validation ? validation : {
+      ...validation, rows: validation.rows.map((row) => {
+        const matching = approvals?.filter((approval) => approval.id === row.instrumentId && approval.strategy === row.strategyId);
+        return { ...row, approval: !matching ? "unavailable" : matching.some((approval) => approval.expiresAt > now) ? "reviewed" :
+          matching.length ? "expired" : "unapproved", catalogueEligible: this.isEligible(row.instrumentId) };
+      }),
+    });
     return { interactive: this.settings.interactive, strategies: researchStrategies, news: this.news.view(now),
       screen: this.latestScreen && { ...this.latestScreen, signals }, run: this.run,
       datasets: (this.settings.dataset ?? []).map((item) => ({ id: item.id, instrumentId: item.instrumentId, interval: item.interval,
         bars: item.depth.length, source: item.source, trainPercent: item.trainPercent })),
-      comparisons: this.results };
+      comparisons: this.results, ...(validationView && { validation: validationView }) };
   }
 
   home() {
-    const view = this.snapshot();
+    const view = this.snapshot(false);
     return { signals: view.screen?.signals.slice(0, 6) ?? [], news: view.news.events.slice(0, 3),
       summaries: view.comparisons.slice(-6).flatMap((run) => run.outOfSample
         ? [{ strategyId: run.strategyId, source: run.source, trades: run.outOfSample.trades, netPnl: run.outOfSample.netPnl }] : []) };

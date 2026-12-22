@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import type { ResearchMetrics, ResearchNewsEvent, ResearchRun, ResearchSignal, ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
+import type { ResearchMetrics, ResearchNewsEvent, ResearchRun, ResearchSignal, ResearchWorkspaceView,
+  ValidationMetrics } from "../../../../packages/shared-types/src/strategy-research";
 import { loadResearchWorkspace, requestResearch } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { PaperPnl } from "./PaperEvidence";
@@ -53,6 +54,41 @@ function Metrics({ value }: { value: ResearchMetrics }) {
     <div><dt>Fees / funding</dt><dd>{display(value.fees)} / <PaperPnl value={value.funding} /></dd></div>
     {value.unresolved && <div><dt>Ending exposure</dt><dd>Unresolved</dd></div>}
   </dl>;
+}
+
+function ValidationSample({ value }: { value: ValidationMetrics }) {
+  if (!value.windows) return <>Unavailable</>;
+  return <>{value.closed} closed · {value.windows} evaluated
+    {value.closed > 0 && <><br /><small>Net <PaperPnl value={value.net} /> · Expectancy <PaperPnl value={value.expectancy} /> USDT</small></>}
+    <br /><small>Worst sampled drawdown {display(value.worstDrawdown)} USDT
+      {value.unresolved > 0 && ` · Open in ${value.unresolved}`}</small></>;
+}
+
+export function SavedValidation({ value }: { value: ResearchWorkspaceView["validation"] }) {
+  const [instrument, setInstrument] = useState("");
+  if (!value || "reason" in value) return <SectionCard title="Saved strategy validation">
+    <p>{value?.reason ?? "No strategy validation snapshot is configured."}</p>
+  </SectionCard>;
+  const instruments = [...new Set(value.rows.map((row) => row.instrumentId))];
+  const selected = instruments.find((id) => id === instrument) ?? instruments[0];
+  const approvals = { unapproved: "No operator approval", expired: "Approval expired",
+    reviewed: "Operator reviewed", unavailable: "Approval evidence unavailable" };
+  return <SectionCard title="Saved strategy validation" subtitle="Historical replay and forward shadow are simulations. Neither authorizes execution."
+    action={<label>Instrument <select value={selected ?? ""} onChange={(event) => setInstrument(event.target.value)}>
+      {instruments.map((id) => <option key={id} value={id}>{instrumentLabel(id)}</option>)}
+    </select></label>}>
+    <p>Held-out windows {value.windows.complete}/{value.windows.planned} · Shadow sessions {value.shadowSessions.complete}/{value.shadowSessions.planned}
+      {" · Saved "}{formatTime(value.asOf)} UTC</p>
+    <div className="table-scroll"><table className="data-table">
+      <thead><tr><th>Strategy</th><th>Held-out</th><th>Forward shadow</th><th>Research priority</th><th>Spot approval</th></tr></thead>
+      <tbody>{value.rows.filter((row) => row.instrumentId === selected).map((row) => <tr key={row.strategyId}>
+        <td>{strategyLabel(row.strategyId)} v1</td><td><ValidationSample value={row.heldOut} /></td>
+        <td><ValidationSample value={row.shadow} /></td>
+        <td>{row.priorityScore === null ? "Insufficient qualifying evidence" : display(row.priorityScore)}</td>
+        <td>{approvals[row.approval]}<small><br />{row.catalogueEligible ? "Catalogue eligible" : "Catalogue does not allow execution"}</small></td>
+      </tr>)}</tbody>
+    </table></div>
+  </SectionCard>;
 }
 
 function ReplayCurve({ run }: { run: ResearchRun }) {
@@ -171,6 +207,7 @@ export function ResearchSection({ page, onCatalogueReload }: {
       <StrategyDecisions entries={value?.screen?.signals} />
     </SectionCard>}
     {page === "strategies" && <>
+      <SavedValidation value={value?.validation} />
       <SectionCard title="Versioned strategy rules" subtitle="Paper admission requires separately reviewed evidence.">
         <div className="table-scroll"><table className="data-table"><thead><tr><th>Strategy</th><th>Entry</th><th>Continuation and exit</th><th>Protection</th><th>Evaluation</th></tr></thead>
           <tbody>{value?.strategies.map((rule) => {

@@ -7,6 +7,7 @@ import { readResearchFile } from "./research-input.js";
 import { defaultResearchSymbol, feeAssumptions, historyLimit, makeHistoricalDepthDataset, makeSpotResearchDataset,
   readHistory, readShadow, shadowLimit } from "./shadow-paper.js";
 import { archiveMinutes, readSpotDepthArchive } from "./spot-depth-archive.js";
+import { buildValidation } from "./validation-progress.js";
 
 const publicOrigin = "https://data-api.binance.vision";
 const byteLimit = 256 * 1024;
@@ -61,6 +62,11 @@ const utc = (time: number) => new Date(time).toISOString();
 
 async function run() {
   const [mode, directory, symbol = defaultResearchSymbol, day, file, ...extra] = process.argv.slice(2);
+  if (mode === "index" && directory && process.argv.length === 4) {
+    const folder = resolve(directory);
+    await save(join(folder, "validation-index.json"), await buildValidation(folder, controller.signal), true);
+    return;
+  }
   if (!directory || extra.length || !/^[A-Z0-9]{2,15}USDT$/.test(symbol) ||
       !["capture-history", "capture-shadow", "historical", "shadow", "archive-inputs", "archive"].includes(mode ?? "") ||
       (mode === "archive-inputs" || mode === "archive" ? !day || mode === "archive" && !file : day !== undefined)) {

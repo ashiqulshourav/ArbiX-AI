@@ -100,3 +100,20 @@ node --import tsx src/research/shadow-paper-cli.ts archive $archive ETHUSDT 2026
 ```
 
 `archive-inputs` captures matching candles and current rule evidence with two public GETs. Use it once per new date and instrument. `archive` operates offline on the saved inputs and a provider CSV.gz of at most 26 MB and reads up to 500,000 rows. The fixed UTC 00:00–03:00 candle window uses the first five-level snapshot arriving at least 2 ms and less than 12 seconds after each close boundary. Candle availability is modeled. Historical book ordering comes from the recorder's receipt time and source row number. The first 70% is training and 54 bars are held out per instrument. Archive outcomes use the same fee and slippage assumptions, with current trading rules applied retrospectively. Account rates, historical exchange rules, missed intraminute paths and actual executions remain unverified. [Archive provider and timestamps](https://docs.tardis.dev/historical-data-details/binance) · [CSV schema](https://docs.tardis.dev/downloadable-csv-files/data-types#book_snapshot_5)
+
+### Save a validation batch and open the Strategies preview
+
+Declare the instruments and report paths in `validation-plan.json` before inspecting outcomes. A version 1 plan contains `instruments` with product-qualified Spot IDs, `historical` with `instrumentId`, UTC `day` and relative report `path`, and `shadow` with `instrumentId` and relative `path` to each session's `shadow-latest.json`. Include every planned window. The index counts missing files, rejects inconsistent scope, duplicate fingerprints and overlapping same-instrument windows, and takes only one report from each shadow tape. An open shadow's costs stay outside closed expectancy. The priority score requires at least two held-out windows, ten closed trades, positive aggregate net and resolved held-out exposure. It divides closed net expectancy by worst sampled window drawdown with a 0.01 USDT floor. This only orders research for review.
+
+From the checkout root, use the saved Development plan and verified dashboard bundle.
+
+```powershell
+Push-Location apps/market-engine
+node --import tsx src/research/shadow-paper-cli.ts index ../../tmp/final-strategy-plan
+node --import tsx src/api/prepare-paper03-dashboard.ts --verify
+Pop-Location
+$env:ARBIX_RESEARCH_VALIDATION_PATH = (Resolve-Path 'tmp/final-strategy-plan/validation-index.json').Path
+.\scripts\Start-Arbix.ps1 -Preview
+```
+
+Open [Strategies](http://127.0.0.1:5173/strategies). The terminal reads the snapshot once on startup. Reindex offline and restart the preview to display a later batch. The configured research manifest, when present, can supply a read-only approval projection in preview. Preview has no trading control or financial ledger. Press **Enter** in the original launcher to close it. The index does not write the approval manifest. The existing approval parser, catalogue gate and runtime controls continue to govern admission.

@@ -12,7 +12,8 @@ import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js"
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
 import { createFuturesPaperSession, paperPortfolioLimits } from "../futures/create-futures-paper-session.js";
 import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
-import { researchConfiguration, ResearchWorkspace } from "../research/research-workspace.js";
+import { readApprovalProjection, researchConfiguration, ResearchWorkspace } from "../research/research-workspace.js";
+import { loadValidation } from "../research/validation-progress.js";
 import { PaperSession } from "../sessions/paper-session.js";
 
 const port = LOCAL_DASHBOARD_PORT;
@@ -90,6 +91,8 @@ try {
   const dashboardDirectory = shutdownTask ? undefined : await loadLocalDashboard(environment);
   const interactive = !readOnlyPreviewEnabled(environment);
   const configuration = shutdownTask ? undefined : await researchConfiguration(environment.ARBIX_RESEARCH_CONFIG, interactive);
+  const validation = shutdownTask ? undefined : await loadValidation(environment.ARBIX_RESEARCH_VALIDATION_PATH);
+  const approvalProjection = validation && !interactive ? await readApprovalProjection(environment.ARBIX_RESEARCH_CONFIG) : undefined;
   if (shutdownTask) {
     await shutdownTask;
   } else {
@@ -135,7 +138,7 @@ try {
     });
     const prioritized = () => [...new Set([...openPositions(), ...(spotRuntime?.sessionInstruments() ?? []),
       ...(futuresSession?.runtime.sessionInstruments(Date.now()) ?? [])])];
-    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration });
+    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection });
     if (portfolio && interactive) {
       tradingSession = new PaperSession(spotRuntime, futuresSession?.runtime, (now) => {
         if (spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {

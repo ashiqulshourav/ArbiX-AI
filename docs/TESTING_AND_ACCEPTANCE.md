@@ -74,6 +74,35 @@ Source accounting used tracked and nonignored code and launcher files under `app
 
 From `apps/market-engine`, ran the shadow CLI with `capture-shadow`, `shadow`, `capture-history` for BTC, and `archive-inputs` and `archive` for both pairs. Ran `node ./node_modules/vitest/vitest.mjs run` with the research, canonical API, Binance teardown, depth/order-book, configured fee and Spot/Futures session files listed in the worktree, plus `--maxWorkers=1 --no-file-parallelism`. The first archive attempt exposed an early stream-close error. The corrected bounded reader passed the archive regression. A retired venue in two order-book test fixtures and a Node type incompatibility were corrected before final typecheck.
 
+### Multi-instrument strategy validation
+
+Development base `aa4fef2` plus the validation index, Strategies panel and tests. Scope and outcomes are saved in `tmp/final-strategy-plan`. The predeclared rule was active Binance Spot rules and 24h quote volume above 10 million USDT. Captured Binance volume was 1,022.25M BTCUSDT, 472.54M ETHUSDT, 164.28M SOLUSDT and 65.19M XRPUSDT. Historical samples used the first three UTC hours on 2026-11-01 and 2026-12-01, two disjoint dates per instrument. Six newly acquired public CSV prefixes and the two preserved December archives supplied 180 valid book samples per window and 54 held-out bars per window. The existing rules, estimated 0.10% taker per leg, 3 bps adverse slippage and 20 USDT hypothetical cash per rule remained unchanged. Historical rule terms and candle release are modeled. [Recorded depth source](https://docs.tardis.dev/historical-data-details/binance) · [Binance Spot fee schedule](https://www.binance.com/en/fee/trading)
+
+| Pair | Rule | Held-out closes | Net USDT | Expectancy USDT/trade | Worst sampled window drawdown USDT |
+| --- | --- | ---: | ---: | ---: | ---: |
+| BTC/USDT | Breakout | 1 | +0.162379 | +0.162379 | 0.054047 |
+| BTC/USDT | SMC | 5 | −0.340454 | −0.068091 | 0.222059 |
+| ETH/USDT | Breakout | 1 | −0.130415 | −0.130415 | 0.130415 |
+| ETH/USDT | SMC | 4 | −0.195545 | −0.048886 | 0.195545 |
+| SOL/USDT | Breakout | 1 | +0.111772 | +0.111772 | 0.084630 |
+| SOL/USDT | SMC | 4 | −0.094593 | −0.023648 | 0.153250 |
+| XRP/USDT | Breakout | 1 | +0.093564 | +0.093564 | 0.074455 |
+| XRP/USDT | SMC | 5 | −0.355570 | −0.071114 | 0.300699 |
+
+Trend following, mean reversion, momentum and volatility expansion each had zero closes in every held-out scope. All historical positions resolved. The three walk-forward folds remain in each report and are excluded from aggregate trade counts because they overlap the primary held-out sample. Scores remain unavailable for every scope because no strategy met the sample and net requirements. Positive breakout results are leads for further evidence only. Samples across instruments share periods and may be correlated.
+
+| Result | Observation |
+| --- | --- |
+| PASS | All eight planned windows and five planned shadow sessions were indexed. Four new manually initiated snapshot rounds captured four fresh frames per pair from 19:56:05.071 through 19:59:09.928 UTC on December 22. The new sessions produced zero fills and zero open positions. The earlier ETH SMC shadow close remained +0.012034607657 USDT. There was no duplicated entry or pooled cross-instrument trade count. |
+| PASS | Available RAM sampled before each round ranged from 2.25 to 2.80 GiB. The largest measured shadow replay RSS was 258,892 KiB. Capture used sequential public REST with no service or trading ledger. |
+| PASS | Engine and dashboard typechecks passed. Two filtered engine cases passed, with eight outside the filter skipped. One dashboard decoding and rendering case passed. Tests checked same-scope aggregation, exclusion of open costs from closed expectancy, duplicate input rejection, read-only approval isolation, and instrument selection in the Strategies panel. |
+| PASS | Fastify in-process injection served the actual saved index with 24 unapproved rows, eight historical windows and five shadow sessions. Preview rejected a replay mutation with HTTP 409. The check opened no listener, feed or ledger. |
+| PASS | Compiled dashboard bundle `build-cm0j2e` once and verified its checkout receipt and artifacts. No application launch or browser run was needed to produce the verified bundle. |
+| FAIL | Promotion criteria and Stage 2 readiness remain unmet. The largest same-instrument historical close count is five and the only positive forward close remains an isolated shadow outcome. No strategy was promoted. |
+| NOT OBSERVED | Guarded paper execution, live protective order behavior, actual account fees, historical rule parity and performance over broader regimes. |
+
+Commands ran from `apps/market-engine` using the shadow CLI modes `capture-history`, `capture-shadow`, `archive-inputs`, `archive`, `shadow` and `index`. Used `node ./node_modules/typescript/bin/tsc --noEmit` from both packages and `node ./node_modules/vitest/vitest.mjs run` with `--maxWorkers=1 --no-file-parallelism`. The engine files were `src/research/validation-progress.test.ts` and `src/research/research.test.ts` with the filter `validation|aggregates|research API`. The dashboard file was `src/pages/StrategyResearch.test.tsx`. Built with `node --import tsx src/api/prepare-paper03-dashboard.ts` and verified with the same command plus `--verify`. [Preview procedure](RESEARCH_WORKSPACE.md#save-a-validation-batch-and-open-the-strategies-preview)
+
 ## Consolidated Task 4 release candidate
 
 **Offline and browser verification on worktree base `c0b6c18`.** Chromium rendered the final self-contained release candidate on `127.0.0.1:5173` at 1440 × 1000. The observed Home page showed the demo equity chart, green and red P&L, the conditional watchlist with stop and target levels, and separate unavailable persisted statistics. Browser navigation covered all eleven pages. The position chart rendered simulated candles, all four overlays and a 5m timeframe selection. Light mode persisted on reload. The verified candidate returned fixture source, no Spot or Futures control and no daily ledger data. HTTP 409 rejected direct preview Start. The retired status route returned 404. The Production database directory remained empty.

@@ -18,7 +18,7 @@ import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STR
 import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
   type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
 import { RESEARCH_STRATEGIES, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
-  type ResearchSignal, type ResearchWorkspaceView } from "../../../packages/shared-types/src/strategy-research";
+  type ResearchSignal, type ResearchWorkspaceView, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -509,6 +509,34 @@ function decodeResearchRun(value: unknown): ResearchRun {
     }) };
 }
 
+function decodeValidation(value: unknown): NonNullable<ResearchWorkspaceView["validation"]> {
+  const root = requireRecord(value, "strategy validation");
+  if (root.reason !== undefined) return { reason: requireString(root.reason, "validation status") };
+  const progress = (value: unknown) => {
+    const row = requireRecord(value, "validation progress");
+    const planned = requireCount(row.planned, "planned samples");
+    const complete = requireCount(row.complete, "completed samples");
+    if (complete > planned) throw new Error("Invalid validation progress.");
+    return { planned, complete };
+  };
+  const metrics = (value: unknown): ValidationMetrics => {
+    const row = requireRecord(value, "validation metrics");
+    return { windows: requireCount(row.windows, "evaluated windows"), closed: requireCount(row.closed, "closed trades"),
+      net: requireNumericString(row.net, "net P&L"), expectancy: allowNull(row.expectancy, requireNumericString, "net expectancy"),
+      worstDrawdown: allowNull(row.worstDrawdown, requireNumericString, "worst sampled drawdown"),
+      unresolved: requireCount(row.unresolved, "unresolved windows") };
+  };
+  return { asOf: requireTimestamp(root.asOf, "validation snapshot time"), windows: progress(root.windows),
+    shadowSessions: progress(root.shadowSessions), rows: researchList(root.rows, 48).map((value) => {
+      const row = requireRecord(value, "strategy validation row");
+      return { instrumentId: researchInstrument(row.instrumentId), strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"),
+        heldOut: metrics(row.heldOut), shadow: metrics(row.shadow),
+        priorityScore: allowNull(row.priorityScore, requireNumericString, "research priority"),
+        approval: requireOneOf(row.approval, ["unapproved", "expired", "reviewed", "unavailable"] as const, "operator review"),
+        catalogueEligible: requireBoolean(row.catalogueEligible, "catalogue eligibility") };
+    }) };
+}
+
 function decodeResearch(value: unknown): ResearchWorkspaceView {
   const row = requireRecord(value, "research workspace");
   const news = requireRecord(row.news, "news");
@@ -530,6 +558,7 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
       detailed: requireCount(screen.detailed, "detailed instruments"), asOf: requireTimestamp(screen.asOf, "screen time"),
       signals: researchList(screen.signals, 36).map(decodeResearchSignal) },
     run: allowNull(row.run, decodeResearchRun, "replay run"), comparisons: researchList(row.comparisons, 12).map(decodeResearchRun),
+    ...(row.validation !== undefined && { validation: decodeValidation(row.validation) }),
     datasets: researchList(row.datasets, 12).map((item) => {
       const data = requireRecord(item, "replay dataset");
       return { id: requireNonEmptyString(data.id, "dataset ID"), instrumentId: researchInstrument(data.instrumentId),
