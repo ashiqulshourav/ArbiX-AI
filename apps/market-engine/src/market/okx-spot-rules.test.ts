@@ -61,6 +61,7 @@ describe("Phase 3 OKX normalized rules", () => {
     for (const feeInfo of [
       { ...fee, venue: "bybit" }, { ...fee, taker: NaN }, { ...fee, taker: -0.01 }, { ...fee, taker: 1 },
       { ...fee, version: "" }, { ...fee, source: "" }, { ...fee, paperFeeAsset: undefined },
+      { ...fee, paperSellFeeAsset: { kind: "base" } as const },
     ]) expect(() => calculatePaperTakerFee({ ...input, feeInfo })).toThrow(/fee configuration/);
     const saved = TRADING_FEES.okx!;
     try {

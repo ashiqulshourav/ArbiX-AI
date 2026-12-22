@@ -23,7 +23,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
     throw new Error(`PAPER-03 requires an explicit file-backed ${DATABASE_PATH_ENV} and owns its isolated trial allocations and wallet baseline.`);
   }
   const capital = loadCapitalAllocationConfigFromEnvironment(environment);
-  const paper03 = selection && createPaper03Profile(selection.reference, capital.maximumSafetyCapitalLimit, selection.symbol);
+  const paper03 = selection && createPaper03Profile(selection.reference, capital.maximumSafetyCapitalLimit, selection.symbol, selection.funding);
   const symbols = paper03 ? undefined : resolveMarketSymbols(environment[MARKET_SYMBOLS_ENV]);
   let initialBalances: InitialWalletBalances | undefined;
   let engineDatabase: EngineDatabase | undefined;

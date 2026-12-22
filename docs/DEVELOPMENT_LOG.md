@@ -295,3 +295,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - On `bbce5e5`, five bounded REST reads verified live BTC/USDT spot metadata, market cap units, comparable Binance and Bybit quantity rules, and a 45403.3 USDT inventory mark. The observed OKX fee group matched the public regular 0.1000% estimate. No authoritative quote minimum was established.
 - Marked inventory for all six directions exceeds 40 USDT at both current targets. Retained the Binance–Bybit allocation and left OKX ineligible. No source changes, builds, tests, public feeds, automation or trades ran. PAPER-03 execution acceptance and OPS-02 remain pending. [REST evidence and funding](TESTING_AND_ACCEPTANCE.md#phase-3-okx-btcusdt-public-metadata-verification)
+
+## 2026-12-22 | Received-asset fees and bidirectional PAPER-03
+
+- Added the opt-in Binance–Bybit bidirectional seed and up to three funded shared sizes. The fee model rounds cumulative base buy fees and quote sell fees, and the durable context preserves the model across reopen. Partial and unmatched fixtures verified inventory, P&L and hold release through the existing executor.
+- On the worktree based on `a70845b`, 32 focused engine and five dashboard cases passed serially with both typechecks. Reviewed the public fee conventions and recorded OKX evidence. OKX's separate market-order quote floor remains unverified. No build, public feed, or market trial ran. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#received-asset-fees-and-bidirectional-paper-03)

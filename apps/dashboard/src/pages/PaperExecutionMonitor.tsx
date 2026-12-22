@@ -45,6 +45,12 @@ function MarketEconomics({ economics, baseAsset }: { economics: Economics | null
     ["Minimum-net shortfall", (quote) => usdt(quote?.minimumNetShortfall)],
     ["Funding at evaluation", (quote) => fundingLabel[quote?.funding ?? "unknown"]],
   ];
+  if (best?.netBuyBase || economics.directions.some(({ quote }) => quote?.netBuyBase !== undefined)) {
+    metrics.push(["Net received base", (quote) => display(quote?.netBuyBase, baseAsset)],
+      ["Buy quote debit", (quote) => usdt(quote?.buyQuoteDebit)],
+      ["Sell base debit", (quote) => display(quote?.sellBaseDebit, baseAsset)],
+      ["Net sell proceeds", (quote) => usdt(quote?.netSellQuote)]);
+  }
 
   return <SectionCard title="Market Economics"
     subtitle={`Estimated quotes at the evaluated size. Positive shortfall is below the ${economics.minimumNetProfit} USDT minimum net.`}>
@@ -126,9 +132,12 @@ export function PaperExecutionMonitor() {
           action={<StatusBadge>{trial.timedOut ? "Time limit reached" : trial.endsAt === null ? "Idle" : "Window open"}</StatusBadge>}>
           <p>{symbol} · {trial.windowSeconds} s from Start · up to {trial.submissionLimit} guarded submission</p>
           <p>Venue scope · {venueList.format(trial.venues.map((venue) => exchangeLabel[venue]))}</p>
+          {trial.fundingProfile === "bidirectional" && <p>Bidirectional funding · Received-asset paper fees</p>}
           {trial.fundedDirection && <p>Funded direction at setup · Buy on {exchangeLabel[trial.fundedDirection.buyExchange]} · Sell on {exchangeLabel[trial.fundedDirection.sellExchange]}</p>}
           <p>Allocations · {trial.venues.map((venue) => `${exchangeLabel[venue]} ${display(view.capital?.exchangeAllocations[venue], "USDT")}`).join(" · ")}</p>
-          <p>Reference {trial.referenceMark} USDT/{baseAsset} · Size {trial.quantity === null ? "set from venue rules at Start" : `${trial.quantity} ${baseAsset}`}
+          <p>Reference {trial.referenceMark} USDT/{baseAsset} · {trial.quantities.length
+            ? `Sizes ${trial.quantities.join(", ")} ${baseAsset}`
+            : `Size ${trial.quantity === null ? "set from venue rules at Start" : `${trial.quantity} ${baseAsset}`}`}
             {trial.endsAt !== null && ` · Stop deadline ${new Date(trial.endsAt).toLocaleTimeString()}`}</p>
         </SectionCard>}
         <section className="metric-grid metric-grid--four" aria-label="Paper execution status">

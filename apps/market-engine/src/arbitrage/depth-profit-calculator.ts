@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { calculatePaperTakerFee, type ExchangeFee, type FeeCharge } from "../config/trading-fees.js";
+import { calculatePaperTakerFee, type ExchangeFee, type FeeCharge, type PaperSide } from "../config/trading-fees.js";
 import { calculateBuyVwap, calculateSellVwap } from "./vwap-calculator.js";
 
 export interface DepthProfitResult {
@@ -66,6 +66,7 @@ export function calculateDepthProfit(params: {
   const sellRevenue = new Decimal(sell.totalCost);
 
   const buyFeeCharge = calculateDepthFee({
+    side: "buy",
     feeInfo: params.buyFeeInfo,
     exchange: params.buyExchange,
     quantity,
@@ -76,6 +77,7 @@ export function calculateDepthProfit(params: {
     quoteAsset: params.quoteAsset,
   });
   const sellFeeCharge = calculateDepthFee({
+    side: "sell",
     feeInfo: params.sellFeeInfo,
     exchange: params.sellExchange,
     quantity,
@@ -118,6 +120,7 @@ export function calculateDepthProfit(params: {
 }
 
 function calculateDepthFee(params: {
+  readonly side: PaperSide;
   readonly feeInfo: ExchangeFee | undefined;
   readonly exchange: string | undefined;
   readonly quantity: string;
@@ -130,6 +133,7 @@ function calculateDepthFee(params: {
   if (params.feeInfo && params.exchange && params.baseAsset && params.quoteAsset) {
     return calculatePaperTakerFee({
       exchange: params.exchange,
+      side: params.side,
       feeInfo: params.feeInfo,
       quantity: params.quantity,
       notional: params.notional.toString(),

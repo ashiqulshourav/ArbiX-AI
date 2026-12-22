@@ -56,7 +56,7 @@ interface CoordinatorDependencies {
   canSubmit: () => boolean;
   checkAdmission: PaperTradeExecutor["checkAdmission"];
   economics: PaperMarketEconomics;
-  scan: (market: MappedMarket, venues: readonly ExchangeId[], onQuote?: ScanQuoteObserver) => ArbitrageScanResult;
+  scan: (market: MappedMarket, venues: readonly ExchangeId[], onQuote?: ScanQuoteObserver, quantity?: string) => ArbitrageScanResult;
   execute: (candidate: ArbitrageOpportunity, market: MappedMarket) => PaperTradeExecutionResult;
 }
 
@@ -207,7 +207,7 @@ export class PaperExecutionCoordinator {
       return;
     }
     const { watch, buyExchange, sellExchange, quantity } = pending;
-    const scan = this.scan(watch.market, [buyExchange, sellExchange], "recheck");
+    const scan = this.scan(watch.market, [buyExchange, sellExchange], "recheck", quantity);
     const telemetry = this.lastCandidate;
     if (telemetry) telemetry.recheckedAt = this.lastObservation?.observedAt ?? null;
     const candidate = scan.opportunities.find((item) =>
@@ -256,10 +256,10 @@ export class PaperExecutionCoordinator {
     }
   }
 
-  private scan(market: MappedMarket, venues: readonly ExchangeId[], stage: "discovery" | "recheck") {
+  private scan(market: MappedMarket, venues: readonly ExchangeId[], stage: "discovery" | "recheck", quantity?: string) {
     const observedAt = Date.now();
     const onQuote = this.dependencies.economics.observeScan(market, venues, observedAt);
-    const result = this.dependencies.scan(market, venues, onQuote);
+    const result = this.dependencies.scan(market, venues, onQuote, quantity);
     this.lastObservation = { ...describeScannerObservation(result, observedAt, market.symbol), stage };
     return result;
   }

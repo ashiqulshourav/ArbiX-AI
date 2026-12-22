@@ -16,6 +16,10 @@ interface EconomicsQuote extends ScannedQuote {
   feeBreakEvenSpreadBps: string | null;
   minimumNetShortfall: string;
   funding: Funding;
+  netBuyBase?: string;
+  buyQuoteDebit?: string;
+  sellBaseDebit?: string;
+  netSellQuote?: string;
 }
 
 interface RouteObservation {
@@ -86,10 +90,20 @@ export class PaperMarketEconomics {
         const net = new Decimal(quote.netProfit);
         const economics: EconomicsQuote = Object.freeze({
           ...quote, symbol, evaluatedAt, feeBreakEvenSpreadBps, funding,
+          ...(quote.buyFeeAmount !== undefined && quote.sellFeeAmount !== undefined && {
+            netBuyBase: new Decimal(quote.quantity).minus(quote.buyFeeAsset === market.baseAsset ? quote.buyFeeAmount : "0").toString(),
+            buyQuoteDebit: paperCapitalCharge(quote.buyCost, quote.buyFeeAsset === market.quoteAsset ? quote.buyFeeAmount : "0").toString(),
+            sellBaseDebit: paperCapitalCharge(quote.quantity, quote.sellFeeAsset === market.baseAsset ? quote.sellFeeAmount : "0").toString(),
+            netSellQuote: new Decimal(quote.sellRevenue).minus(quote.sellFeeAsset === market.quoteAsset ? quote.sellFeeAmount : "0").toString(),
+          }),
           topOfBookSpreadBps: new Decimal(quote.bestBid).minus(quote.bestAsk).div(quote.bestAsk).mul(10_000).toString(),
           minimumNetShortfall: this.minimumNet.minus(net).toString(),
         });
-        row.observation = { quote: economics, booksValidUntil };
+        const earlier = row.observation?.quote;
+        if (!earlier || (funding === "funded" && earlier.funding !== "funded") ||
+            ((funding === "funded") === (earlier.funding === "funded") && net.gt(earlier.netProfit))) {
+          row.observation = { quote: economics, booksValidUntil };
+        }
         if (funding === "funded" && (!this.bestFunded || net.gt(this.bestFunded.net))) {
           this.bestFunded = { quote: economics, net };
         }
@@ -116,17 +130,22 @@ export class PaperMarketEconomics {
     { feeBreakEvenSpreadBps: string | null; funding: Funding } {
     const buy = getTakerFeeInfo(direction.buyExchange);
     const sell = getTakerFeeInfo(direction.sellExchange);
-    if (buy.paperFeeAsset?.kind !== "quote" || sell.paperFeeAsset?.kind !== "quote") {
+    const buyAsset = quote.buyFeeAsset ?? (buy.paperFeeAsset?.kind === "quote" ? market.quoteAsset : null);
+    const sellAsset = quote.sellFeeAsset ?? (sell.paperFeeAsset?.kind === "quote" ? market.quoteAsset : null);
+    if (![market.quoteAsset, market.baseAsset].some((asset) => asset === buyAsset) ||
+        ![market.quoteAsset, market.baseAsset].some((asset) => asset === sellAsset) ||
+        (sellAsset === market.baseAsset && quote.sellFeeAmount === undefined)) {
       return { feeBreakEvenSpreadBps: null, funding: "unknown" };
     }
     // At break-even the sell proceeds after the sell fee equal the buy cost with its fee.
-    const feeBreakEvenSpreadBps = new Decimal(buy.taker).plus(sell.taker)
-      .div(new Decimal(1).minus(sell.taker)).mul(10_000).toString();
+    const buyRate = quote.buyFeeAsset ? new Decimal(quote.buyFee).div(quote.buyCost) : new Decimal(buy.taker);
+    const sellRate = quote.sellFeeAsset ? new Decimal(quote.sellFee).div(quote.sellRevenue) : new Decimal(sell.taker);
+    const feeBreakEvenSpreadBps = buyRate.plus(sellRate).div(new Decimal(1).minus(sellRate)).mul(10_000).toString();
     const funding = this.capital.getFundingStatus({
       ...direction, amount: paperReservationAmount(quote), quoteAsset: market.quoteAsset,
       quantityAsset: market.baseAsset, quantity: quote.quantity,
-      buyQuoteRequired: paperCapitalCharge(quote.buyCost, quote.buyFee).toString(),
-      sellBaseRequired: quote.quantity,
+      buyQuoteRequired: paperCapitalCharge(quote.buyCost, buyAsset === market.quoteAsset ? quote.buyFee : "0").toString(),
+      sellBaseRequired: paperCapitalCharge(quote.quantity, sellAsset === market.baseAsset ? quote.sellFeeAmount! : "0").toString(),
     }, this.wallet);
     return { feeBreakEvenSpreadBps, funding };
   }

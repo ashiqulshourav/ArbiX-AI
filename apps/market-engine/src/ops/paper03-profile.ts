@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { calculatePaperTakerFee, findTakerFeeInfo } from "../config/trading-fees.js";
+import { calculatePaperTakerFee, findTakerFeeInfo, getTakerFeeInfo, RECEIVED_SPOT_FEE_MODEL } from "../config/trading-fees.js";
 import { CORE_MARKET_VENUES, type ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
@@ -11,6 +11,7 @@ import { researchSizes, sharedQuantityGrid } from "./paper-research-sizes.js";
 export const PAPER03_PAIR_ENV = "ARBIX_PAPER_03_PAIR";
 export const PAPER03_MARK_ENV = "ARBIX_PAPER_03_BTC_MARK_USDT";
 export const PAPER03_ETH_MARK_ENV = "ARBIX_PAPER_03_ETH_MARK_USDT";
+export const PAPER03_FUNDING_ENV = "ARBIX_PAPER_03_FUNDING";
 export const PAPER03_WINDOW_MS = 90_000;
 export const PAPER03_SUBMISSION_LIMIT = 1;
 export const PAPER03_VENUES = Object.freeze(["binance", "bybit"] as const);
@@ -21,14 +22,20 @@ const pairs = {
   "ETH/USDT": { baseAsset: "ETH", markEnv: PAPER03_ETH_MARK_ENV },
 } as const;
 type Paper03Pair = keyof typeof pairs;
+type Paper03Funding = "single-direction" | "bidirectional";
 const [buyExchange, sellExchange] = PAPER03_VENUES;
 const bookPriceChecks = new Set(["priceTickSize", "minPrice", "maxPrice"]);
 
-export function resolvePaper03Selection(environment: NodeJS.ProcessEnv): { symbol: Paper03Pair; reference: string } | undefined {
+export function resolvePaper03Selection(environment: NodeJS.ProcessEnv):
+  { symbol: Paper03Pair; reference: string; funding: Paper03Funding } | undefined {
   const selection = environment[PAPER03_PAIR_ENV];
   const btcMark = environment[PAPER03_MARK_ENV];
   const ethMark = environment[PAPER03_ETH_MARK_ENV];
-  if (selection === undefined && btcMark === undefined && ethMark === undefined) return undefined;
+  const funding = environment[PAPER03_FUNDING_ENV] ?? "single-direction";
+  if (funding !== "single-direction" && funding !== "bidirectional") {
+    throw new Error(`${PAPER03_FUNDING_ENV} must be single-direction or bidirectional.`);
+  }
+  if (selection === undefined && btcMark === undefined && ethMark === undefined && environment[PAPER03_FUNDING_ENV] === undefined) return undefined;
 
   const symbol = selection ?? "BTC/USDT";
   if (symbol !== "BTC/USDT" && symbol !== "ETH/USDT") {
@@ -38,10 +45,11 @@ export function resolvePaper03Selection(environment: NodeJS.ProcessEnv): { symbo
   if (reference === undefined || (symbol === "BTC/USDT" ? ethMark : btcMark) !== undefined) {
     throw new Error(`PAPER-03 ${symbol} requires only its matching reference mark in ${pairs[symbol].markEnv}.`);
   }
-  return { symbol, reference };
+  return { symbol, reference, funding };
 }
 
-export function createPaper03Profile(reference: string, startupCeiling = "50", symbol: Paper03Pair = "BTC/USDT") {
+export function createPaper03Profile(reference: string, startupCeiling = "50", symbol: Paper03Pair = "BTC/USDT",
+  funding: Paper03Funding = "single-direction"): Paper03Profile {
   if (symbol !== "BTC/USDT" && symbol !== "ETH/USDT") throw new Error("Unsupported PAPER-03 pair.");
   const { baseAsset, markEnv } = pairs[symbol];
   if (!/^\d+(?:\.\d+)?$/.test(reference)) throw new Error(`${markEnv} must be a decimal ${symbol} reference price.`);
@@ -51,25 +59,35 @@ export function createPaper03Profile(reference: string, startupCeiling = "50", s
   }
   const ceiling = Decimal.min(validateMaximumSafetyCapitalLimit(startupCeiling), "40").toFixed();
   const perVenue = new Decimal(ceiling).div(2);
-  const sellInventory = perVenue.mul("0.9").div(referenceMark).toDecimalPlaces(8, Decimal.ROUND_DOWN);
+  if (funding !== "single-direction" && funding !== "bidirectional") throw new Error("Invalid PAPER-03 funding mode.");
+  const bidirectional = funding === "bidirectional";
+  const quoteSeed = bidirectional ? perVenue.div(2) : perVenue;
+  // Pool both assets locally at each venue, leaving one percent of the total marked budget unused.
+  const sellInventory = perVenue.mul(bidirectional ? "0.49" : "0.9")
+    .div(referenceMark).toDecimalPlaces(8, Decimal.ROUND_DOWN);
   if (!sellInventory.gt(0)) throw new Error(`PAPER-03 cannot fund ${baseAsset} inventory at the supplied reference price.`);
 
   return Object.freeze({
+    funding,
     symbol,
     venues: PAPER03_VENUES,
     baseAsset,
     referenceMark,
-    fundedDirection: { buyExchange, sellExchange },
+    fundedDirection: bidirectional ? null : Object.freeze({ buyExchange, sellExchange }),
     capital: {
       maximumSafetyCapitalLimit: ceiling,
       globalMaxCapitalAllocation: ceiling,
       exchangeAllocations: { binance: perVenue.toFixed(), bybit: perVenue.toFixed() },
     },
-    initialBalances: { binance: { USDT: perVenue.toFixed() }, bybit: { [baseAsset]: sellInventory.toFixed() } },
+    initialBalances: bidirectional
+      ? { binance: { USDT: quoteSeed.toFixed(), [baseAsset]: sellInventory.toFixed() },
+          bybit: { USDT: quoteSeed.toFixed(), [baseAsset]: sellInventory.toFixed() } }
+      : { binance: { USDT: quoteSeed.toFixed() }, bybit: { [baseAsset]: sellInventory.toFixed() } },
   });
 }
 
 export interface Paper03Profile {
+  readonly funding: Paper03Funding;
   readonly symbol: Paper03Pair;
   readonly baseAsset: "BTC" | "ETH";
   readonly referenceMark: Decimal;
@@ -173,6 +191,51 @@ function minimumReferenceQuantity(market: MappedMarket, venues: readonly Exchang
   const quantity = Decimal.max(grid.minimum, minNotional.div(mark))
     .div(grid.step).ceil().mul(grid.step).toFixed();
   return { grid, quantity };
+}
+
+export function selectBidirectionalPaper03Sizes(
+  market: MappedMarket | undefined, profile: Paper03Profile, wallet: Pick<VirtualWallet, "getBalance">,
+  capital: Pick<CapitalAllocationManager, "getFundingStatus" | "getReservedWalletBalance" | "getStatus">,
+): readonly string[] {
+  const venues = PAPER03_VENUES;
+  const minimum = market?.symbol === profile.symbol && minimumReferenceQuantity(market, venues, profile.referenceMark);
+  if (!market || !minimum) throw new Error("Bidirectional PAPER-03 requires complete Binance and Bybit rules.");
+  const { grid } = minimum;
+  const mark = profile.referenceMark;
+  const least = new Decimal(minimum.quantity);
+  const status = capital.getStatus(0);
+  const pairedCapacity = new Decimal(status.activeGlobalCapitalLimit).minus(status.activeGlobalExposure).div(2);
+  const feeRates = venues.map((venue) => getTakerFeeInfo(venue, RECEIVED_SPOT_FEE_MODEL).taker);
+  const notionalCapacity = Decimal.min(pairedCapacity, ...venues.map((venue) => new Decimal(status.exchangeAllocations[venue] ?? "0")
+    .minus(status.activeExchangeExposure[venue] ?? "0"))).div(new Decimal(1).plus(Decimal.max(...feeRates)));
+  const ceilings = venues.flatMap((venue) => {
+    const rule = market.exchanges[venue]!;
+    const quote = new Decimal(wallet.getBalance(venue, market.quoteAsset)).minus(capital.getReservedWalletBalance(venue, market.quoteAsset));
+    const base = new Decimal(wallet.getBalance(venue, market.baseAsset)).minus(capital.getReservedWalletBalance(venue, market.baseAsset));
+    return [quote.div(mark), base, ...(rule.maxNotional === undefined ? [] : [new Decimal(rule.maxNotional).div(mark)])];
+  });
+  const largest = Decimal.min(notionalCapacity.div(mark), ...ceilings, ...(grid.maximum ? [grid.maximum] : []))
+    .div(grid.step).floor().mul(grid.step);
+  const middle = least.plus(largest).div(2).div(grid.step).floor().mul(grid.step);
+  const sizes = [...new Set([least, middle, largest].filter((size) => size.gte(least) && size.lte(largest)).map((size) => size.toFixed()))];
+  const funded = sizes.filter((quantity) => {
+    const notional = mark.mul(quantity).toFixed();
+    if (!hasLegalReferenceSize(market, venues, quantity, notional)) return false;
+    return venues.every((buy, index) => {
+      const sell = venues[1 - index]!;
+      const inputs = { quantity, notional, averagePrice: mark.toFixed(), baseAsset: market.baseAsset, quoteAsset: market.quoteAsset };
+      const buyFee = calculatePaperTakerFee({ ...inputs, exchange: buy, feeInfo: getTakerFeeInfo(buy, RECEIVED_SPOT_FEE_MODEL), side: "buy" });
+      const sellFee = calculatePaperTakerFee({ ...inputs, exchange: sell, feeInfo: getTakerFeeInfo(sell, RECEIVED_SPOT_FEE_MODEL), side: "sell" });
+      return capital.getFundingStatus({ buyExchange: buy, sellExchange: sell,
+        amount: paperReservationAmount({ buyCost: notional, sellRevenue: notional, buyFee: buyFee.quoteValue, sellFee: sellFee.quoteValue }),
+        quoteAsset: market.quoteAsset, quantityAsset: market.baseAsset, quantity,
+        buyQuoteRequired: paperCapitalCharge(notional, buyFee.asset === market.quoteAsset ? buyFee.amount : "0").toString(),
+        sellBaseRequired: paperCapitalCharge(quantity, sellFee.asset === market.baseAsset ? sellFee.amount : "0").toString(),
+      }, wallet) === "funded";
+    });
+  });
+  if (!funded.length) throw new Error("Bidirectional PAPER-03 found no shared size funded in both directions.");
+  return Object.freeze(funded);
 }
 
 export function describePaper03BidirectionalFunding(market: MappedMarket, profile: Paper03Profile, quantity: string) {

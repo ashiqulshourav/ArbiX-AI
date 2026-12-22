@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
 import type { ArbitrageOpportunity, ExecutionBookSnapshot } from "../arbitrage/arbitrage-scanner.js";
+import { calculateDepthProfit } from "../arbitrage/depth-profit-calculator.js";
 import { calculateBuyVwap, calculateSellVwap } from "../arbitrage/vwap-calculator.js";
 import {
   calculatePaperTakerFee,
   getTakerFeeInfo,
+  paperFilledBaseFee,
+  RECEIVED_SPOT_FEE_MODEL,
+  unmatchedPaperBase,
   type FeeCharge,
+  type PaperFeeModel,
 } from "../config/trading-fees.js";
 import type { ExchangeId, SpotMarket } from "../market/market-discovery.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
@@ -175,6 +180,7 @@ interface InternalLegState {
 }
 
 interface ExecutionContext {
+  readonly feeModel?: PaperFeeModel;
   readonly cycleId: string;
   readonly opportunityKey: string;
   readonly symbol: string;
@@ -402,6 +408,7 @@ export class PaperTradeExecutor {
     hydratedState?: PersistedRuntimeState,
     private readonly startupHydrationError?: string,
     private readonly resolveMarket?: (opportunity: ArbitrageOpportunity, market: MappedMarket) => MappedMarket,
+    private readonly paperFeeModel?: PaperFeeModel,
   ) {
     if (this.startupHydrationError !== undefined) return;
 
@@ -575,7 +582,11 @@ export class PaperTradeExecutor {
       const status = persisted.status === "active" ? "unresolved" : persisted.status;
       const resolution = persisted.status === "active" ? null : persisted.resolution;
       const trade = persisted.trade ? { ...persisted.trade } : null;
+      if (saved.feeModel !== undefined && saved.feeModel !== RECEIVED_SPOT_FEE_MODEL) {
+        throw new Error(`Unknown persisted paper fee model for execution ${cycleId}.`);
+      }
       const context: ExecutionContext = {
+        feeModel: saved.feeModel,
         cycleId,
         opportunityKey,
         symbol,
@@ -667,7 +678,7 @@ export class PaperTradeExecutor {
     let validated: ValidatedOpportunity;
     try {
       if (this.resolveMarket) market = this.resolveMarket(opportunity, market);
-      validated = this.validateOpportunity(opportunity, market);
+      validated = this.validateOpportunity(opportunity, market, this.paperFeeModel);
     } catch (error) {
       return { allowed: false, reason: this.errorMessage(error) };
     }
@@ -710,6 +721,7 @@ export class PaperTradeExecutor {
         "buy",
         opportunity,
         market,
+        this.paperFeeModel,
       ),
       sellPlan: this.planLegUpdate(
         { status: "pending", filledAmount: "0", filledQuoteAmount: "0", feeAmount: "0", feeQuoteValue: "0", feeAsset: null, reason: null },
@@ -720,6 +732,7 @@ export class PaperTradeExecutor {
         "sell",
         opportunity,
         market,
+        this.paperFeeModel,
       ),
     };
   }
@@ -829,6 +842,7 @@ export class PaperTradeExecutor {
     }
 
     const context: ExecutionContext = {
+      feeModel: this.paperFeeModel,
       cycleId,
       opportunityKey,
       symbol: market.symbol,
@@ -994,7 +1008,7 @@ export class PaperTradeExecutor {
     let buyPlan: PlannedLegUpdate;
     let sellPlan: PlannedLegUpdate;
     try {
-      validated = this.validateOpportunity(opportunity, market);
+      validated = this.validateOpportunity(opportunity, market, context.feeModel);
       const expected = new Decimal(context.expectedQuantity);
       buyPlan = this.planLegUpdate(
         context.buyLeg,
@@ -1005,6 +1019,7 @@ export class PaperTradeExecutor {
         "buy",
         opportunity,
         market,
+        context.feeModel,
       );
       sellPlan = this.planLegUpdate(
         context.sellLeg,
@@ -1015,6 +1030,7 @@ export class PaperTradeExecutor {
         "sell",
         opportunity,
         market,
+        context.feeModel,
       );
       this.validateHeldCapital(context, buyPlan, sellPlan);
     } catch (error) {
@@ -1167,9 +1183,7 @@ export class PaperTradeExecutor {
       return this.recoveryFailure(context, "Recovery requires terminal, authoritative outcomes for both original execution legs.");
     }
 
-    const buyFilled = new Decimal(context.buyLeg.filledAmount);
-    const sellFilled = new Decimal(context.sellLeg.filledAmount);
-    const imbalance = buyFilled.minus(sellFilled);
+    const imbalance = unmatchedPaperBase(context.buyLeg, context.sellLeg, context.baseAsset, context.feeModel);
     if (imbalance.isZero()) return this.recoveryFailure(context, "No residual base exposure is available for recovery.");
     const side = imbalance.gt(0) ? "sell" : "buy";
     const exchange = side === "sell" ? context.buyExchange : context.sellExchange;
@@ -1205,7 +1219,8 @@ export class PaperTradeExecutor {
       if (!rules.valid || !rules.complete) throw new Error("Recovery trading rules validation failed.");
       fee = calculatePaperTakerFee({
         exchange,
-        feeInfo: getTakerFeeInfo(exchange),
+        feeInfo: getTakerFeeInfo(exchange, context.feeModel),
+        side,
         quantity: quantity.toString(),
         notional: quoteAmount.toString(),
         averagePrice: price.toString(),
@@ -1513,6 +1528,7 @@ export class PaperTradeExecutor {
   private validateOpportunity(
     opportunity: ArbitrageOpportunity,
     market: MappedMarket,
+    feeModel: PaperFeeModel | undefined,
   ): ValidatedOpportunity {
     if (opportunity.executionReady !== false) {
       throw new Error("Live execution is not supported.");
@@ -1558,22 +1574,13 @@ export class PaperTradeExecutor {
 
     const buyLevels = opportunity.orderBooks.buy.asks.map((level) => ({ ...level }));
     const sellLevels = opportunity.orderBooks.sell.bids.map((level) => ({ ...level }));
-    const buyVwap = calculateBuyVwap(buyLevels, quantity.toString());
-    const sellVwap = calculateSellVwap(sellLevels, quantity.toString());
-    if (!buyVwap.fullyFilled || !sellVwap.fullyFilled) {
-      throw new Error("Insufficient order-book depth for the requested paper execution quantity.");
-    }
-
-    const buyFeeInfo = getTakerFeeInfo(opportunity.buyExchange);
-    const sellFeeInfo = getTakerFeeInfo(opportunity.sellExchange);
-    const recomputed = this.calculateOpportunity(
-      opportunity,
-      market,
-      buyLevels,
-      sellLevels,
-      buyFeeInfo,
-      sellFeeInfo,
-    );
+    const buyFeeInfo = getTakerFeeInfo(opportunity.buyExchange, feeModel);
+    const sellFeeInfo = getTakerFeeInfo(opportunity.sellExchange, feeModel);
+    const recomputed = calculateDepthProfit({ quantity: quantity.toString(), buyAsks: buyLevels, sellBids: sellLevels,
+      buyFeeRate: String(buyFeeInfo.taker), sellFeeRate: String(sellFeeInfo.taker), buyFeeInfo, sellFeeInfo,
+      buyExchange: opportunity.buyExchange, sellExchange: opportunity.sellExchange,
+      baseAsset: market.baseAsset, quoteAsset: market.quoteAsset });
+    if (!recomputed) throw new Error("Insufficient order-book depth for the requested paper execution quantity.");
     const result = opportunity.result;
     const numericFields = [
       "quantity", "buyAveragePrice", "sellAveragePrice", "buyCost", "sellRevenue",
@@ -1613,67 +1620,6 @@ export class PaperTradeExecutor {
     }
 
     return { buyLevels, sellLevels, buyMarket, sellMarket };
-  }
-
-  private calculateOpportunity(
-    opportunity: ArbitrageOpportunity,
-    market: MappedMarket,
-    buyLevels: Array<{ price: string; quantity: string }>,
-    sellLevels: Array<{ price: string; quantity: string }>,
-    buyFeeInfo = getTakerFeeInfo(opportunity.buyExchange),
-    sellFeeInfo = getTakerFeeInfo(opportunity.sellExchange),
-  ): ArbitrageOpportunity["result"] {
-    const quantity = this.parsePositive(opportunity.quantity, "quantity");
-    const buy = calculateBuyVwap(buyLevels, quantity.toString());
-    const sell = calculateSellVwap(sellLevels, quantity.toString());
-    if (!buy.fullyFilled || !sell.fullyFilled) {
-      throw new Error("Insufficient order-book depth for the requested paper execution quantity.");
-    }
-    const buyFee = calculatePaperTakerFee({
-      exchange: opportunity.buyExchange,
-      feeInfo: buyFeeInfo,
-      quantity: quantity.toString(),
-      notional: buy.totalCost,
-      averagePrice: buy.averagePrice,
-      baseAsset: market.baseAsset,
-      quoteAsset: market.quoteAsset,
-    });
-    const sellFee = calculatePaperTakerFee({
-      exchange: opportunity.sellExchange,
-      feeInfo: sellFeeInfo,
-      quantity: quantity.toString(),
-      notional: sell.totalCost,
-      averagePrice: sell.averagePrice,
-      baseAsset: market.baseAsset,
-      quoteAsset: market.quoteAsset,
-    });
-    const buyCost = new Decimal(buy.totalCost);
-    const sellRevenue = new Decimal(sell.totalCost);
-    const buyFeeQuote = new Decimal(buyFee.quoteValue);
-    const sellFeeQuote = new Decimal(sellFee.quoteValue);
-    const totalFees = buyFeeQuote.plus(sellFeeQuote);
-    const grossProfit = sellRevenue.minus(buyCost);
-    const netProfit = grossProfit.minus(totalFees);
-    const netRoi = buyCost.gt(0) ? netProfit.div(buyCost).mul(100) : new Decimal(0);
-    return {
-      quantity: quantity.toString(),
-      buyAveragePrice: buy.averagePrice,
-      sellAveragePrice: sell.averagePrice,
-      buyCost: buyCost.toString(),
-      sellRevenue: sellRevenue.toString(),
-      buyFee: buyFeeQuote.toString(),
-      sellFee: sellFeeQuote.toString(),
-      buyFeeAmount: buyFee.amount,
-      buyFeeAsset: buyFee.asset,
-      sellFeeAmount: sellFee.amount,
-      sellFeeAsset: sellFee.asset,
-      totalFees: totalFees.toString(),
-      grossProfit: grossProfit.toString(),
-      netProfit: netProfit.toString(),
-      netRoi: netRoi.toString(),
-      profitable: netProfit.gt(0),
-      fullyFilled: true,
-    };
   }
 
   private validateBookSnapshot(
@@ -1723,6 +1669,7 @@ export class PaperTradeExecutor {
     side: "buy" | "sell",
     opportunity: ArbitrageOpportunity,
     market: MappedMarket,
+    feeModel: PaperFeeModel | undefined,
   ): PlannedLegUpdate {
     const currentAmount = new Decimal(current.filledAmount);
     if (!outcome && !initial) {
@@ -1801,7 +1748,10 @@ export class PaperTradeExecutor {
       averagePrice = vwap.averagePrice;
       deltaFee = calculatePaperTakerFee({
         exchange: side === "buy" ? opportunity.buyExchange : opportunity.sellExchange,
-        feeInfo: getTakerFeeInfo(side === "buy" ? opportunity.buyExchange : opportunity.sellExchange),
+        feeInfo: getTakerFeeInfo(side === "buy" ? opportunity.buyExchange : opportunity.sellExchange, feeModel),
+        side,
+        previousFill: { quantity: current.filledAmount, notional: current.filledQuoteAmount,
+          feeAsset: current.feeAsset, feeAmount: current.feeAmount },
         quantity: deltaAmount.toString(),
         notional: deltaQuote.toString(),
         averagePrice,
@@ -2075,10 +2025,10 @@ export class PaperTradeExecutor {
           context.cycleId,
           zeroFill
             ? { status: "zero", filledAmount: "0", residualExposure: "0" }
-            : this.toTrackerLeg(context.buyLeg, context.expectedQuantity),
+            : this.toTrackerLeg(context.buyLeg, context),
           zeroFill
             ? { status: "zero", filledAmount: "0", residualExposure: "0" }
-            : this.toTrackerLeg(context.sellLeg, context.expectedQuantity),
+            : this.toTrackerLeg(context.sellLeg, context),
         );
         if (zeroFill) trackerCycle = this.executionTracker.resolveZeroFillCycle(context.cycleId, false);
       } catch (error) {
@@ -2197,11 +2147,12 @@ export class PaperTradeExecutor {
     }
   }
 
-  private toTrackerLeg(leg: InternalLegState, expectedQuantity: string) {
+  private toTrackerLeg(leg: InternalLegState, context: ExecutionContext) {
     return {
       status: leg.status,
       filledAmount: leg.filledAmount,
-      residualExposure: this.residualExposure(leg, new Decimal(expectedQuantity)).toString(),
+      residualExposure: this.residualExposure(leg, new Decimal(context.expectedQuantity)).toString(),
+      baseFeeAmount: paperFilledBaseFee(leg, context.baseAsset, context.feeModel),
     };
   }
 
@@ -2212,7 +2163,7 @@ export class PaperTradeExecutor {
       const leg = side === "buy" ? context.buyLeg : context.sellLeg;
       return leg.status === "unknown" ? expected.toString() : "0";
     }
-    const imbalance = new Decimal(context.buyLeg.filledAmount).minus(context.sellLeg.filledAmount);
+    const imbalance = unmatchedPaperBase(context.buyLeg, context.sellLeg, context.baseAsset, context.feeModel);
     if (imbalance.isZero()) return "0";
     const outstanding = context.recoveryTransactions.length > 0
       ? new Decimal(context.recoveryTransactions[context.recoveryTransactions.length - 1]!.residualBaseExposure)

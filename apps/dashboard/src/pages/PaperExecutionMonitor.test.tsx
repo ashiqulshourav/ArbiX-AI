@@ -37,8 +37,9 @@ it("shows the read-only preview and disables Start while retaining Emergency Sto
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/status?view=paper-execution"]);
 });
 
-it.each([["BTC", false], ["ETH", false], ["BTC", true]] as const)(
-  "reads one scoped status snapshot for %s (offline OKX %s) and separates diagnostics from settled paper results", async (baseAsset, offline) => {
+it.each([["BTC", false, false], ["ETH", false, false], ["BTC", true, false], ["BTC", false, true]] as const)(
+  "reads one scoped status snapshot for %s (offline OKX %s, bidirectional %s) and separates diagnostics from settled paper results",
+  async (baseAsset, offline, bidirectional) => {
   const now = Date.parse("2026-12-21T12:00:00Z");
   const symbol = `${baseAsset}/USDT`;
   const observation = { observedAt: now, symbol, stage: "recheck",
@@ -49,7 +50,8 @@ it.each([["BTC", false], ["ETH", false], ["BTC", true]] as const)(
   const economicsQuote = { symbol, buyExchange: "binance", sellExchange: "bybit", evaluatedAt: now - 42,
     bestAsk: "100", bestBid: "100.15", quantity: "0.1", buyCost: "10.01", sellRevenue: "10.015",
     grossProfit: "0.005", buyFee: "0.01001", sellFee: "0.010015", netProfit: "-0.015025", topOfBookSpreadBps: "15",
-    feeBreakEvenSpreadBps: "20.02002002002002002", minimumNetShortfall: "0.025025", funding: "funded" };
+    feeBreakEvenSpreadBps: "20.02002002002002002", minimumNetShortfall: "0.025025", funding: "funded",
+    ...(bidirectional && { netBuyBase: "0.0999", buyQuoteDebit: "10.01", sellBaseDebit: "0.1", netSellQuote: "10.004985" }) };
   const extraRoutes = offline ? [["binance", "okx"], ["okx", "binance"], ["bybit", "okx"], ["okx", "bybit"]]
     .map(([buyExchange, sellExchange]) => ({ symbol, buyExchange, sellExchange, lastEvaluatedAt: now - 42,
       freshness: buyExchange === "okx" ? "stale" : "unavailable",
@@ -61,7 +63,8 @@ it.each([["BTC", false], ["ETH", false], ["BTC", true]] as const)(
     paperMonitor: {
       sampledAt: now,
       trial: { symbol, venues: offline ? ["binance", "bybit", "okx"] : ["binance", "bybit"],
-        fundedDirection: offline ? null : { buyExchange: "binance", sellExchange: "bybit" },
+        fundedDirection: offline || bidirectional ? null : { buyExchange: "binance", sellExchange: "bybit" },
+        ...(bidirectional && { fundingProfile: "bidirectional", quantities: ["0.05", "0.075", "0.1"] }),
         referenceMark: "100", quantity: "0.1", windowSeconds: 90, submissionLimit: 1, endsAt: now + 60_000, timedOut: false },
       marketEconomics: { minimumNetProfit: "0.01", directions: [
         { symbol, buyExchange: "binance", sellExchange: "bybit", lastEvaluatedAt: now - 42,
@@ -141,10 +144,15 @@ it.each([["BTC", false], ["ETH", false], ["BTC", true]] as const)(
     expect(screen.getByRole("columnheader", { name: /Bybit buy.*OKX sell.*Unavailable/ })).toBeTruthy();
     expect(screen.getByText("Allocations · Binance 13 USDT · Bybit 13 USDT · OKX 12 USDT")).toBeTruthy();
   } else {
-    expect(screen.getByText("Funded direction at setup · Buy on Binance · Sell on Bybit")).toBeTruthy();
+    if (bidirectional) {
+      expect(screen.getByText("Bidirectional funding · Received-asset paper fees")).toBeTruthy();
+      expect(economicCells("Net received base")[0]).toBe("0.0999 BTC");
+      expect(economicCells("Buy quote debit")[0]).toBe("10.01 USDT");
+    } else expect(screen.getByText("Funded direction at setup · Buy on Binance · Sell on Bybit")).toBeTruthy();
     expect(screen.getByText("Allocations · Binance 19.25 USDT · Bybit 18.75 USDT")).toBeTruthy();
   }
-  expect(screen.getByText(new RegExp(`Reference 100 USDT/${baseAsset} · Size 0.1 ${baseAsset}`))).toBeTruthy();
+  const sizeLabel = bidirectional ? "Sizes 0.05, 0.075, 0.1" : "Size 0.1";
+  expect(screen.getByText(new RegExp(`Reference 100 USDT/${baseAsset} · ${sizeLabel} ${baseAsset}`))).toBeTruthy();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.getByText(/up to 1 guarded submission/)).toBeTruthy();
   expect(screen.getByText(/Stop deadline/)).toBeTruthy();

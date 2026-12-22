@@ -16,6 +16,7 @@ import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { createPaper03Profile, PAPER03_VENUES, PAPER03_WINDOW_MS, selectPaper03Quantity } from "../ops/paper03-profile.js";
 import { PaperExecutionCoordinator } from "./paper-execution-coordinator.js";
 import { PaperMarketEconomics } from "./paper-market-economics.js";
+import { RECEIVED_SPOT_FEE_MODEL } from "../config/trading-fees.js";
 
 const adapterStops = vi.hoisted(() => ({
   binance: vi.fn(),
@@ -195,6 +196,97 @@ describe("MarketEngineRuntime lifecycle", () => {
     function cycleCount() {
       return database.connection.prepare("SELECT COUNT(*) FROM execution_cycles").pluck().get();
     }
+
+    it.each(["binance", "bybit"] as const)("bidirectional PAPER-03 ranks the best eligible size with %s buying", async (buyVenue) => {
+      const sellVenue = buyVenue === "binance" ? "bybit" : "binance";
+      const paper03 = createPaper03Profile("100", "50", "BTC/USDT", "bidirectional");
+      runtime = makeRuntime({ paper03 });
+      const buyerBook = orderBookManager.get(buyVenue, paper03.symbol)!;
+      const sellerBook = orderBookManager.get(sellVenue, paper03.symbol)!;
+      buyerBook.loadSnapshot({ updateId: 2, bids: [{ price: "98", quantity: "1" }],
+        asks: [{ price: "99", quantity: "0.074" }, { price: "110", quantity: "1" }] });
+      const sellDepth = { bids: [{ price: "104", quantity: "1" }], asks: [{ price: "105", quantity: "1" }] };
+      sellerBook.loadSnapshot({ updateId: 2, ...sellDepth });
+      await startAndQueue();
+      const view = runtime.getPaperExecutionMonitor().paperMonitor;
+      expect(view.trial).toMatchObject({ fundingProfile: "bidirectional", feeModel: RECEIVED_SPOT_FEE_MODEL,
+        fundedDirection: null, quantities: ["0.05", "0.074", "0.098"],
+        walletBalances: { binance: { USDT: "10", BTC: "0.098" }, bybit: { USDT: "10", BTC: "0.098" } } });
+      expect(view.automation?.lastObservation?.evaluatedDirections).toBe(6);
+      expect(view.automation?.lastCandidate).toMatchObject({ buyExchange: buyVenue, sellExchange: sellVenue, quantity: "0.074" });
+      expect(view.marketEconomics?.bestFundedQuote).toMatchObject({ quantity: "0.074", buyFeeAsset: "BTC", sellFeeAsset: "USDT",
+        netBuyBase: "0.073926", buyQuoteDebit: "7.326", sellBaseDebit: "0.074", netSellQuote: "7.688304" });
+      expect(adapterStarts.okx).not.toHaveBeenCalled();
+      expect(runtime.capitalManager.getReservations()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(100);
+      sellerBook.loadSnapshot({ updateId: 3, ...sellDepth });
+      await vi.advanceTimersByTimeAsync(150);
+      expect(runtime.getPaperExecutionMonitor().paperMonitor.automation?.lastObservation?.evaluatedDirections).toBe(2);
+      expect(runtime.getStatus().paperAutomation?.submissions).toBe(1);
+      expect(runtime.wallet.getExchangeBalances(buyVenue)).toMatchObject({ BTC: "0.171926", USDT: "2.674" });
+      expect(runtime.wallet.getExchangeBalances(sellVenue)).toMatchObject({ BTC: "0.024", USDT: "17.688304" });
+      expect(runtime.getTrades()[0]).toMatchObject({ netProfit: "0.354978", buyFeeAsset: "BTC", buyFeeAmount: "0.000074",
+        sellFeeAsset: "USDT", sellFeeAmount: "0.007696" });
+      expect(database.connection.prepare("SELECT status FROM capital_reservations").pluck().get()).toBe("RELEASED");
+      expect(cycleCount()).toBe(1);
+    });
+
+    it("bidirectional PAPER-03 refuses insufficient seeded inventory before adapters start", async () => {
+      runtime = makeRuntime({ paper03: createPaper03Profile("100", "18", "BTC/USDT", "bidirectional") });
+      await expect(runtime.start()).rejects.toThrow(/no shared size funded in both directions/);
+      expect(adapterStarts.binance).not.toHaveBeenCalled();
+      expect(adapterStarts.bybit).not.toHaveBeenCalled();
+      expect(cycleCount()).toBe(0);
+    });
+
+    it.each(["match partial", "unwind"] as const)("bidirectional PAPER-03 reopens and can %s with durable base fees", async (caseName) => {
+      const paper03 = createPaper03Profile("100", "50", "BTC/USDT", "bidirectional");
+      const discovery = sharedMarketDiscovery();
+      vi.mocked(discoverMarkets).mockResolvedValue({ ...discovery, markets: discovery.markets.map((market) =>
+        ({ ...market, quantityStepSize: "0.000001", minQuantity: "0.000001" })) });
+      runtime = makeRuntime({ paper03 });
+      const execute = runtime.paperExecutor.execute.bind(runtime.paperExecutor);
+      const attempted = vi.spyOn(runtime.paperExecutor, "execute").mockImplementation((opportunity, market, _outcomes, identity) =>
+        execute(opportunity, market, caseName === "match partial"
+          ? { buy: { status: "partial", filledQuantity: "0.03333333" }, sell: { status: "filled" } }
+          : { buy: { status: "filled" }, sell: { status: "zero" } }, identity));
+      await startAndQueue();
+      await refreshAndRecheck();
+      const status = runtime.getPaperExecutionMonitor().paperMonitor.executions[0]!;
+      expect(status).toMatchObject({ status: "unresolved", expectedQuantity: "0.098",
+        buyLeg: { feeAsset: "BTC", feeAmount: caseName === "match partial" ? "0.00003334" : "0.000098" } });
+      const [opportunity, market] = attempted.mock.calls[0]!;
+      const balances = runtime.getPortfolio();
+      expect((await runtime.stop()).state).toBe("ERROR");
+      const path = database.path;
+      database.close();
+      database = new EngineDatabase({ path });
+      runtime = makeRuntime({ paper03, enablePaperAutomation: false });
+      expect(runtime.getPortfolio()).toEqual(balances);
+      expect(runtime.getStatus()).toMatchObject({ unresolvedExecutionCount: 1, canStart: false });
+      expect(database.connection.prepare("SELECT status FROM capital_reservations").pluck().get()).toBe("ACTIVE");
+      if (caseName === "match partial") {
+        expect(runtime.paperExecutor.reconcileExecution(status.cycleId, opportunity, market, { buy: { status: "filled" } }))
+          .toMatchObject({ success: true, trade: { buyFeeAmount: "0.000098", sellFeeAmount: "0.009996", netProfit: "0.274302" } });
+        expect(runtime.wallet.getBalance("binance", "BTC")).toBe("0.195902");
+      } else {
+        const recovery = { recoveryId: "base-fee-unwind", exchange: "binance" as const, symbol: paper03.symbol,
+          quantity: "0.097902", book: opportunity.orderBooks.buy };
+        expect(runtime.paperExecutor.recoverExecution(status.cycleId, { ...recovery, quantity: "0.098" }).success).toBe(false);
+        expect(runtime.paperExecutor.recoverExecution(status.cycleId, recovery))
+          .toMatchObject({ success: true, resolved: true, recovery: { feeAsset: "USDT", feeAmount: "0.0095944" } });
+        expect(runtime.wallet.getExchangeBalances("binance")).toMatchObject({ BTC: "0.098", USDT: "9.8828016" });
+        expect(runtime.getRiskStatus().dailyNetProfit).toBe("-0.1171984");
+      }
+      expect(database.connection.prepare("SELECT status FROM capital_reservations").pluck().get()).toBe("RELEASED");
+      const expected = runtime.getPortfolio();
+      database.close();
+      database = new EngineDatabase({ path });
+      runtime = makeRuntime({ paper03, enablePaperAutomation: false });
+      expect(runtime.startupHydrationError).toBeNull();
+      expect(runtime.getPortfolio()).toEqual(expected);
+      expect(runtime.getStatus()).toMatchObject({ unresolvedExecutionCount: 0, canStart: false });
+    });
 
     it("PAPER-03 uses only the two approved venues, a funded shared size, one attempt and a timed guarded Stop", async () => {
       const paper03 = createPaper03Profile("100");

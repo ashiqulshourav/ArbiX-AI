@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
-import { PAPER03_ETH_MARK_ENV, PAPER03_MARK_ENV, PAPER03_PAIR_ENV } from "../ops/paper03-profile.js";
+import { PAPER03_ETH_MARK_ENV, PAPER03_FUNDING_ENV, PAPER03_MARK_ENV, PAPER03_PAIR_ENV } from "../ops/paper03-profile.js";
 import { DATABASE_PATH_ENV, type EngineDatabase } from "../persistence/database.js";
 import { buildApiApp } from "./app.js";
 import { createApiRuntime } from "./server-runtime.js";
@@ -112,6 +112,23 @@ describe("API paper wallet baseline startup", () => {
     const runtime = open(undefined, { [PAPER03_MARK_ENV]: "70000", MAX_SAFETY_CAPITAL_LIMIT: "32" });
     expect(runtime.getCapitalStatus()).toMatchObject({ activeGlobalCapitalLimit: "32", exchangeAllocations: { binance: "16", bybit: "16" } });
     expect(runtime.wallet.getBalance("bybit", "BTC")).toBe("0.00020571");
+  });
+
+  it("bidirectional PAPER-03 is explicit, stopped by default and bound to its original ledger seed", () => {
+    const settings = { [DATABASE_PATH_ENV]: path, [PAPER03_MARK_ENV]: "45403.3" };
+    expect(() => createApiRuntime({ ...settings, [PAPER03_FUNDING_ENV]: "invalid" })).toThrow(/must be single-direction or bidirectional/);
+    expect(existsSync(path)).toBe(false);
+    const configured = createApiRuntime({ ...settings, [PAPER03_FUNDING_ENV]: "bidirectional" });
+    database = configured.engineDatabase;
+    const state = configured.runtime.getPaperExecutionMonitor();
+    expect(state).toMatchObject({ masterState: "STOPPED", paperAutomation: { state: "disabled" },
+      paperMonitor: { trial: { fundingProfile: "bidirectional", quantities: [], venues: ["binance", "bybit"],
+        walletBalances: { binance: { USDT: "10", BTC: "0.00021584" }, bybit: { USDT: "10", BTC: "0.00021584" } } } } });
+    database?.close();
+    const wrongProfile = createApiRuntime(settings);
+    database = wrongProfile.engineDatabase;
+    expect(wrongProfile.runtime.startupHydrationError).toMatch(/baseline/i);
+    expect(wrongProfile.runtime.getStatus().canStart).toBe(false);
   });
 
   it("initializes fresh capital limits without inferring exchange allocations from wallet inventory", () => {

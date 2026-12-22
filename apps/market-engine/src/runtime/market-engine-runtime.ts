@@ -25,12 +25,13 @@ import { BybitOrderBookClient } from "../adapters/bybit/bybit-orderbook-client.j
 import { OkxOrderBookClient } from "../adapters/okx/okx-orderbook-client.js";
 import { GateOrderBookClient } from "../adapters/gate/gate-orderbook-client.js";
 import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
-import { DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
+import { combineArbitrageScans, DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
+import { paperFilledBaseFee, RECEIVED_SPOT_FEE_MODEL, type PaperFeeModel } from "../config/trading-fees.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
-import { createOfflinePaper03Profile, describePaper03BidirectionalFunding, OFFLINE_PAPER03_VENUES,
-  PAPER03_SUBMISSION_LIMIT, PAPER03_VENUES, PAPER03_WINDOW_MS, selectPaper03Quantity, sizeOfflinePaper03Routes,
+import { createOfflinePaper03Profile, createPaper03Profile, describePaper03BidirectionalFunding, OFFLINE_PAPER03_VENUES,
+  PAPER03_SUBMISSION_LIMIT, PAPER03_VENUES, PAPER03_WINDOW_MS, selectBidirectionalPaper03Sizes, selectPaper03Quantity, sizeOfflinePaper03Routes,
   type Paper03Profile } from "../ops/paper03-profile.js";
 import { verifyInitialWalletBaselineLedger } from "../persistence/execution-persistence-repository.js";
 import type {
@@ -164,8 +165,10 @@ export class MarketEngineRuntime {
   private metadataTask: Promise<void> | null = null;
   private readonly marketVenues: readonly MarketExchangeId[];
   private readonly paper03?: Paper03Profile;
+  private readonly paperFeeModel?: PaperFeeModel;
   private readonly offlinePaper03?: MarketEngineRuntimeConfig["offlinePaper03"];
   private readonly scanQuantities: Record<string, string>;
+  private paper03Sizes: readonly string[] = [];
   private readonly readOnlyPreview: boolean;
   private readonly paperAutomation?: PaperExecutionCoordinator;
   private paper03Window?: { deadline: number; endsAt: number; timer: ReturnType<typeof setTimeout> };
@@ -222,6 +225,10 @@ export class MarketEngineRuntime {
           profile.initialBalances, profile.capital.exchangeAllocations, profile.capital.maximumSafetyCapitalLimit);
         this.offlinePaper03 = Object.freeze({ ...offline });
         this.config = config = { ...config, initialBalances: this.paper03.initialBalances, capital: this.paper03.capital };
+      } else if (profile.funding === "bidirectional") {
+        this.paper03 = createPaper03Profile(profile.referenceMark.toFixed(), profile.capital.maximumSafetyCapitalLimit,
+          profile.symbol, profile.funding);
+        this.config = config = { ...config, initialBalances: this.paper03.initialBalances, capital: this.paper03.capital };
       } else {
         this.paper03 = Object.freeze({ ...profile, venues: PAPER03_VENUES,
           fundedDirection: Object.freeze({ buyExchange: PAPER03_VENUES[0], sellExchange: PAPER03_VENUES[1] }) });
@@ -245,6 +252,8 @@ export class MarketEngineRuntime {
 
     const configuredMinNet = config.risk?.minNetProfit ?? "0.01";
     const minNetProfit = this.paper03 && new Decimal(configuredMinNet).lt("0.01") ? "0.01" : configuredMinNet;
+    const paperFeeModel: PaperFeeModel | undefined = this.paper03?.funding === "bidirectional" ? RECEIVED_SPOT_FEE_MODEL : undefined;
+    this.paperFeeModel = paperFeeModel;
     const riskManager = new RiskManager({
       maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
       maxDailyLoss: config.risk?.maxDailyLoss ?? "25",
@@ -361,12 +370,14 @@ export class MarketEngineRuntime {
               status: execution.legs[0].status,
               filledAmount: execution.legs[0].filledAmount,
               residualExposure: execution.resolution === "zero-fill" ? "0" : execution.legs[0].residualExposure,
+              baseFeeAmount: paperFilledBaseFee(execution.legs[0], execution.context.baseAsset, execution.context.feeModel),
             },
             sellLeg: {
               exchange: execution.legs[1].exchange,
               status: execution.legs[1].status,
               filledAmount: execution.legs[1].filledAmount,
               residualExposure: execution.resolution === "zero-fill" ? "0" : execution.legs[1].residualExposure,
+              baseFeeAmount: paperFilledBaseFee(execution.legs[1], execution.context.baseAsset, execution.context.feeModel),
             },
             status: execution.status,
             resolution: execution.resolution,
@@ -387,6 +398,7 @@ export class MarketEngineRuntime {
         state,
         undefined,
         (opportunity, market) => this.resolveExecutionMarket(opportunity, market),
+        paperFeeModel,
       );
       let paperExecutor = createPaperExecutor(loadedState);
       const reconciled = config.executionPersistence?.reconcileResolvedReservations(
@@ -447,10 +459,13 @@ export class MarketEngineRuntime {
         checkAdmission: (candidate, market) => this.paperExecutor.checkAdmission(candidate, market),
         economics: new PaperMarketEconomics(this.paper03?.symbol ?? "BTC/USDT", this.paper03?.venues ?? PAPER03_VENUES,
           minNetProfit, this.capitalManager, this.wallet),
-        scan: (market, venues, onQuote) => scanArbitrage({
-          markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
-          quantities: this.scanQuantities, marketMetadataIssue: this.scannerMetadataIssue, onQuote,
-        }),
+        scan: (market, venues, onQuote, quantity) => {
+          const scan = { markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
+            marketMetadataIssue: this.scannerMetadataIssue, paperFeeModel };
+          if (paperFeeModel && !quantity) return combineArbitrageScans(scanArbitrageBatch(scan,
+            this.paper03Sizes.map((size) => ({ quantities: { [market.symbol]: size }, onQuote }))));
+          return scanArbitrage({ ...scan, quantities: quantity ? { [market.symbol]: quantity } : this.scanQuantities, onQuote });
+        },
         execute: (candidate, market) => this.paperExecutor.execute(candidate, market, undefined, "book-pair"),
       });
     }
@@ -568,9 +583,14 @@ export class MarketEngineRuntime {
         this.selectedMarkets = [{ ...market, exchanges: Object.fromEntries(venues.map((venue) => [venue, market.exchanges[venue]])) }];
       } else if (paper03) {
         const market = this.selectedMarkets.find(({ symbol }) => symbol === paper03.symbol);
-        const quantity = selectPaper03Quantity(market, paper03, this.wallet, this.capitalManager.getConfiguration());
-        this.scanQuantities[paper03.symbol] = quantity;
-        if (market) this.paper03Funding = describePaper03BidirectionalFunding(market, paper03, quantity);
+        if (paper03.funding === "bidirectional") {
+          this.paper03Sizes = selectBidirectionalPaper03Sizes(market, paper03, this.wallet, this.capitalManager);
+          this.scanQuantities[paper03.symbol] = this.paper03Sizes[0]!;
+        } else {
+          const quantity = selectPaper03Quantity(market, paper03, this.wallet, this.capitalManager.getConfiguration());
+          this.scanQuantities[paper03.symbol] = quantity;
+          if (market) this.paper03Funding = describePaper03BidirectionalFunding(market, paper03, quantity);
+        }
       }
 
       this.adapters = this.offlinePaper03 ? this.offlinePaper03.createAdapters(this.selectedMarkets) : this.createPublicAdapters();
@@ -884,10 +904,13 @@ export class MarketEngineRuntime {
   }
 
   private resolveExecutionMarket(
-    { buyExchange, sellExchange, symbol }: { buyExchange: ExchangeId; sellExchange: ExchangeId; symbol: string },
+    { buyExchange, sellExchange, symbol, quantity }: { buyExchange: ExchangeId; sellExchange: ExchangeId; symbol: string; quantity: string },
     requested: MappedMarket,
   ): MappedMarket {
     const exchanges: MappedMarket["exchanges"] = {};
+    if (this.paper03?.funding === "bidirectional" && !this.paper03Sizes.includes(quantity)) {
+      throw new Error("Paper opportunity quantity is outside the approved bidirectional sizes.");
+    }
     for (const exchange of [buyExchange, sellExchange]) {
       if (!this.inScope(exchange, symbol)) throw new Error("Opportunity is outside the PAPER-03 session scope.");
       if (this.offlinePaper03 && !this.selectedMarkets[0]?.exchanges[exchange]) {
@@ -1008,8 +1031,12 @@ export class MarketEngineRuntime {
           symbol,
           venues: paper03.venues,
           fundedDirection: paper03.fundedDirection,
+          fundingProfile: paper03.funding,
           referenceMark: paper03.referenceMark.toFixed(),
           quantity: this.scanQuantities[symbol] ?? null,
+          ...(paper03.funding === "bidirectional" && { quantities: this.paper03Sizes,
+            feeModel: RECEIVED_SPOT_FEE_MODEL,
+            walletBalances: Object.fromEntries(paper03.venues.map((venue) => [venue, this.wallet.getExchangeBalances(venue)])) }),
           windowSeconds: PAPER03_WINDOW_MS / 1_000,
           submissionLimit: PAPER03_SUBMISSION_LIMIT,
           endsAt: this.paper03Window?.endsAt ?? null,
@@ -1078,6 +1105,7 @@ export class MarketEngineRuntime {
 
   private armPaper03Window(symbol: Paper03Profile["symbol"]): void {
     delete this.scanQuantities[symbol];
+    this.paper03Sizes = [];
     this.paper03Funding = null;
     this.minimumRouteFunding = null;
     this.paper03TimedOut = false;
@@ -1126,7 +1154,10 @@ export class MarketEngineRuntime {
     const config = this.scannerConfig();
     const recorder = this.config.opportunityRecorder;
     const now = recorder && Date.now();
-    const result = scanArbitrage({ ...config, quantities: this.scanQuantities, onQuote, now });
+    const result = this.paper03?.funding === "bidirectional"
+      ? combineArbitrageScans(scanArbitrageBatch({ ...config, now },
+          this.paper03Sizes.map((quantity) => ({ quantities: { [this.paper03!.symbol]: quantity }, onQuote }))))
+      : scanArbitrage({ ...config, quantities: this.scanQuantities, onQuote, now });
     if (recorder && now !== undefined && this.canScan()) recorder.record(result, now);
     return result;
   }
@@ -1158,6 +1189,7 @@ export class MarketEngineRuntime {
       manager: orderBookManager,
       exchanges: this.marketVenues,
       marketMetadataIssue: this.scannerMetadataIssue,
+      paperFeeModel: this.paperFeeModel,
     };
   }
 

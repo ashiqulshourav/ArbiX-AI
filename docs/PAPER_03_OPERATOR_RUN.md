@@ -4,9 +4,9 @@ Use one supervised Binance and Bybit session with BTC/USDT or ETH/USDT. BTC/USDT
 
 The Phase 3 OKX profile is available to in-process offline fixtures only. All commands in this runbook keep the Binance–Bybit scope and leave OKX without an allocation. The BTC/USDT REST check confirmed the market cap units and published regular taker rate, and left the mandatory quote-minimum evidence unresolved. The existing 10 and 15 USDT targets also exceed the 40 USDT marked inventory budget when funding all six directions. A three-venue trial remains blocked. [Phase 3 offline verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-3-offline-okx) · [Public metadata and funding](TESTING_AND_ACCEPTANCE.md#phase-3-okx-btcusdt-public-metadata-verification)
 
-The existing PAPER-01 coordinator can make at most one guarded submission per Start, including a submission the executor rejects. Stop is requested 90 seconds after an accepted Start, including discovery time. Stop can finish later while it drains and closes the feeds. Both venues must supply usable rules and support a funded shared quantity before connections open. The profile tries the 15 USDT and then 10 USDT reference sizes on the shared quantity grid and checks fee-inclusive holds against current paper balances and allocations. Executable prices, depth, fees and eligibility are revalidated from live books by the scanner and guarded executor.
+The PAPER-01 coordinator can make at most one guarded submission per Start, including a submission the executor rejects. Stop is requested 90 seconds after an accepted Start, including discovery time. Stop can finish later while it drains and closes the feeds. Both venues must supply usable rules and a funded shared quantity before connections open. The default profile tries the 15 and 10 USDT targets. The explicitly selected bidirectional profile derives up to three quantities from the legal shared grid and fee-inclusive local wallets and exposure limits. The scanner and executor revalidate executable prices, depth, fees and eligibility.
 
-The profile uses at most a 40 USDT paired limit and honors a lower protected startup ceiling. At the default settings, the paper wallet starts with 20 USDT at Binance and up to 18 USDT worth of the selected base asset at Bybit at the captured mark. The baseline funds buying on Binance and selling on Bybit. The scanner evaluates both directions. The coordinator checks actual venue-local funding before ranking and again at delayed recheck. PAPER-01 still requires separate explicit opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
+The profile uses at most a 40 USDT paired limit and honors a lower protected startup ceiling. At the default settings, the one-direction wallet starts with 20 USDT at Binance and up to 18 USDT worth of the selected base asset at Bybit. The bidirectional profile seeds each venue with 10 USDT and up to 9.80 USDT worth of the selected base asset at the recorded mark. It uses estimated base fees on buys and estimated USDT fees on sells. Pick the profile before launch and keep it fixed through reopen. The coordinator checks actual venue-local funding before ranking and again at delayed recheck. PAPER-01 still requires separate explicit opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
 
 ## Prepare the dashboard separately
 
@@ -25,7 +25,7 @@ Close any existing ArbiX session. Prepare the dashboard using the command above 
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Remove-Item Env:ARBIX_PAPER_03_PAIR, Env:ARBIX_PAPER_03_BTC_MARK_USDT, Env:ARBIX_PAPER_03_ETH_MARK_USDT -ErrorAction SilentlyContinue
+Remove-Item Env:ARBIX_PAPER_03_PAIR, Env:ARBIX_PAPER_03_BTC_MARK_USDT, Env:ARBIX_PAPER_03_ETH_MARK_USDT, Env:ARBIX_PAPER_03_FUNDING -ErrorAction SilentlyContinue
 $preview = (New-Item -ItemType Directory -Path (Join-Path $PWD.Path ('tmp\arbix-preview-' + [guid]::NewGuid().ToString('N')))).FullName
 $env:ARBIX_DATABASE_PATH = Join-Path $preview 'preview.sqlite'
 $env:ARBIX_READ_ONLY_PREVIEW = '1'
@@ -42,6 +42,7 @@ Use a fresh PowerShell terminal in the repository root. Set `$pair` to `ETH/USDT
 ```powershell
 $ErrorActionPreference = 'Stop'
 $pair = 'BTC/USDT' # Set to 'ETH/USDT' for an approved ETH trial.
+$funding = 'single-direction' # Set to 'bidirectional' for a separately approved bidirectional trial.
 $symbol = $pair.Replace('/', '')
 $mark = Invoke-RestMethod "https://data-api.binance.vision/api/v3/ticker/price?symbol=$symbol" -TimeoutSec 10
 if ($mark.symbol -ne $symbol -or [string]$mark.price -notmatch '^\d+(\.\d+)?$' -or [decimal]$mark.price -le 0) { throw "Invalid $pair reference mark." }
@@ -51,6 +52,7 @@ $mark | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $trial 'reference.j
 Remove-Item Env:ARBIX_READ_ONLY_PREVIEW, Env:ARBIX_CAPITAL_ALLOCATIONS, Env:ARBIX_PAPER_WALLET_BASELINE, Env:ARBIX_PAPER_03_BTC_MARK_USDT, Env:ARBIX_PAPER_03_ETH_MARK_USDT -ErrorAction SilentlyContinue
 $env:ARBIX_DATABASE_PATH = Join-Path $trial 'paper.sqlite'
 $env:ARBIX_PAPER_03_PAIR = $pair
+$env:ARBIX_PAPER_03_FUNDING = $funding
 $markEnv = if ($pair -eq 'ETH/USDT') { 'ARBIX_PAPER_03_ETH_MARK_USDT' } else { 'ARBIX_PAPER_03_BTC_MARK_USDT' }
 Set-Item -Path "Env:$markEnv" -Value ([string]$mark.price)
 $env:ARBIX_ENABLE_PAPER_AUTOMATION = '1'
@@ -58,11 +60,12 @@ Write-Host "PAPER-03 evidence directory $trial"
 .\scripts\Start-Arbix.ps1
 ```
 
-Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the selected pair and reference mark, **Venue scope · Binance and Bybit**, the funded direction, both actual allocations, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. For a command-line record, make a single scoped status read in a second PowerShell terminal while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
+Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the selected pair and reference mark, **Venue scope · Binance and Bybit**, the chosen funding profile, both actual allocations, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. In bidirectional mode, verify `paperMonitor.trial.feeModel` is `spot-received-v1` and `paperMonitor.trial.walletBalances` contains both assets on both venues. Candidate sizes appear after Start checks the current catalogues. Make a single scoped status read in another terminal while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
 
 ```powershell
 $preflight = Invoke-RestMethod 'http://127.0.0.1:5173/api/status?view=paper-execution' -TimeoutSec 5
 $preflight.paperMonitor.trial
+$preflight.paperMonitor.trial.walletBalances | ConvertTo-Json -Depth 4
 $capital = $preflight.paperMonitor.capital
 $capital | Select-Object activeGlobalCapitalLimit, activeGlobalExposure
 $capital.exchangeAllocations | Select-Object binance, bybit
@@ -74,9 +77,9 @@ If the dashboard reports a Start response error, check the current engine state 
 
 ## Interpret bidirectional funding
 
-After Start has loaded valid rules and selected a shared size, the existing scoped status includes `paperMonitor.trial.bidirectionalFunding`. Open the captured RUNNING or final monitor JSON and inspect `selectedSize` for the actual trial size and `minimumLegalSize` for the smallest size allowed at the reference. Each row reports base and fee-inclusive USDT needed per venue and the marked value of funding both directions. An unavailable row means the reference calculation could not establish a valid size and supported quote-fee model.
+For the default one-direction profile, the scoped status includes `paperMonitor.trial.bidirectionalFunding` after Start. Inspect `selectedSize` for the trial size and `minimumLegalSize` for the smallest size allowed at the reference. The rows show the estimated funding for both directions using the default quote-fee model.
 
-This report prices starting inventory at the reference. The capital manager separately checks the active exposure and allocation limits at admission. Fresh book prices, local holdings, active holds, rules and risk can still reject either direction. At the saved BTC and ETH reference marks, funding the selected sizes in both directions required 58.9700014656 and 59.6922312 USDT respectively. Smaller legal sizes can fit within 40 USDT under those saved rules. The trial retains its original one-direction baseline and creates no new inventory or transfers. [Funding calculation](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-1-bidirectional-paper-selection)
+For the bidirectional profile, read `paperMonitor.trial.quantities` after Start. Each size passed reference checks in both directions. The candidate column shows the actual size chosen on fresh books. Market Economics shows the net received base, actual quote debit, sell base debit and net proceeds as estimates. A later recheck may reject a direction or size if live prices, holdings, rules or risk differ. A matched gross pair can reduce total base inventory by the buy fee. If a recovery remainder falls below the venue minimum or off its lot grid, retain the reservation and review it through the existing guarded recovery path. [Verification](TESTING_AND_ACCEPTANCE.md#received-asset-fees-and-bidirectional-paper-03)
 
 ## Observe, stop and capture
 
@@ -101,7 +104,7 @@ Invoke-RestMethod "$api/capital" | ConvertTo-Json -Depth 12 | Set-Content -Liter
 
 ## Verify durable reopen
 
-Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` The dashboard Emergency stop control also latches an already STOPPED engine. With a latch active, Enter still runs cleanup and the launcher returns code 1. Record the latch separately from any listener or SQLite close failure. After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, pair, matching mark and ceiling, and automation explicitly off. Keep the pair and mark set so reopen uses the same verified dashboard prebuild. Use the reopen for read-only comparison and retain any reported latch. [Post-trial findings](TESTING_AND_ACCEPTANCE.md#paper-03-post-trial-investigation)
+Press Enter in the launcher terminal after reviewing Stop. A successful close prints `ArbiX API and paper database closed.` The dashboard Emergency stop control also latches an already STOPPED engine. With a latch active, Enter still runs cleanup and the launcher returns code 1. Record the latch separately from any listener or SQLite close failure. After the original launcher exits, reopen in the first PowerShell terminal with the same `ARBIX_DATABASE_PATH`, pair, matching mark, funding profile and ceiling, and automation explicitly off. Keep the pair and mark set so reopen uses the same verified dashboard prebuild. Use the reopen for read-only comparison and retain any reported latch. [Post-trial findings](TESTING_AND_ACCEPTANCE.md#paper-03-post-trial-investigation)
 
 ```powershell
 $env:ARBIX_ENABLE_PAPER_AUTOMATION = '0'

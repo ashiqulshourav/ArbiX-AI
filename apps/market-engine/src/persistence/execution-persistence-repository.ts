@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
+import { RECEIVED_SPOT_FEE_MODEL, unmatchedPaperBase } from "../config/trading-fees.js";
 import {
   isPaperWalletBaselineAsset,
   isPaperWalletBaselineExchange,
@@ -1650,8 +1651,11 @@ export class ExecutionPersistenceRepository {
           throw new Error(`Persisted exposure exceeds the held capital bound for cycle ${row.id}.`);
         }
       }
-      let outstandingRecoveryExposure = new Decimal(buyLeg.filledAmount)
-        .minus(sellLeg.filledAmount).abs();
+      if (context.feeModel !== undefined && context.feeModel !== RECEIVED_SPOT_FEE_MODEL) {
+        throw new Error(`Unknown persisted paper fee model for cycle ${row.id}.`);
+      }
+      const imbalance = unmatchedPaperBase(buyLeg, sellLeg, String(context.baseAsset), context.feeModel);
+      let outstandingRecoveryExposure = imbalance.abs();
       cycleRecoveries.forEach((recovery, index) => {
         const saved = contextRecoveries[index];
         if (!isRecord(saved) || saved.recoveryId !== recovery.recoveryId ||
@@ -1659,7 +1663,6 @@ export class ExecutionPersistenceRepository {
             saved.residualBaseExposure !== recovery.residualBaseExposure) {
           throw new Error(`Persisted recovery context mismatch for cycle ${row.id}.`);
         }
-        const imbalance = new Decimal(buyLeg.filledAmount).minus(sellLeg.filledAmount);
         const expectedSide = imbalance.gt(0) ? "sell" : "buy";
         const expectedExchange = imbalance.gt(0) ? buyLeg.exchange : sellLeg.exchange;
         if (imbalance.isZero() || recovery.side !== expectedSide ||

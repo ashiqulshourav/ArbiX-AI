@@ -669,6 +669,10 @@ function decodeEconomicsQuote(value: unknown, symbol: string, venues: readonly E
     feeBreakEvenSpreadBps: allowNull(quote.feeBreakEvenSpreadBps, requireNonNegativeNumericString, "fee-only break-even spread"),
     minimumNetShortfall: requireNumericString(quote.minimumNetShortfall, "minimum-net shortfall"),
     funding: requireOneOf(quote.funding, ["funded", "unfunded", "unknown"] as const, "observed funding"),
+    netBuyBase: quote.netBuyBase === undefined ? undefined : requirePositiveNumericString(quote.netBuyBase, "net received base"),
+    buyQuoteDebit: quote.buyQuoteDebit === undefined ? undefined : requirePositiveNumericString(quote.buyQuoteDebit, "buy quote debit"),
+    sellBaseDebit: quote.sellBaseDebit === undefined ? undefined : requirePositiveNumericString(quote.sellBaseDebit, "sell base debit"),
+    netSellQuote: quote.netSellQuote === undefined ? undefined : requirePositiveNumericString(quote.netSellQuote, "net sell quote"),
   };
 }
 
@@ -723,6 +727,12 @@ function decodePaperMonitor(value: unknown) {
       symbol,
       venues,
       fundedDirection: fundedDirection && decodeEconomicsRoute(fundedDirection, symbol, venues),
+      fundingProfile: trial.fundingProfile === undefined ? "single-direction"
+        : requireOneOf(trial.fundingProfile, ["single-direction", "bidirectional"] as const, "trial funding profile"),
+      quantities: trial.quantities === undefined ? [] : (() => {
+        if (!Array.isArray(trial.quantities) || trial.quantities.length > 3) throw new Error("Unexpected trial sizes.");
+        return trial.quantities.map((quantity) => requirePositiveNumericString(quantity, "trial size"));
+      })(),
       referenceMark: requirePositiveNumericString(trial.referenceMark, "trial reference mark"),
       quantity: allowNull(trial.quantity, requirePositiveNumericString, "trial quantity"),
       windowSeconds: requireCount(trial.windowSeconds, "trial window"),

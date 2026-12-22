@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { findTakerFeeInfo, type ExchangeFee } from "../config/trading-fees.js";
+import { findTakerFeeInfo, type ExchangeFee, type PaperFeeModel } from "../config/trading-fees.js";
 import { CORE_MARKET_VENUES, type ExchangeId, type MarketExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import type { MarketMetadataIssue } from "../market/market-rule-metadata.js";
@@ -107,6 +107,7 @@ export interface ArbitrageScannerConfig {
   now?: number;
   marketMetadataIssue?: (exchange: MarketExchangeId, symbol: string) => MarketMetadataIssue | undefined;
   onQuote?: ScanQuoteObserver;
+  paperFeeModel?: PaperFeeModel;
 }
 
 export type ScanQuoteObserver = (quote: ScannedQuote, booksValidUntil: number, symbol: string) => void;
@@ -124,6 +125,10 @@ export interface ScannedQuote {
   readonly grossProfit: string;
   readonly netProfit: string;
   readonly fees: string;
+  readonly buyFeeAsset?: string;
+  readonly buyFeeAmount?: string;
+  readonly sellFeeAsset?: string;
+  readonly sellFeeAmount?: string;
 }
 
 export function emptyArbitrageScan<Venue extends MarketExchangeId>(): ArbitrageScanResult<Venue> {
@@ -169,6 +174,22 @@ export function scanArbitrageBatch<Venue extends MarketExchangeId>(
   const depth: ScanDepth = new Map();
   const now = config.now ?? Date.now();
   return variants.map((variant) => scan({ ...config, ...variant, now }, depth));
+}
+
+export function combineArbitrageScans<Venue extends MarketExchangeId>(
+  scans: readonly ArbitrageScanResult<Venue>[],
+): ArbitrageScanResult<Venue> {
+  const combined = emptyArbitrageScan<Venue>();
+  for (const scan of scans) {
+    combined.opportunities.push(...scan.opportunities);
+    combined.ruleFailures.push(...scan.ruleFailures);
+    combined.evaluatedDirections += scan.evaluatedDirections;
+    combined.rejectedDirections += scan.rejectedDirections;
+    combined.skippedMarkets += scan.skippedMarkets;
+    for (const key of Object.keys(scan.diagnostics) as (keyof ScannerDiagnostics)[]) combined.diagnostics[key] += scan.diagnostics[key];
+  }
+  combined.opportunities.sort((a, b) => new Decimal(b.result.netProfit).comparedTo(a.result.netProfit));
+  return combined;
 }
 
 type ScanDepth = Map<OrderBook, { asks?: PriceLevel[]; bids?: PriceLevel[] }>;
@@ -295,8 +316,8 @@ function scan<Venue extends MarketExchangeId>(
           continue;
         }
 
-        const buyFee = buyExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(buyExchange);
-        const sellFee = sellExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(sellExchange);
+        const buyFee = buyExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(buyExchange, config.paperFeeModel);
+        const sellFee = sellExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(sellExchange, config.paperFeeModel);
         if (!buyFee?.paperFeeAsset || !sellFee?.paperFeeAsset) {
           reject("unavailableTradingFees");
           continue;
@@ -306,19 +327,15 @@ function scan<Venue extends MarketExchangeId>(
 
         const buyAsks = readDepth(buyBook, "asks");
         const sellBids = readDepth(sellBook, "bids");
-        const result = calculateDepthProfit({
-          buyAsks,
-          sellBids,
-          quantity,
-          buyFeeRate: String(buyFee.taker),
-          sellFeeRate: String(sellFee.taker),
-          buyFeeInfo: buyFee,
-          sellFeeInfo: sellFee,
-          buyExchange,
-          sellExchange,
-          baseAsset: market.baseAsset,
-          quoteAsset: market.quoteAsset,
-        });
+        let result: ReturnType<typeof calculateDepthProfit>;
+        try {
+          result = calculateDepthProfit({ buyAsks, sellBids, quantity, buyFeeRate: String(buyFee.taker),
+            sellFeeRate: String(sellFee.taker), buyFeeInfo: buyFee, sellFeeInfo: sellFee,
+            buyExchange, sellExchange, baseAsset: market.baseAsset, quoteAsset: market.quoteAsset });
+        } catch {
+          reject("unavailableTradingFees");
+          continue;
+        }
 
         if (!result) {
           reject("depthCalculationFailed");
@@ -385,6 +402,8 @@ function scan<Venue extends MarketExchangeId>(
         }
         config.onQuote?.({ buyExchange, sellExchange, bestAsk: buyAsks[0]!.price, bestBid: sellBids[0]!.price,
           quantity, buyCost: result.buyCost, sellRevenue: result.sellRevenue, buyFee: result.buyFee, sellFee: result.sellFee,
+          ...(config.paperFeeModel && { buyFeeAsset: result.buyFeeAsset, buyFeeAmount: result.buyFeeAmount, sellFeeAsset: result.sellFeeAsset,
+            sellFeeAmount: result.sellFeeAmount }),
           grossProfit: result.grossProfit, netProfit: result.netProfit, fees: result.totalFees },
         Math.min(buyUpdatedAt, sellUpdatedAt) + maxBookAgeMs, market.symbol);
         if (!result.profitable) {

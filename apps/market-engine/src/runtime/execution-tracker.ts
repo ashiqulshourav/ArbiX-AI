@@ -1,4 +1,5 @@
 import { Decimal } from "decimal.js";
+import { unmatchedBaseAfterFees } from "../config/trading-fees.js";
 
 export type MasterBotState = "STOPPED" | "STARTING" | "RUNNING" | "STOPPING" | "ERROR";
 export type LegStatus = "pending" | "partial" | "zero" | "filled" | "failed" | "unknown";
@@ -8,6 +9,7 @@ export interface PairedLegStatus {
   readonly status: LegStatus;
   readonly filledAmount: string;
   readonly residualExposure: string;
+  readonly baseFeeAmount?: string;
 }
 
 export interface PairedExecutionCycle {
@@ -58,6 +60,7 @@ export interface LegReconciliation {
   readonly status: LegStatus;
   readonly filledAmount: string;
   readonly residualExposure: string;
+  readonly baseFeeAmount?: string;
 }
 
 export interface StopRequestOptions {
@@ -69,6 +72,7 @@ interface ValidatedLegReconciliation {
   readonly status: LegStatus;
   readonly filledAmount: string;
   readonly residualExposure: string;
+  readonly baseFeeAmount?: string;
   readonly filledAmountDecimal: Decimal;
   readonly residualExposureDecimal: Decimal;
 }
@@ -148,6 +152,9 @@ export class ExecutionTracker {
       for (const leg of [persisted.buyLeg, persisted.sellLeg]) {
         const filled = this.parseNonNegativeDecimal(leg.filledAmount, "filled amount");
         const residual = this.parseNonNegativeDecimal(leg.residualExposure, "residual exposure");
+        if (leg.baseFeeAmount !== undefined && this.parseNonNegativeDecimal(leg.baseFeeAmount, "base fee").gte(filled)) {
+          throw new Error(`Persisted base fee consumes the entire fill for ${persisted.id}.`);
+        }
         if (filled.gt(expected) || residual.gt(expected)) {
           throw new Error(`Persisted execution amounts exceed expected quantity for ${persisted.id}.`);
         }
@@ -312,12 +319,14 @@ export class ExecutionTracker {
         status: validatedBuy.status,
         filledAmount: validatedBuy.filledAmount,
         residualExposure: validatedBuy.residualExposure,
+        ...(validatedBuy.baseFeeAmount !== undefined && { baseFeeAmount: validatedBuy.baseFeeAmount }),
       },
       sellLeg: {
         exchange: cycle.sellLeg.exchange,
         status: validatedSell.status,
         filledAmount: validatedSell.filledAmount,
         residualExposure: validatedSell.residualExposure,
+        ...(validatedSell.baseFeeAmount !== undefined && { baseFeeAmount: validatedSell.baseFeeAmount }),
       },
       status: nextStatus,
       resolution: resolved ? "paired-fill" : cycle.resolution,
@@ -432,9 +441,7 @@ export class ExecutionTracker {
       throw new Error("Recovery requires terminal, authoritative outcomes for both original execution legs.");
     }
 
-    const buyFilled = new Decimal(cycle.buyLeg.filledAmount);
-    const sellFilled = new Decimal(cycle.sellLeg.filledAmount);
-    const originalImbalance = buyFilled.minus(sellFilled);
+    const originalImbalance = unmatchedBaseAfterFees(cycle.buyLeg, cycle.sellLeg);
     if (originalImbalance.isZero()) {
       throw new Error("No residual base exposure is available for recovery.");
     }
@@ -635,12 +642,16 @@ export class ExecutionTracker {
     }
     const filledAmountDecimal = this.parseNonNegativeDecimal(value.filledAmount, "filled amount");
     const residualExposureDecimal = this.parseNonNegativeDecimal(value.residualExposure, "residual exposure");
+    const baseFee = "baseFeeAmount" in value && value.baseFeeAmount !== undefined
+      ? this.parseNonNegativeDecimal(value.baseFeeAmount, "base fee") : undefined;
+    if (baseFee?.gte(filledAmountDecimal)) throw new Error("Base fee consumes the entire fill.");
     return {
       status,
       filledAmount: filledAmountDecimal.toString(),
       residualExposure: residualExposureDecimal.toString(),
       filledAmountDecimal,
       residualExposureDecimal,
+      ...(baseFee && { baseFeeAmount: baseFee.toString() }),
     };
   }
 
@@ -801,9 +812,11 @@ export class ExecutionTracker {
     return cycle.buyLeg.status === buyLeg.status &&
       cycle.buyLeg.filledAmount === buyLeg.filledAmount &&
       cycle.buyLeg.residualExposure === buyLeg.residualExposure &&
+      cycle.buyLeg.baseFeeAmount === buyLeg.baseFeeAmount &&
       cycle.sellLeg.status === sellLeg.status &&
       cycle.sellLeg.filledAmount === sellLeg.filledAmount &&
-      cycle.sellLeg.residualExposure === sellLeg.residualExposure;
+      cycle.sellLeg.residualExposure === sellLeg.residualExposure &&
+      cycle.sellLeg.baseFeeAmount === sellLeg.baseFeeAmount;
   }
 
   private validateLegTransition(
