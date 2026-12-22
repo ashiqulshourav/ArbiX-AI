@@ -1,6 +1,7 @@
 import { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { CAPITAL_ALLOCATIONS_ENV, loadCapitalAllocationConfigFromEnvironment } from "../config/capital-allocation-config.js";
 import { PAPER_WALLET_BASELINE_ENV, loadPaperWalletBaselineFromEnvironment } from "../config/paper-wallet-baseline-config.js";
+import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
 import { createPaper03Profile, resolvePaper03Selection } from "../ops/paper03-profile.js";
 import { DATABASE_PATH_ENV, EngineDatabase } from "../persistence/database.js";
 import { ExecutionPersistenceRepository } from "../persistence/execution-persistence-repository.js";
@@ -23,6 +24,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
     throw new Error(`PAPER-03 requires an explicit file-backed ${DATABASE_PATH_ENV} and owns its isolated trial allocations and wallet baseline.`);
   }
   const capital = loadCapitalAllocationConfigFromEnvironment(environment);
+  const spotFees = loadSpotFeeConfig(environment);
   const paper03 = selection && createPaper03Profile(selection.reference, capital.maximumSafetyCapitalLimit, selection.symbol, selection.funding);
   const symbols = paper03 ? undefined : resolveMarketSymbols(environment[MARKET_SYMBOLS_ENV]);
   let initialBalances: InitialWalletBalances | undefined;
@@ -44,6 +46,7 @@ export function createApiRuntime(environment: NodeJS.ProcessEnv = process.env) {
       capital: paper03?.capital ?? capital,
       symbols,
       paper03,
+      spotFees,
       readOnlyPreview,
       enablePaperAutomation: environment[PAPER_AUTOMATION_ENV] === "1",
       executionPersistence,

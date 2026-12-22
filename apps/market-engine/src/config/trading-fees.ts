@@ -13,8 +13,8 @@ export type PaperFeeAsset =
     };
 
 export interface ExchangeFee {
-  maker: number;
-  taker: number;
+  maker: number | string;
+  taker: number | string;
   status: FeeVerificationStatus;
   source: string;
   venue?: string;
@@ -24,11 +24,18 @@ export interface ExchangeFee {
   paperSellFeeAsset?: PaperFeeAsset;
   /** Maximum paper fee precision in the charged asset for the rounded model. */
   paperFeeDecimals?: number;
+  paperSellFeeDecimals?: number;
+  paperSellTaker?: string;
 }
 
 export const RECEIVED_SPOT_FEE_MODEL = "spot-received-v1";
-export type PaperFeeModel = typeof RECEIVED_SPOT_FEE_MODEL;
+export const CONFIGURED_SPOT_FEE_MODEL = "spot-configured-v1";
+export type PaperFeeModel = typeof RECEIVED_SPOT_FEE_MODEL | typeof CONFIGURED_SPOT_FEE_MODEL;
 export type PaperSide = "buy" | "sell";
+
+export function paperTakerRate(fee: ExchangeFee, side: PaperSide): string {
+  return String(side === "sell" ? fee.paperSellTaker ?? fee.taker : fee.taker);
+}
 
 export interface FeeCharge {
   readonly asset: string;
@@ -67,11 +74,12 @@ export const TRADING_FEES: Record<string, ExchangeFee> = {
 };
 
 export function getTakerFee(exchange: string): number {
-  return getTakerFeeInfo(exchange).taker;
+  return Number(getTakerFeeInfo(exchange).taker);
 }
 
 function validTakerFee(exchange: string, fee?: ExchangeFee): fee is ExchangeFee {
-  return !!fee && Number.isFinite(fee.taker) && fee.taker >= 0 && fee.taker < 1 &&
+  return !!fee && (typeof fee.taker === "number" || /^0(?:\.\d+)?$/.test(fee.taker)) &&
+    Number.isFinite(Number(fee.taker)) && Number(fee.taker) >= 0 && Number(fee.taker) < 1 &&
     (fee.paperFeeDecimals === undefined || (Number.isSafeInteger(fee.paperFeeDecimals) && fee.paperFeeDecimals >= 0 && fee.paperFeeDecimals <= 18)) &&
     (fee.paperSellFeeAsset === undefined || fee.paperSellFeeAsset.kind === "quote" || fee.paperSellFeeAsset.kind === "base" || fee.paperSellFeeAsset.kind === "third") &&
     (exchange !== "okx" || (fee.venue === exchange && fee.status === "estimated" &&
@@ -119,11 +127,12 @@ export function calculatePaperTakerFee(params: {
     throw new Error(`Invalid paper fee configuration for ${params.exchange}.`);
   }
   if (fee.paperSellFeeAsset && !params.side) throw new Error("Side is required for this paper fee model.");
-  const rate = new Decimal(String(fee.taker));
+  const rate = new Decimal(paperTakerRate(fee, params.side ?? "buy"));
   const quantity = new Decimal(params.quantity);
   const notional = new Decimal(params.notional);
   const averagePrice = new Decimal(params.averagePrice);
   const denomination = params.side === "sell" ? fee.paperSellFeeAsset ?? fee.paperFeeAsset : fee.paperFeeAsset;
+  const decimals = params.side === "sell" ? fee.paperSellFeeDecimals ?? fee.paperFeeDecimals : fee.paperFeeDecimals;
 
   if (!denomination) {
     throw new Error(`Paper fee asset is not configured for ${params.exchange}.`);
@@ -143,19 +152,19 @@ export function calculatePaperTakerFee(params: {
     const basis = isBase ? quantity : notional;
     const previous = params.previousFill;
     let amount = basis.mul(rate);
-    if (fee.paperFeeDecimals !== undefined) {
+    if (decimals !== undefined) {
       if (previous?.feeAsset && previous.feeAsset !== asset) throw new Error("Paper fee asset changed across partial fills.");
       const priorBasis = isBase ? previous?.quantity : previous?.notional;
-      amount = basis.plus(priorBasis ?? "0").mul(rate).toDecimalPlaces(fee.paperFeeDecimals, Decimal.ROUND_UP)
+      amount = basis.plus(priorBasis ?? "0").mul(rate).toDecimalPlaces(decimals, Decimal.ROUND_UP)
         .minus(previous?.feeAmount ?? "0");
     }
-    if (amount.lt(0) || (fee.paperFeeDecimals !== undefined && amount.gte(basis))) {
+    if (amount.lt(0) || (decimals !== undefined && amount.gte(basis))) {
       throw new Error("Rounded paper fee is incompatible with the fill amount.");
     }
     return { asset, amount: amount.toString(), quoteValue: (isBase ? amount.mul(averagePrice) : amount).toString() };
   }
 
-  if (denomination.kind !== "third" || fee.paperFeeDecimals !== undefined) throw new Error("Unsupported paper fee denomination.");
+  if (denomination.kind !== "third" || decimals !== undefined) throw new Error("Unsupported paper fee denomination.");
   const asset = denomination.asset.trim().toUpperCase();
   const quotePerUnit = new Decimal(denomination.quotePerUnit);
   if (!asset || asset === params.baseAsset.toUpperCase() || asset === params.quoteAsset.toUpperCase() ||
@@ -173,7 +182,7 @@ export function calculatePaperTakerFee(params: {
 type FilledFee = { filledAmount: string; feeAsset: string | null; feeAmount: string };
 
 export function paperFilledBaseFee(fill: FilledFee, baseAsset: unknown, model: unknown): string | undefined {
-  if (model === RECEIVED_SPOT_FEE_MODEL && fill.feeAsset === baseAsset) return fill.feeAmount;
+  if ((model === RECEIVED_SPOT_FEE_MODEL || model === CONFIGURED_SPOT_FEE_MODEL) && fill.feeAsset === baseAsset) return fill.feeAmount;
 }
 
 /** Matched gross fills expense their fees. Only the unmatched portion needs an offset. */

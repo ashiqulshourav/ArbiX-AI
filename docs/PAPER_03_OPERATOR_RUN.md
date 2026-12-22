@@ -6,7 +6,7 @@ The Phase 3 OKX profile is available to in-process offline fixtures only. All co
 
 The PAPER-01 coordinator can make at most one guarded submission per Start, including a submission the executor rejects. Stop is requested 90 seconds after an accepted Start, including discovery time. Stop can finish later while it drains and closes the feeds. Both venues must supply usable rules and a funded shared quantity before connections open. The default profile tries the 15 and 10 USDT targets. The explicitly selected bidirectional profile derives up to three quantities from the legal shared grid and fee-inclusive local wallets and exposure limits. The scanner and executor revalidate executable prices, depth, fees and eligibility.
 
-The profile uses at most a 40 USDT paired limit and honors a lower protected startup ceiling. At the default settings, the one-direction wallet starts with 20 USDT at Binance and up to 18 USDT worth of the selected base asset at Bybit. The bidirectional profile seeds each venue with 10 USDT and up to 9.80 USDT worth of the selected base asset at the recorded mark. It uses estimated base fees on buys and estimated USDT fees on sells. Pick the profile before launch and keep it fixed through reopen. The coordinator checks actual venue-local funding before ranking and again at delayed recheck. PAPER-01 still requires separate explicit opt-in. [Safety invariants](SAFETY_INVARIANTS.md)
+The profile uses at most a 40 USDT paired limit and honors a lower protected startup ceiling. At the default settings, the one-direction wallet starts with 20 USDT at Binance and up to 18 USDT worth of the selected base asset at Bybit. The bidirectional profile seeds each venue with 10 USDT and up to 9.80 USDT worth of the selected base asset at the recorded mark. Select and record the funding profile and fee configuration before launch. The coordinator checks actual venue-local funding before ranking and again at delayed recheck. PAPER-01 still requires separate explicit opt-in. [Safety invariants](SAFETY_INVARIANTS.md) · [Fee configuration](SPOT_FEE_CONFIGURATION.md)
 
 ## Prepare the dashboard separately
 
@@ -45,10 +45,13 @@ Open the monitor and confirm **Read-only preview**, **STOPPED**, **Paper automat
 
 Use a fresh PowerShell terminal in the repository root. Set `$pair` to `ETH/USDT` for an approved ETH trial. The single public Binance REST lookup supplies the corresponding reference mark for the paper baseline. It leaves the WebSocket feeds off. Continue only after a valid reference response for the selected symbol.
 
+Choose the fee input explicitly. The example selects the standard estimate. Use an approved local JSON input instead when validating account-specific rates. Record its version and evidence. Confirm both venue rows for the trial pair while STOPPED. [Fee configuration](SPOT_FEE_CONFIGURATION.md)
+
 ```powershell
 $ErrorActionPreference = 'Stop'
 $pair = 'BTC/USDT' # Set to 'ETH/USDT' for an approved ETH trial.
 $funding = 'single-direction' # Set to 'bidirectional' for a separately approved bidirectional trial.
+$env:ARBIX_SPOT_FEES = 'standard-estimate' # Or load reviewed account rates using the documented JSON format.
 $symbol = $pair.Replace('/', '')
 $mark = Invoke-RestMethod "https://data-api.binance.vision/api/v3/ticker/price?symbol=$symbol" -TimeoutSec 10
 if ($mark.symbol -ne $symbol -or [string]$mark.price -notmatch '^\d+(\.\d+)?$' -or [decimal]$mark.price -le 0) { throw "Invalid $pair reference mark." }
@@ -66,12 +69,13 @@ Write-Host "PAPER-03 evidence directory $trial"
 .\scripts\Start-Arbix.ps1
 ```
 
-Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the selected pair and reference mark, **Venue scope · Binance and Bybit**, the chosen funding profile, both actual allocations, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. In bidirectional mode, verify `paperMonitor.trial.feeModel` is `spot-received-v1` and `paperMonitor.trial.walletBalances` contains both assets on both venues. Candidate sizes appear after Start checks the current catalogues. Make a single scoped status read in another terminal while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
+Open the Paper Execution Monitor. Confirm **STOPPED**, **Paper automation · Enabled for this launch**, the selected pair and reference mark, **Venue scope · Binance and Bybit**, the chosen funding profile, both actual allocations, zero active and unresolved cycles, SQLite **File-backed**, and zero active capital exposure. Verify the spot fee rows for both venues. In bidirectional mode, verify `paperMonitor.trial.feeModel` is `spot-configured-v1` and `paperMonitor.trial.walletBalances` contains both assets on both venues. Candidate sizes appear after Start checks the current catalogues. Make a single scoped status read in another terminal while STOPPED. [Paper Execution Monitor](http://127.0.0.1:5173/paper-execution)
 
 ```powershell
 $preflight = Invoke-RestMethod 'http://127.0.0.1:5173/api/status?view=paper-execution' -TimeoutSec 5
 $preflight.paperMonitor.trial
 $preflight.paperMonitor.trial.walletBalances | ConvertTo-Json -Depth 4
+$preflight.paperMonitor.spotFees | ConvertTo-Json -Depth 6
 $capital = $preflight.paperMonitor.capital
 $capital | Select-Object activeGlobalCapitalLimit, activeGlobalExposure
 $capital.exchangeAllocations | Select-Object binance, bybit
@@ -83,7 +87,7 @@ If the dashboard reports a Start response error, check the current engine state 
 
 ## Interpret bidirectional funding
 
-For the default one-direction profile, the scoped status includes `paperMonitor.trial.bidirectionalFunding` after Start. Inspect `selectedSize` for the trial size and `minimumLegalSize` for the smallest size allowed at the reference. The rows show the estimated funding for both directions using the default quote-fee model.
+For the default one-direction profile, the scoped status includes `paperMonitor.trial.bidirectionalFunding` after Start. Inspect `selectedSize` for the trial size and `minimumLegalSize` for the smallest size allowed at the reference. The rows show the estimated funding for both directions under the chosen fee configuration.
 
 For the bidirectional profile, read `paperMonitor.trial.quantities` after Start. Each size passed reference checks in both directions. The candidate column shows the actual size chosen on fresh books. Market Economics shows the net received base, actual quote debit, sell base debit and net proceeds as estimates. A later recheck may reject a direction or size if live prices, holdings, rules or risk differ. A matched gross pair can reduce total base inventory by the buy fee. If a recovery remainder falls below the venue minimum or off its lot grid, retain the reservation and review it through the existing guarded recovery path. [Verification](TESTING_AND_ACCEPTANCE.md#received-asset-fees-and-bidirectional-paper-03)
 
@@ -117,6 +121,6 @@ $env:ARBIX_ENABLE_PAPER_AUTOMATION = '0'
 .\scripts\Start-Arbix.ps1
 ```
 
-Compare reopened cycle and leg outcomes, settled P&L, paper balances, and reservation state against the saved evidence. A clean finalized settlement has matching ledger results and no retained hold for that cycle. If startup reports an interruption or an unresolved cycle, review the existing latch and retained holds. Use [stale writer recovery](../README.md#recover-a-stale-local-writer-lock) only after positive confirmation that a leftover lock's recorded owner is absent on the original host. The current dashboard exposes lifecycle controls, with reconciliation and recovery available through the reviewed in-process paper path. Preserve the ledger for that path and keep exposure reserved when the evidence needed for recovery remains unavailable.
+Compare reopened cycle and leg outcomes, settled P&L, paper balances, and reservation state against the saved evidence. Keep the same launch fee configuration for comparison. Any admitted cycle retains its original rates and denominations for settlement and recovery. A clean finalized settlement has matching ledger results and no retained hold for that cycle. If startup reports an interruption or an unresolved cycle, review the existing latch and retained holds. Use [stale writer recovery](../README.md#recover-a-stale-local-writer-lock) only after positive confirmation that a leftover lock's recorded owner is absent on the original host. The current dashboard exposes lifecycle controls, with reconciliation and recovery available through the reviewed in-process paper path. Preserve the ledger for that path and keep exposure reserved when the evidence needed for recovery remains unavailable.
 
 Record the commit, selected pair, UTC Start and Stop, whether both books were fresh, actual candidate/recheck and guard outcomes, settlement and reopen results, and the evidence directory. A clean, fresh session with no eligible candidate establishes feed and lifecycle behavior. Recheck, fill, settled profitability or recovery evidence remains open wherever those events were absent. Leave OPS-02 pending and use no induced failure or forced fill for this public-market trial. [BTC timed trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial) · [ETH trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-supervised-ethusdt-public-trial)

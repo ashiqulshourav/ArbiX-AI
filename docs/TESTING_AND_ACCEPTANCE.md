@@ -1015,3 +1015,24 @@ Ran the documented `pnpm --filter @arbix/market-engine exec node --import tsx sr
 | NOT OBSERVED | Runtime and execution | The launcher remains STOPPED and the trial is unused. Actual runtime sizes and funded routes require Start-time revalidation before any feed opens. Market economics, candidate recheck, guarded admission, fills, timed Stop, settlement and reopen were outside this preflight. |
 
 No application Start, public WebSockets, automation activation, trades, builds, test suites or typechecks ran. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Explicit Binance and Bybit spot fees
+
+Offline verification on the worktree based on `938fcaf`. The published regular 0.10% maker and taker figures are estimates when used in ArbiX. No account was accessed and no personal fees were verified. Fee fixtures are deterministic inputs. [Official fee sources and requirements](SPOT_FEE_CONFIGURATION.md)
+
+| Check | Actual result |
+| --- | --- |
+| Configuration, API, funded sizing and runtime | **24 passed** serially. Covered explicit standard selection, pair- and venue-specific rates, both denominations, cumulative rounding, malformed input, blocked Start before feeds for missing fees, ETH inventory limits and bidirectional route selection. Exercised scoped fee evidence, scanner-to-executor agreement and SQLite reopen with changed configuration, durable partial settlement and unmatched base recovery. |
+| Guarded executor regressions | **5 passed** serially. Covered base sell fee holds, exact fee accounting, durable pair settlement and recovery retry, and conservative existing third-asset fixture rounding. |
+| Dashboard monitor | **5 passed** serially. Covered maker/taker rates, fee denomination, evidence and missing rows alongside independent estimate and settlement displays, one scoped refresh and preview Start protection. |
+| Package typechecks and whitespace | Both package typechecks passed sequentially. `git diff --check` passed. |
+
+```powershell
+pnpm --filter @arbix/market-engine exec vitest run src/config/spot-fee-config.test.ts src/api/server-runtime.test.ts src/runtime/market-engine-runtime.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism -t 'spot fee|standard estimates|invalid or ambiguous fee|cumulative side|sizes both ETH|missing fees|bidirectional PAPER-03|PAPER-03 uses only|current allocations|before feeds when required'
+pnpm --filter @arbix/market-engine exec vitest run src/portfolio/paper-trade-executor.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism -t 'holds the sell fee in base|exceeds the held amount|persists paired fills|persists recovery once|calculates buy and sell fees|rounds third-asset'
+pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/market-engine typecheck
+pnpm --filter @arbix/dashboard typecheck
+```
+
+The first typecheck exposed a fee parser type inference error. The first dashboard regression run exposed a missing accessible table name. Both checks passed after correction. No live exchange requests, public feeds, application restart, build, credentials, trades or trial ran. The previously prepared dashboard belongs to the earlier source inputs. Prepare and verify a fresh build only for a later approved launch. PAPER-03 execution acceptance and OPS-02 remain pending.

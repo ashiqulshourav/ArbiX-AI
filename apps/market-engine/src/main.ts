@@ -136,9 +136,9 @@ function scan(): void {
 
   console.log(
     "Fee Status:",
-    `Binance ${binanceFee.status} (${(binanceFee.taker * 100).toFixed(3)}%)`,
+    `Binance ${binanceFee.status} (${(Number(binanceFee.taker) * 100).toFixed(3)}%)`,
     "|",
-    `OKX ${okxFee.status} (${(okxFee.taker * 100).toFixed(3)}%)`,
+    `OKX ${okxFee.status} (${(Number(okxFee.taker) * 100).toFixed(3)}%)`,
   );
 
   console.log("Profit figures are estimates, not execution-ready.");

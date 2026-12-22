@@ -310,3 +310,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - On `ec0d815`, five sequential public REST reads and the existing sizing code confirmed three legal, funded candidate sizes at the captured references in both Binance–Bybit directions. A fresh isolated SQLite ledger matched the proposed seed at 39.5994352818 USDT marked, with allocations of 20 USDT per venue.
 - Verified and reused `build-OqESfF` without compilation. The local dashboard is STOPPED with automation idle, no adapters or exposure, and a configured 90-second window with one submission. No Start, trades, tests or typechecks ran. The trial awaits explicit operator confirmation. PAPER-03 execution acceptance and OPS-02 remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#final-bidirectional-btcusdt-paper-03-preflight)
+
+## 2026-12-22 | Explicit Binance and Bybit spot fees
+
+- Added opt-in standard estimates and configurable BTC/USDT and ETH/USDT fee rows with separate buy and sell maker and taker rates. The interactive API requires fee evidence before PAPER-03 Start. The existing monitor shows fee provenance, and new execution contexts store the fees used for sizing, partial fills, settlement and recovery.
+- On the worktree based on `938fcaf`, 29 engine and five dashboard cases passed serially, and both packages typechecked. The published standard estimates were reviewed against official sources. No personal rates, feeds, trades, builds or trial launches were observed. The previous preflight stays archived. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#explicit-binance-and-bybit-spot-fees)

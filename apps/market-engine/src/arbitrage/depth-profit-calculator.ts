@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { calculatePaperTakerFee, type ExchangeFee, type FeeCharge, type PaperSide } from "../config/trading-fees.js";
+import { calculatePaperTakerFee, paperTakerRate, type ExchangeFee, type FeeCharge, type PaperSide } from "../config/trading-fees.js";
 import { calculateBuyVwap, calculateSellVwap } from "./vwap-calculator.js";
 
 export interface DepthProfitResult {
@@ -49,8 +49,8 @@ export function calculateDepthProfit(params: {
     throw new Error("Invalid trading fee rate.");
   }
   if (
-    (params.buyFeeInfo && !new Decimal(String(params.buyFeeInfo.taker)).eq(buyFeeRateDecimal)) ||
-    (params.sellFeeInfo && !new Decimal(String(params.sellFeeInfo.taker)).eq(sellFeeRateDecimal))
+    (params.buyFeeInfo && !new Decimal(paperTakerRate(params.buyFeeInfo, "buy")).eq(buyFeeRateDecimal)) ||
+    (params.sellFeeInfo && !new Decimal(paperTakerRate(params.sellFeeInfo, "sell")).eq(sellFeeRateDecimal))
   ) {
     throw new Error("Configured fee information does not match the supplied fee rates.");
   }

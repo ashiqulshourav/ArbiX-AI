@@ -698,6 +698,36 @@ function decodeMarketEconomics(value: unknown, symbol: string, venues: readonly 
     bestFundedQuote: economics.bestFundedQuote === null ? null : decodeEconomicsQuote(economics.bestFundedQuote, symbol, venues) };
 }
 
+function decodeSpotFees(value: unknown, symbol: string) {
+  if (!Array.isArray(value) || value.length !== 2) throw new Error("Unexpected spot fee configuration response shape.");
+  const rows = value.map((value: unknown) => {
+    const row = requireRecord(value, "spot fee venue");
+    const venue = requireOneOf(row.venue, ["binance", "bybit"] as const, "spot fee venue");
+    const config = allowNull(row.configuration, requireRecord, "spot fee configuration");
+    if (!config) return { venue, configuration: null };
+    if (config.venue !== venue || config.symbol !== symbol) throw new Error("Unexpected spot fee configuration scope.");
+    const side = (value: unknown) => {
+      const entry = requireRecord(value, "spot fee side");
+      const rate = (value: unknown) => {
+        const result = requireString(value, "spot fee rate");
+        if (!/^0(?:\.\d{1,12})?$/.test(result)) throw new Error("Unexpected spot fee rate response shape.");
+        return result;
+      };
+      return { maker: rate(entry.maker), taker: rate(entry.taker),
+        asset: requireOneOf(entry.asset, ["base", "quote"] as const, "spot fee denomination") };
+    };
+    return { venue, configuration: {
+      status: requireOneOf(config.status, ["estimated", "account-verified"] as const, "spot fee evidence"),
+      source: requireNonEmptyString(config.source, "spot fee source"),
+      version: requireNonEmptyString(config.version, "spot fee version"),
+      observedAt: allowNull(config.observedAt, requireString, "spot fee observation date"),
+      buy: side(config.buy), sell: side(config.sell),
+    } };
+  });
+  if (rows[0]?.venue === rows[1]?.venue) throw new Error("Duplicate spot fee venue.");
+  return rows;
+}
+
 function decodePaperMonitor(value: unknown) {
   const view = requireRecord(value, "paper execution monitor");
   const trial = view.trial === undefined ? null : requireRecord(view.trial, "PAPER-03 trial");
@@ -753,6 +783,7 @@ function decodePaperMonitor(value: unknown) {
       };
     }),
     marketEconomics: view.marketEconomics == null ? null : decodeMarketEconomics(view.marketEconomics, symbol, venues),
+    spotFees: view.spotFees === undefined ? null : decodeSpotFees(view.spotFees, symbol),
     candidate: automation && allowNull(automation.lastCandidate, decodeMonitorCandidate, "latest candidate"),
     automationObservation: observation && { ...decodeMonitorObservation(observation),
       stage: requireOneOf(observation.stage, ["discovery", "recheck"] as const, "scan stage") },

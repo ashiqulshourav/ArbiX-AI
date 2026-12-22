@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CAPITAL_ALLOCATIONS_ENV } from "../config/capital-allocation-config.js";
 import { PAPER_WALLET_BASELINE_ENV } from "../config/paper-wallet-baseline-config.js";
+import { SPOT_FEES_ENV } from "../config/spot-fee-config.js";
 import { PAPER03_ETH_MARK_ENV, PAPER03_FUNDING_ENV, PAPER03_MARK_ENV, PAPER03_PAIR_ENV } from "../ops/paper03-profile.js";
 import { DATABASE_PATH_ENV, type EngineDatabase } from "../persistence/database.js";
 import { buildApiApp } from "./app.js";
@@ -51,6 +52,31 @@ describe("API paper wallet baseline startup", () => {
   it("rejects an invalid market allowlist before opening SQLite", () => {
     expect(() => createApiRuntime({ [DATABASE_PATH_ENV]: path, ARBIX_MARKET_SYMBOLS: "BTC,,ETH" }))
       .toThrow(/ARBIX_MARKET_SYMBOLS/);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("blocks PAPER-03 Start for missing fees while the dashboard and SQLite remain available", async () => {
+    const session = createApiRuntime({ [DATABASE_PATH_ENV]: path, [PAPER03_MARK_ENV]: "70000" });
+    database = session.engineDatabase;
+    const api = buildApiApp(session.runtime);
+    try {
+      const before = await api.inject({ method: "GET", url: "/status?view=paper-execution" });
+      expect(before.json()).toMatchObject({ masterState: "STOPPED", canStart: false, adapters: { configured: 0 },
+        paperAutomation: { state: "disabled" }, paperMonitor: { spotFees: [
+          { venue: "binance", configuration: null }, { venue: "bybit", configuration: null },
+        ] } });
+      const start = await api.inject({ method: "POST", url: "/control/start" });
+      expect(start.statusCode).toBe(409);
+      expect(start.json()).toMatchObject({ error: expect.stringMatching(/missing.*BTC\/USDT.*binance, bybit/),
+        status: { masterState: "STOPPED", adapters: { configured: 0 } } });
+    } finally {
+      await api.close();
+    }
+  });
+
+  it("rejects malformed spot fees before creating SQLite", () => {
+    expect(() => createApiRuntime({ [DATABASE_PATH_ENV]: path, [SPOT_FEES_ENV]: '{"apiSecret":"fixture"}' }))
+      .toThrow(/spot fee entries/);
     expect(existsSync(path)).toBe(false);
   });
 

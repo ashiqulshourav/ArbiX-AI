@@ -5,13 +5,17 @@ import { calculateDepthProfit } from "../arbitrage/depth-profit-calculator.js";
 import { calculateBuyVwap, calculateSellVwap } from "../arbitrage/vwap-calculator.js";
 import {
   calculatePaperTakerFee,
+  CONFIGURED_SPOT_FEE_MODEL,
   getTakerFeeInfo,
   paperFilledBaseFee,
+  paperTakerRate,
   RECEIVED_SPOT_FEE_MODEL,
   unmatchedPaperBase,
+  type ExchangeFee,
   type FeeCharge,
   type PaperFeeModel,
 } from "../config/trading-fees.js";
+import { restoreExecutionFees, type ExecutionFeeSnapshot, type SpotFeeLookup } from "../config/spot-fee-config.js";
 import type { ExchangeId, SpotMarket } from "../market/market-discovery.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
 import type { MappedMarket } from "../market/market-mapper.js";
@@ -181,6 +185,7 @@ interface InternalLegState {
 
 interface ExecutionContext {
   readonly feeModel?: PaperFeeModel;
+  readonly feeSnapshot?: ExecutionFeeSnapshot;
   readonly cycleId: string;
   readonly opportunityKey: string;
   readonly symbol: string;
@@ -409,6 +414,7 @@ export class PaperTradeExecutor {
     private readonly startupHydrationError?: string,
     private readonly resolveMarket?: (opportunity: ArbitrageOpportunity, market: MappedMarket) => MappedMarket,
     private readonly paperFeeModel?: PaperFeeModel,
+    private readonly spotFees?: SpotFeeLookup,
   ) {
     if (this.startupHydrationError !== undefined) return;
 
@@ -582,11 +588,15 @@ export class PaperTradeExecutor {
       const status = persisted.status === "active" ? "unresolved" : persisted.status;
       const resolution = persisted.status === "active" ? null : persisted.resolution;
       const trade = persisted.trade ? { ...persisted.trade } : null;
-      if (saved.feeModel !== undefined && saved.feeModel !== RECEIVED_SPOT_FEE_MODEL) {
+      if (saved.feeModel !== undefined && saved.feeModel !== RECEIVED_SPOT_FEE_MODEL && saved.feeModel !== CONFIGURED_SPOT_FEE_MODEL) {
         throw new Error(`Unknown persisted paper fee model for execution ${cycleId}.`);
       }
+      const fees = saved.feeModel === CONFIGURED_SPOT_FEE_MODEL
+        ? restoreExecutionFees(saved.feeSnapshot, symbol, buyExchange, sellExchange) : undefined;
+      if (!fees && saved.feeSnapshot !== undefined) throw new Error("Unexpected persisted paper fee snapshot.");
       const context: ExecutionContext = {
         feeModel: saved.feeModel,
+        feeSnapshot: fees && { buy: fees.buy.record, sell: fees.sell.record },
         cycleId,
         opportunityKey,
         symbol,
@@ -721,7 +731,7 @@ export class PaperTradeExecutor {
         "buy",
         opportunity,
         market,
-        this.paperFeeModel,
+        validated.buyFee,
       ),
       sellPlan: this.planLegUpdate(
         { status: "pending", filledAmount: "0", filledQuoteAmount: "0", feeAmount: "0", feeQuoteValue: "0", feeAsset: null, reason: null },
@@ -732,7 +742,7 @@ export class PaperTradeExecutor {
         "sell",
         opportunity,
         market,
-        this.paperFeeModel,
+        validated.sellFee,
       ),
     };
   }
@@ -843,6 +853,7 @@ export class PaperTradeExecutor {
 
     const context: ExecutionContext = {
       feeModel: this.paperFeeModel,
+      feeSnapshot: validated.feeSnapshot,
       cycleId,
       opportunityKey,
       symbol: market.symbol,
@@ -1008,7 +1019,7 @@ export class PaperTradeExecutor {
     let buyPlan: PlannedLegUpdate;
     let sellPlan: PlannedLegUpdate;
     try {
-      validated = this.validateOpportunity(opportunity, market, context.feeModel);
+      validated = this.validateOpportunity(opportunity, market, context.feeModel, context.feeSnapshot);
       const expected = new Decimal(context.expectedQuantity);
       buyPlan = this.planLegUpdate(
         context.buyLeg,
@@ -1019,7 +1030,7 @@ export class PaperTradeExecutor {
         "buy",
         opportunity,
         market,
-        context.feeModel,
+        validated.buyFee,
       );
       sellPlan = this.planLegUpdate(
         context.sellLeg,
@@ -1030,7 +1041,7 @@ export class PaperTradeExecutor {
         "sell",
         opportunity,
         market,
-        context.feeModel,
+        validated.sellFee,
       );
       this.validateHeldCapital(context, buyPlan, sellPlan);
     } catch (error) {
@@ -1217,9 +1228,10 @@ export class PaperTradeExecutor {
         levels.map(({ price }) => price),
       );
       if (!rules.valid || !rules.complete) throw new Error("Recovery trading rules validation failed.");
+      const fees = this.resolveFeePair(context.symbol, context.buyExchange, context.sellExchange, context.feeModel, context.feeSnapshot);
       fee = calculatePaperTakerFee({
         exchange,
-        feeInfo: getTakerFeeInfo(exchange, context.feeModel),
+        feeInfo: exchange === context.buyExchange ? fees.buyFee : fees.sellFee,
         side,
         quantity: quantity.toString(),
         notional: quoteAmount.toString(),
@@ -1525,10 +1537,23 @@ export class PaperTradeExecutor {
     }
   }
 
+  private resolveFeePair(symbol: string, buy: ExchangeId, sell: ExchangeId, model?: PaperFeeModel,
+    snapshot?: ExecutionFeeSnapshot): Pick<ValidatedOpportunity, "buyFee" | "sellFee" | "feeSnapshot"> {
+    if (model !== CONFIGURED_SPOT_FEE_MODEL) {
+      return { buyFee: getTakerFeeInfo(buy, model), sellFee: getTakerFeeInfo(sell, model) };
+    }
+    const saved = snapshot && restoreExecutionFees(snapshot, symbol, buy, sell);
+    const buyFee = saved?.buy ?? this.spotFees?.(buy, symbol);
+    const sellFee = saved?.sell ?? this.spotFees?.(sell, symbol);
+    if (!buyFee || !sellFee) throw new Error(`Spot fee configuration is missing for ${symbol} on ${!buyFee ? buy : sell}.`);
+    return { buyFee, sellFee, feeSnapshot: snapshot ?? { buy: buyFee.record, sell: sellFee.record } };
+  }
+
   private validateOpportunity(
     opportunity: ArbitrageOpportunity,
     market: MappedMarket,
     feeModel: PaperFeeModel | undefined,
+    feeSnapshot?: ExecutionFeeSnapshot,
   ): ValidatedOpportunity {
     if (opportunity.executionReady !== false) {
       throw new Error("Live execution is not supported.");
@@ -1574,10 +1599,10 @@ export class PaperTradeExecutor {
 
     const buyLevels = opportunity.orderBooks.buy.asks.map((level) => ({ ...level }));
     const sellLevels = opportunity.orderBooks.sell.bids.map((level) => ({ ...level }));
-    const buyFeeInfo = getTakerFeeInfo(opportunity.buyExchange, feeModel);
-    const sellFeeInfo = getTakerFeeInfo(opportunity.sellExchange, feeModel);
+    const fees = this.resolveFeePair(market.symbol, opportunity.buyExchange, opportunity.sellExchange, feeModel, feeSnapshot);
+    const { buyFee: buyFeeInfo, sellFee: sellFeeInfo } = fees;
     const recomputed = calculateDepthProfit({ quantity: quantity.toString(), buyAsks: buyLevels, sellBids: sellLevels,
-      buyFeeRate: String(buyFeeInfo.taker), sellFeeRate: String(sellFeeInfo.taker), buyFeeInfo, sellFeeInfo,
+      buyFeeRate: paperTakerRate(buyFeeInfo, "buy"), sellFeeRate: paperTakerRate(sellFeeInfo, "sell"), buyFeeInfo, sellFeeInfo,
       buyExchange: opportunity.buyExchange, sellExchange: opportunity.sellExchange,
       baseAsset: market.baseAsset, quoteAsset: market.quoteAsset });
     if (!recomputed) throw new Error("Insufficient order-book depth for the requested paper execution quantity.");
@@ -1619,7 +1644,7 @@ export class PaperTradeExecutor {
       throw new Error("Trading rules validation failed.");
     }
 
-    return { buyLevels, sellLevels, buyMarket, sellMarket };
+    return { buyLevels, sellLevels, buyMarket, sellMarket, ...fees };
   }
 
   private validateBookSnapshot(
@@ -1669,7 +1694,7 @@ export class PaperTradeExecutor {
     side: "buy" | "sell",
     opportunity: ArbitrageOpportunity,
     market: MappedMarket,
-    feeModel: PaperFeeModel | undefined,
+    feeInfo: ExchangeFee,
   ): PlannedLegUpdate {
     const currentAmount = new Decimal(current.filledAmount);
     if (!outcome && !initial) {
@@ -1748,7 +1773,7 @@ export class PaperTradeExecutor {
       averagePrice = vwap.averagePrice;
       deltaFee = calculatePaperTakerFee({
         exchange: side === "buy" ? opportunity.buyExchange : opportunity.sellExchange,
-        feeInfo: getTakerFeeInfo(side === "buy" ? opportunity.buyExchange : opportunity.sellExchange, feeModel),
+        feeInfo,
         side,
         previousFill: { quantity: current.filledAmount, notional: current.filledQuoteAmount,
           feeAsset: current.feeAsset, feeAmount: current.feeAmount },
@@ -2556,6 +2581,9 @@ export class PaperTradeExecutor {
 }
 
 interface ValidatedOpportunity {
+  readonly buyFee: ExchangeFee;
+  readonly sellFee: ExchangeFee;
+  readonly feeSnapshot?: ExecutionFeeSnapshot;
   readonly buyLevels: Array<{ price: string; quantity: string }>;
   readonly sellLevels: Array<{ price: string; quantity: string }>;
   readonly buyMarket: NonNullable<MappedMarket["exchanges"][ExchangeId]>;

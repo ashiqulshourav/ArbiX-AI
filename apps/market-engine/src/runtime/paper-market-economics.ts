@@ -128,18 +128,18 @@ export class PaperMarketEconomics {
 
   private getFeeEconomics(quote: ScannedQuote, market: MappedMarket, direction: Direction):
     { feeBreakEvenSpreadBps: string | null; funding: Funding } {
-    const buy = getTakerFeeInfo(direction.buyExchange);
-    const sell = getTakerFeeInfo(direction.sellExchange);
-    const buyAsset = quote.buyFeeAsset ?? (buy.paperFeeAsset?.kind === "quote" ? market.quoteAsset : null);
-    const sellAsset = quote.sellFeeAsset ?? (sell.paperFeeAsset?.kind === "quote" ? market.quoteAsset : null);
+    const buyAsset = quote.buyFeeAsset ??
+      (getTakerFeeInfo(direction.buyExchange).paperFeeAsset?.kind === "quote" ? market.quoteAsset : null);
+    const sellAsset = quote.sellFeeAsset ??
+      (getTakerFeeInfo(direction.sellExchange).paperFeeAsset?.kind === "quote" ? market.quoteAsset : null);
     if (![market.quoteAsset, market.baseAsset].some((asset) => asset === buyAsset) ||
         ![market.quoteAsset, market.baseAsset].some((asset) => asset === sellAsset) ||
         (sellAsset === market.baseAsset && quote.sellFeeAmount === undefined)) {
       return { feeBreakEvenSpreadBps: null, funding: "unknown" };
     }
     // At break-even the sell proceeds after the sell fee equal the buy cost with its fee.
-    const buyRate = quote.buyFeeAsset ? new Decimal(quote.buyFee).div(quote.buyCost) : new Decimal(buy.taker);
-    const sellRate = quote.sellFeeAsset ? new Decimal(quote.sellFee).div(quote.sellRevenue) : new Decimal(sell.taker);
+    const buyRate = new Decimal(quote.buyFee).div(quote.buyCost);
+    const sellRate = new Decimal(quote.sellFee).div(quote.sellRevenue);
     const feeBreakEvenSpreadBps = buyRate.plus(sellRate).div(new Decimal(1).minus(sellRate)).mul(10_000).toString();
     const funding = this.capital.getFundingStatus({
       ...direction, amount: paperReservationAmount(quote), quoteAsset: market.quoteAsset,

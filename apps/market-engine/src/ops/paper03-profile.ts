@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
-import { calculatePaperTakerFee, findTakerFeeInfo, getTakerFeeInfo, RECEIVED_SPOT_FEE_MODEL } from "../config/trading-fees.js";
+import { calculatePaperTakerFee, findTakerFeeInfo, getTakerFeeInfo, paperTakerRate, RECEIVED_SPOT_FEE_MODEL, type ExchangeFee, type PaperSide } from "../config/trading-fees.js";
+import type { SpotFeeLookup } from "../config/spot-fee-config.js";
 import { CORE_MARKET_VENUES, type ExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
@@ -146,38 +147,56 @@ function hasLegalReferenceSize(market: MappedMarket, venues: readonly ExchangeId
   });
 }
 
+function referenceFee(market: MappedMarket, profile: Paper03Profile, exchange: ExchangeId, configured?: SpotFeeLookup): ExchangeFee {
+  if (!configured) return getTakerFeeInfo(exchange, profile.funding === "bidirectional" ? RECEIVED_SPOT_FEE_MODEL : undefined);
+  const fee = configured(exchange, market.symbol);
+  if (!fee) throw new Error(`Spot fee configuration is missing for ${market.symbol} on ${exchange}.`);
+  return fee;
+}
+
+function referenceFunding(market: MappedMarket, profile: Paper03Profile, quantity: string,
+  buyExchange: ExchangeId, sellExchange: ExchangeId, buy: ExchangeFee, sell: ExchangeFee) {
+  const notional = profile.referenceMark.mul(quantity).toFixed();
+  const inputs = { quantity, notional, averagePrice: profile.referenceMark.toFixed(),
+    baseAsset: market.baseAsset, quoteAsset: market.quoteAsset };
+  const buyFee = calculatePaperTakerFee({ ...inputs, exchange: buyExchange, feeInfo: buy, side: "buy" });
+  const sellFee = calculatePaperTakerFee({ ...inputs, exchange: sellExchange, feeInfo: sell, side: "sell" });
+  return { buyExchange, sellExchange,
+    amount: paperReservationAmount({ buyCost: notional, sellRevenue: notional, buyFee: buyFee.quoteValue, sellFee: sellFee.quoteValue }),
+    quoteAsset: market.quoteAsset, quantityAsset: market.baseAsset, quantity,
+    buyQuoteRequired: paperCapitalCharge(notional, buyFee.asset === market.quoteAsset ? buyFee.amount : "0").toString(),
+    sellBaseRequired: paperCapitalCharge(quantity, sellFee.asset === market.baseAsset ? sellFee.amount : "0").toString(),
+  };
+}
+
 export function selectPaper03Quantity(
   market: MappedMarket | undefined,
   profile: Paper03Profile,
   wallet: Pick<VirtualWallet, "getBalance">,
   capital: CapitalConfigurationSnapshot,
+  configured?: SpotFeeLookup,
+  admission?: Pick<CapitalAllocationManager, "getFundingStatus">,
 ): string {
   if (market?.symbol !== profile.symbol || !market.exchanges.binance || !market.exchanges.bybit) {
     throw new Error(`PAPER-03 requires healthy Binance and Bybit ${profile.symbol} rule catalogues before starting feeds.`);
   }
   const { baseAsset, quoteAsset } = market;
+  const fees = profile.venues.map((venue) => referenceFee(market, profile, venue, configured));
   const pairedCapacity = Decimal.min(new Decimal(capital.globalMaxCapitalAllocation).div(2),
     capital.exchangeAllocations[buyExchange] ?? "0", capital.exchangeAllocations[sellExchange] ?? "0");
   const sizes = researchSizes(profile.venues.map((venue) => market.exchanges[venue]), profile.referenceMark);
   for (const size of sizes.reverse()) {
     if (size.targetUsdt > 15 || !("quantity" in size)) continue;
     const { quantity } = size;
-    const legs = referenceLegs(market, profile, quantity);
-    const notional = legs[0]!.notional;
+    const notional = profile.referenceMark.mul(quantity).toFixed();
     if (!hasLegalReferenceSize(market, profile.venues, quantity, notional)) continue;
-    const hold = paperReservationAmount({ buyCost: notional, sellRevenue: notional,
-      buyFee: legs[0]!.fee.quoteValue, sellFee: legs[1]!.fee.quoteValue });
-    if (pairedCapacity.lt(hold)) continue;
-    const available = (exchange: ExchangeId, asset: string, amount: Decimal) =>
-      new Decimal(wallet.getBalance(exchange, asset)).gte(amount);
-    if (legs.some((buy, index) => {
-      const sell = legs[1 - index]!;
-      const buyFee = buy.fee.asset === quoteAsset ? buy.fee.amount : "0";
-      const sellFee = sell.fee.asset === baseAsset ? sell.fee.amount : "0";
-      return available(buy.exchange, quoteAsset, paperCapitalCharge(notional, buyFee)) &&
-        available(sell.exchange, baseAsset, paperCapitalCharge(quantity, sellFee)) &&
-        [buy, sell].every(({ exchange, fee }) => fee.asset === quoteAsset || fee.asset === baseAsset ||
-          available(exchange, fee.asset, new Decimal(fee.amount)));
+    if (profile.venues.some((buy, index) => {
+      const sell = profile.venues[1 - index]!;
+      const requirements = referenceFunding(market, profile, quantity, buy, sell, fees[index]!, fees[1 - index]!);
+      return admission ? admission.getFundingStatus(requirements, wallet) === "funded"
+        : pairedCapacity.gte(requirements.amount) &&
+          new Decimal(wallet.getBalance(buy, quoteAsset)).gte(requirements.buyQuoteRequired) &&
+          new Decimal(wallet.getBalance(sell, baseAsset)).gte(requirements.sellBaseRequired);
     })) return quantity;
   }
   throw new Error(`PAPER-03 found no funded shared ${baseAsset} size at the 10 or 15 USDT targets under current venue rules.`);
@@ -196,6 +215,7 @@ function minimumReferenceQuantity(market: MappedMarket, venues: readonly Exchang
 export function selectBidirectionalPaper03Sizes(
   market: MappedMarket | undefined, profile: Paper03Profile, wallet: Pick<VirtualWallet, "getBalance">,
   capital: Pick<CapitalAllocationManager, "getFundingStatus" | "getReservedWalletBalance" | "getStatus">,
+  configured?: SpotFeeLookup,
 ): readonly string[] {
   const venues = PAPER03_VENUES;
   const minimum = market?.symbol === profile.symbol && minimumReferenceQuantity(market, venues, profile.referenceMark);
@@ -205,51 +225,64 @@ export function selectBidirectionalPaper03Sizes(
   const least = new Decimal(minimum.quantity);
   const status = capital.getStatus(0);
   const pairedCapacity = new Decimal(status.activeGlobalCapitalLimit).minus(status.activeGlobalExposure).div(2);
-  const feeRates = venues.map((venue) => getTakerFeeInfo(venue, RECEIVED_SPOT_FEE_MODEL).taker);
+  const fees = venues.map((venue) => referenceFee(market, profile, venue, configured));
+  const feeRates = fees.flatMap((fee) => (["buy", "sell"] as const).map((side) => paperTakerRate(fee, side)));
   const notionalCapacity = Decimal.min(pairedCapacity, ...venues.map((venue) => new Decimal(status.exchangeAllocations[venue] ?? "0")
     .minus(status.activeExchangeExposure[venue] ?? "0"))).div(new Decimal(1).plus(Decimal.max(...feeRates)));
-  const ceilings = venues.flatMap((venue) => {
+  const feeFactor = (fee: ExchangeFee, side: PaperSide, asset: "quote" | "base") =>
+    new Decimal(1).plus((side === "buy" ? fee.paperFeeAsset : fee.paperSellFeeAsset ?? fee.paperFeeAsset)?.kind === asset
+      ? paperTakerRate(fee, side) : "0");
+  const ceilings = venues.flatMap((venue, index) => {
     const rule = market.exchanges[venue]!;
     const quote = new Decimal(wallet.getBalance(venue, market.quoteAsset)).minus(capital.getReservedWalletBalance(venue, market.quoteAsset));
     const base = new Decimal(wallet.getBalance(venue, market.baseAsset)).minus(capital.getReservedWalletBalance(venue, market.baseAsset));
-    return [quote.div(mark), base, ...(rule.maxNotional === undefined ? [] : [new Decimal(rule.maxNotional).div(mark)])];
+    return [quote.div(mark).div(feeFactor(fees[index]!, "buy", "quote")), base.div(feeFactor(fees[index]!, "sell", "base")),
+      ...(rule.maxNotional === undefined ? [] : [new Decimal(rule.maxNotional).div(mark)])];
   });
-  const largest = Decimal.min(notionalCapacity.div(mark), ...ceilings, ...(grid.maximum ? [grid.maximum] : []))
+  let largest = Decimal.min(notionalCapacity.div(mark), ...ceilings, ...(grid.maximum ? [grid.maximum] : []))
     .div(grid.step).floor().mul(grid.step);
-  const middle = least.plus(largest).div(2).div(grid.step).floor().mul(grid.step);
-  const sizes = [...new Set([least, middle, largest].filter((size) => size.gte(least) && size.lte(largest)).map((size) => size.toFixed()))];
-  const funded = sizes.filter((quantity) => {
+  const fundedAt = (quantity: string) => {
     const notional = mark.mul(quantity).toFixed();
     if (!hasLegalReferenceSize(market, venues, quantity, notional)) return false;
     return venues.every((buy, index) => {
       const sell = venues[1 - index]!;
-      const inputs = { quantity, notional, averagePrice: mark.toFixed(), baseAsset: market.baseAsset, quoteAsset: market.quoteAsset };
-      const buyFee = calculatePaperTakerFee({ ...inputs, exchange: buy, feeInfo: getTakerFeeInfo(buy, RECEIVED_SPOT_FEE_MODEL), side: "buy" });
-      const sellFee = calculatePaperTakerFee({ ...inputs, exchange: sell, feeInfo: getTakerFeeInfo(sell, RECEIVED_SPOT_FEE_MODEL), side: "sell" });
-      return capital.getFundingStatus({ buyExchange: buy, sellExchange: sell,
-        amount: paperReservationAmount({ buyCost: notional, sellRevenue: notional, buyFee: buyFee.quoteValue, sellFee: sellFee.quoteValue }),
-        quoteAsset: market.quoteAsset, quantityAsset: market.baseAsset, quantity,
-        buyQuoteRequired: paperCapitalCharge(notional, buyFee.asset === market.quoteAsset ? buyFee.amount : "0").toString(),
-        sellBaseRequired: paperCapitalCharge(quantity, sellFee.asset === market.baseAsset ? sellFee.amount : "0").toString(),
-      }, wallet) === "funded";
+      return capital.getFundingStatus(referenceFunding(market, profile, quantity, buy, sell, fees[index]!, fees[1 - index]!), wallet) === "funded";
     });
-  });
-  if (!funded.length) throw new Error("Bidirectional PAPER-03 found no shared size funded in both directions.");
-  return Object.freeze(funded);
+  };
+  if (largest.lt(least) || !fundedAt(least.toFixed())) {
+    throw new Error("Bidirectional PAPER-03 found no shared size funded in both directions.");
+  }
+  if (largest.gt(least) && !fundedAt(largest.toFixed())) {
+    // Exact rounded charges at the edge can exceed the unrounded ceiling. Search the shared grid.
+    let low = least.div(grid.step);
+    let high = largest.div(grid.step);
+    while (high.minus(low).gt(1)) {
+      const midpoint = low.plus(high).div(2).floor();
+      if (fundedAt(midpoint.mul(grid.step).toFixed())) low = midpoint;
+      else high = midpoint;
+    }
+    largest = low.mul(grid.step);
+  }
+  const middle = least.plus(largest).div(2).div(grid.step).floor().mul(grid.step);
+  return Object.freeze([...new Set([least, middle, largest].map((size) => size.toFixed()))]);
 }
 
-export function describePaper03BidirectionalFunding(market: MappedMarket, profile: Paper03Profile, quantity: string) {
+export function describePaper03BidirectionalFunding(market: MappedMarket, profile: Paper03Profile, quantity: string,
+  configured?: SpotFeeLookup) {
   const minimum = minimumReferenceQuantity(market, profile.venues, profile.referenceMark);
   if (!minimum) return null;
+  const fees = profile.venues.map((venue) => referenceFee(market, profile, venue, configured));
 
   const requirements = (size: string) => {
-    const legs = referenceLegs(market, profile, size);
-    const notional = legs[0]!.notional;
-    if (!hasLegalReferenceSize(market, profile.venues, size, notional) || legs.some(({ fee }) => fee.asset !== market.quoteAsset)) return null;
-    const perVenue = Object.fromEntries(legs.map(({ exchange, fee }) => [exchange, {
-      quoteRequired: paperCapitalCharge(notional, fee.amount).toFixed(), baseRequired: size,
-    }]));
-    const seedValue = legs.reduce((total, { fee }) => total.plus(notional).plus(notional).plus(fee.amount), new Decimal(0));
+    if (!hasLegalReferenceSize(market, profile.venues, size, profile.referenceMark.mul(size).toFixed())) return null;
+    const [forward, reverse] = profile.venues.map((buy, i) =>
+      referenceFunding(market, profile, size, buy, profile.venues[1 - i]!, fees[i]!, fees[1 - i]!));
+    const perVenue = {
+      [buyExchange]: { quoteRequired: forward!.buyQuoteRequired, baseRequired: reverse!.sellBaseRequired },
+      [sellExchange]: { quoteRequired: reverse!.buyQuoteRequired, baseRequired: forward!.sellBaseRequired },
+    };
+    const seedValue = Object.values(perVenue).reduce((total, { quoteRequired, baseRequired }) =>
+      total.plus(quoteRequired).plus(profile.referenceMark.mul(baseRequired)), new Decimal(0));
     return { quantity: size, perVenue, seedValueAtReference: seedValue.toFixed(),
       fitsTrialCeiling: seedValue.lte(profile.capital.maximumSafetyCapitalLimit) };
   };

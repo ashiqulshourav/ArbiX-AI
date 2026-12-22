@@ -12,6 +12,7 @@ const storageLabel = { blocked: "Blocked", unavailable: "Unavailable", "file-bac
 const fundingLabel = { funded: "Funded", unfunded: "Unfunded", unknown: "Unknown" };
 const quoteLabel = { fresh: "Fresh quote", stale: "Stale quote", unavailable: "Unavailable" };
 const bpsFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+const feePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 10 });
 
 function display(value: string | number | null | undefined, unit = ""): string {
   return value === null || value === undefined ? "Unavailable" : `${value}${unit ? ` ${unit}` : ""}`;
@@ -132,7 +133,7 @@ export function PaperExecutionMonitor() {
           action={<StatusBadge>{trial.timedOut ? "Time limit reached" : trial.endsAt === null ? "Idle" : "Window open"}</StatusBadge>}>
           <p>{symbol} · {trial.windowSeconds} s from Start · up to {trial.submissionLimit} guarded submission</p>
           <p>Venue scope · {venueList.format(trial.venues.map((venue) => exchangeLabel[venue]))}</p>
-          {trial.fundingProfile === "bidirectional" && <p>Bidirectional funding · Received-asset paper fees</p>}
+          {trial.fundingProfile === "bidirectional" && <p>Bidirectional funding</p>}
           {trial.fundedDirection && <p>Funded direction at setup · Buy on {exchangeLabel[trial.fundedDirection.buyExchange]} · Sell on {exchangeLabel[trial.fundedDirection.sellExchange]}</p>}
           <p>Allocations · {trial.venues.map((venue) => `${exchangeLabel[venue]} ${display(view.capital?.exchangeAllocations[venue], "USDT")}`).join(" · ")}</p>
           <p>Reference {trial.referenceMark} USDT/{baseAsset} · {trial.quantities.length
@@ -163,6 +164,25 @@ export function PaperExecutionMonitor() {
               <td>{display(book.ageMs, "ms")}</td><td>{book.updatedAt === null ? "Unavailable" : new Date(book.updatedAt).toLocaleTimeString()}</td>
             </tr>)}</tbody>
           </table></div>
+        </SectionCard>
+
+        <SectionCard title={`${symbol} spot fees`} subtitle="Paper execution uses taker rates.">
+          {view.spotFees ? <div className="scanner-table-scroll"><table className="data-table" aria-label={`${symbol} spot fees`}>
+            <thead><tr><th>Venue</th><th>Buy maker / taker</th><th>Sell maker / taker</th><th>Evidence</th></tr></thead>
+            <tbody>{view.spotFees.map(({ venue, configuration }) => {
+              const rate = (value: string) => feePercent.format(Number(value));
+              return <tr key={venue}>
+                <th scope="row">{exchangeLabel[venue]}</th>
+                {configuration ? <>
+                  <td>{rate(configuration.buy.maker)} / {rate(configuration.buy.taker)} · {configuration.buy.asset === "base" ? baseAsset : "USDT"}</td>
+                  <td>{rate(configuration.sell.maker)} / {rate(configuration.sell.taker)} · {configuration.sell.asset === "base" ? baseAsset : "USDT"}</td>
+                  <td>{configuration.status === "account-verified" ? "Account verified (operator attested)" : "Estimated"}
+                    <div>{configuration.source} · {configuration.version}</div>
+                    {configuration.observedAt && <div>{configuration.observedAt}</div>}</td>
+                </> : <td colSpan={3}>Unavailable · Fee configuration missing</td>}
+              </tr>;
+            })}</tbody>
+          </table></div> : <p>Fee configuration unavailable.</p>}
         </SectionCard>
 
         <MarketEconomics economics={view.marketEconomics} baseAsset={baseAsset} />

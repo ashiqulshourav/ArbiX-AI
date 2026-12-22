@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
-import { RECEIVED_SPOT_FEE_MODEL, unmatchedPaperBase } from "../config/trading-fees.js";
+import { calculatePaperTakerFee, CONFIGURED_SPOT_FEE_MODEL, RECEIVED_SPOT_FEE_MODEL, unmatchedPaperBase } from "../config/trading-fees.js";
+import { restoreExecutionFees } from "../config/spot-fee-config.js";
 import {
   isPaperWalletBaselineAsset,
   isPaperWalletBaselineExchange,
@@ -1651,8 +1652,22 @@ export class ExecutionPersistenceRepository {
           throw new Error(`Persisted exposure exceeds the held capital bound for cycle ${row.id}.`);
         }
       }
-      if (context.feeModel !== undefined && context.feeModel !== RECEIVED_SPOT_FEE_MODEL) {
+      if (context.feeModel !== undefined && context.feeModel !== RECEIVED_SPOT_FEE_MODEL && context.feeModel !== CONFIGURED_SPOT_FEE_MODEL) {
         throw new Error(`Unknown persisted paper fee model for cycle ${row.id}.`);
+      }
+      if (context.feeModel === CONFIGURED_SPOT_FEE_MODEL) {
+        const fees = restoreExecutionFees(context.feeSnapshot, row.symbol, buyLeg.exchange, sellLeg.exchange);
+        for (const [side, leg, feeInfo] of [["buy", buyLeg, fees.buy], ["sell", sellLeg, fees.sell]] as const) {
+          if (new Decimal(leg.filledAmount).isZero()) continue;
+          const fee = calculatePaperTakerFee({ exchange: leg.exchange, side, feeInfo, quantity: leg.filledAmount,
+            notional: leg.filledQuoteAmount, averagePrice: new Decimal(leg.filledQuoteAmount).div(leg.filledAmount).toString(),
+            baseAsset: String(context.baseAsset), quoteAsset: String(context.quoteAsset) });
+          if (leg.feeAsset !== fee.asset || !new Decimal(leg.feeAmount).eq(fee.amount)) {
+            throw new Error(`Persisted leg fee disagrees with fee configuration for cycle ${row.id}.`);
+          }
+        }
+      } else if (context.feeSnapshot !== undefined) {
+        throw new Error(`Unexpected persisted paper fee snapshot for cycle ${row.id}.`);
       }
       const imbalance = unmatchedPaperBase(buyLeg, sellLeg, String(context.baseAsset), context.feeModel);
       let outstandingRecoveryExposure = imbalance.abs();

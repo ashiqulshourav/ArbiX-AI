@@ -66,6 +66,14 @@ it.each([["BTC", false, false], ["ETH", false, false], ["BTC", true, false], ["B
         fundedDirection: offline || bidirectional ? null : { buyExchange: "binance", sellExchange: "bybit" },
         ...(bidirectional && { fundingProfile: "bidirectional", quantities: ["0.05", "0.075", "0.1"] }),
         referenceMark: "100", quantity: "0.1", windowSeconds: 90, submissionLimit: 1, endsAt: now + 60_000, timedOut: false },
+      ...(!offline && { spotFees: [
+        { venue: "binance", configuration: { venue: "binance", symbol,
+          status: "account-verified", source: "Fixture commission receipt", version: "fee-v2", observedAt: "2026-12-21T11:00:00Z",
+          buy: { maker: "0.0007", taker: "0.0009", asset: "base" }, sell: { maker: "0.00075", taker: "0.0012", asset: "quote" } } },
+        { venue: "bybit", configuration: baseAsset === "ETH" ? null : { venue: "bybit", symbol,
+          status: "estimated", source: "Fixture public schedule", version: "standard-v1", observedAt: null,
+          buy: { maker: "0.001", taker: "0.001", asset: "base" }, sell: { maker: "0.001", taker: "0.001", asset: "quote" } } },
+      ] }),
       marketEconomics: { minimumNetProfit: "0.01", directions: [
         { symbol, buyExchange: "binance", sellExchange: "bybit", lastEvaluatedAt: now - 42,
           freshness: baseAsset === "ETH" ? "stale" : "fresh", quote: economicsQuote },
@@ -111,6 +119,14 @@ it.each([["BTC", false, false], ["ETH", false, false], ["BTC", true, false], ["B
   expect(pane.getByText("0.08")).toBeTruthy();
   expect(pane.getByText("-0.017")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Market Economics" })).toBeTruthy();
+  if (!offline) {
+    const fees = within(screen.getByRole("table", { name: `${symbol} spot fees` }));
+    expect(fees.getByText(`0.07% / 0.09% · ${baseAsset}`)).toBeTruthy();
+    expect(fees.getByText("0.075% / 0.12% · USDT")).toBeTruthy();
+    expect(fees.getByText("Account verified (operator attested)")).toBeTruthy();
+    expect(fees.getByText("Fixture commission receipt · fee-v2")).toBeTruthy();
+    expect(fees.getByText(baseAsset === "ETH" ? /Fee configuration missing/ : "Estimated")).toBeTruthy();
+  }
   const economicCells = (row: string) => within(screen.getByRole("row", { name: new RegExp(`^${row}`) }))
     .getAllByRole("cell").map((cell) => cell.textContent);
   expect(economicCells("Estimated gross profit").slice(0, 2)).toEqual(["0.005 USDT", "Unavailable"]);
@@ -145,7 +161,7 @@ it.each([["BTC", false, false], ["ETH", false, false], ["BTC", true, false], ["B
     expect(screen.getByText("Allocations · Binance 13 USDT · Bybit 13 USDT · OKX 12 USDT")).toBeTruthy();
   } else {
     if (bidirectional) {
-      expect(screen.getByText("Bidirectional funding · Received-asset paper fees")).toBeTruthy();
+      expect(screen.getByText("Bidirectional funding")).toBeTruthy();
       expect(economicCells("Net received base")[0]).toBe("0.0999 BTC");
       expect(economicCells("Buy quote debit")[0]).toBe("10.01 USDT");
     } else expect(screen.getByText("Funded direction at setup · Buy on Binance · Sell on Bybit")).toBeTruthy();

@@ -28,7 +28,8 @@ import type { OpenWebSocket } from "../adapters/websocket-shutdown.js";
 import { combineArbitrageScans, DEFAULT_SCANNER_BOOK_AGE_MS, emptyArbitrageScan, scanArbitrage, scanArbitrageBatch, type ScannedQuote } from "../arbitrage/arbitrage-scanner.js";
 import type { OpportunityRecorder } from "../arbitrage/opportunity-recorder.js";
 import { isPaperWalletBaselineExchange } from "../config/paper-wallet-baseline-config.js";
-import { paperFilledBaseFee, RECEIVED_SPOT_FEE_MODEL, type PaperFeeModel } from "../config/trading-fees.js";
+import { CONFIGURED_SPOT_FEE_MODEL, paperFilledBaseFee, RECEIVED_SPOT_FEE_MODEL, type PaperFeeModel } from "../config/trading-fees.js";
+import type { SpotFeeLookup } from "../config/spot-fee-config.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { createOfflinePaper03Profile, createPaper03Profile, describePaper03BidirectionalFunding, OFFLINE_PAPER03_VENUES,
   PAPER03_SUBMISSION_LIMIT, PAPER03_VENUES, PAPER03_WINDOW_MS, selectBidirectionalPaper03Sizes, selectPaper03Quantity, sizeOfflinePaper03Routes,
@@ -129,6 +130,7 @@ export interface MarketEngineRuntimeConfig {
   };
   persistenceStartupError?: string;
   connectPublicFeed?: OpenWebSocket;
+  spotFees?: SpotFeeLookup;
   enableGatePublicSpot?: boolean;
   coreMarketVenues?: readonly ExchangeId[];
 }
@@ -252,7 +254,8 @@ export class MarketEngineRuntime {
 
     const configuredMinNet = config.risk?.minNetProfit ?? "0.01";
     const minNetProfit = this.paper03 && new Decimal(configuredMinNet).lt("0.01") ? "0.01" : configuredMinNet;
-    const paperFeeModel: PaperFeeModel | undefined = this.paper03?.funding === "bidirectional" ? RECEIVED_SPOT_FEE_MODEL : undefined;
+    const paperFeeModel: PaperFeeModel | undefined = config.spotFees ? CONFIGURED_SPOT_FEE_MODEL
+      : this.paper03?.funding === "bidirectional" ? RECEIVED_SPOT_FEE_MODEL : undefined;
     this.paperFeeModel = paperFeeModel;
     const riskManager = new RiskManager({
       maxTradeExposure: config.risk?.maxTradeExposure ?? "100",
@@ -399,6 +402,7 @@ export class MarketEngineRuntime {
         undefined,
         (opportunity, market) => this.resolveExecutionMarket(opportunity, market),
         paperFeeModel,
+        config.spotFees,
       );
       let paperExecutor = createPaperExecutor(loadedState);
       const reconciled = config.executionPersistence?.reconcileResolvedReservations(
@@ -461,8 +465,8 @@ export class MarketEngineRuntime {
           minNetProfit, this.capitalManager, this.wallet),
         scan: (market, venues, onQuote, quantity) => {
           const scan = { markets: [this.currentMarket(market, venues)], manager: orderBookManager, exchanges: venues,
-            marketMetadataIssue: this.scannerMetadataIssue, paperFeeModel };
-          if (paperFeeModel && !quantity) return combineArbitrageScans(scanArbitrageBatch(scan,
+            marketMetadataIssue: this.scannerMetadataIssue, paperFeeModel, spotFees: config.spotFees };
+          if (this.paper03?.funding === "bidirectional" && !quantity) return combineArbitrageScans(scanArbitrageBatch(scan,
             this.paper03Sizes.map((size) => ({ quantities: { [market.symbol]: size }, onQuote }))));
           return scanArbitrage({ ...scan, quantities: quantity ? { [market.symbol]: quantity } : this.scanQuantities, onQuote });
         },
@@ -517,6 +521,11 @@ export class MarketEngineRuntime {
     const blocked = this.paperExecutor.getMutationBlockReason();
     if (blocked) return blocked;
     if (this.hasExposure()) return this.startupRecoveryError ?? "Bot cannot restart until all executions are safely resolved.";
+    if (this.paper03 && this.config.spotFees) {
+      const { symbol, venues } = this.paper03;
+      const missing = venues.filter((venue) => !this.config.spotFees?.(venue, symbol));
+      if (missing.length) return `Spot fee configuration is missing for ${symbol} on ${missing.join(", ")}.`;
+    }
     return this.executionTracker.canRestartSafely() ? null : "Bot cannot restart until graceful shutdown is safe.";
   }
 
@@ -584,12 +593,13 @@ export class MarketEngineRuntime {
       } else if (paper03) {
         const market = this.selectedMarkets.find(({ symbol }) => symbol === paper03.symbol);
         if (paper03.funding === "bidirectional") {
-          this.paper03Sizes = selectBidirectionalPaper03Sizes(market, paper03, this.wallet, this.capitalManager);
+          this.paper03Sizes = selectBidirectionalPaper03Sizes(market, paper03, this.wallet, this.capitalManager, this.config.spotFees);
           this.scanQuantities[paper03.symbol] = this.paper03Sizes[0]!;
         } else {
-          const quantity = selectPaper03Quantity(market, paper03, this.wallet, this.capitalManager.getConfiguration());
+          const quantity = selectPaper03Quantity(market, paper03, this.wallet, this.capitalManager.getConfiguration(),
+            this.config.spotFees, this.capitalManager);
           this.scanQuantities[paper03.symbol] = quantity;
-          if (market) this.paper03Funding = describePaper03BidirectionalFunding(market, paper03, quantity);
+          if (market) this.paper03Funding = describePaper03BidirectionalFunding(market, paper03, quantity, this.config.spotFees);
         }
       }
 
@@ -1035,7 +1045,7 @@ export class MarketEngineRuntime {
           referenceMark: paper03.referenceMark.toFixed(),
           quantity: this.scanQuantities[symbol] ?? null,
           ...(paper03.funding === "bidirectional" && { quantities: this.paper03Sizes,
-            feeModel: RECEIVED_SPOT_FEE_MODEL,
+            feeModel: this.paperFeeModel,
             walletBalances: Object.fromEntries(paper03.venues.map((venue) => [venue, this.wallet.getExchangeBalances(venue)])) }),
           windowSeconds: PAPER03_WINDOW_MS / 1_000,
           submissionLimit: PAPER03_SUBMISSION_LIMIT,
@@ -1045,6 +1055,9 @@ export class MarketEngineRuntime {
           ...(this.offlinePaper03 && { minimumRouteFunding: this.minimumRouteFunding }),
         } }),
         books,
+        ...(this.config.spotFees && { spotFees: PAPER03_VENUES.map((venue) => ({
+          venue, configuration: this.config.spotFees?.(venue, symbol)?.record ?? null,
+        })) }),
         marketEconomics: this.paperAutomation?.getMarketEconomics(now, (venue) => this.started &&
           books.some(({ exchange, freshness }) => exchange === venue && freshness === "fresh") &&
           !this.scannerMetadataIssue(venue, symbol)) ?? null,
@@ -1190,6 +1203,7 @@ export class MarketEngineRuntime {
       exchanges: this.marketVenues,
       marketMetadataIssue: this.scannerMetadataIssue,
       paperFeeModel: this.paperFeeModel,
+      spotFees: this.config.spotFees,
     };
   }
 

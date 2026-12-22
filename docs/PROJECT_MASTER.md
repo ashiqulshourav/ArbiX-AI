@@ -73,6 +73,7 @@ The hard maximum for total paper exposure is **USD 50**, with a lower protected 
 | --- | --- |
 | [Current handoff](CURRENT_HANDOFF.md) | Exact next task, current checkpoint, and acceptance blockers |
 | [Architecture](architecture.md) | Packages, data path, integrations, lifecycle, and diagrams |
+| [Spot fee configuration](SPOT_FEE_CONFIGURATION.md) | Published estimates, account evidence, launch configuration and fee rounding |
 | [Feature registry](FEATURE_REGISTRY.md) | Stable capabilities, evidence, dependencies, and status |
 | [Development roadmap](DEVELOPMENT_ROADMAP.md) | History, dependencies, future work, and user approval gates |
 | [Safety invariants](SAFETY_INVARIANTS.md) | Capital and financial requirements and independent audit questions |

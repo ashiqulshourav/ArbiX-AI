@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
-import { findTakerFeeInfo, type ExchangeFee, type PaperFeeModel } from "../config/trading-fees.js";
+import { findTakerFeeInfo, paperTakerRate, type ExchangeFee, type PaperFeeModel } from "../config/trading-fees.js";
+import type { SpotFeeLookup } from "../config/spot-fee-config.js";
 import { CORE_MARKET_VENUES, type ExchangeId, type MarketExchangeId } from "../market/market-discovery.js";
 import type { MappedMarket } from "../market/market-mapper.js";
 import type { MarketMetadataIssue } from "../market/market-rule-metadata.js";
@@ -108,6 +109,7 @@ export interface ArbitrageScannerConfig {
   marketMetadataIssue?: (exchange: MarketExchangeId, symbol: string) => MarketMetadataIssue | undefined;
   onQuote?: ScanQuoteObserver;
   paperFeeModel?: PaperFeeModel;
+  spotFees?: SpotFeeLookup;
 }
 
 export type ScanQuoteObserver = (quote: ScannedQuote, booksValidUntil: number, symbol: string) => void;
@@ -316,8 +318,10 @@ function scan<Venue extends MarketExchangeId>(
           continue;
         }
 
-        const buyFee = buyExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(buyExchange, config.paperFeeModel);
-        const sellFee = sellExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : findTakerFeeInfo(sellExchange, config.paperFeeModel);
+        const buyFee = buyExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : config.spotFees
+          ? config.spotFees(buyExchange, market.symbol) : findTakerFeeInfo(buyExchange, config.paperFeeModel);
+        const sellFee = sellExchange === "gate" ? GATE_SPOT_FEE_ESTIMATE : config.spotFees
+          ? config.spotFees(sellExchange, market.symbol) : findTakerFeeInfo(sellExchange, config.paperFeeModel);
         if (!buyFee?.paperFeeAsset || !sellFee?.paperFeeAsset) {
           reject("unavailableTradingFees");
           continue;
@@ -329,8 +333,8 @@ function scan<Venue extends MarketExchangeId>(
         const sellBids = readDepth(sellBook, "bids");
         let result: ReturnType<typeof calculateDepthProfit>;
         try {
-          result = calculateDepthProfit({ buyAsks, sellBids, quantity, buyFeeRate: String(buyFee.taker),
-            sellFeeRate: String(sellFee.taker), buyFeeInfo: buyFee, sellFeeInfo: sellFee,
+          result = calculateDepthProfit({ buyAsks, sellBids, quantity, buyFeeRate: paperTakerRate(buyFee, "buy"),
+            sellFeeRate: paperTakerRate(sellFee, "sell"), buyFeeInfo: buyFee, sellFeeInfo: sellFee,
             buyExchange, sellExchange, baseAsset: market.baseAsset, quoteAsset: market.quoteAsset });
         } catch {
           reject("unavailableTradingFees");
@@ -419,7 +423,7 @@ function scan<Venue extends MarketExchangeId>(
           buyBookAgeMs,
           sellBookAgeMs,
           // The scanner only uses configured estimates; it has no account fee data.
-          feeVerification: "estimated",
+          feeVerification: buyFee.status === "verified" && sellFee.status === "verified" ? "verified" : "estimated",
           result,
           detectedAt: now,
           executionReady: false,
