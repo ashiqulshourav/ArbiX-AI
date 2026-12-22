@@ -27,7 +27,7 @@ Open [Home](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positio
 
 ### Markets catalogue preview
 
-Open [Markets](http://127.0.0.1:5173/markets) in that same demo session. Search **SOL** to compare Spot and USDⓈ-M entries, or select **Rejected** to inspect fee, liquidity and rule gaps.
+Open [Markets](http://127.0.0.1:5173/markets) in that same demo session. Search **SOL** to compare Spot and USDⓈ-M entries, then select either instrument to inspect its chart, timeframe, data freshness, liquidity, spread and depth. Select **Rejected** to inspect fee, liquidity and rule gaps.
 
 The product catalogue accepts an offline snapshot via `ARBIX_BINANCE_CATALOGUE_PATH`. It displays **CACHED DATA** for that input, **DEMO DATA** for fixtures, and **UNAVAILABLE** for a missing or unusable snapshot. Eligible means the supplied record passed catalogue screening. It confers no execution admission. [Snapshot format and rule sources](docs/architecture.md#offline-binance-instrument-catalogue)
 

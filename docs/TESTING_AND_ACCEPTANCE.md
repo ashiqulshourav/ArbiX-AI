@@ -1,5 +1,29 @@
 # Testing and acceptance
 
+## Phase 3 Binance Market Intelligence
+
+Verified on the uncommitted working tree based on clean `74c243a`. Market fixtures and mocked Binance REST responses supplied all test data. Official API documentation was consulted. No Binance data request, extra listener, financial paper execution or dashboard build ran.
+
+| Check | Result |
+| --- | --- |
+| Market feature and engine integration | **34 tests passed serially** across Market Intelligence, catalogue, central dashboard and Spot paper. Verified all eight intervals, UTC week and calendar month alignment, gaps and stale candles, closed-only trend and volatility, midpoint spread, bounded depth, imbalance and slippage, product-qualified data, public call coalescing, capacity rejection, existing Spot book reuse, and the central fixture route. |
+| Markets and terminal dashboard | **12 tests passed serially.** Verified ticker provenance, independent Spot and Futures selections, the selected OHLCV chart, timeframe changes, depth and volatility display, and existing dashboard routes and controls. |
+| Types and workspace | Both package typechecks passed. Port 5173 remained bound to the pre-existing listener PID 9392. |
+| Pending real-market checks | Public endpoint reachability, saved-catalogue coverage, CPU, memory, bandwidth and browser visual acceptance on the operator's Windows session remain unverified. |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/market/binance-market-intelligence.test.ts src/market/binance-catalogue.test.ts src/api/local-dashboard.test.ts src/spot/spot-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+For operator review on the canonical app, close the existing preview in its original terminal, verify or prepare the updated dashboard once, then launch the fixture profile and open Markets. [Launcher and build commands](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
 ## Central application consolidation
 
 Verified on the worktree based on clean `60fa1d4`. The canonical app factory was exercised with an isolated prebuild fixture. No application was bound to an operator port and no real bundle was built during this check.

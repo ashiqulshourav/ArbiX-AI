@@ -4,9 +4,38 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { binanceCatalogueFixture } from "../../../market-engine/src/market/binance-catalogue-fixture";
 import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
+import { BinanceMarketIntelligence } from "../../../market-engine/src/market/binance-market-intelligence";
+import type { TerminalInterval } from "../../../../packages/shared-types/src/terminal";
 import { BinanceMarkets } from "./BinanceMarkets";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("shows ticker provenance and requests only the selected product and timeframe", async () => {
+  const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const fetcher = vi.fn(async (path: string) => {
+    const url = new URL(path, "http://localhost");
+    if (url.pathname.endsWith("/intelligence")) {
+      return Response.json(await demo.detail(url.searchParams.get("id")!, url.searchParams.get("interval") as TerminalInterval));
+    }
+    const query = readBinanceCatalogueQuery(url.searchParams)!;
+    return Response.json(await demo.screen(binanceCatalogueFixture(query), query.product, false));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<BinanceMarkets />);
+  expect(await screen.findAllByText("DEMO · fresh")).toHaveLength(9);
+  fireEvent.click(screen.getByRole("button", { name: "SOLUSDT USDⓈ-M Futures market details" }));
+  expect(await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:SOLUSDT" })).toBeTruthy();
+  expect(screen.getByText("Volatility · RMS return")).toBeTruthy();
+  expect(screen.getByText("Spread · price / bps")).toBeTruthy();
+  expect(screen.getAllByText(/Forming/).length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("button", { name: "1M" }));
+  await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:SOLUSDT" });
+  expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path.includes("/intelligence"))).toEqual([
+    "/api/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT&interval=1h",
+    "/api/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT&interval=1M",
+  ]);
+  await demo.close();
+});
 
 it("shows fixture provenance and lets the operator search and filter by product and decision", async () => {
   const fetcher = vi.fn(async (path: string) => {

@@ -354,3 +354,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Made one verified dashboard and API server on port 5173 the canonical application for both fixture preview and Spot paper. One shared page map now drives navigation and route serving. Retired the Vite fixture modes on 5174 and 5175, split development launch commands and duplicate dashboard page paths.
 - On base `60fa1d4`, nine engine checks and eleven dashboard tests passed serially, alongside both typechecks. The existing 5173 launcher still owns its SQLite writer marker and the separate 5174 fixture listener remains active. Actual cutover awaits operator closure and one current verified bundle. No connector, ledger or execution behavior was changed. [Verification](TESTING_AND_ACCEPTANCE.md#central-application-consolidation) · [Operator procedure](CENTRAL_APPLICATION_RUNBOOK.md)
+
+## 2026-12-22 | Phase 3 Binance Market Intelligence
+
+- Added versioned ticker, OHLCV and depth features to Markets. Eight intervals, forming-bar status, UTC alignment and missing/stale data support price movement and volatility for selected instruments. Shared Spot books and bounded USDⓈ-M REST depth use separate product identities.
+- On base `74c243a`, 34 engine tests and 12 dashboard tests passed serially, alongside both typechecks. The running 5173 preview retained PID 9392. No new feed, trade, build, commit or push. Public-data performance and coverage remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#phase-3-binance-market-intelligence)

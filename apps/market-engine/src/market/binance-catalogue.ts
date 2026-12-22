@@ -193,7 +193,7 @@ export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; s
   const ordered = [...entries.values()].sort((a, b) => a.instrument.id.localeCompare(b.instrument.id));
   const source = input && (observedAt.spot !== null || observedAt.usdm !== null) ? input.source : "unavailable";
   const isStale = (at: number, now: number) => at > now || now - at >= MARKET_METADATA_MAX_AGE_MS;
-  return (query: BinanceCatalogueQuery, now = Date.now()): BinanceCataloguePage => {
+  const page = (query: BinanceCatalogueQuery, now = Date.now()): BinanceCataloguePage => {
     const search = query.search.toUpperCase();
     const start = (query.page - 1) * BINANCE_CATALOGUE_PAGE_SIZE;
     const rows: BinanceCatalogueInstrument[] = [];
@@ -212,4 +212,5 @@ export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; s
     }
     return { source, observedAt, ignoredRows, page: query.page, total, rows };
   };
+  return Object.assign(page, { source, find: (id: string) => entries.get(id)?.instrument });
 }

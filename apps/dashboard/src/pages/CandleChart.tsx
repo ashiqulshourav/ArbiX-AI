@@ -1,0 +1,71 @@
+import { TERMINAL_CHART_MAX_AGE, type TerminalChart, type TerminalPosition } from "../../../../packages/shared-types/src/terminal";
+import { StatusBadge } from "../components/ui";
+import { display, formatTime } from "./terminal-format";
+
+const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
+
+export function CandleChart({ chart, position, now, staleSnapshot }: {
+  chart: TerminalChart; position?: TerminalPosition; now: number; staleSnapshot: boolean;
+}) {
+  const bars = chart.candles;
+  const endTime = bars.at(-1)?.closeTime ?? 0;
+  const last = bars.at(-1);
+  const start = bars[0]?.time ?? 0;
+  const overlays = chart.overlays.filter((event) => event.kind === "sl" || event.kind === "tp" || event.time >= start && event.time <= endTime);
+  const price = !staleSnapshot && position?.product === "spot" && position.freshness === "fresh" ? position.mark : null;
+  const values = [...bars.flatMap((bar) => [Number(bar.low), Number(bar.high)]), ...overlays.map((line) => Number(line.price)),
+    ...(price === null ? [] : [Number(price)])];
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const end = bars.at(-1)?.time ?? 0;
+  const y = (price: string) => 6 + 88 * (max - Number(price)) / (max - min || 1);
+  const x = (index: number) => 3 + 92 * index / (bars.length - 1 || 1);
+  const stale = staleSnapshot || chart.observedAt === null || now - chart.observedAt >= TERMINAL_CHART_MAX_AGE ||
+    !!last && now - last.closeTime >= TERMINAL_CHART_MAX_AGE;
+  const forming = !!last && now <= last.closeTime;
+  const maxVolume = Math.max(1, ...bars.map((bar) => Number(bar.volume)));
+  const market = chart.instrumentId.startsWith("binance:usdm:") ? "USDⓈ-M Futures" : "Spot";
+  const markerKey = <div className="terminal-chart-key">{chart.overlays.map((overlay, index) =>
+    <span key={index}><strong>{overlayLabels[overlay.kind]}</strong> {display(overlay.price)} · {formatTime(overlay.time)} UTC</span>)}</div>;
+  if (!last) return <><p>Candles unavailable.</p>{markerKey}</>;
+
+  return <div className="terminal-chart">
+    <div className="terminal-chart-key">
+      <StatusBadge tone={stale ? "warning" : "teal"}>{stale ? "Stale candles" : "Fresh candles"}</StatusBadge>
+      <span>{stale ? "Last snapshot close" : forming ? "Forming candle" : "Last closed candle"} · {display(last.close)}</span>
+      <span>Volume {display(last.volume)}</span>
+      <span>Fetched {formatTime(chart.observedAt)} UTC</span>
+    </div>
+    {chart.marketMark !== undefined && <div className="terminal-chart-key">
+      <span>Futures mark price {display(chart.marketMark?.price)}
+        {chart.marketMark && (staleSnapshot || now - chart.marketMark.time >= TERMINAL_CHART_MAX_AGE ? " · Stale" : " · Fresh")}</span>
+      {chart.marketMark && <span>{formatTime(chart.marketMark.time)} UTC</span>}
+      <span>Last traded price {display(last.close)}</span><span>Executable price unavailable</span>
+    </div>}
+    <div className="terminal-plot" role="img" aria-label={`${chart.source === "fixture" ? "Fixture" : `Binance ${market}`} candlestick chart for ${chart.instrumentId}`}>
+      {bars.map((bar, index) => <div className={`terminal-candle ${Number(bar.close) >= Number(bar.open) ? "terminal-candle--up" : "terminal-candle--down"}`}
+        key={bar.time} title={`O ${bar.open} H ${bar.high} L ${bar.low} C ${bar.close} V ${bar.volume}`}
+        style={{ left: `${x(index)}%`, top: `${y(bar.high)}%`, height: `${y(bar.low) - y(bar.high)}%` }}>
+        <span style={{ top: `${(Math.min(y(bar.open), y(bar.close)) - y(bar.high)) / (y(bar.low) - y(bar.high) || 1) * 100}%`,
+          height: `${Math.abs(y(bar.close) - y(bar.open)) / (y(bar.low) - y(bar.high) || 1) * 100}%` }} />
+      </div>)}
+      {overlays.map((event, index) => {
+        const marker = event.kind === "entry" || event.kind === "exit";
+        const candle = bars.findIndex((bar) => event.time >= bar.time && event.time <= bar.closeTime);
+        return marker && candle < 0 ? null : <div key={index}
+          className={`terminal-overlay terminal-overlay--${event.kind}${marker ? " terminal-overlay--marker" : ""}`}
+          style={{ top: `${y(event.price)}%`, left: marker ? `${x(candle)}%` : 0 }}>
+          <span>{overlayLabels[event.kind]}</span>
+        </div>;
+      })}
+      {price !== null && <div className="terminal-overlay terminal-overlay--current" style={{ top: `${y(price)}%`, left: 0 }}>
+        <span>Current bid {display(price)}</span>
+      </div>}
+    </div>
+    <div className="terminal-volume" aria-hidden="true">{bars.map((bar, index) =>
+      <i key={bar.time} style={{ left: `${x(index)}%`, height: `${100 * Number(bar.volume) / maxVolume}%` }} />)}</div>
+    <div className="terminal-time-axis"><span>{formatTime(start)} UTC</span><span>{formatTime(end)} UTC</span></div>
+    {markerKey}
+  </div>;
+}
+

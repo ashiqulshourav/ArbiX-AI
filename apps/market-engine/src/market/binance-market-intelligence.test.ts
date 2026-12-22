@@ -1,0 +1,133 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { TERMINAL_INTERVALS, type TerminalInterval } from "@arbix/shared-types";
+import { buildApiApp } from "../api/app.js";
+import { createBinanceCatalogue } from "./binance-catalogue.js";
+import { binanceCatalogueFixture } from "./binance-catalogue-fixture.js";
+import { BinanceMarketIntelligence, marketDepthSelection } from "./binance-market-intelligence.js";
+import { marketCandleStart, summarizeBook, summarizeCandles } from "./market-features.js";
+import { OrderBook } from "../orderbook/order-book.js";
+
+const now = Date.UTC(2026, 11, 22, 12, 0, 1);
+const base = { symbol: "LTCUSDC", baseAsset: "LTC", quoteAsset: "USDC", status: "TRADING" };
+const spotId = "binance:spot:LTCUSDC";
+const futuresId = "binance:usdm:LTCUSDC";
+const catalogue = createBinanceCatalogue({ source: "cached", snapshot: {
+  spot: { observedAt: now, exchangeInfo: { symbols: [base] } },
+  usdm: { observedAt: now, exchangeInfo: { symbols: [base] } },
+} });
+const query = { product: "all", page: 1, eligibility: "all", search: "" } as const;
+const bids = [{ price: "99", quantity: "1" }, { price: "98", quantity: "2" }];
+const asks = [{ price: "101", quantity: "1" }, { price: "102", quantity: "3" }];
+const rawBids = bids.map(({ price, quantity }) => [price, quantity]);
+const rawAsks = asks.map(({ price, quantity }) => [price, quantity]);
+
+function candle(interval: TerminalInterval, offset: number, close: string) {
+  return { time: marketCandleStart(now, interval, offset), closeTime: marketCandleStart(now, interval, offset + 1) - 1,
+    open: "90", high: "120", low: "89", close, volume: "7" };
+}
+
+afterEach(() => vi.useRealTimers());
+
+it("tracks forming candles, UTC weeks and calendar months in all timeframes", () => {
+  for (const interval of TERMINAL_INTERVALS) {
+    const view = summarizeCandles([candle(interval, -2, "100"), candle(interval, -1, "110"), candle(interval, 0, "90")],
+      interval, now, now, "demo");
+    expect(view).toMatchObject({ interval, forming: true, freshness: "fresh", missingIntervals: 0, trend: "up",
+      movementPercent: "10.000000", volatilityPercent: "10.000000" });
+  }
+  expect(new Date(marketCandleStart(now, "1w")).getUTCDay()).toBe(1);
+  expect(new Date(marketCandleStart(now, "1M", 1)).toISOString()).toBe("2027-01-01T00:00:00.000Z");
+});
+
+it("reports missing intervals, stale observations, invalid candle alignment and empty inputs", () => {
+  const withGap = summarizeCandles([candle("1m", -2, "100"), candle("1m", 0, "110")], "1m", now, now, "cached");
+  expect(withGap).toMatchObject({ missingIntervals: 1, freshness: "missing", trend: null, volatilityPercent: null });
+  expect(summarizeCandles([candle("1m", -1, "100")], "1m", now, now - 40_000, "cached").freshness).toBe("stale");
+  expect(summarizeCandles([{ ...candle("1m", -1, "100"), time: now - 3 }], "1m", now, now, "live").freshness).toBe("invalid");
+  expect(summarizeCandles([], "1m", now, null, "unavailable").freshness).toBe("missing");
+});
+
+it("calculates midpoint spread, visible depth, imbalance and unfilled slippage conservatively", () => {
+  const snapshot = { bids, asks, updateId: 1 };
+  expect(summarizeBook(snapshot, now, now, "demo", "2")).toMatchObject({
+    bestBid: "99", bestAsk: "101", spread: "2", spreadBps: "200.000000", bidDepth: "3", askDepth: "4",
+    imbalance: "-0.142857", buySlippageBps: "49.504950", sellSlippageBps: "50.505051", liquidity: "sufficient",
+  });
+  expect(summarizeBook(snapshot, now, now, "cached", "4")).toMatchObject({ liquidity: "insufficient", sellSlippageBps: null });
+  expect(summarizeBook(snapshot, now - 20_000, now, "cached", "2")).toMatchObject({ freshness: "stale", buySlippageBps: null });
+  expect(summarizeBook({ ...snapshot, bids: asks, asks: bids }, now, now, "live", "2").freshness).toBe("invalid");
+});
+
+it("uses two independent product ticker batches, bounds selected reads and reuses the existing Spot book", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const shared = new OrderBook();
+  shared.loadSnapshot({ updateId: 1, bids, asks }, now);
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    const futures = url.pathname.startsWith("/fapi");
+    if (url.pathname.endsWith("/ticker/24hr")) return Response.json([{ symbol: "LTCUSDC",
+      lastPrice: futures ? "101" : "100", quoteVolume: "55", priceChangePercent: "-1.2", closeTime: now }]);
+    if (url.pathname.endsWith("/depth")) return Response.json({ lastUpdateId: 2, bids: rawBids, asks: rawAsks });
+    const bars = [-2, -1, 0].map((offset) => candle("1h", offset, "100"));
+    return Response.json(bars.map((bar) => [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime]));
+  });
+  const service = new BinanceMarketIntelligence(catalogue, { publicReads: true, request: fetcher, hasCapacity: () => true,
+    openPositions: () => [spotId], sharedBook: (row) => row.product === "spot" ? shared : undefined });
+  const page = catalogue(query, now);
+  expect((await service.screen(page, "all", false)).rows.every((row) => !row.market)).toBe(true);
+  const first = await service.screen(page, "all", true);
+  expect(first.rows.map((row) => [row.id, row.market?.price, row.market?.source])).toEqual([[spotId, "100", "live"], [futuresId, "101", "live"]]);
+  const again = await service.screen(page, "all", true);
+  expect(again.rows[0]?.market?.source).toBe("cached");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(await service.detail(spotId, "1h")).toMatchObject({ openPosition: true, book: { source: "live", bestBid: "99" }, series: { freshness: "fresh" } });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  vi.setSystemTime(now + 1_100);
+  expect(await service.detail(futuresId, "1h")).toMatchObject({ openPosition: false, id: futuresId, book: { bestAsk: "101" } });
+  expect(fetcher.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
+    "/api/v3/ticker/24hr", "/fapi/v1/ticker/24hr", "/api/v3/klines", "/fapi/v1/depth", "/fapi/v1/klines",
+  ]);
+  expect(String(fetcher.mock.calls[3]?.[0])).toContain("limit=20");
+  expect(String(fetcher.mock.calls[4]?.[0])).toContain("limit=90");
+  expect(await service.detail("binance:spot:UNKNOWN", "1h")).toBeNull();
+  expect(marketDepthSelection([spotId, "binance:spot:SOLUSDT"], futuresId).has(futuresId)).toBe(false);
+  await service.close();
+});
+
+it("coalesces concurrent REST refreshes and suppresses public work on limited hosts or in fixture mode", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  let finish!: (response: Response) => void;
+  const fetcher = vi.fn<typeof fetch>(() => new Promise((resolve) => { finish = resolve; }));
+  let capacity = false;
+  const service = new BinanceMarketIntelligence(catalogue, { publicReads: true, request: fetcher, hasCapacity: () => capacity });
+  expect(await service.detail(spotId, "1h")).toMatchObject({ book: { freshness: "missing" } });
+  expect(fetcher).not.toHaveBeenCalled();
+  capacity = true;
+  const page = catalogue(query, now);
+  const refresh = service.screen(page, "spot", true);
+  const duplicate = service.screen(page, "spot", true);
+  const competing = service.detail(futuresId, "1h");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  finish(Response.json([{ symbol: "LTCUSDC", lastPrice: "100", quoteVolume: "55", priceChangePercent: "0", closeTime: now }]));
+  await Promise.all([refresh, duplicate, competing]);
+  const demo = new BinanceMarketIntelligence(binanceCatalogueFixture, { publicReads: true, request: fetcher });
+  expect(await demo.detail("binance:spot:SOLUSDT", "1M")).toMatchObject({ series: { source: "demo", freshness: "fresh" } });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await service.close();
+  await demo.close();
+});
+
+it("serves product-qualified demo intelligence through the existing terminal router", async () => {
+  const app = buildApiApp(undefined, undefined, undefined, true);
+  try {
+    const endpoint = "/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT";
+    expect((await app.inject(endpoint + "&interval=1M")).json()).toMatchObject({
+      version: 1, id: "binance:usdm:SOLUSDT", series: { source: "demo", interval: "1M" }, book: { source: "demo" },
+    });
+    expect((await app.inject(endpoint + "&interval=2m")).statusCode).toBe(400);
+    expect((await app.inject("/terminal/intelligence?id=unknown")).statusCode).toBe(404);
+    expect((await app.inject("/terminal/catalogue?q=SOL")).json().rows[0].market.source).toBe("demo");
+  } finally { await app.close(); }
+});

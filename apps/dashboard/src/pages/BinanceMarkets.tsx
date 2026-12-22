@@ -5,6 +5,8 @@ import {
 } from "../../../../packages/shared-types/src/binance-catalogue";
 import { loadBinanceCataloguePage } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
+import { MarketIntelligencePanel, marketSourceLabel } from "./MarketIntelligencePanel";
+import { display } from "./terminal-format";
 
 const initialQuery: BinanceCatalogueQuery = { search: "", product: "all", eligibility: "all", page: 1 };
 const productLabel = { spot: "Spot", usdm: "USDⓈ-M Futures" } as const;
@@ -34,21 +36,24 @@ const reasons: Record<BinanceCatalogueReason, string> = {
 export function BinanceMarkets() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState(initialQuery);
+  const [refreshQuery, setRefreshQuery] = useState<BinanceCatalogueQuery>();
+  const [selectedId, setSelectedId] = useState<string>();
   const [result, setResult] = useState<{ query: BinanceCatalogueQuery; data?: BinanceCataloguePage; error?: string }>();
   useEffect(() => {
     const request = new AbortController();
     let active = true;
-    loadBinanceCataloguePage(query, AbortSignal.any([request.signal, AbortSignal.timeout(5_000)])).then(
+    loadBinanceCataloguePage(query, AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]), refreshQuery === query).then(
       (data) => { if (active) setResult({ query, data }); },
       (error: unknown) => { if (active) setResult({ query, error: error instanceof Error ? error.message : "Request failed." }); },
     );
     return () => { active = false; request.abort(); };
-  }, [query]);
+  }, [query, refreshQuery]);
   const data = result?.query === query ? result.data : undefined;
   const error = result?.query === query ? result.error : undefined;
   const setFilter = (filter: Partial<BinanceCatalogueQuery>) => setQuery((previous) => ({ ...previous, ...filter, page: 1 }));
   const lastPage = Math.max(1, Math.ceil((data?.total ?? 0) / BINANCE_CATALOGUE_PAGE_SIZE));
-  return <SectionCard title="Instrument eligibility" subtitle="Read-only screening for Spot and USDⓈ-M Futures. Eligibility grants no execution permission."
+  const selected = data?.rows.find(({ id }) => id === selectedId);
+  return <><SectionCard title="Instrument eligibility" subtitle="Read-only screening for Spot and USDⓈ-M Futures. Eligibility grants no execution permission."
     action={data && <StatusBadge tone="warning">{sourceLabel[data.source]}</StatusBadge>}>
     <form className="terminal-catalogue-filters" onSubmit={(event) => {
       event.preventDefault();
@@ -65,6 +70,11 @@ export function BinanceMarkets() {
         onChange={(event) => setFilter({ eligibility: event.target.value as BinanceCatalogueQuery["eligibility"] })}>
         <option value="all">All results</option><option value="eligible">Eligible</option><option value="rejected">Rejected</option>
       </select></label>
+      <button className="refresh-button" type="button" onClick={() => {
+        const next = { ...query };
+        setRefreshQuery(next);
+        setQuery(next);
+      }}>Refresh market overview</button>
     </form>
     {error && <ErrorState title="Catalogue unavailable" message={error} />}
     {!data && !error && <LoadingState label="Loading instruments" />}
@@ -76,11 +86,14 @@ export function BinanceMarkets() {
       {data.source === "unavailable" ? <p>No offline exchange-information snapshot is available.</p>
         : !data.rows.length ? <p>No matching instruments on this page.</p>
         : <div className="table-scroll"><table className="data-table terminal-catalogue-table">
-          <thead><tr><th>Instrument</th><th>Trading status</th><th>Price tick</th><th>Quantity step</th>
+          <thead><tr><th>Instrument</th><th>Price</th><th>24h change</th><th>24h quote volume</th><th>Spread · bps</th>
+            <th>Trading status</th><th>Price tick</th><th>Quantity step</th>
             <th>Market minimum</th><th>Fee evidence</th><th>Eligibility</th></tr></thead>
           <tbody>{data.rows.map(({ id, product, symbol, baseAsset, quoteAsset, tradingStatus, contractType, marginAsset, orderTypes,
-            rules, fee, reasons: rejection }) => <tr key={id}>
-            <td><strong>{symbol}</strong><small>{productLabel[product]} · {baseAsset}/{quoteAsset}</small>
+            rules, fee, market, reasons: rejection }) => <tr key={id}>
+            <td><button type="button" className="terminal-instrument" onClick={() => setSelectedId(id)} aria-pressed={id === selectedId}
+              aria-label={`${symbol} ${productLabel[product]} market details`}><strong>{symbol}</strong></button>
+              <small>{productLabel[product]} · {baseAsset}/{quoteAsset}</small>
               <details><summary>Trading rules</summary>
                 <dl>
                   {contractType && <div><dt>Contract</dt><dd>{contractType}</dd></div>}
@@ -94,6 +107,10 @@ export function BinanceMarkets() {
                 </dl>
               </details>
             </td>
+            <td>{display(market?.price)}{market && <small>{marketSourceLabel[market.source]} · {market.freshness}</small>}</td>
+            <td>{market ? `${display(market.change24hPercent)}%` : "Unavailable"}</td>
+            <td>{market ? `${display(market.volume24hQuote)} ${quoteAsset}` : "Unavailable"}</td>
+            <td>{display(market?.spreadBps)}</td>
             <td>{tradingStatus ?? "Unavailable"}</td><td>{rules.priceTick ?? "Unavailable"}</td>
             <td>{rules.quantityStep ?? "Unavailable"}</td>
             <td>{rules.marketMinNotional ? `${rules.marketMinNotional} ${quoteAsset}` : "Unavailable"}</td>
@@ -111,5 +128,5 @@ export function BinanceMarkets() {
       <button type="button" className="refresh-button" disabled={!data || query.page >= lastPage}
         onClick={() => setQuery({ ...query, page: query.page + 1 })}>Next</button>
     </div>
-  </SectionCard>;
+  </SectionCard>{selected && <MarketIntelligencePanel key={selected.id} instrument={selected} />}</>;
 }

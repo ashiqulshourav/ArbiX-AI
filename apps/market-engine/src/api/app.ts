@@ -6,6 +6,7 @@ import { terminalFixture } from "./terminal-fixture.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
 import { createBinanceCatalogue, readBinanceCatalogueQuery } from "../market/binance-catalogue.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
+import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
@@ -13,6 +14,7 @@ export function buildApiApp(
   spot?: SpotPaperRuntime,
   terminalOnly = false,
   catalogue = spot ? createBinanceCatalogue() : binanceCatalogueFixture,
+  intelligence = new BinanceMarketIntelligence(catalogue),
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -69,10 +71,24 @@ export function buildApiApp(
   }));
 
   if (terminalOnly) {
-    app.get(`${prefix}/terminal/catalogue`, (request, reply) => {
-      const query = readBinanceCatalogueQuery(new URL(request.url, "http://localhost").searchParams);
+    app.addHook("onClose", async () => { await intelligence.close(); });
+    app.get(`${prefix}/terminal/catalogue`, async (request, reply) => {
+      const params = new URL(request.url, "http://localhost").searchParams;
+      const query = readBinanceCatalogueQuery(params);
       return reply.header("Cache-Control", "no-store").code(query ? 200 : 400)
-        .send(query ? catalogue(query) : { error: "Invalid catalogue page or filters." });
+        .send(query ? await intelligence.screen(catalogue(query), query.product, params.get("refresh") === "1")
+          : { error: "Invalid catalogue page or filters." });
+    });
+    app.get(`${prefix}/terminal/intelligence`, async (request, reply) => {
+      const params = new URL(request.url, "http://localhost").searchParams;
+      const id = params.get("id");
+      const interval = TERMINAL_INTERVALS.find((item) => item === (params.get("interval") ?? "1h"));
+      reply.header("Cache-Control", "no-store");
+      if (!id || id.length > 80 || !interval || params.getAll("id").length > 1 || params.getAll("interval").length > 1) {
+        return reply.code(400).send({ error: "Invalid instrument or timeframe." });
+      }
+      const result = await intelligence.detail(id, interval);
+      return result ?? reply.code(404).send({ error: "Instrument is unavailable in the catalogue." });
     });
     if (dashboardDirectory !== undefined) mountLocalDashboard(app, dashboardDirectory);
     return app;

@@ -25,6 +25,7 @@ const dashboardInputs = [
   "apps/dashboard/package.json", "apps/dashboard/index.html", "apps/dashboard/tsconfig.json",
   "apps/dashboard/vite.config.ts", "apps/dashboard/src", "packages/shared-types/src/terminal.ts",
   "packages/shared-types/src/binance-catalogue.ts",
+  "packages/shared-types/src/market-intelligence.ts",
 ];
 
 function dashboardDirectory(root: string, create: boolean, ...parts: string[]): string {

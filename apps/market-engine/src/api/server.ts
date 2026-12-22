@@ -3,9 +3,11 @@ import { buildApiApp } from "./app.js";
 import { loadLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
-import { assertTerminalProductEnvironment, DEFAULT_API_HOST, terminalLaunchEnvironment } from "./server-config.js";
+import { assertTerminalProductEnvironment, DEFAULT_API_HOST, readOnlyPreviewEnabled, terminalLaunchEnvironment } from "./server-config.js";
 import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
 import { loadBinanceCatalogue } from "../market/load-binance-catalogue.js";
+import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
+import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
@@ -70,7 +72,14 @@ try {
     const spot = createSpotPaperSession(environment);
     if (spot) ({ spotRuntime, engineDatabase } = spot);
     const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
-    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, cataloguePath === undefined ? undefined : loadBinanceCatalogue(cataloguePath));
+    const catalogue = cataloguePath === undefined && !spotRuntime ? binanceCatalogueFixture : loadBinanceCatalogue(cataloguePath);
+    const intelligence = new BinanceMarketIntelligence(catalogue, {
+      publicReads: environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1" && !readOnlyPreviewEnabled(environment),
+      charts: spotRuntime?.marketChartCache(),
+      sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`) : undefined,
+      openPositions: () => spotRuntime?.marketWatchPositions() ?? [],
+    });
+    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

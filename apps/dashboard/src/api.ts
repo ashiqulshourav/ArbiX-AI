@@ -6,6 +6,8 @@ import {
   BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_REASONS, binanceInstrumentId,
   type BinanceCatalogueInstrument, type BinanceCataloguePage, type BinanceCatalogueQuery,
 } from "../../../packages/shared-types/src/binance-catalogue";
+import { MARKET_INTELLIGENCE_VERSION, type MarketBook, type MarketIntelligence, type MarketObservation,
+  type MarketTicker } from "../../../packages/shared-types/src/market-intelligence";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -129,6 +131,57 @@ export async function getApiJson<T>(
   return decode(value);
 }
 
+function decodeObservation(row: Record<string, unknown>): MarketObservation {
+  return {
+    source: requireOneOf(row.source, ["demo", "cached", "live", "unavailable"] as const, "market data source"),
+    freshness: requireOneOf(row.freshness, ["fresh", "stale", "missing", "invalid"] as const, "observation freshness"),
+    observedAt: allowNull(row.observedAt, requireTimestamp, "market observation"),
+  };
+}
+
+function decodeMarketTicker(value: unknown): MarketTicker {
+  const row = requireRecord(value, "market ticker");
+  return { ...decodeObservation(row), price: requirePositiveNumericString(row.price, "last price"),
+    change24hPercent: requireNumericString(row.change24hPercent, "24-hour price change"),
+    volume24hQuote: requireNonNegativeNumericString(row.volume24hQuote, "24-hour quote volume"),
+    spreadBps: allowNull(row.spreadBps, requireNonNegativeNumericString, "spread basis points") };
+}
+
+function decodeCandle(value: unknown) {
+  const bar = requireRecord(value, "candle");
+  return { time: requireTimestamp(bar.time, "candle time"), open: requirePositiveNumericString(bar.open, "open"),
+    high: requirePositiveNumericString(bar.high, "high"), low: requirePositiveNumericString(bar.low, "low"),
+    close: requirePositiveNumericString(bar.close, "close"), closeTime: requireTimestamp(bar.closeTime, "candle close time"),
+    volume: requireNonNegativeNumericString(bar.volume, "candle volume") };
+}
+
+function decodeMarketBook(value: unknown): MarketBook {
+  const row = requireRecord(value, "market book");
+  const number = (field: keyof MarketBook) => allowNull(row[field], requireNumericString, field);
+  return { ...decodeObservation(row), bestBid: number("bestBid"), bestAsk: number("bestAsk"), spread: number("spread"),
+    spreadBps: number("spreadBps"), bidDepth: number("bidDepth"), askDepth: number("askDepth"), imbalance: number("imbalance"),
+    sampleQuantity: number("sampleQuantity"), buySlippageBps: number("buySlippageBps"), sellSlippageBps: number("sellSlippageBps"),
+    liquidity: requireOneOf(row.liquidity, ["sufficient", "insufficient", "unavailable"] as const, "market liquidity") };
+}
+
+export function loadMarketIntelligence(id: string, interval: TerminalInterval, signal: AbortSignal) {
+  return getApiJson(`/terminal/intelligence?${new URLSearchParams({ id, interval })}`, (value): MarketIntelligence => {
+    const row = requireRecord(value, "market intelligence");
+    const series = requireRecord(row.series, "market candles");
+    const frame = requireOneOf(series.interval, TERMINAL_INTERVALS, "market timeframe");
+    if (row.version !== MARKET_INTELLIGENCE_VERSION || row.id !== id || frame !== interval ||
+        !Array.isArray(series.candles) || series.candles.length > TERMINAL_CANDLE_LIMIT) throw new Error("Invalid market intelligence response.");
+    return { version: MARKET_INTELLIGENCE_VERSION, id: row.id as MarketIntelligence["id"], openPosition: requireBoolean(row.openPosition, "position watch"),
+      book: decodeMarketBook(row.book), ticker: allowNull(row.ticker, decodeMarketTicker, "market ticker"),
+      series: { ...decodeObservation(series), interval: frame, candles: series.candles.map(decodeCandle),
+        forming: requireBoolean(series.forming, "forming candle"), missingIntervals: allowNull(series.missingIntervals, requireCount, "missing intervals"),
+        trend: allowNull(series.trend, (trend) => requireOneOf(trend, ["up", "down", "flat"] as const, "market trend"), "market trend"),
+        movementPercent: allowNull(series.movementPercent, requireNumericString, "market movement"),
+        volatilityPercent: allowNull(series.volatilityPercent, requireNonNegativeNumericString, "market volatility") },
+    };
+  }, signal);
+}
+
 function decodeBinanceCatalogue(value: unknown): BinanceCataloguePage {
   const body = requireRecord(value, "instrument catalogue");
   const times = requireRecord(body.observedAt, "catalogue observations");
@@ -165,13 +218,15 @@ function decodeBinanceCatalogue(value: unknown): BinanceCataloguePage {
           buyTaker: requireNonNegativeNumericString(fee.buyTaker, "buy taker fee"),
           sellTaker: requireNonNegativeNumericString(fee.sellTaker, "sell taker fee") },
         reasons: row.reasons.map((reason) => requireOneOf(reason, BINANCE_CATALOGUE_REASONS, "eligibility reason")),
+        ...(row.market === undefined ? {} : { market: decodeMarketTicker(row.market) }),
       };
     }),
   };
 }
 
-export function loadBinanceCataloguePage(query: BinanceCatalogueQuery, signal: AbortSignal) {
+export function loadBinanceCataloguePage(query: BinanceCatalogueQuery, signal: AbortSignal, refresh = false) {
   const params = new URLSearchParams({ q: query.search, product: query.product, eligibility: query.eligibility, page: String(query.page) });
+  if (refresh) params.set("refresh", "1");
   return getApiJson(`/terminal/catalogue?${params}`, decodeBinanceCatalogue, signal);
 }
 
@@ -251,13 +306,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       observedAt: allowNull(chart.observedAt, requireTimestamp, "chart observation time"),
       ...(mark !== undefined && { marketMark: mark && { price: requirePositiveNumericString(mark.price, "Futures mark"),
         time: requireTimestamp(mark.time, "Futures mark time") } }),
-      candles: chart.candles.map((value: unknown) => {
-        const bar = requireRecord(value, "candle");
-        return { time: requireTimestamp(bar.time, "candle time"), open: requirePositiveNumericString(bar.open, "open"),
-          high: requirePositiveNumericString(bar.high, "high"), low: requirePositiveNumericString(bar.low, "low"),
-          close: requirePositiveNumericString(bar.close, "close"), closeTime: requireTimestamp(bar.closeTime, "candle close time"),
-          volume: requireNonNegativeNumericString(bar.volume, "candle volume") };
-      }),
+      candles: chart.candles.map(decodeCandle),
       overlays: chart.overlays.map((value: unknown) => {
         const overlay = requireRecord(value, "chart overlay");
         return { kind: requireOneOf(overlay.kind, ["entry", "exit", "sl", "tp"] as const, "overlay kind"),

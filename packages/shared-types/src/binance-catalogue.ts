@@ -1,4 +1,5 @@
 import type { TerminalProduct } from "./terminal.js";
+import type { MarketTicker } from "./market-intelligence.js";
 
 export type BinanceInstrumentId = `binance:${TerminalProduct}:${string}`;
 
@@ -44,6 +45,7 @@ export interface BinanceCatalogueInstrument {
   };
   fee: { source: string; buyTaker: string; sellTaker: string } | null;
   reasons: readonly BinanceCatalogueReason[];
+  market?: MarketTicker;
 }
 
 export interface BinanceCataloguePage {

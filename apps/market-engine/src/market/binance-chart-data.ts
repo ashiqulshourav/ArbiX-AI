@@ -12,12 +12,18 @@ export class BinanceChartData {
 
   constructor(private readonly request: typeof fetch = fetch) {}
 
-  get(symbol: string, interval: TerminalInterval, now: number, signal?: AbortSignal, product: TerminalProduct = "spot"): Promise<Series | undefined> {
+  get(symbol: string, interval: TerminalInterval, now: number, signal?: AbortSignal, product: TerminalProduct = "spot",
+    includeMark = true): Promise<Series | undefined> {
     const key = `${product}:${symbol}:${interval}`;
     const cached = this.cache.get(key);
-    if (!signal || signal.aborted || cached && now - cached.observedAt < TERMINAL_CHART_MAX_AGE) return Promise.resolve(cached);
+    if (!signal || signal.aborted || cached && now - cached.observedAt < TERMINAL_CHART_MAX_AGE &&
+        (product === "spot" || !includeMark || cached.marketMark !== undefined)) return Promise.resolve(cached);
     if (this.pending) return this.pending.key === key ? this.pending.task : Promise.resolve(cached);
-    const task = this.load(symbol, interval, signal, product).then((result) => {
+    const load = cached && product === "usdm" && includeMark && now - cached.observedAt < TERMINAL_CHART_MAX_AGE
+      ? this.loadMark(symbol, AbortSignal.any([signal, AbortSignal.timeout(3_500)]))
+        .then((marketMark) => ({ ...cached, marketMark }))
+      : this.load(symbol, interval, signal, product, includeMark);
+    const task = load.then((result) => {
       if (signal.aborted || !result) return cached;
       this.cache.delete(key);
       this.cache.set(key, result);
@@ -30,7 +36,8 @@ export class BinanceChartData {
 
   async drain(): Promise<void> { await this.pending?.task; }
 
-  private async load(symbol: string, interval: TerminalInterval, signal: AbortSignal, product: TerminalProduct): Promise<Series | undefined> {
+  private async load(symbol: string, interval: TerminalInterval, signal: AbortSignal, product: TerminalProduct,
+    includeMark: boolean): Promise<Series | undefined> {
     const query = new URLSearchParams({ symbol, interval, limit: String(TERMINAL_CANDLE_LIMIT) });
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(3_500)]);
     try {
@@ -58,7 +65,7 @@ export class BinanceChartData {
         priorClose = closeTime;
       }
       const observedAt = Date.now();
-      return product === "spot" ? { candles, observedAt }
+      return product === "spot" || !includeMark ? { candles, observedAt }
         : { candles, observedAt, marketMark: await this.loadMark(symbol, requestSignal) };
     } catch {
       return undefined;

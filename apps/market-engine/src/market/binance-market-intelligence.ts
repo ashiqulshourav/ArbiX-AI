@@ -1,0 +1,244 @@
+import { freemem } from "node:os";
+import { Decimal } from "decimal.js";
+import { MARKET_INTELLIGENCE_VERSION, type BinanceCatalogueInstrument, type BinanceCataloguePage,
+  type BinanceInstrumentId, type MarketIntelligence, type MarketTicker, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
+import { OrderBook, type OrderBookSnapshot } from "../orderbook/order-book.js";
+import { BinanceChartData } from "./binance-chart-data.js";
+import type { createBinanceCatalogue } from "./binance-catalogue.js";
+import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK_MAX_AGE_MS,
+  SHARED_BOOK_MAX_AGE_MS, spreadMetrics, summarizeBook, summarizeCandles } from "./market-features.js";
+
+type Catalogue = ReturnType<typeof createBinanceCatalogue>;
+interface Options {
+  publicReads?: boolean;
+  request?: typeof fetch;
+  charts?: BinanceChartData;
+  sharedBook?: (instrument: BinanceCatalogueInstrument) => OrderBook | undefined;
+  openPositions?: () => readonly BinanceInstrumentId[];
+  hasCapacity?: () => boolean;
+}
+const products = ["spot", "usdm"] as const;
+const tickerCooldown = 60_000;
+const tickerMaxAge = 2 * tickerCooldown;
+const depthCacheLimit = 8;
+const maxTickerRows = 10_000;
+const maximumResponseBytes = 4 * 1024 * 1024;
+const decimal = /^\d{1,30}(\.\d{1,30})?$/;
+const signedDecimal = /^-?\d{1,30}(\.\d{1,30})?$/;
+
+function data(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function positive(value: unknown): value is string {
+  return typeof value === "string" && decimal.test(value) && new Decimal(value).gt(0);
+}
+
+function host(product: TerminalProduct): string {
+  return product === "spot" ? "https://data-api.binance.vision/api/v3" : "https://fapi.binance.com/fapi/v1";
+}
+
+export function marketDepthSelection(openPositions: readonly BinanceInstrumentId[], selected: BinanceInstrumentId) {
+  const scope = new Set<BinanceInstrumentId>();
+  for (const id of openPositions) {
+    scope.add(id);
+    if (scope.size === MARKET_DETAIL_BUDGET) return scope;
+  }
+  scope.add(selected);
+  return scope;
+}
+
+function demoPrice(row: BinanceCatalogueInstrument): Decimal {
+  return new Decimal(row.quoteAsset === "BTC" ? "0.03" : row.product === "spot" ? "83" : "84");
+}
+
+function demoTicker(row: BinanceCatalogueInstrument, now: number): MarketTicker {
+  return { source: "demo", freshness: "fresh", observedAt: now, price: demoPrice(row).toFixed(),
+    change24hPercent: "1.2", volume24hQuote: row.quoteAsset === "BTC" ? "16" : "124000", spreadBps: "20.000000" };
+}
+
+type Depth = { snapshot: OrderBookSnapshot | null; observedAt: number };
+
+export class BinanceMarketIntelligence {
+  private readonly shutdown = new AbortController();
+  private readonly tickers = new Map<TerminalProduct, ReadonlyMap<string, MarketTicker>>();
+  private readonly attemptedTicker = new Map<TerminalProduct, number>();
+  private readonly depth = new Map<BinanceInstrumentId, Depth>();
+  private readonly request;
+  private readonly charts;
+  private readonly hasCapacity;
+  private pending?: { key: string; task: Promise<void> };
+  private detailsAllowedAt = 0;
+
+  constructor(private readonly catalogue: Catalogue, private readonly options: Options = {}) {
+    this.request = options.request ?? fetch;
+    this.charts = options.charts ?? new BinanceChartData(this.request);
+    this.hasCapacity = options.hasCapacity ?? (() => freemem() >= 1.5 * 1024 ** 3);
+  }
+
+  private canRead(): boolean {
+    return this.options.publicReads === true && this.catalogue.source === "cached" &&
+      !this.shutdown.signal.aborted && this.hasCapacity();
+  }
+
+  private run(key: string, work: () => Promise<void>): Promise<void> {
+    if (this.pending) return this.pending.key === key ? this.pending.task : Promise.resolve();
+    if (!this.canRead()) return Promise.resolve();
+    const task = work().finally(() => { this.pending = undefined; });
+    this.pending = { key, task };
+    return task;
+  }
+
+  async close(): Promise<void> {
+    this.shutdown.abort();
+    await this.pending?.task;
+  }
+
+  async screen(page: BinanceCataloguePage, product: "all" | TerminalProduct, refresh: boolean): Promise<BinanceCataloguePage> {
+    const updated = new Set<TerminalProduct>();
+    if (refresh) await this.run(`ticker:${product}`, async () => {
+      for (const market of products) {
+        const now = Date.now();
+        if (!this.canRead() || product !== "all" && product !== market || page.observedAt[market] === null ||
+            now - (this.attemptedTicker.get(market) ?? -Infinity) < tickerCooldown) continue;
+        this.attemptedTicker.set(market, now);
+        const next = await this.readTickers(market);
+        if (next) {
+          this.tickers.set(market, next);
+          updated.add(market);
+        }
+      }
+    });
+    const now = Date.now();
+    return { ...page, rows: page.rows.map((row) => {
+      const market = this.ticker(row, now, updated.has(row.product));
+      return market ? { ...row, market } : row;
+    }) };
+  }
+
+  async detail(id: string, interval: TerminalInterval): Promise<MarketIntelligence | null> {
+    const row = this.catalogue.find(id);
+    if (!row) return null;
+    const open = this.options.openPositions?.() ?? [];
+    const openPosition = open.includes(row.id);
+    const quantity = row.rules.marketMinQuantity && row.rules.minQuantity
+      ? Decimal.max(row.rules.marketMinQuantity, row.rules.minQuantity).toFixed() : row.rules.minQuantity ?? row.rules.marketMinQuantity;
+    if (this.catalogue.source === "fixture") return this.demo(row, interval, quantity, openPosition);
+
+    const now = Date.now();
+    const previous = await this.charts.get(row.symbol, interval, now, undefined, row.product);
+    const sharedBefore = this.options.sharedBook?.(row);
+    let newDepth: Depth | undefined;
+    if (row.tradingStatus === "TRADING") await this.run(`detail:${id}:${interval}`, async () => {
+      if (now < this.detailsAllowedAt) return;
+      this.detailsAllowedAt = now + 1_000;
+      const stored = this.depth.get(row.id);
+      if (!sharedBefore && marketDepthSelection(open, row.id).has(row.id) &&
+          (!stored || now - stored.observedAt >= REST_BOOK_MAX_AGE_MS)) {
+        const depth = await this.readDepth(row, now);
+        this.depth.delete(row.id);
+        this.depth.set(row.id, depth);
+        if (this.depth.size > depthCacheLimit) this.depth.delete(this.depth.keys().next().value!);
+        newDepth = depth;
+      }
+      if (this.canRead()) await this.charts.get(row.symbol, interval, Date.now(), this.shutdown.signal, row.product, false);
+    });
+    const asOf = Date.now();
+    const candles = await this.charts.get(row.symbol, interval, asOf, undefined, row.product);
+    const shared = this.options.sharedBook?.(row);
+    const cachedDepth = this.depth.get(row.id);
+    const book = shared ? summarizeBook(shared.getSnapshot(MARKET_DEPTH_LEVELS), shared.getLastUpdatedAt() || asOf, asOf,
+      "live", quantity, SHARED_BOOK_MAX_AGE_MS)
+      : summarizeBook(cachedDepth?.snapshot ?? null, cachedDepth?.observedAt ?? null, asOf,
+        newDepth ? "live" : cachedDepth ? "cached" : "unavailable", quantity);
+    return { version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: this.ticker(row, asOf, false), book, openPosition,
+      series: summarizeCandles(candles?.candles ?? [], interval, asOf, candles?.observedAt ?? null,
+        candles === previous ? "cached" : "live") };
+  }
+
+  private ticker(row: BinanceCatalogueInstrument, now: number, updated: boolean): MarketTicker | null {
+    if (this.catalogue.source === "fixture") return demoTicker(row, now);
+    const value = this.tickers.get(row.product)?.get(row.symbol);
+    return value ? { ...value, source: updated ? "live" : "cached",
+      freshness: now - value.observedAt! >= tickerMaxAge ? "stale" : "fresh" } : null;
+  }
+
+  private async json(url: string): Promise<unknown> {
+    try {
+      const response = await this.request(url, { redirect: "error",
+        signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(3_500)]) });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      if (!response.body) return undefined;
+      const stream = response.body.getReader();
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      let payload = "";
+      try {
+        while (true) {
+          const { value, done } = await stream.read();
+          if (done) return JSON.parse(payload + decoder.decode()) as unknown;
+          bytes += value.byteLength;
+          if (bytes > maximumResponseBytes) {
+            await stream.cancel();
+            return undefined;
+          }
+          payload += decoder.decode(value, { stream: true });
+        }
+      } finally { stream.releaseLock(); }
+    } catch { return undefined; }
+  }
+
+  private async readTickers(product: TerminalProduct) {
+    const raw = await this.json(`${host(product)}/ticker/24hr`);
+    if (!Array.isArray(raw) || raw.length > maxTickerRows) return undefined;
+    const result = new Map<string, MarketTicker>();
+    const receivedAt = Date.now();
+    for (const item of raw) {
+      const row = data(item);
+      if (!row || typeof row.symbol !== "string" || !this.catalogue.find(`binance:${product}:${row.symbol}`) ||
+          !positive(row.lastPrice) || typeof row.priceChangePercent !== "string" || !signedDecimal.test(row.priceChangePercent) ||
+          typeof row.quoteVolume !== "string" || !decimal.test(row.quoteVolume) || typeof row.closeTime !== "number" ||
+          !Number.isSafeInteger(row.closeTime) || row.closeTime <= 0 || row.closeTime > receivedAt + 5_000) continue;
+      const spread = positive(row.bidPrice) && positive(row.askPrice) ? spreadMetrics(row.bidPrice, row.askPrice) : null;
+      result.set(row.symbol, { source: "live", freshness: "fresh", observedAt: Math.min(row.closeTime, receivedAt), price: row.lastPrice,
+        change24hPercent: row.priceChangePercent, volume24hQuote: row.quoteVolume, spreadBps: spread?.spreadBps ?? null });
+    }
+    return result.size ? result : undefined;
+  }
+
+  private async readDepth(row: BinanceCatalogueInstrument, now: number): Promise<Depth> {
+    const params = new URLSearchParams({ symbol: row.symbol, limit: String(MARKET_DEPTH_LEVELS) });
+    const raw = data(await this.json(`${host(row.product)}/depth?${params}`));
+    const levels = (side: unknown) => Array.isArray(side) && side.length <= MARKET_DEPTH_LEVELS ? side.flatMap((level: unknown) =>
+      Array.isArray(level) && positive(level[0]) && positive(level[1]) ? [{ price: level[0], quantity: level[1] }] : []) : undefined;
+    const bids = levels(raw?.bids);
+    const asks = levels(raw?.asks);
+    const updateId = raw?.lastUpdateId;
+    if (!bids?.length || !asks?.length || bids.length !== (raw?.bids as unknown[]).length ||
+        asks.length !== (raw?.asks as unknown[]).length || typeof updateId !== "number" || !Number.isSafeInteger(updateId) || updateId < 0) {
+      return { observedAt: now, snapshot: null };
+    }
+    const book = new OrderBook();
+    book.loadSnapshot({ updateId, bids, asks }, now);
+    return { observedAt: now, snapshot: book.getSnapshot(MARKET_DEPTH_LEVELS) };
+  }
+
+  private demo(row: BinanceCatalogueInstrument, interval: TerminalInterval, quantity: string | null, openPosition: boolean): MarketIntelligence {
+    const now = Date.now();
+    const base = demoPrice(row);
+    const candles = Array.from({ length: 24 }, (_, index) => {
+      const time = marketCandleStart(now, interval, index - 23);
+      const open = base.mul(new Decimal(1).plus(new Decimal(index % 7).div(1_000)));
+      const close = open.mul(index % 3 ? "1.001" : "0.998");
+      return { time, closeTime: marketCandleStart(now, interval, index - 22) - 1, open: open.toFixed(), close: close.toFixed(),
+        high: Decimal.max(open, close).mul("1.002").toFixed(), low: Decimal.min(open, close).mul("0.998").toFixed(), volume: String(125 + index * 3) };
+    });
+    const book = summarizeBook({ updateId: 1, bids: [{ price: base.mul("0.999").toFixed(), quantity: "30" }],
+      asks: [{ price: base.mul("1.001").toFixed(), quantity: "22" }] }, now, now, "demo", quantity);
+    return { version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: demoTicker(row, now), book, openPosition,
+      series: summarizeCandles(candles, interval, now, now, "demo") };
+  }
+}

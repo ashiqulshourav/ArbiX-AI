@@ -13,6 +13,7 @@ import { minimumSpotNet, priceSpotFill, spotFee } from "./spot-paper-pricing.js"
 import { type SpotPaperLedger, type SpotPosition } from "./spot-paper-ledger.js";
 import { spotRegime, type SpotStrategyRegistry } from "./strategies.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
+import { binanceInstrumentId, type BinanceInstrumentId } from "@arbix/shared-types";
 
 const watchLimit = 2;
 const bookAge = 2_000;
@@ -395,6 +396,17 @@ export class SpotPaperRuntime {
     const series = await this.charts.get(symbol, interval, Date.now(), this.markets.has(position.symbol) ? signal : undefined);
     return { positionId: id, instrumentId, interval, overlays, source: series ? "binance" : "unavailable",
       observedAt: series?.observedAt ?? null, candles: series?.candles ?? [] };
+  }
+
+  marketChartCache(): BinanceChartData { return this.charts; }
+
+  marketWatchPositions(): BinanceInstrumentId[] {
+    return Array.from(this.ledger.openPositions(), ({ symbol }) => binanceInstrumentId("spot", symbol.replace("/", "")));
+  }
+
+  marketBook(symbol: string) {
+    return (this.mode === "running" || this.mode === "recovering") && this.markets.has(symbol)
+      ? this.manager.get("binance", symbol) : undefined;
   }
 
   private value(position: SpotPosition, now: number): TerminalPosition {

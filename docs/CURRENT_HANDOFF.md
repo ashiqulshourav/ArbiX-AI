@@ -2,13 +2,13 @@
 
 **Current product.** Binance Spot and USDⓈ-M Futures ecosystem in development. The unified terminal, opt-in Spot paper profile and instrument eligibility catalogue have offline evidence. Futures execution, observed Binance-wide market coverage, strategy validation, combined risk admission and Production release work are pending. [Project master](PROJECT_MASTER.md) · [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
-**Latest worktree base `60fa1d4`.** Consolidated into one canonical dashboard and same-origin API on port 5173. The same launcher offers a no-ledger read-only demo and the existing Spot paper profile. Retired the two Vite previews and duplicate dashboard paths. Nine focused engine checks, eleven dashboard checks and both typechecks passed. A new live listener was deliberately not started. [Verification](TESTING_AND_ACCEPTANCE.md#central-application-consolidation)
+**Latest worktree base `74c243a`.** Phase 3 adds versioned OHLCV, ticker and depth intelligence to Markets. It uses the catalogue's native IDs, shares the existing Spot books and chart cache, and supports on-demand product-wide tickers and selected REST depth behind explicit opt-in. Thirty-four engine and twelve dashboard tests passed serially. Both typechecks passed. Live endpoint reachability and host performance remain unverified. [Verification](TESTING_AND_ACCEPTANCE.md#phase-3-binance-market-intelligence)
 
-**Operator cutover pending.** HP-owned PID 10160 still has port 5173 and the existing default legacy writer marker, with STOPPED and zero active or unresolved executions observed. HP-owned PID 16996 still serves the 5174 fixture preview. Port 5175 was free. Close the existing launcher with Enter and the separate Vite preview with Ctrl+C in their original terminals. Confirm release, prepare the new dashboard once because the previous receipt is stale, then use `.\scripts\Start-Arbix.ps1 -Preview`. [Exact commands and checks](CENTRAL_APPLICATION_RUNBOOK.md)
+**Phase 3 preview pending operator restart.** The existing port 5173 listener stayed on PID 9392. Whenever the operator is ready, close it with Enter in its own terminal, verify or prepare the matching dashboard once, then launch `.\scripts\Start-Arbix.ps1 -Preview`. Open Markets and select a Spot or USDⓈ-M row. The preview uses DEMO DATA and opens no exchange connection or financial ledger. [Exact commands and checks](CENTRAL_APPLICATION_RUNBOOK.md)
 
 ## Next implementation task
 
-**Implement bounded offline OHLCV and order-book feature inputs.** Key a versioned projection by catalogue instrument ID. Derive timestamp alignment, freshness, volume, spread, volatility and visible liquidity from deterministic snapshots. Verify product isolation, missing inputs and retention bounds before any data-collection or strategy integration. [Roadmap and acceptance](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+**Implement the offline indicator and regime projection.** Consume Phase 3's versioned product-qualified contract. Start with moving averages, ATR, RSI and a volume baseline on contiguous closed bars. Test product isolation, stale and missing histories, and forming-bar exclusion. Keep strategy execution and feed enrollment outside this task. [Roadmap and acceptance](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
 ## Archived handoff and prior evidence
 
