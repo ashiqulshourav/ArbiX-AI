@@ -1,5 +1,34 @@
 # Testing and acceptance
 
+## Phase 4 technical indicator foundation
+
+Verified on the uncommitted working tree based on clean `a2cb47f`. Tests used deterministic OHLCV fixtures and mocked chart responses. No exchange requests, feeds, strategy execution, build or listener start ran.
+
+| Check | Result |
+| --- | --- |
+| Indicator and engine integration | **39 tests passed serially** across the targeted indicator, market intelligence, terminal fixture, central dashboard artifact and Spot paper cases. Verified SMA, EMA, ATR, RSI, volume baseline and relative volume, all eight timeframes, responses crossing a close, unfinalized cache rollover, gaps, malformed input, stale and insufficient history, Spot/Futures separation, and period validation. |
+| Dashboard | **13 tests passed serially** across Markets and the Trading Terminal. Verified selected chart indicators, configurable SMA/EMA periods, demo/cached/live labels, stale display expiration and existing chart behavior. |
+| Typechecks | Shared types, market engine and dashboard passed sequentially. The first engine typecheck caught a read-only mapped period type. The period input now uses a mutable validated copy. |
+| Existing preview | Port 5173 remained on PID 9392. Updated bundle preparation and operator visual review remain pending. |
+
+The initial focused run exposed an incorrect expected EMA value for the two-period fixture. The expectation was corrected against independent seed-and-update arithmetic. Engine and dashboard checks then passed.
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/market/technical-indicators.test.ts src/market/binance-market-intelligence.test.ts src/api/terminal-fixture.test.ts src/api/local-dashboard.test.ts src/spot/spot-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+For review, close the current preview when convenient, verify or prepare the matching dashboard, then launch `.\scripts\Start-Arbix.ps1 -Preview` from the checkout root and open Markets. [Operator commands](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
 ## Phase 3 Binance Market Intelligence
 
 Verified on the uncommitted working tree based on clean `74c243a`. Market fixtures and mocked Binance REST responses supplied all test data. Official API documentation was consulted. No Binance data request, extra listener, financial paper execution or dashboard build ran.

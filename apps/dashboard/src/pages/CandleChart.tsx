@@ -1,5 +1,6 @@
 import { TERMINAL_CHART_MAX_AGE, type TerminalChart, type TerminalPosition } from "../../../../packages/shared-types/src/terminal";
 import { StatusBadge } from "../components/ui";
+import { IndicatorPanel } from "./IndicatorPanel";
 import { display, formatTime } from "./terminal-format";
 
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
@@ -22,12 +23,13 @@ export function CandleChart({ chart, position, now, staleSnapshot }: {
   const x = (index: number) => 3 + 92 * index / (bars.length - 1 || 1);
   const stale = staleSnapshot || chart.observedAt === null || now - chart.observedAt >= TERMINAL_CHART_MAX_AGE ||
     !!last && now - last.closeTime >= TERMINAL_CHART_MAX_AGE;
-  const forming = !!last && now <= last.closeTime;
+  const forming = !!last && (chart.observedAt ?? now) <= last.closeTime;
   const maxVolume = Math.max(1, ...bars.map((bar) => Number(bar.volume)));
   const market = chart.instrumentId.startsWith("binance:usdm:") ? "USDⓈ-M Futures" : "Spot";
   const markerKey = <div className="terminal-chart-key">{chart.overlays.map((overlay, index) =>
     <span key={index}><strong>{overlayLabels[overlay.kind]}</strong> {display(overlay.price)} · {formatTime(overlay.time)} UTC</span>)}</div>;
-  if (!last) return <><p>Candles unavailable.</p>{markerKey}</>;
+  const indicators = chart.indicators && <IndicatorPanel indicators={chart.indicators} now={now} staleSnapshot={staleSnapshot} />;
+  if (!last) return <><p>Candles unavailable.</p>{markerKey}{indicators}</>;
 
   return <div className="terminal-chart">
     <div className="terminal-chart-key">
@@ -66,6 +68,7 @@ export function CandleChart({ chart, position, now, staleSnapshot }: {
       <i key={bar.time} style={{ left: `${x(index)}%`, height: `${100 * Number(bar.volume) / maxVolume}%` }} />)}</div>
     <div className="terminal-time-axis"><span>{formatTime(start)} UTC</span><span>{formatTime(end)} UTC</span></div>
     {markerKey}
+    {indicators}
   </div>;
 }
 

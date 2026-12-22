@@ -174,6 +174,7 @@ it("virtualizes one positions page, selects the Futures instrument chart, and re
   const future = within(screen.getByRole("table")).getAllByRole("button", { name: /BTCUSDT.*Futures/ })[0]!;
   fireEvent.click(future);
   expect(await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:BTCUSDT" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Technical indicators" })).toBeTruthy();
   expect(screen.getByText("Futures mark price")).toBeTruthy();
   expect(screen.getByText("Executable price")).toBeTruthy();
   expect(screen.getByText("Leverage")).toBeTruthy();

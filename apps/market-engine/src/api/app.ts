@@ -7,6 +7,7 @@ import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
 import { createBinanceCatalogue, readBinanceCatalogueQuery } from "../market/binance-catalogue.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
+import { readIndicatorPeriods } from "../market/technical-indicators.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
@@ -31,10 +32,12 @@ export function buildApiApp(
       return reply.code(400).send({ error: "Invalid terminal page or chart." });
     }
     const page = offset === undefined ? undefined : Number(offset);
-    const selected = chart && spot ? await spot.chart(chart, frame) : undefined;
+    const periods = chart === undefined ? undefined : readIndicatorPeriods(new URL(request.url, "http://localhost").searchParams);
+    if (periods === null) return reply.code(400).send({ error: "Invalid indicator periods." });
+    const selected = chart && spot ? await spot.chart(chart, frame, periods) : undefined;
     return reply.header("Cache-Control", "no-store").send(spot
       ? { ...spot.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
-      : terminalFixture(Date.now(), page, chart, frame));
+      : terminalFixture(Date.now(), page, chart, frame, periods));
   });
 
   app.post<{ Params: { action: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
@@ -87,7 +90,9 @@ export function buildApiApp(
       if (!id || id.length > 80 || !interval || params.getAll("id").length > 1 || params.getAll("interval").length > 1) {
         return reply.code(400).send({ error: "Invalid instrument or timeframe." });
       }
-      const result = await intelligence.detail(id, interval);
+      const periods = readIndicatorPeriods(params);
+      if (!periods) return reply.code(400).send({ error: "Invalid indicator periods." });
+      const result = await intelligence.detail(id, interval, periods);
       return result ?? reply.code(404).send({ error: "Instrument is unavailable in the catalogue." });
     });
     if (dashboardDirectory !== undefined) mountLocalDashboard(app, dashboardDirectory);

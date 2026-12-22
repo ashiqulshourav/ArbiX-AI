@@ -359,3 +359,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added versioned ticker, OHLCV and depth features to Markets. Eight intervals, forming-bar status, UTC alignment and missing/stale data support price movement and volatility for selected instruments. Shared Spot books and bounded USDⓈ-M REST depth use separate product identities.
 - On base `74c243a`, 34 engine tests and 12 dashboard tests passed serially, alongside both typechecks. The running 5173 preview retained PID 9392. No new feed, trade, build, commit or push. Public-data performance and coverage remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#phase-3-binance-market-intelligence)
+
+## 2026-12-22 | Phase 4 Technical Indicator Foundation
+
+- Added SMA, EMA, Wilder ATR/RSI, and rolling volume indicators on the shared closed-candle window. Reused candle cache identity across the two market products and exposed the values, warm-up status, source and expiry through the existing chart interfaces.
+- On base `a2cb47f`, 39 engine and 13 dashboard cases passed serially, along with the shared, engine and dashboard typechecks. The existing preview stayed on PID 9392. Operator visual review and real-market evidence remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#phase-4-technical-indicator-foundation)

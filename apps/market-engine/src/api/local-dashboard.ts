@@ -26,6 +26,7 @@ const dashboardInputs = [
   "apps/dashboard/vite.config.ts", "apps/dashboard/src", "packages/shared-types/src/terminal.ts",
   "packages/shared-types/src/binance-catalogue.ts",
   "packages/shared-types/src/market-intelligence.ts",
+  "packages/shared-types/src/technical-indicators.ts",
 ];
 
 function dashboardDirectory(root: string, create: boolean, ...parts: string[]): string {

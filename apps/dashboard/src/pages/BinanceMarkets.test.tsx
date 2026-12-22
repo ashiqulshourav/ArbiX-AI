@@ -1,21 +1,25 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { binanceCatalogueFixture } from "../../../market-engine/src/market/binance-catalogue-fixture";
 import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
 import { BinanceMarketIntelligence } from "../../../market-engine/src/market/binance-market-intelligence";
+import { readIndicatorPeriods } from "../../../market-engine/src/market/technical-indicators";
+import { DEFAULT_INDICATOR_PERIODS, type TechnicalIndicators } from "../../../../packages/shared-types/src/technical-indicators";
 import type { TerminalInterval } from "../../../../packages/shared-types/src/terminal";
 import { BinanceMarkets } from "./BinanceMarkets";
+import { IndicatorPanel } from "./IndicatorPanel";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 it("shows ticker provenance and requests only the selected product and timeframe", async () => {
   const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
   const fetcher = vi.fn(async (path: string) => {
     const url = new URL(path, "http://localhost");
     if (url.pathname.endsWith("/intelligence")) {
-      return Response.json(await demo.detail(url.searchParams.get("id")!, url.searchParams.get("interval") as TerminalInterval));
+      return Response.json(await demo.detail(url.searchParams.get("id")!, url.searchParams.get("interval") as TerminalInterval,
+        readIndicatorPeriods(url.searchParams)!));
     }
     const query = readBinanceCatalogueQuery(url.searchParams)!;
     return Response.json(await demo.screen(binanceCatalogueFixture(query), query.product, false));
@@ -28,13 +32,36 @@ it("shows ticker provenance and requests only the selected product and timeframe
   expect(screen.getByText("Volatility · RMS return")).toBeTruthy();
   expect(screen.getByText("Spread · price / bps")).toBeTruthy();
   expect(screen.getAllByText(/Forming/).length).toBeGreaterThan(0);
+  expect(screen.getByText("DEMO · Closed candles")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Technical indicators" })).getByText("SMA (20)")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "1M" }));
   await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:SOLUSDT" });
+  fireEvent.change(screen.getByLabelText("EMA period"), { target: { value: "5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply periods" }));
+  expect(await screen.findByText("EMA (5)")).toBeTruthy();
   expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path.includes("/intelligence"))).toEqual([
     "/api/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT&interval=1h",
     "/api/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT&interval=1M",
+    "/api/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT&interval=1M&sma=20&ema=5&atr=14&rsi=14&volume=20",
   ]);
   await demo.close();
+});
+
+it("labels cached and live indicators and hides values when their snapshot expires", async () => {
+  vi.useFakeTimers();
+  const now = Date.UTC(2026, 11, 22, 12);
+  vi.setSystemTime(now);
+  const value: TechnicalIndicators = { periods: DEFAULT_INDICATOR_PERIODS, source: "cached", freshness: "fresh", observedAt: now,
+    closedThrough: now - 1, expiresAt: now + 1_000, closedCandles: 24, status: "ready",
+    values: { sma: "100", ema: "98", atr: "1", rsi: "60", volumeAverage: "45", relativeVolume: "1.2" } };
+  const view = render(<IndicatorPanel indicators={value} now={now} staleSnapshot={false} />);
+  expect(screen.getByText("CACHED · Closed candles")).toBeTruthy();
+  expect(screen.getByText("1.2×")).toBeTruthy();
+  view.rerender(<IndicatorPanel indicators={{ ...value, source: "live" }} now={now} staleSnapshot={false} />);
+  expect(screen.getByText("LIVE · Closed candles")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(screen.getByText("LIVE · Stale candle data")).toBeTruthy();
+  expect(screen.queryByText("1.2×")).toBeNull();
 });
 
 it("shows fixture provenance and lets the operator search and filter by product and decision", async () => {

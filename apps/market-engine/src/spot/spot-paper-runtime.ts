@@ -13,7 +13,8 @@ import { minimumSpotNet, priceSpotFill, spotFee } from "./spot-paper-pricing.js"
 import { type SpotPaperLedger, type SpotPosition } from "./spot-paper-ledger.js";
 import { spotRegime, type SpotStrategyRegistry } from "./strategies.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
-import { binanceInstrumentId, type BinanceInstrumentId } from "@arbix/shared-types";
+import { binanceInstrumentId, type BinanceInstrumentId, type IndicatorPeriods } from "@arbix/shared-types";
+import { summarizeIndicators } from "../market/technical-indicators.js";
 
 const watchLimit = 2;
 const bookAge = 2_000;
@@ -373,15 +374,18 @@ export class SpotPaperRuntime {
     };
   }
 
-  async chart(id: string, interval: TerminalInterval): Promise<TerminalChart | null> {
+  async chart(id: string, interval: TerminalInterval, periods?: IndicatorPeriods): Promise<TerminalChart | null> {
     const signal = !this.options.readOnly && (this.mode === "running" || this.mode === "recovering")
       ? this.controller?.signal : undefined;
     if (id.startsWith("usdm-")) {
       const symbol = id.slice(5);
+      const previous = this.charts.peek(symbol, interval, "usdm");
       const series = await this.charts.get(symbol, interval, Date.now(), signal, "usdm");
       return { positionId: id, instrumentId: terminalInstrumentId("usdm", symbol), interval, overlays: [],
         source: series ? "binance" : "unavailable", observedAt: series?.observedAt ?? null,
-        candles: series?.candles ?? [], marketMark: series?.marketMark ?? null };
+        candles: series?.candles ?? [], marketMark: series?.marketMark ?? null,
+        indicators: summarizeIndicators(series?.candles ?? [], interval, Date.now(), series?.observedAt ?? null,
+          series?.candles === previous?.candles ? "cached" : "live", periods) };
     }
     const position = this.ledger.position(Number(id.slice(5)));
     if (!position) return null;
@@ -393,9 +397,12 @@ export class SpotPaperRuntime {
       { kind: "tp", price: position.takeProfit, time: position.enteredAt },
       ...this.ledger.exitMarkers(position.id, TERMINAL_FILL_MARKER_LIMIT),
     ];
+    const previous = this.charts.peek(symbol, interval, "spot");
     const series = await this.charts.get(symbol, interval, Date.now(), this.markets.has(position.symbol) ? signal : undefined);
     return { positionId: id, instrumentId, interval, overlays, source: series ? "binance" : "unavailable",
-      observedAt: series?.observedAt ?? null, candles: series?.candles ?? [] };
+      observedAt: series?.observedAt ?? null, candles: series?.candles ?? [],
+      indicators: summarizeIndicators(series?.candles ?? [], interval, Date.now(), series?.observedAt ?? null,
+        series?.candles === previous?.candles ? "cached" : "live", periods) };
   }
 
   marketChartCache(): BinanceChartData { return this.charts; }

@@ -2,6 +2,7 @@ export type ExchangeId = "binance" | "okx" | "bybit";
 export * from "./terminal.js";
 export * from "./binance-catalogue.js";
 export * from "./market-intelligence.js";
+export * from "./technical-indicators.js";
 
 export interface Market {
   exchange: ExchangeId;

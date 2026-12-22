@@ -1,5 +1,6 @@
 import type { BinanceInstrumentId } from "./binance-catalogue.js";
 import type { TerminalCandle, TerminalInterval } from "./terminal.js";
+import type { TechnicalIndicators } from "./technical-indicators.js";
 
 export const MARKET_INTELLIGENCE_VERSION = 1;
 export type MarketDataSource = "demo" | "cached" | "live" | "unavailable";
@@ -40,6 +41,7 @@ export interface MarketCandles extends MarketObservation {
   trend: "up" | "down" | "flat" | null;
   movementPercent: string | null;
   volatilityPercent: string | null;
+  indicators?: TechnicalIndicators;
 }
 
 export interface MarketIntelligence {

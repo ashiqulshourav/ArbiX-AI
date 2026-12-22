@@ -1,3 +1,5 @@
+import type { TechnicalIndicators } from "./technical-indicators.js";
+
 export type TerminalProduct = "spot" | "usdm";
 export type TerminalInstrumentId = `binance:${TerminalProduct}:${string}`;
 
@@ -74,6 +76,7 @@ export interface TerminalChart {
   marketMark?: { price: string; time: number } | null;
   candles: readonly TerminalCandle[];
   overlays: readonly { kind: "entry" | "exit" | "sl" | "tp"; price: string; time: number }[];
+  indicators?: TechnicalIndicators;
 }
 
 export interface TerminalDailyActivity {

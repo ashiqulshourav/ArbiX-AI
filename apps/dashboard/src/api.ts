@@ -8,6 +8,7 @@ import {
 } from "../../../packages/shared-types/src/binance-catalogue";
 import { MARKET_INTELLIGENCE_VERSION, type MarketBook, type MarketIntelligence, type MarketObservation,
   type MarketTicker } from "../../../packages/shared-types/src/market-intelligence";
+import { INDICATOR_PERIOD_LIMIT, type IndicatorPeriods, type TechnicalIndicators } from "../../../packages/shared-types/src/technical-indicators";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -147,6 +148,27 @@ function decodeMarketTicker(value: unknown): MarketTicker {
     spreadBps: allowNull(row.spreadBps, requireNonNegativeNumericString, "spread basis points") };
 }
 
+function decodeTechnicalIndicators(value: unknown): TechnicalIndicators {
+  const row = requireRecord(value, "technical indicators");
+  const periods = requireRecord(row.periods, "indicator periods");
+  const values = requireRecord(row.values, "indicator values");
+  const period = (key: keyof IndicatorPeriods) => {
+    const result = requireCount(periods[key], key);
+    if (result < 2 || result > INDICATOR_PERIOD_LIMIT) throw new Error("Invalid indicator period.");
+    return result;
+  };
+  const number = (key: keyof TechnicalIndicators["values"]) => allowNull(values[key], requireNonNegativeNumericString, key);
+  return { ...decodeObservation(row),
+    periods: { sma: period("sma"), ema: period("ema"), atr: period("atr"), rsi: period("rsi"), volume: period("volume") },
+    closedThrough: allowNull(row.closedThrough, requireTimestamp, "last closed candle"),
+    closedCandles: requireCount(row.closedCandles, "closed candle count"),
+    expiresAt: allowNull(row.expiresAt, requireTimestamp, "indicator expiration"),
+    status: requireOneOf(row.status, ["ready", "insufficient-history", "missing", "stale", "invalid"] as const, "indicator status"),
+    values: { sma: number("sma"), ema: number("ema"), atr: number("atr"), rsi: number("rsi"),
+      volumeAverage: number("volumeAverage"), relativeVolume: number("relativeVolume") },
+  };
+}
+
 function decodeCandle(value: unknown) {
   const bar = requireRecord(value, "candle");
   return { time: requireTimestamp(bar.time, "candle time"), open: requirePositiveNumericString(bar.open, "open"),
@@ -164,8 +186,12 @@ function decodeMarketBook(value: unknown): MarketBook {
     liquidity: requireOneOf(row.liquidity, ["sufficient", "insufficient", "unavailable"] as const, "market liquidity") };
 }
 
-export function loadMarketIntelligence(id: string, interval: TerminalInterval, signal: AbortSignal) {
-  return getApiJson(`/terminal/intelligence?${new URLSearchParams({ id, interval })}`, (value): MarketIntelligence => {
+export function loadMarketIntelligence(id: string, interval: TerminalInterval, signal: AbortSignal, periods?: IndicatorPeriods) {
+  const params = new URLSearchParams({ id, interval });
+  if (periods) {
+    for (const [key, value] of Object.entries(periods)) params.set(key, String(value));
+  }
+  return getApiJson(`/terminal/intelligence?${params}`, (value): MarketIntelligence => {
     const row = requireRecord(value, "market intelligence");
     const series = requireRecord(row.series, "market candles");
     const frame = requireOneOf(series.interval, TERMINAL_INTERVALS, "market timeframe");
@@ -177,7 +203,8 @@ export function loadMarketIntelligence(id: string, interval: TerminalInterval, s
         forming: requireBoolean(series.forming, "forming candle"), missingIntervals: allowNull(series.missingIntervals, requireCount, "missing intervals"),
         trend: allowNull(series.trend, (trend) => requireOneOf(trend, ["up", "down", "flat"] as const, "market trend"), "market trend"),
         movementPercent: allowNull(series.movementPercent, requireNumericString, "market movement"),
-        volatilityPercent: allowNull(series.volatilityPercent, requireNonNegativeNumericString, "market volatility") },
+        volatilityPercent: allowNull(series.volatilityPercent, requireNonNegativeNumericString, "market volatility"),
+        ...(series.indicators === undefined ? {} : { indicators: decodeTechnicalIndicators(series.indicators) }) },
     };
   }, signal);
 }
@@ -307,6 +334,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       ...(mark !== undefined && { marketMark: mark && { price: requirePositiveNumericString(mark.price, "Futures mark"),
         time: requireTimestamp(mark.time, "Futures mark time") } }),
       candles: chart.candles.map(decodeCandle),
+      ...(chart.indicators === undefined ? {} : { indicators: decodeTechnicalIndicators(chart.indicators) }),
       overlays: chart.overlays.map((value: unknown) => {
         const overlay = requireRecord(value, "chart overlay");
         return { kind: requireOneOf(overlay.kind, ["entry", "exit", "sl", "tp"] as const, "overlay kind"),

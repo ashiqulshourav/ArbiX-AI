@@ -245,6 +245,22 @@ Depth reuses the owning Spot adapter's existing book when one is available. Deta
 
 Book spread uses the mid as the bps denominator. Depth sums visible base quantities and imbalance is the signed depth difference divided by the total. Slippage compares modeled VWAP with the corresponding best quote for the displayed sample size. Stale, invalid or insufficient depth cannot produce a fill estimate for that side. The sample uses configured minimum lot quantities and serves diagnostics only. Broad screening displays a spread when ticker data includes both top prices. Volatility and full depth metrics are computed for selected detail and never drive admission in this phase. [Verification](TESTING_AND_ACCEPTANCE.md#phase-3-binance-market-intelligence)
 
+#### Phase 4 technical indicators
+
+Indicators are a read-only field on the existing market intelligence series and terminal chart objects. They carry the input source, observation time, last closed candle timestamp, sample count, periods and expiration. Markets exposes SMA and EMA period controls. Chart queries accept `sma`, `ema`, `atr`, `rsi` and `volume` as integer periods from 2 to 88. Default periods are 20, 20, 14, 14 and 20 respectively.
+
+| Indicator | Definition and minimum history |
+| --- | --- |
+| SMA | Arithmetic mean of the last N closes. Requires N closed bars. |
+| EMA | Seed with the first N-bar SMA in the bounded window. Apply `2 / (N + 1)` to newer closes. Requires N closed bars. |
+| ATR | True range is the maximum of high minus low, absolute high minus prior close, and absolute low minus prior close. Seed with N true ranges and apply Wilder smoothing. Requires N + 1 closed bars. |
+| RSI | Seed average gains and losses from N close changes, then apply Wilder smoothing. Requires N + 1 closed bars. Flat prices give 50, only gains give 100, and only losses give 0. |
+| Volume baseline and relative volume | Mean of the N closed bars preceding the latest close, then latest closed volume divided by that mean. Requires N + 1 closed bars. A zero baseline leaves the ratio unavailable. |
+
+Use at most the existing 90-bar window. UTC continuity covers the week and calendar-month boundaries as well as fixed intervals. A bar is eligible only if its close precedes the observation time. Public snapshots use request start as a conservative cutoff because a response can outlast the candle it captured. A cached forming bar cannot become final without a new snapshot. A gap, an invalid sequence or a stale observation clears indicator values. With valid but short history, each indicator remains unavailable until it reaches its own warm-up. Values use Decimal arithmetic with 12 significant digits at output.
+
+The existing candle cache remains scoped by product, symbol and timeframe. Window validation and indicator calculations are reused by cached candle-array identity and period selection. An explicit chart read after rollover can refresh the snapshot even inside the 30-second cache lifetime. The chart also expires values locally at the next close or the 30-second limit, without polling. No indicator participates in execution, strategy selection or admission. [Verification](TESTING_AND_ACCEPTANCE.md#phase-4-technical-indicator-foundation)
+
 The Binance workspace uses `GET /api/terminal` for fixture or Spot paper data. Instrument IDs carry product scope, for example `binance:spot:BTCUSDT` and `binance:usdm:BTCUSDT`. The projection keeps separate account fields. Missing marks make affected totals unavailable and stale marks keep their quality flag. Fixture rows and overlays represent display and accounting scenarios.
 
 The fixture endpoint computes and caches one frame on request. Each visible terminal view requests one snapshot per interval after its previous response. Position pages contain up to 30 rows, with only a 12-row window mounted. The selected chart loads on the same channel and stays in view memory until selection changes. The projection has no monitoring writes, persistent response history or per-position timers. The fixture has 100 positions. Future admission capacity must come from capital, risk and instrument limits, margin, correlated exposure and measured processing capacity.

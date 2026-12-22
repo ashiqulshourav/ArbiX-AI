@@ -4,6 +4,9 @@ import {
   type TerminalAccountProjection, type TerminalChart, type TerminalFreshness, type TerminalPosition,
   type TerminalProduct, type TerminalProjection, type TerminalInterval,
 } from "../../../../packages/shared-types/src/terminal.js";
+import type { IndicatorPeriods } from "../../../../packages/shared-types/src/technical-indicators.js";
+import { marketCandleStart } from "../market/candle-window.js";
+import { summarizeIndicators } from "../market/technical-indicators.js";
 
 const chartEpoch = Date.UTC(2026, 0, 12, 14, 0);
 const accountInputs = {
@@ -36,18 +39,11 @@ const seedById = new Map(seeds.map((seed) => [seed.id, seed]));
 const chartMoves = [0, -3, -11, -6, -15, -24, -20, -25, -8, 3, -4, 14, 21, 18, 30, 23, 33, 28, 41, 44, 32, 48, 39, 52];
 const frameMoves = ["0.000", "0.0014", "0.0022", "-0.0008"] as const;
 
-function fixtureChart(id: string, interval: TerminalInterval, now: number): TerminalChart | null {
+function fixtureChart(id: string, interval: TerminalInterval, now: number, periods?: IndicatorPeriods): TerminalChart | null {
   const seed = seedById.get(id);
   if (!seed) return null;
   const price = (move: number) => new Decimal(seed.entry).mul(new Decimal(1).plus(new Decimal(move).div(1_000))).toFixed(2);
-  const widths = { "1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000, "4h": 14_400_000,
-    "1d": 86_400_000, "1w": 604_800_000, "1M": 0 };
-  const date = new Date(now);
-  const origin = interval === "1w" ? Date.UTC(1970, 0, 5) : 0;
-  const width = widths[interval];
-  const current = width ? Math.floor((now - origin) / width) * width + origin : 0;
-  const boundary = (offset: number) => width ? current + offset * width
-    : Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + offset, 1);
+  const boundary = (offset: number) => marketCandleStart(now, interval, offset);
   const candles = chartMoves.map((close, i) => {
     const open = chartMoves[i - 1] ?? 2;
     const offset = i + 1 - chartMoves.length;
@@ -55,7 +51,8 @@ function fixtureChart(id: string, interval: TerminalInterval, now: number): Term
       open: price(open), close: price(close),
       high: price(Math.max(open, close) + 3 + i % 4), low: price(Math.min(open, close) - 3 - i % 3) };
   });
-  return { positionId: id, instrumentId: seed.instrumentId, interval, observedAt: now, source: "fixture", candles, overlays: [
+  return { positionId: id, instrumentId: seed.instrumentId, interval, observedAt: now, source: "fixture", candles,
+    indicators: summarizeIndicators(candles, interval, now, now, "demo", periods), overlays: [
     { kind: "entry", price: seed.entry, time: candles[0]!.time },
     { kind: "exit", price: candles[17]!.close, time: candles[17]!.time },
     { kind: "sl", price: seed.stopLoss, time: candles[0]!.time },
@@ -111,7 +108,8 @@ function makeFrame(frame: number) {
 let currentFrame: ReturnType<typeof makeFrame> | undefined;
 let currentSecond: number | undefined;
 
-export function terminalFixture(now: number, offset?: number, chartId?: string, interval: TerminalInterval = "1m"): TerminalProjection & {
+export function terminalFixture(now: number, offset?: number, chartId?: string, interval: TerminalInterval = "1m",
+  periods?: IndicatorPeriods): TerminalProjection & {
   futures: TerminalAccountProjection;
 } {
   const second = Math.floor(now / 1_000);
@@ -127,6 +125,6 @@ export function terminalFixture(now: number, offset?: number, chartId?: string, 
       total: rows.length, offset, nextOffset: next < rows.length ? next : null,
       rows: rows.slice(offset, next),
     },
-    ...(chartId === undefined ? {} : { chart: fixtureChart(chartId, interval, now) }),
+    ...(chartId === undefined ? {} : { chart: fixtureChart(chartId, interval, now, periods) }),
   };
 }

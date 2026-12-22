@@ -1,6 +1,7 @@
 import { Decimal } from "decimal.js";
 import { TERMINAL_CANDLE_LIMIT, TERMINAL_CHART_MAX_AGE, type TerminalCandle, type TerminalChart,
   type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
+import { marketCandleStart } from "./candle-window.js";
 
 type Series = { candles: TerminalCandle[]; observedAt: number; marketMark?: TerminalChart["marketMark"] };
 const cacheLimit = 8;
@@ -12,14 +13,20 @@ export class BinanceChartData {
 
   constructor(private readonly request: typeof fetch = fetch) {}
 
+  peek(symbol: string, interval: TerminalInterval, product: TerminalProduct): Series | undefined {
+    return this.cache.get(`${product}:${symbol}:${interval}`);
+  }
+
   get(symbol: string, interval: TerminalInterval, now: number, signal?: AbortSignal, product: TerminalProduct = "spot",
     includeMark = true): Promise<Series | undefined> {
     const key = `${product}:${symbol}:${interval}`;
-    const cached = this.cache.get(key);
-    if (!signal || signal.aborted || cached && now - cached.observedAt < TERMINAL_CHART_MAX_AGE &&
+    const cached = this.peek(symbol, interval, product);
+    const reusable = cached && cached.observedAt <= now && now - cached.observedAt < TERMINAL_CHART_MAX_AGE &&
+      marketCandleStart(cached.observedAt, interval) === marketCandleStart(now, interval);
+    if (!signal || signal.aborted || reusable &&
         (product === "spot" || !includeMark || cached.marketMark !== undefined)) return Promise.resolve(cached);
     if (this.pending) return this.pending.key === key ? this.pending.task : Promise.resolve(cached);
-    const load = cached && product === "usdm" && includeMark && now - cached.observedAt < TERMINAL_CHART_MAX_AGE
+    const load = reusable && product === "usdm" && includeMark
       ? this.loadMark(symbol, AbortSignal.any([signal, AbortSignal.timeout(3_500)]))
         .then((marketMark) => ({ ...cached, marketMark }))
       : this.load(symbol, interval, signal, product, includeMark);
@@ -40,6 +47,8 @@ export class BinanceChartData {
     includeMark: boolean): Promise<Series | undefined> {
     const query = new URLSearchParams({ symbol, interval, limit: String(TERMINAL_CANDLE_LIMIT) });
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(3_500)]);
+    // The response can arrive after a boundary even when the exchange serialized it before the close.
+    const observedAt = Date.now();
     try {
       const endpoint = product === "spot" ? "https://data-api.binance.vision/api/v3/klines" : "https://fapi.binance.com/fapi/v1/klines";
       const response = await this.request(`${endpoint}?${query}`, {
@@ -64,7 +73,6 @@ export class BinanceChartData {
         candles.push({ time, open, high, low, close, volume, closeTime });
         priorClose = closeTime;
       }
-      const observedAt = Date.now();
       return product === "spot" || !includeMark ? { candles, observedAt }
         : { candles, observedAt, marketMark: await this.loadMark(symbol, requestSignal) };
     } catch {

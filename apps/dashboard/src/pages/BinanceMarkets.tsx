@@ -5,8 +5,8 @@ import {
 } from "../../../../packages/shared-types/src/binance-catalogue";
 import { loadBinanceCataloguePage } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
-import { MarketIntelligencePanel, marketSourceLabel } from "./MarketIntelligencePanel";
-import { display } from "./terminal-format";
+import { MarketIntelligencePanel } from "./MarketIntelligencePanel";
+import { display, marketSourceLabel } from "./terminal-format";
 
 const initialQuery: BinanceCatalogueQuery = { search: "", product: "all", eligibility: "all", page: 1 };
 const productLabel = { spot: "Spot", usdm: "USDⓈ-M Futures" } as const;

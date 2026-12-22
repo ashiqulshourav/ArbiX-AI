@@ -2,13 +2,13 @@
 
 **Current product.** Binance Spot and USDⓈ-M Futures ecosystem in development. The unified terminal, opt-in Spot paper profile and instrument eligibility catalogue have offline evidence. Futures execution, observed Binance-wide market coverage, strategy validation, combined risk admission and Production release work are pending. [Project master](PROJECT_MASTER.md) · [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
-**Latest worktree base `74c243a`.** Phase 3 adds versioned OHLCV, ticker and depth intelligence to Markets. It uses the catalogue's native IDs, shares the existing Spot books and chart cache, and supports on-demand product-wide tickers and selected REST depth behind explicit opt-in. Thirty-four engine and twelve dashboard tests passed serially. Both typechecks passed. Live endpoint reachability and host performance remain unverified. [Verification](TESTING_AND_ACCEPTANCE.md#phase-3-binance-market-intelligence)
+**Latest worktree base `a2cb47f`.** Phase 4 adds SMA, EMA, Wilder ATR/RSI, volume average and relative volume using captured closed candles. Markets offers SMA/EMA period controls. Markets and the selected chart share the indicator display, freshness, provenance and timestamps. Thirty-nine engine and thirteen dashboard cases passed serially, along with shared-types, engine and dashboard typechecks. Public-market acceptance and operator visual review remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#phase-4-technical-indicator-foundation)
 
-**Phase 3 preview pending operator restart.** The existing port 5173 listener stayed on PID 9392. Whenever the operator is ready, close it with Enter in its own terminal, verify or prepare the matching dashboard once, then launch `.\scripts\Start-Arbix.ps1 -Preview`. Open Markets and select a Spot or USDⓈ-M row. The preview uses DEMO DATA and opens no exchange connection or financial ledger. [Exact commands and checks](CENTRAL_APPLICATION_RUNBOOK.md)
+**Phase 4 preview pending operator restart.** The existing port 5173 listener stayed on PID 9392. Whenever the operator is ready, close it with Enter in its own terminal, verify or prepare the matching dashboard once, then launch `.\scripts\Start-Arbix.ps1 -Preview`. In Markets, select a Spot or USDⓈ-M row and try a different timeframe or period. A longer period can exceed the demo's closed-candle history and correctly show unavailable. [Exact commands and checks](CENTRAL_APPLICATION_RUNBOOK.md)
 
 ## Next implementation task
 
-**Implement the offline indicator and regime projection.** Consume Phase 3's versioned product-qualified contract. Start with moving averages, ATR, RSI and a volume baseline on contiguous closed bars. Test product isolation, stale and missing histories, and forming-bar exclusion. Keep strategy execution and feed enrollment outside this task. [Roadmap and acceptance](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+**Implement the offline trend and volatility regime projection.** Consume the Phase 4 indicators and price context. Define and version the moving-average, ATR-to-price and relative-volume thresholds. Test regime classification and unavailable results for mixed, incomplete or stale evidence before integrating with any strategy. [Roadmap and acceptance](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
 ## Archived handoff and prior evidence
 
