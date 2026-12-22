@@ -2,9 +2,9 @@
 
 **Current product.** Binance Spot and USDⓈ-M Futures ecosystem in development. The unified terminal, opt-in Spot paper profile and instrument eligibility catalogue have offline evidence. Futures execution, observed Binance-wide market coverage, strategy validation, combined risk admission and Production release work are pending. [Project master](PROJECT_MASTER.md) · [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
-**Latest worktree base `692a04a`.** Added separate Binance rule normalization, explicit eligibility reasons, a 25-row terminal API, saved-snapshot loading and the Markets UI. The fixture preview has a dedicated config on 5175. Sixteen engine and eleven dashboard checks passed serially, with both typechecks passing. Preview smoke passed and closed. Ports 5173 and 5174 retained their existing listeners. Public acquisition, completeness of actual Binance market coverage and operator visual review remain pending. [Changed files, commands and evidence](TESTING_AND_ACCEPTANCE.md#offline-binance-instrument-eligibility-catalogue)
+**Latest worktree base `60fa1d4`.** Consolidated into one canonical dashboard and same-origin API on port 5173. The same launcher offers a no-ledger read-only demo and the existing Spot paper profile. Retired the two Vite previews and duplicate dashboard paths. Nine focused engine checks, eleven dashboard checks and both typechecks passed. A new live listener was deliberately not started. [Verification](TESTING_AND_ACCEPTANCE.md#central-application-consolidation)
 
-**Preview.** Start the separate fixture preview for `http://127.0.0.1:5175/markets` using the documented command. It serves DEMO DATA and opens no ledger or feeds. [Preview commands](../README.md#markets-catalogue-preview)
+**Operator cutover pending.** HP-owned PID 10160 still has port 5173 and the existing default legacy writer marker, with STOPPED and zero active or unresolved executions observed. HP-owned PID 16996 still serves the 5174 fixture preview. Port 5175 was free. Close the existing launcher with Enter and the separate Vite preview with Ctrl+C in their original terminals. Confirm release, prepare the new dashboard once because the previous receipt is stale, then use `.\scripts\Start-Arbix.ps1 -Preview`. [Exact commands and checks](CENTRAL_APPLICATION_RUNBOOK.md)
 
 ## Next implementation task
 

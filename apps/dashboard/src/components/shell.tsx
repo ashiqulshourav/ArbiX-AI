@@ -1,36 +1,35 @@
 import { useEffect, useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
-import type { TerminalInterval } from "../../../../packages/shared-types/src/terminal";
+import { TERMINAL_PAGE_PATHS, type TerminalInterval, type TerminalSection } from "../../../../packages/shared-types/src/terminal";
 import { Icon, type IconName } from "./icons";
 import { StatusBadge } from "./ui";
 import { SpotEngineControl, useTerminalProjection, type TerminalOutlet } from "../pages/TradingTerminal";
 
-type NavigationItem = { label: string; path: string; icon: IconName };
+type NavigationItem = { label: string; section: TerminalSection; icon: IconName };
 const navigation: NavigationItem[] = [
-  { label: "Home", path: "/", icon: "overview" },
-  { label: "Markets", path: "/markets", icon: "markets" },
-  { label: "Spot", path: "/spot", icon: "paper" },
-  { label: "Futures", path: "/futures", icon: "activity" },
-  { label: "Positions", path: "/positions", icon: "wallet" },
-  { label: "Strategies", path: "/strategies", icon: "spark" },
-  { label: "News", path: "/news", icon: "books" },
-  { label: "Backtesting", path: "/backtesting", icon: "clock" },
-  { label: "Performance", path: "/performance", icon: "activity" },
-  { label: "Risk Management", path: "/risk", icon: "risk" },
-  { label: "Settings", path: "/settings", icon: "system" },
+  { label: "Home", section: "home", icon: "overview" },
+  { label: "Markets", section: "markets", icon: "markets" },
+  { label: "Spot", section: "spot", icon: "paper" },
+  { label: "Futures", section: "futures", icon: "activity" },
+  { label: "Positions", section: "positions", icon: "wallet" },
+  { label: "Strategies", section: "strategies", icon: "spark" },
+  { label: "News", section: "news", icon: "books" },
+  { label: "Backtesting", section: "backtesting", icon: "clock" },
+  { label: "Performance", section: "performance", icon: "activity" },
+  { label: "Risk Management", section: "risk", icon: "risk" },
+  { label: "Settings", section: "settings", icon: "system" },
 ];
 
 export function DashboardShell() {
   const location = useLocation();
   const path = location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
-  const canonical = path === "/terminal" ? "/" : path === "/terminal/positions" ? "/positions" : path;
-  const activePage = navigation.find((item) => item.path === canonical);
+  const activePage = navigation.find((item) => TERMINAL_PAGE_PATHS[item.section] === path);
   const [offset, setOffset] = useState(0);
   const [chartId, setChartId] = useState<string>();
   const [interval, setInterval] = useState<TerminalInterval>("1m");
   const [chartRevision, setChartRevision] = useState(0);
-  const positions = canonical === "/positions";
-  const futures = canonical === "/futures";
+  const positions = activePage?.section === "positions";
+  const futures = activePage?.section === "futures";
   const selected = (positions && !chartId?.startsWith("usdm-") || futures && chartId?.startsWith("usdm-")) ? chartId : undefined;
   const terminal = useTerminalProjection(true, positions ? offset : undefined, selected, interval, chartRevision);
   const projection = terminal.projection;
@@ -43,9 +42,9 @@ export function DashboardShell() {
   const movePage = (next: number) => { setOffset(next); setChartId(undefined); };
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
   const navLink = (item: NavigationItem) => (
-    <Link key={item.path} to={item.path}
-      className={'nav-link' + (item.path === canonical ? ' nav-link--active' : '')}
-      aria-current={item.path === canonical ? "page" : undefined}>
+    <Link key={item.section} to={TERMINAL_PAGE_PATHS[item.section]}
+      className={item === activePage ? "nav-link nav-link--active" : "nav-link"}
+      aria-current={item === activePage ? "page" : undefined}>
       <Icon name={item.icon} size={18} />
       <span>{item.label}</span>
       <span className="nav-link__active-mark" aria-hidden="true" />

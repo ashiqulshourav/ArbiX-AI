@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAPER03_ETH_MARK_ENV, PAPER03_MARK_ENV, PAPER03_PAIR_ENV } from "../ops/paper03-profile.js";
-import { loadLocalDashboard, preparePaper03Dashboard, verifyPaper03Dashboard } from "./local-dashboard.js";
+import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
+import { buildApiApp } from "./app.js";
+import { loadLocalDashboard, LOCAL_DASHBOARD_PORT, preparePaper03Dashboard, verifyPaper03Dashboard } from "./local-dashboard.js";
+import { acquireLocalSession } from "./local-session-lock.js";
+import { terminalLaunchEnvironment } from "./server-config.js";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
 vi.mock("node:fs", async (importOriginal) => {
@@ -56,6 +60,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
       "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json",
       "apps/dashboard/package.json", "apps/dashboard/index.html", "apps/dashboard/tsconfig.json",
       "apps/dashboard/vite.config.ts", "apps/dashboard/src/main.tsx", "packages/shared-types/src/terminal.ts",
+      "packages/shared-types/src/binance-catalogue.ts",
       "apps/dashboard/node_modules/vite/package.json",
     ]) write(join(checkout, file), "{}");
     spawnBuild.mockReset();
@@ -141,6 +146,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
   });
 
   it("refuses a missing prebuild and reports the separate preparation command", async () => {
+    await expect(loadLocalDashboard({}, checkout)).rejects.toThrow("ArbiX requires a verified prebuilt dashboard");
     await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
     await expect(loadLocalDashboard(ethTrial, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
     await expect(loadLocalDashboard(preview, checkout)).rejects.toThrow("Read-only preview requires a verified prebuilt dashboard");
@@ -174,11 +180,62 @@ describe("local PAPER-03 dashboard artifacts", () => {
     expect(spawnBuild).not.toHaveBeenCalled();
   });
 
-  it("preserves regular development builds outside PAPER-03", async () => {
+  it("mounts all canonical UI routes, the Markets catalogue and protected demo controls on one app", async () => {
     mockBuild();
-    await expect(loadLocalDashboard({ VITE_LIGHTWEIGHT_POLLING: "0" }, checkout))
-      .resolves.toBe(join(checkout, "tmp", "arbix-local-dashboard"));
-    expect(spawnBuild).toHaveBeenCalledExactlyOnceWith(process.execPath, expect.arrayContaining(["build"]),
-      expect.objectContaining({ env: expect.objectContaining({ VITE_LIGHTWEIGHT_POLLING: "0" }) }));
+    const prepared = await preparePaper03Dashboard(checkout);
+    const environment = terminalLaunchEnvironment({ ARBIX_SPOT_PAPER: "1", ARBIX_SPOT_PAPER_AUTOMATION: "1",
+      ARBIX_SPOT_PAPER_DB: "must-not-open.sqlite", ARBIX_BINANCE_CATALOGUE_PATH: "must-not-read.json" }, true);
+    expect(environment).toMatchObject({ ARBIX_READ_ONLY_PREVIEW: "1", ARBIX_SPOT_PAPER: "0", ARBIX_SPOT_PAPER_AUTOMATION: "0",
+      ARBIX_BINANCE_CATALOGUE_PATH: undefined });
+    const dashboard = await loadLocalDashboard(environment, checkout);
+    expect(dashboard).toBe(prepared);
+    await expect(loadLocalDashboard({}, checkout)).resolves.toBe(dashboard);
+    expect(LOCAL_DASHBOARD_PORT).toBe(5173);
+    expect(spawnBuild).toHaveBeenCalledOnce();
+
+    const app = buildApiApp(undefined, dashboard, undefined, true);
+    try {
+      for (const url of ["/", "/markets", "/spot", "/futures", "/positions", "/strategies", "/news", "/backtesting",
+        "/performance", "/risk", "/settings"]) {
+        const page = await app.inject(url);
+        expect(page.statusCode, url).toBe(200);
+        expect(page.headers["content-type"]).toMatch(/^text\/html/);
+        expect(page.body).toContain("/assets/index-fixture.js");
+      }
+      expect((await app.inject("/assets/index-fixture.js")).statusCode).toBe(200);
+      expect((await app.inject("/api/health")).json()).toMatchObject({ mode: "paper-only", executionReady: false });
+      const positions = (await app.inject("/api/terminal?offset=0")).json();
+      expect(positions).toMatchObject({ source: "fixture", positions: { total: 100 } });
+      expect(positions).not.toHaveProperty("spotControl");
+      expect((await app.inject("/api/terminal/catalogue?q=SOL")).json()).toMatchObject({ source: "fixture", total: 2 });
+      for (const action of ["start", "recover", "stop", "emergency-stop", "reset"]) {
+        const response = await app.inject({ method: "POST", url: `/api/terminal/control/${action}`, payload: {} });
+        expect(response.statusCode).toBe(409);
+        expect(response.json().error).toMatch(/read-only/);
+      }
+      for (const url of ["/terminal", "/terminal/positions", "/paper-execution", "/api/status", "/api/orderbooks"]) {
+        expect((await app.inject(url)).statusCode, url).toBe(404);
+      }
+    } finally { await app.close(); }
+
+    write(join(checkout, "packages/shared-types/src/binance-catalogue.ts"), "// changed catalogue contract");
+    await expect(loadLocalDashboard({}, checkout)).rejects.toThrow("build inputs changed");
+    expect(spawnBuild).toHaveBeenCalledOnce();
+  });
+
+  it("excludes duplicate checkout sessions and duplicate Spot ledger writers until each owner closes", () => {
+    const sessionPath = join(temp, "checkout-guard.sqlite");
+    const first = acquireLocalSession(sessionPath);
+    const ledgerPath = join(temp, "spot-paper.sqlite");
+    const ledger = openSpotPaperDatabase(ledgerPath);
+    try {
+      expect(() => acquireLocalSession(sessionPath)).toThrow("already running");
+      expect(() => openSpotPaperDatabase(ledgerPath)).toThrow("writer lock");
+    } finally {
+      ledger.close();
+      first.close();
+    }
+    acquireLocalSession(sessionPath).close();
+    openSpotPaperDatabase(ledgerPath).close();
   });
 });

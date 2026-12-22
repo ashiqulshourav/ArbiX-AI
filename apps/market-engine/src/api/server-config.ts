@@ -3,6 +3,12 @@ export const MARKET_SYMBOLS_ENV = "ARBIX_MARKET_SYMBOLS";
 export const PAPER_AUTOMATION_ENV = "ARBIX_ENABLE_PAPER_AUTOMATION";
 export const READ_ONLY_PREVIEW_ENV = "ARBIX_READ_ONLY_PREVIEW";
 
+export function terminalLaunchEnvironment(environment: NodeJS.ProcessEnv, fixturePreview: boolean): NodeJS.ProcessEnv {
+  if (!fixturePreview) return environment;
+  return { ...environment, [READ_ONLY_PREVIEW_ENV]: "1", ARBIX_SPOT_PAPER: "0",
+    ARBIX_SPOT_PAPER_AUTOMATION: "0", ARBIX_BINANCE_CATALOGUE_PATH: undefined };
+}
+
 export function assertTerminalProductEnvironment(environment: NodeJS.ProcessEnv): void {
   const legacy = Object.keys(environment).find((key) => key.startsWith("ARBIX_PAPER_03_") ||
     ["ARBIX_DATABASE_PATH", "ARBIX_CAPITAL_ALLOCATIONS", "ARBIX_PAPER_WALLET_BASELINE"].includes(key) ||

@@ -1,6 +1,12 @@
 export type TerminalProduct = "spot" | "usdm";
 export type TerminalInstrumentId = `binance:${TerminalProduct}:${string}`;
 
+export const TERMINAL_PAGE_PATHS = {
+  home: "/", markets: "/markets", spot: "/spot", futures: "/futures", positions: "/positions", strategies: "/strategies",
+  news: "/news", backtesting: "/backtesting", performance: "/performance", risk: "/risk", settings: "/settings",
+} as const;
+export type TerminalSection = keyof typeof TERMINAL_PAGE_PATHS;
+
 export function terminalInstrumentId(product: TerminalProduct, symbol: string): TerminalInstrumentId {
   if (!/^[A-Z0-9]{1,24}USDT$/.test(symbol)) throw new Error("Invalid Binance USDT instrument symbol.");
   return `binance:${product}:${symbol}`;

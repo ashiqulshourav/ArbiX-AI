@@ -2,7 +2,7 @@
 
 ## Product and operating model
 
-ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under development. The operator uses a local unified terminal for research, supervised paper trading and portfolio oversight. The current executable scope is the read-only fixture profile and a separately enabled Binance Spot paper profile. Futures charts are read-only and Futures execution is inactive. Explicit Start, default-off automation, durable reconciliation and the USD 50 paper hard cap remain in force. [Operator guide](../README.md) · [Safety invariants](SAFETY_INVARIANTS.md)
+ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under development. The operator uses one local dashboard and API on `127.0.0.1:5173` for research, supervised paper trading and portfolio oversight. The launcher supports a read-only fixture profile and a separately enabled Binance Spot paper profile. Futures charts are read-only and Futures execution is inactive. Explicit Start, default-off automation, durable reconciliation and the USD 50 paper hard cap remain in force. [Operator guide](CENTRAL_APPLICATION_RUNBOOK.md) · [Safety invariants](SAFETY_INVARIANTS.md)
 
 ## Product requirements and current status
 

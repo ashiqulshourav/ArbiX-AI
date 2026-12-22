@@ -349,3 +349,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added a read-only, product-qualified catalogue for Binance Spot and USDⓈ-M. Separate filter semantics, fee and liquidity evidence, freshness and resource decisions drive explicit rejection reasons. Markets supports search, filtering and 25-row pages with demo, cached and unavailable labels.
 - On base `692a04a`, 16 engine and 11 dashboard cases passed with one worker at a time, and both typechecks passed. The fixture preview was verified and closed on port 5175. Existing listeners on 5173 and 5174 were preserved. Public acquisition and coverage remain unverified. No feeds, orders, database changes, build, commit or push. [Evidence and commands](TESTING_AND_ACCEPTANCE.md#offline-binance-instrument-eligibility-catalogue)
+
+## 2026-12-22 | Central application consolidation
+
+- Made one verified dashboard and API server on port 5173 the canonical application for both fixture preview and Spot paper. One shared page map now drives navigation and route serving. Retired the Vite fixture modes on 5174 and 5175, split development launch commands and duplicate dashboard page paths.
+- On base `60fa1d4`, nine engine checks and eleven dashboard tests passed serially, alongside both typechecks. The existing 5173 launcher still owns its SQLite writer marker and the separate 5174 fixture listener remains active. Actual cutover awaits operator closure and one current verified bundle. No connector, ledger or execution behavior was changed. [Verification](TESTING_AND_ACCEPTANCE.md#central-application-consolidation) · [Operator procedure](CENTRAL_APPLICATION_RUNBOOK.md)

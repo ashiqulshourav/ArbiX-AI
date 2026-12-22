@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { TERMINAL_PAGE_PATHS, type TerminalSection } from "../../../packages/shared-types/src/terminal";
 import { DashboardShell } from "./components/shell";
 import { TradingTerminal } from "./pages/TradingTerminal";
 
@@ -14,19 +15,8 @@ export function DashboardRoutes() {
   return (
       <Routes>
         <Route element={<DashboardShell />}>
-          <Route index element={<TradingTerminal />} />
-          <Route path="terminal" element={<TradingTerminal />} />
-          <Route path="positions" element={<TradingTerminal section="positions" />} />
-          <Route path="terminal/positions" element={<TradingTerminal section="positions" />} />
-          <Route path="markets" element={<TradingTerminal section="markets" />} />
-          <Route path="spot" element={<TradingTerminal section="spot" />} />
-          <Route path="futures" element={<TradingTerminal section="futures" />} />
-          <Route path="strategies" element={<TradingTerminal section="strategies" />} />
-          <Route path="news" element={<TradingTerminal section="news" />} />
-          <Route path="backtesting" element={<TradingTerminal section="backtesting" />} />
-          <Route path="performance" element={<TradingTerminal section="performance" />} />
-          <Route path="risk" element={<TradingTerminal section="risk" />} />
-          <Route path="settings" element={<TradingTerminal section="settings" />} />
+          {(Object.keys(TERMINAL_PAGE_PATHS) as TerminalSection[]).map((section) =>
+            <Route key={section} path={TERMINAL_PAGE_PATHS[section]} element={<TradingTerminal section={section} />} />)}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

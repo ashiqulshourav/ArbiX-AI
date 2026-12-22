@@ -1,5 +1,30 @@
 # Testing and acceptance
 
+## Central application consolidation
+
+Verified on the worktree based on clean `60fa1d4`. The canonical app factory was exercised with an isolated prebuild fixture. No application was bound to an operator port and no real bundle was built during this check.
+
+| Check | Result |
+| --- | --- |
+| Canonical application | **8 tests passed serially** in the dashboard artifact and integration test file. Exercised all 11 direct page URLs and the bundled asset path, same-origin Health, Home/Positions and Markets API data, rejection of all five demo lifecycle controls, and absence of the retired page routes. The prebuilt receipt refuses stale or missing inputs, including the shared catalogue contract. |
+| Existing Spot read-only protection | **1 focused case passed.** Ledger-backed preview Start returned 409, cross-origin Start returned 403, discovery stayed idle and no fill was written. Existing Spot and legacy ledgers remained incompatible, and the USD 50 hard cap held. |
+| Checkout and writer ownership | **PASS with isolated fixtures.** A second checkout session and a second Spot database writer both failed while the owner was active, then acquired their respective guards after close. |
+| Dashboard and types | **11 dashboard tests passed serially**, including shared navigation, canonical Positions, catalogue search and filtered results. Both package typechecks and the PowerShell launcher syntax check passed. |
+| Operator listeners | **Existing sessions retained.** PID 10160 on 5173 reported STOPPED, zero active and unresolved executions and disabled automation. The existing default ledger writer marker named PID 10160. PID 16996 on 5174 was a read-only Vite preview. Both processes were owned by HP. No 5175 or 3001 loopback listener was observed. |
+| Bundle and cutover | **Pending operator cutover.** Read-only receipt verification reported `Dashboard build inputs changed`. Close the original sessions normally and prepare one current dashboard bundle before launch. [Cutover runbook](CENTRAL_APPLICATION_RUNBOOK.md) |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/api/local-dashboard.test.ts --maxWorkers=1 --no-file-parallelism
+node ./node_modules/vitest/vitest.mjs run src/spot/spot-paper-runtime.test.ts -t 'rejects preview and cross-origin Start' --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx src/pages/BinanceMarkets.test.tsx --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
 ## Offline Binance instrument eligibility catalogue
 
 Verified on the uncommitted worktree based on clean `692a04a`. Reviewed the official Spot filter and USDⓈ-M exchange-information schemas without querying exchange data endpoints. [Spot filters](https://developers.binance.com/en/docs/products/spot/filters) · [USDⓈ-M market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#exchange-information)

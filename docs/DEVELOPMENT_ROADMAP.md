@@ -6,6 +6,8 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 
 The target is a Binance-only Spot and USDⓈ-M Futures trading ecosystem. The current terminal provides the 11 workspace sections, a read-only demo, and a guarded opt-in Spot paper profile with persisted UTC activity and detailed positions. Spot lifecycle, reporting and selected market charts have offline evidence. Supervised real-market acceptance, financial Futures execution and production are pending. [Project master](PROJECT_MASTER.md) · [Current verification](TESTING_AND_ACCEPTANCE.md#binance-terminal-ui-consolidation)
 
+The single launcher, port 5173 and protected demo are implemented and offline-verified. The running prior-format sessions need operator shutdown before the consolidated application takes ownership. Keep this local cutover separate from Production deployment. [Operator runbook](CENTRAL_APPLICATION_RUNBOOK.md)
+
 | Sequence | Deliverable | Acceptance boundary |
 | --- | --- | --- |
 | Binance instrument eligibility catalogue | **Implemented and offline-verified.** Read-only snapshots and fixture-backed Spot and USDⓈ-M classification, rule evidence, liquidity, resource gates and paginated results. Public acquisition and coverage are unverified. | Verified against distinct product schemas, incomplete and stale input, arbitrary symbols and terminal search/filter/pagination. Active subscription limits are independent. [Evidence](TESTING_AND_ACCEPTANCE.md#offline-binance-instrument-eligibility-catalogue) |

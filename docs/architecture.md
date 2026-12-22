@@ -13,7 +13,7 @@ ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under dev
 
 pnpm workspaces cover both apps and packages. TypeScript is strict, with an ES2022 target and NodeNext shared defaults. The engine declares dependencies on the two shared packages. Source imports show that its current venue clients, market discovery, and internal book types use local contracts. The dashboard also owns its wire decoders and DTOs. Vitest runs engine and dashboard suites. The build performs no-emit type checks for the TypeScript packages and builds frontend assets through Vite. [Workspace](../pnpm-workspace.yaml) · [TypeScript base](../tsconfig.base.json) · [Root scripts](../package.json)
 
-`dev:engine`, `dev:api` and engine `start` now use the terminal API entry point. The default fixture profile opens no financial ledger. The explicit Spot profile opens its separate ledger with execution stopped and automation off unless separately selected. The server rejects legacy ledger, automation and trial settings. Offline and historical research harnesses still construct the archived runtime directly. [Engine scripts](../apps/market-engine/package.json) · [API route registration](../apps/market-engine/src/api/app.ts)
+`scripts/Start-Arbix.ps1` is the product launcher. A single Fastify process binds `127.0.0.1:5173` and serves the verified dashboard plus its same-origin terminal API, with optional in-process Spot paper execution. The launcher takes the checkout guard before opening a financial ledger. Spot storage also takes its own writer guard. The default fixture and explicit `-Preview` use no financial ledger. An explicit Spot profile opens stopped with automation off unless separately selected. Archived research harnesses still construct their runtime independently of the product launcher. [Operator runbook](CENTRAL_APPLICATION_RUNBOOK.md) · [API route registration](../apps/market-engine/src/api/app.ts)
 
 ## Target Binance architecture
 
@@ -201,7 +201,7 @@ A file-backed emergency latch or a previous armed run without a confirmed stop b
 
 ## Binance trading terminal foundation
 
-The Binance workspace uses the shared desktop sidebar, mobile navigation and header. The Spot profile supplies topbar lifecycle controls through the terminal projection. Home and Positions retain the `/terminal` and `/terminal/positions` aliases. The Vite fixture preview binds loopback port 5174, serves only simulated positions and rejects mutation requests. [Operator preview](../README.md#trading-terminal-fixture-preview)
+The Binance workspace uses the shared desktop sidebar, mobile navigation and header. The Spot profile supplies topbar lifecycle controls through the terminal projection. A single page map drives React routes, sidebar links and dashboard serving. Home and Positions use `/` and `/positions`. The demo runs through the same server and rejects direct lifecycle controls. The former Vite preview modes on 5174 and 5175 were retired. [Operator preview](../README.md#trading-terminal-fixture-preview)
 
 ### Terminal activity and market charts
 

@@ -8,16 +8,13 @@ import { createRequire } from "node:module";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { TERMINAL_PAGE_PATHS } from "@arbix/shared-types";
 import { resolvePaper03Selection } from "../ops/paper03-profile.js";
 import { readOnlyPreviewEnabled } from "./server-config.js";
 
 export const LOCAL_DASHBOARD_PORT = 5173;
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
-const pages = [
-  "/", "/markets", "/spot", "/futures", "/positions", "/strategies", "/news", "/backtesting", "/performance", "/risk", "/settings",
-  "/terminal", "/terminal/positions",
-];
 const assetTypes: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 const prebuiltDirectory = "arbix-paper-03-dashboard";
 const receiptFile = "build-receipt.json";
@@ -27,6 +24,7 @@ const dashboardInputs = [
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json",
   "apps/dashboard/package.json", "apps/dashboard/index.html", "apps/dashboard/tsconfig.json",
   "apps/dashboard/vite.config.ts", "apps/dashboard/src", "packages/shared-types/src/terminal.ts",
+  "packages/shared-types/src/binance-catalogue.ts",
 ];
 
 function dashboardDirectory(root: string, create: boolean, ...parts: string[]): string {
@@ -41,7 +39,7 @@ function dashboardDirectory(root: string, create: boolean, ...parts: string[]): 
   return directory;
 }
 
-async function buildLocalDashboard(root: string, output: string, lightweight: string, production = false): Promise<void> {
+async function buildLocalDashboard(root: string, output: string): Promise<void> {
   const dashboard = join(root, "apps", "dashboard");
   const require = createRequire(join(dashboard, "package.json"));
   const vite = join(dirname(require.resolve("vite/package.json")), "bin", "vite.js");
@@ -51,9 +49,9 @@ async function buildLocalDashboard(root: string, output: string, lightweight: st
       // The combined listener serves its own same-origin API.
       env: {
         ...process.env,
-        ...(production ? { NODE_ENV: "production" } : {}),
+        NODE_ENV: "production",
         VITE_API_BASE_URL: "/api",
-        VITE_LIGHTWEIGHT_POLLING: lightweight,
+        VITE_LIGHTWEIGHT_POLLING: "1",
       },
       stdio: ["ignore", "inherit", "inherit"],
       windowsHide: true,
@@ -155,7 +153,7 @@ export async function preparePaper03Dashboard(repositoryPath = repository): Prom
   // Vite owns this new directory. No launcher sees it until the verified receipt is published.
   const build = mkdtempSync(join(cache, "build-"));
   try {
-    await buildLocalDashboard(root, build, "1", true);
+    await buildLocalDashboard(root, build);
     if (inputFingerprint(root) !== inputs) throw new Error("Dashboard inputs changed during preparation. Run preparation again.");
     const artifacts = outputFingerprint(build);
     writeFileSync(join(build, receiptFile), JSON.stringify({
@@ -173,20 +171,14 @@ export async function preparePaper03Dashboard(repositoryPath = repository): Prom
 
 export async function loadLocalDashboard(environment = process.env, repositoryPath = repository): Promise<string> {
   const preview = readOnlyPreviewEnabled(environment);
-  if (preview || environment.ARBIX_SPOT_PAPER === "1" || resolvePaper03Selection(environment)) {
-    try {
-      return verifyPaper03Dashboard(repositoryPath);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      const mode = preview ? "Read-only preview" : environment.ARBIX_SPOT_PAPER === "1" ? "Spot paper" : "PAPER-03";
-      throw new Error(`${mode} requires a verified prebuilt dashboard. ${reason} Close other ArbiX sessions, then run separately from the repository root: ${preparationCommand}`, { cause: error });
-    }
+  const selection = resolvePaper03Selection(environment);
+  try {
+    return verifyPaper03Dashboard(repositoryPath);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const mode = preview ? "Read-only preview" : environment.ARBIX_SPOT_PAPER === "1" ? "Spot paper" : selection ? "PAPER-03" : "ArbiX";
+    throw new Error(`${mode} requires a verified prebuilt dashboard. ${reason} Close other ArbiX sessions, then run separately from the repository root: ${preparationCommand}`, { cause: error });
   }
-
-  const root = realpathSync(repositoryPath);
-  const output = join(root, "tmp", "arbix-local-dashboard");
-  await buildLocalDashboard(root, output, environment.VITE_LIGHTWEIGHT_POLLING ?? "1");
-  return output;
 }
 
 function sendFile(reply: FastifyReply, path: string, type: string, cache: string) {
@@ -196,7 +188,7 @@ function sendFile(reply: FastifyReply, path: string, type: string, cache: string
 }
 
 export function mountLocalDashboard(app: FastifyInstance, directory: string): void {
-  for (const page of pages) {
+  for (const page of Object.values(TERMINAL_PAGE_PATHS)) {
     app.get(page, async (_request, reply) =>
       sendFile(reply, join(directory, "index.html"), "text/html; charset=utf-8", "no-cache"));
   }

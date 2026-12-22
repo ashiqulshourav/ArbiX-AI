@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import {
   TERMINAL_CHART_MAX_AGE, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS, TERMINAL_PAGE_SIZE,
-  type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition,
+  type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalSection,
 } from "../../../../packages/shared-types/src/terminal";
 import { loadTerminalProjection, postSpotPaperControl } from "../api";
 import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "../components/ui";
@@ -305,7 +305,6 @@ export function SpotEngineControl({ control, stale }: { control: NonNullable<Ter
   </section>;
 }
 
-export type TerminalSection = "home" | "markets" | "spot" | "futures" | "positions" | "strategies" | "news" | "backtesting" | "performance" | "risk" | "settings";
 export type TerminalOutlet = {
   terminal: ReturnType<typeof useTerminalProjection>;
   offset: number; chartId?: string; movePage: (next: number) => void; selectChart: (id: string) => void;

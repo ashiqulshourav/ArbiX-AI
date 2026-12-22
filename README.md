@@ -15,28 +15,19 @@ The [project master](docs/PROJECT_MASTER.md) defines the product and evidence le
 
 ## Trading Terminal fixture preview
 
-The Binance terminal opens at **Home**. Use its sidebar for Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management, and Settings. Dark is the default theme. Change it from Settings or the header.
+**One local application** serves the dashboard, API and optional Spot engine on `127.0.0.1:5173`. Use the unified sidebar for Home, Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management and Settings. Theme selection is available in the header and Settings.
 
-To inspect the navigation without launching ArbiX or preparing a build, run the dashboard-only fixture preview.
+For a DEMO DATA preview, use the same launcher with `-Preview`. It forces Spot and automation off for that process, rejects direct lifecycle controls and opens no financial ledger. The default launch also uses a read-only demo unless you explicitly select Spot paper. [Windows cutover procedure](docs/CENTRAL_APPLICATION_RUNBOOK.md)
 
 ```powershell
-pnpm --config.verify-deps-before-run=false --filter @arbix/dashboard dev --mode terminal-preview
+.\scripts\Start-Arbix.ps1 -Preview
 ```
 
-Open [the read-only fixture preview](http://127.0.0.1:5174/). Use **Ctrl+C** in its terminal to close it. The preview serves local fixture responses, rejects mutation requests and has no upstream API proxy. Port 5173 and any existing launcher are independent of this preview.
-
-The fixture portfolio shows separate Spot and USDⓈ-M Futures values under **DEMO DATA**. Today's trading statistics are unavailable in demo mode. Use the page field to jump within the position journal. Select a row in the virtualized [Positions preview](http://127.0.0.1:5174/positions) to see position details, switch intervals and inspect entry, exit, stop-loss and take-profit overlays. [Verification](docs/TESTING_AND_ACCEPTANCE.md#binance-terminal-ui-consolidation)
+Open [Home](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positions). Press **Enter** in the launcher terminal to close the session. Demo balances and positions are simulated and do not populate persisted trade statistics. Prepare a matching dashboard bundle separately when the published bundle is missing or stale. The launcher reuses a verified bundle and performs no build. [Verification](docs/TESTING_AND_ACCEPTANCE.md#central-application-consolidation)
 
 ### Markets catalogue preview
 
-From the checkout root, use the installed Vite binary to open the dedicated catalogue preview on port 5175. Stop it with **Ctrl+C** in that terminal.
-
-```powershell
-Set-Location apps/dashboard
-node ./node_modules/vite/bin/vite.js --config vite.catalogue-preview.config.ts
-```
-
-Open [Markets](http://127.0.0.1:5175/markets). Search **SOL** to compare Spot and USDⓈ-M, or select **Rejected** to inspect fee, liquidity and rule gaps. This preview uses nine illustrative instruments and has no exchange, ledger or order connection. It leaves the listeners on 5173 and 5174 alone.
+Open [Markets](http://127.0.0.1:5173/markets) in that same demo session. Search **SOL** to compare Spot and USDⓈ-M entries, or select **Rejected** to inspect fee, liquidity and rule gaps.
 
 The product catalogue accepts an offline snapshot via `ARBIX_BINANCE_CATALOGUE_PATH`. It displays **CACHED DATA** for that input, **DEMO DATA** for fixtures, and **UNAVAILABLE** for a missing or unusable snapshot. Eligible means the supplied record passed catalogue screening. It confers no execution admission. [Snapshot format and rule sources](docs/architecture.md#offline-binance-instrument-catalogue)
 
@@ -57,7 +48,7 @@ $env:ARBIX_SPOT_FEES = 'standard-estimate'
 .\scripts\Start-Arbix.ps1
 ```
 
-Open [Trading Terminal](http://127.0.0.1:5173/terminal) or [Positions](http://127.0.0.1:5173/terminal/positions). For an enforced read-only preview, close the STOPPED launcher with Enter, keep the same paper database path, set `$env:ARBIX_READ_ONLY_PREVIEW = '1'` and run the same launcher. This requires an existing Spot ledger and disables all Spot lifecycle mutations, including direct Start and chart requests to Binance. For a preview that opens no SQLite ledger, use the [fixture preview](#trading-terminal-fixture-preview).
+Open [Trading Terminal](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positions). To inspect an existing Spot ledger in read-only mode, close the STOPPED launcher with Enter, keep the same paper database path, set `$env:ARBIX_READ_ONLY_PREVIEW = '1'` and run the same launcher without `-Preview`. This profile requires an existing ledger and disables Spot lifecycle mutations and chart requests to Binance. For a demo without a financial ledger, use [the same launcher with preview mode](#trading-terminal-fixture-preview).
 
 Only a separately supervised Spot session should opt into the strategy using `ARBIX_SPOT_PAPER_AUTOMATION=1` with the preview flag unset. Start is always explicit. Use one or two base symbols in `ARBIX_MARKET_SYMBOLS` with matching [fee configuration](docs/SPOT_FEE_CONFIGURATION.md). Stop with retained inventory latches the session. **Recover open inventory** explicitly opens only the required public books for guarded exits. An off-grid or below-minimum remainder stays in the ledger and blocks reset. Use a fresh development ledger or fixture backend for experimentation. Preserve ledgers and evidence as separate files and leave production deployment gated. [Spot architecture and limits](docs/architecture.md#binance-spot-paper-phase-2)
 

@@ -36,6 +36,7 @@ export function buildApiApp(
   });
 
   app.post<{ Params: { action: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
+    if (terminalOnly && !spot) return reply.code(409).send({ error: "The demo profile is read-only." });
     if (!spot) return reply.code(404).send({ error: "Spot paper controls are unavailable in this profile." });
     const host = request.headers.host ?? "";
     if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||

@@ -32,7 +32,7 @@ it("shows read-only Spot paper positions, settled amounts and the selected termi
   };
   const fetcher = vi.fn(async (_path: string) => Response.json(projection));
   vi.stubGlobal("fetch", fetcher);
-  open("/terminal/positions");
+  open("/positions");
   const row = within(await screen.findByRole("table")).getAllByRole("row")[1]!;
   expect(within(row).getByRole("button", { name: /BTCUSDT.*Spot/ })).toBeTruthy();
   expect(within(row).getByText("LONG")).toBeTruthy();
@@ -125,7 +125,7 @@ it("shows combined and separate fixture totals and updates through one scheduled
   vi.useFakeTimers();
   const backend = fixtureBackend();
   try {
-    await act(async () => { open("/terminal"); });
+    await act(async () => { open("/"); });
     expect(screen.getByText("34.90")).toBeTruthy();
     expect(screen.getByText("12.00 USDT")).toBeTruthy();
     expect(screen.getByText("14.00 USDT")).toBeTruthy();
@@ -156,7 +156,7 @@ it("shows combined and separate fixture totals and updates through one scheduled
 
 it("virtualizes one positions page, selects the Futures instrument chart, and reaches the final fixture page", async () => {
   const { fetcher } = fixtureBackend();
-  open("/terminal/positions");
+  open("/positions");
   const table = await screen.findByRole("table", { name: "Positions" });
   expect(table.getAttribute("aria-rowcount")).toBe("101");
   expect(within(table).getAllByRole("row")).toHaveLength(13);
