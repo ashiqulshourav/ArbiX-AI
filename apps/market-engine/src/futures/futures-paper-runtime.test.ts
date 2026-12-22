@@ -14,6 +14,7 @@ import { FuturesPaperLedger, openFuturesPaperDatabase } from "./futures-paper-le
 import { liquidationPrice, type FundingReceipt, type FuturesMarket, type FuturesPlan, type FuturesTerms } from "./futures-paper-model.js";
 import { FuturesPaperRuntime, type PaperPeerRisk } from "./futures-paper-runtime.js";
 import { createFuturesPaperSession, paperRiskPolicy } from "./create-futures-paper-session.js";
+import { PaperSession } from "../sessions/paper-session.js";
 
 const start = Date.UTC(2026, 11, 22, 12);
 const interval = 3_600_000;
@@ -84,6 +85,35 @@ async function sample(fresh = true) {
 
 async function warm() { await sample(); await sample(); await sample(); }
 const position = () => [...ledger.openPositions()][0]!;
+
+it("uses the Futures research, risk and durable reduce-only paths inside a bounded session", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let session: PaperSession;
+  const reviewed = { ...plan(), strategy: "research:trend-following@1", stop: "99", takeProfit: "102", maxHoldingMs: 120_000 };
+  const { runtime } = engine({ plans: [reviewed], sessionEntry: (at) => session.blockEntry(at), onEntry: () => session.entryCommitted(),
+    researchDecision: (_key, instrumentId, side, at, entered) => entered ? "hold" : {
+      instrumentId, at, interval: "1m", strategyId: "trend-following", version: "1", confirmedAt: at - 1, side,
+      decision: "conditional", entry: "100", stop: "99", target: "102", reason: "Reviewed fixture", context: [], expectedNet: null, rank: null,
+    },
+  });
+  session = new PaperSession(undefined, runtime, () => null, async () => {}, () => now);
+  try {
+    session.start({ maxTrades: 1 });
+    await warm();
+    expect(ledger.openCount).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    await sample();
+    expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 1, openPositions: 1 });
+    expect(position().decision.leverage).toBe(1);
+    await sample();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ledger.position(1)).toMatchObject({ exitReason: "session drain" });
+    expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 1, openPositions: 0 });
+  } finally {
+    await session.halt(false);
+    vi.useRealTimers();
+  }
+});
 
 it("requires current versioned research evidence for enrolled Futures plans and retains protection on invalidation", async () => {
   let allow = false;

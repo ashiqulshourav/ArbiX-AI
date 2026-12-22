@@ -336,6 +336,14 @@ Six fixed rule versions evaluate closed-candle indicators, regimes, SMC confirma
 
 Replay releases candles, books, marks, funding receipts, higher-timeframe evidence and news chronologically. Missing evidence is explicit. A pending entry can use later recorded depth in the next contiguous bar, with adverse slippage and modeled fees. The simulation has a predeclared split, three chronological walk-forward windows, bounded equity points, one in-process job and cancellation. Positions that cannot close stay unresolved in the result. Recorded exercise outcomes belong to research, separate from settled paper accounting. [Operator workflow and assumptions](RESEARCH_WORKSPACE.md)
 
+### Consolidated Task 3 on-demand trading session
+
+The central API coordinates the configured product runtimes while keeping their SQLite ledgers and capital separate. Start requires flat healthy ledgers and risk headroom. Opted-in automation requires current reviewed strategy and catalogue scope. PREFLIGHT lets existing adapters obtain rules and fresh market observations while a shared entry gate denies fills. One session timer enforces optional elapsed time, counts only durably committed entries and schedules one bounded shared research batch at a time. Existing product admission independently checks market rules, liquidity, fees, combined exposure, available loss capacity and adaptive leverage.
+
+Stop closes admission synchronously and uses the existing protective exit paths while DRAINING. Disconnect, unresolved drain and emergency stop durably latch admitted products and preserve exposure. Explicit recovery opens only retained positions for reduction. The dashboard reads session status through its existing terminal projection. UTC equity, P&L, closed trade counts and funding remain ledger data.
+
+The live gate is hard locked. Binance request contracts accept a fixture transport and an opaque vault reference. A separate fixture journal commits intent IDs before any mock order submission. Terminal IOC status, actual trade quantities and independently queried protective orders determine receipt state. Spot protects net received inventory with an OCO. One-way isolated Futures uses separate quantity-scoped stop and target algo orders with reduce-only and mark triggers. An uncertain order, rejected protection, unsupported mode or incomplete teardown requires reconciliation. [Runbook and remaining acceptance](TRADING_SESSION_RUNBOOK.md)
+
 ## Configuration and operational limits
 
 ### Binance Spot paper Phase 2

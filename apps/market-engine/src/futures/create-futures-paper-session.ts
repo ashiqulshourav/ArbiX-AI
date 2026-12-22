@@ -109,7 +109,8 @@ function manifest(path: string) {
 
 export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBudget: string,
   hooks: { portfolio: () => PaperPeerRisk & { drawdown: string | null }; onSample: (now: number) => void;
-    researchDecision?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchDecision"] }) {
+    researchDecision?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchDecision"];
+    sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void }) {
   if (environment.ARBIX_FUTURES_PAPER === undefined || environment.ARBIX_FUTURES_PAPER === "0" || readOnlyPreviewEnabled(environment)) return undefined;
   if (environment.ARBIX_FUTURES_PAPER !== "1") throw new Error("ARBIX_FUTURES_PAPER must be 0 or 1.");
   const path = environment.ARBIX_FUTURES_PAPER_DB;

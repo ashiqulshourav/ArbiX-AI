@@ -71,7 +71,8 @@ it("traverses every eligible catalogue row with bounded detail and preserves ope
   const catalogue = Object.assign(({ page }: { page: number }): BinanceCataloguePage => ({
     source: "cached", page, total: rows.length, observedAt: { spot: start, usdm: null }, ignoredRows: 0,
     rows: rows.slice((page - 1) * 25, page * 25),
-  }), { source: "cached" as const, find: (id: string) => rows.find((row) => row.id === id) });
+  }), { source: "cached" as const, find: (id: string) => rows.find((row) => row.id === id),
+    isEligible: (id: string) => rows.some((row) => row.id === id) });
   const detail = vi.fn(async (_id: string) => null);
   let at = start;
   const workspace = new ResearchWorkspace({ interactive: true, catalogue, market: { detail, screen: async (page) => page },
@@ -83,6 +84,8 @@ it("traverses every eligible catalogue row with bounded detail and preserves ope
       expect(workspace.snapshot().screen?.detailed).toBeLessThanOrEqual(2);
     }
     expect(new Set(detail.mock.calls.map(([id]) => id))).toEqual(new Set(rows.map((row) => row.id)));
+    expect(workspace.isEligible(rows[0]!.id)).toBe(true);
+    expect(workspace.isEligible("binance:usdm:T0USDT")).toBe(false);
     expect(detail.mock.calls[0]?.[0]).toBe(rows[0]!.id);
     expect(detail.mock.calls[1]?.[0]).toBe(rows[26]!.id);
   } finally { await workspace.close(); }

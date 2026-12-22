@@ -25,6 +25,7 @@ export class MultiCoinOrderBookManager {
   private books = new Map<string, ManagedOrderBook>();
 
   private connectionStates = new Map<string, OrderBookConnectionState>();
+  private connectionListeners = new Map<string, Set<() => void>>();
 
   private getKey(exchange: MarketExchangeId, symbol: string): string {
     return `${exchange}:${symbol}`;
@@ -61,7 +62,22 @@ export class MultiCoinOrderBookManager {
       throw new Error(`Order book not registered: ${key}`);
     }
 
+    const previous = this.connectionStates.get(key);
     this.connectionStates.set(key, state);
+    if (previous === "connected" && state !== "connected") {
+      for (const listener of this.connectionListeners.get(key) ?? []) listener();
+    }
+  }
+
+  onConnectionLost(exchange: MarketExchangeId, symbol: string, listener: () => void): () => void {
+    const key = this.getKey(exchange, symbol);
+    const listeners = this.connectionListeners.get(key) ?? new Set();
+    listeners.add(listener);
+    this.connectionListeners.set(key, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size) this.connectionListeners.delete(key);
+    };
   }
 
   getConnectionState(

@@ -11,6 +11,7 @@ import { BinanceMarketIntelligence } from "../market/binance-market-intelligence
 import { createFuturesPaperSession, paperPortfolioLimits } from "../futures/create-futures-paper-session.js";
 import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
 import { researchConfiguration, ResearchWorkspace } from "../research/research-workspace.js";
+import { PaperSession } from "../sessions/paper-session.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
@@ -24,13 +25,19 @@ let engineDatabase: SpotSession["engineDatabase"] | undefined;
 let futuresSession: ReturnType<typeof createFuturesPaperSession>;
 let portfolio: PaperTerminalPortfolio | undefined;
 let research: ResearchWorkspace | undefined;
+let tradingSession: PaperSession | undefined;
 let app: ReturnType<typeof buildApiApp> | undefined;
 let terminal: Interface | undefined;
 let shutdownTask: Promise<void> | undefined;
 
-const finishShutdown = createServerShutdown(async () => portfolio ? portfolio.close() : spotRuntime ? spotRuntime.stopForProcessExit()
-  : futuresSession ? (await futuresSession.runtime.stop(), { state: futuresSession.runtime.status.latched ? "ERROR" : "STOPPED",
-    unresolvedExecutionCount: futuresSession.runtime.status.openPositions }) : { state: "STOPPED" }, async () => {
+const finishShutdown = createServerShutdown(async () => {
+  await tradingSession?.halt(false);
+  if (portfolio) return portfolio.close();
+  if (spotRuntime) return spotRuntime.stopForProcessExit();
+  if (!futuresSession) return { state: "STOPPED" };
+  await futuresSession.runtime.stop();
+  return { state: futuresSession.runtime.status.latched ? "ERROR" : "STOPPED", unresolvedExecutionCount: futuresSession.runtime.status.openPositions };
+}, async () => {
   try {
     await app?.close();
   } finally {
@@ -78,7 +85,13 @@ try {
   if (shutdownTask) {
     await shutdownTask;
   } else {
+    const control = {
+      sessionEntry: (now: number) => tradingSession?.blockEntry(now) ?? (tradingSession ? null : "No active paper session."),
+      sessionFault: (reason: string) => tradingSession?.disconnected(reason),
+      onEntry: () => tradingSession?.entryCommitted(),
+    };
     const spot = createSpotPaperSession(environment, {
+      ...control,
       entryGuard: (gross, loss, now) => portfolio?.guardSpot(gross, loss, now) ?? null,
       exitProtection: (now) => portfolio?.lossLimitReached(now) ?? false,
       onSample: (now) => portfolio?.observe(now),
@@ -88,6 +101,7 @@ try {
     });
     if (spot) ({ spotRuntime, engineDatabase } = spot);
     futuresSession = createFuturesPaperSession(environment, spotRuntime?.journal(Date.now()).budget ?? "0", {
+      ...control,
       portfolio: () => portfolio?.forFutures(Date.now()) ??
         { gross: null, loss: null, equity: null, realized: "0", blocked: true, drawdown: null },
       onSample: (now) => portfolio?.observe(now),
@@ -110,8 +124,23 @@ try {
         : futuresSession?.runtime.marketBook(row.symbol),
       openPositions,
     });
-    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized: openPositions, ...configuration });
-    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence, portfolio, research);
+    const prioritized = () => [...new Set([...openPositions(), ...(spotRuntime?.sessionInstruments() ?? []),
+      ...(futuresSession?.runtime.sessionInstruments(Date.now()) ?? [])])];
+    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration });
+    if (portfolio && interactive) {
+      tradingSession = new PaperSession(spotRuntime, futuresSession?.runtime, (now) => {
+        if (spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
+          return "Spot automation needs a current reviewed strategy approval for an enrolled instrument.";
+        }
+        if (futuresSession?.runtime.status.automation && !futuresSession.runtime.sessionInstruments(now).some((id) => research?.isEligible(id))) {
+          return "Futures automation needs an unconsumed eligible reviewed strategy plan.";
+        }
+        const blocker = portfolio!.sessionPreflight(now);
+        if (!blocker) research?.clearSessionFrames();
+        return blocker;
+      }, () => research!.screen());
+    }
+    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence, portfolio, research, tradingSession);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

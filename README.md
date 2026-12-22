@@ -33,13 +33,13 @@ The product catalogue accepts an offline snapshot via `ARBIX_BINANCE_CATALOGUE_P
 
 ## Binance Spot paper profile
 
-The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and a guarded experimental trend strategy. Home counts each fully closed position once on its UTC exit day. Breakeven positions count toward the denominator of win rate. Spot realized net P&L includes the fee-net portion of every persisted exit fill that day, including partial exits. Position marks and unrealized P&L show freshness separately.
+The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and reviewed strategy approvals. Home counts each fully closed position once on its UTC exit day. Breakeven positions count toward the denominator of win rate. Spot realized net P&L includes the fee-net portion of every persisted exit fill that day, including partial exits. Position marks and unrealized P&L show freshness separately.
 
 Select a persisted position for on-demand Binance OHLCV, its protection levels, and up to 12 durable exit markers. The active Futures paper profile distinguishes the mark from executable bid or ask. Use **Refresh chart** for another snapshot after the cache ages. [Binance Spot market data](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints) · [Binance USDⓈ-M Futures market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)
 
 ### Binance Futures paper profile
 
-Futures stays disabled by default. An enabled profile requires its own ledger and reviewed local manifest. The combined Spot and Futures allocation must fit the USD 50 paper ceiling before either can trade. The operator can start or recover each product explicitly. Stop and Emergency Stop apply across both configured products. Home shows recorded equity history, settled UTC activity, open positions, and evaluated conditional paper intents with their rejection reasons. [Futures operating procedure](docs/FUTURES_PAPER_RUNBOOK.md)
+Futures stays disabled by default. An enabled profile requires its own ledger and reviewed local manifest. The combined Spot and Futures allocation must fit the USD 50 paper ceiling. **Start Session**, **Stop New Entries** and **Emergency Stop** control both configured profiles. Home shows recorded equity history, settled UTC activity, open positions and conditional paper intents. [Unified session procedure](docs/TRADING_SESSION_RUNBOOK.md) · [Futures operating procedure](docs/FUTURES_PAPER_RUNBOOK.md)
 
 Use a new PowerShell terminal from the checkout root after closing the earlier launcher. Prepare the verified dashboard once for the new checkout using the documented builder. The following opens an empty, isolated development Spot paper ledger while the engine is STOPPED and automation is off.
 
@@ -54,7 +54,7 @@ $env:ARBIX_SPOT_FEES = 'standard-estimate'
 
 Open [Trading Terminal](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positions). To inspect an existing Spot ledger in read-only mode, close the STOPPED launcher with Enter, keep the same paper database path, set `$env:ARBIX_READ_ONLY_PREVIEW = '1'` and run the same launcher without `-Preview`. This profile requires an existing ledger and disables Spot lifecycle mutations and chart requests to Binance. For a demo without a financial ledger, use [the same launcher with preview mode](#trading-terminal-fixture-preview).
 
-Only a separately supervised Spot session should opt into the strategy using `ARBIX_SPOT_PAPER_AUTOMATION=1` with the preview flag unset. Start is always explicit. Use one or two base symbols in `ARBIX_MARKET_SYMBOLS` with matching [fee configuration](docs/SPOT_FEE_CONFIGURATION.md). Stop with retained inventory latches the session. **Recover open inventory** explicitly opens only the required public books for guarded exits. An off-grid or below-minimum remainder stays in the ledger and blocks reset. Use a fresh development ledger or fixture backend for experimentation. Preserve ledgers and evidence as separate files and leave production deployment gated. [Spot architecture and limits](docs/architecture.md#binance-spot-paper-phase-2)
+Only a separately supervised Spot session should set `ARBIX_SPOT_PAPER_AUTOMATION=1` with the preview flag unset. Start is explicit and requires a current strategy approval and catalogue evidence. Use one or two base symbols in `ARBIX_MARKET_SYMBOLS` with matching fees. **Stop New Entries** drains existing positions through guarded exits. An off-grid or below-minimum remainder stays in the ledger for explicit **Reconcile and Drain** and blocks reset. [Fee configuration](docs/SPOT_FEE_CONFIGURATION.md) · [Unified session procedure](docs/TRADING_SESSION_RUNBOOK.md)
 
 ## Acceptance and historical evidence
 

@@ -4,6 +4,7 @@ import { TERMINAL_PAGE_PATHS, type TerminalInterval, type TerminalSection } from
 import { Icon, type IconName } from "./icons";
 import { StatusBadge } from "./ui";
 import { SpotEngineControl, useTerminalProjection, type TerminalOutlet } from "../pages/TradingTerminal";
+import { TradingSessionControl } from "../pages/TradingSessionControl";
 
 type NavigationItem = { label: string; section: TerminalSection; icon: IconName };
 const navigation: NavigationItem[] = [
@@ -114,7 +115,8 @@ export function DashboardShell() {
             </div>
           </div>
           <div className="topbar__right">
-            {projection?.spotControl ? <SpotEngineControl control={projection.spotControl} stale={!!terminal.error} shared={!!projection.futuresControl} />
+            {projection?.session ? <TradingSessionControl session={projection.session} stale={!!terminal.error} />
+              : projection?.spotControl ? <SpotEngineControl control={projection.spotControl} stale={!!terminal.error} shared={!!projection.futuresControl} />
               : projection?.futuresControl ? <SpotEngineControl product="usdm" control={projection.futuresControl} stale={!!terminal.error} />
                 : projection?.source === "fixture" && <StatusBadge>Read-only · STOPPED</StatusBadge>}
             <StatusBadge tone={projection?.source === "fixture" ? "warning" : "teal"}>

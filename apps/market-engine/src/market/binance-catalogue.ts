@@ -212,5 +212,10 @@ export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; s
     }
     return { source, observedAt, ignoredRows, page: query.page, total, rows };
   };
-  return Object.assign(page, { source, find: (id: string) => entries.get(id)?.instrument });
+  return Object.assign(page, { source, find: (id: string) => entries.get(id)?.instrument,
+    isEligible: (id: string, now = Date.now()) => {
+      const entry = entries.get(id);
+      return !!entry && source === "cached" && entry.instrument.reasons.length === 0 &&
+        !isStale(observedAt[entry.instrument.product]!, now) && (entry.liquidityAt === null || !isStale(entry.liquidityAt, now));
+    } });
 }

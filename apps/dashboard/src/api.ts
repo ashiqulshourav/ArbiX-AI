@@ -1,7 +1,7 @@
 import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
   type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPaperControl, type TerminalPaperOverview,
-  type TerminalPosition, type TerminalProjection,
+  TRADING_SESSION_STATES, type TerminalPosition, type TerminalProjection, type TradingSessionView,
 } from "../../../packages/shared-types/src/terminal";
 import {
   BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_REASONS, binanceInstrumentId,
@@ -650,6 +650,18 @@ export function loadBinanceCataloguePage(query: BinanceCatalogueQuery, signal: A
 
 const terminalFreshness = ["fresh", "stale", "unavailable"] as const;
 
+function decodeTradingSession(value: unknown): TradingSessionView {
+  const session = requireRecord(value, "paper session");
+  if (session.liveEnabled !== false) throw new Error("Unexpected live trading gate state.");
+  return { state: requireOneOf(session.state, TRADING_SESSION_STATES, "session state"),
+    entries: requireCount(session.entries, "filled entries"), openPositions: requireCount(session.openPositions, "open positions"),
+    startedAt: allowNull(session.startedAt, requireTimestamp, "session start"), endsAt: allowNull(session.endsAt, requireTimestamp, "session deadline"),
+    maxTrades: allowNull(session.maxTrades, requireCount, "entry limit"), issue: allowNull(session.issue, requireString, "session issue"),
+    liveEnabled: false,
+    marketReady: requireBoolean(session.marketReady, "market readiness"), canRecover: requireBoolean(session.canRecover, "can recover"),
+    canReset: requireBoolean(session.canReset, "can reset") };
+}
+
 function decodeTerminalProjection(value: unknown): TerminalProjection {
   const snapshot = requireRecord(value, "terminal projection");
   const summary = (value: unknown) => {
@@ -785,6 +797,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   return {
     source, asOf: requireTimestamp(snapshot.asOf, "update time"),
     ...(snapshot.research === undefined ? {} : { research: decodeResearchHome(snapshot.research) }),
+    ...(source === "fixture" || snapshot.session === undefined ? {} : { session: decodeTradingSession(snapshot.session) }),
     spot: allowNull(snapshot.spot, account, "Spot"), futures: allowNull(snapshot.futures, account, "Futures"), total: summary(snapshot.total),
     daily: daily && {
       utcDate: requireNonEmptyString(daily.utcDate, "activity date"), total: requireCount(daily.total, "closed trades"),
@@ -821,4 +834,14 @@ export async function postSpotPaperControl(action: "start" | "stop" | "emergency
     const problem: unknown = await response.json();
     throw new Error(isRecord(problem) && typeof problem.error === "string" ? problem.error : "Paper control failed.");
   }
+}
+
+export async function postTradingSession(action: "start" | "stop" | "emergency-stop" | "recover" | "reset",
+  limits?: { durationMinutes?: number; maxTrades?: number }): Promise<TradingSessionView> {
+  const response = await fetch(`${API_BASE}/terminal/session/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(limits ?? {}),
+  });
+  const value: unknown = await response.json();
+  if (!response.ok) throw new Error(isRecord(value) && typeof value.error === "string" ? value.error : "Session control failed.");
+  return decodeTradingSession(value);
 }

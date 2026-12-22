@@ -1,5 +1,19 @@
 # Testing and acceptance
 
+## Consolidated Task 3 trading sessions and execution
+
+**Offline evidence on base `30d0c88`.** Run these commands from the indicated package directory. The worker limit is one and test files run serially.
+
+| Check | Result |
+| --- | --- |
+| Engine · `node ./node_modules/vitest/vitest.mjs run src/sessions/paper-session.test.ts src/sessions/binance-execution.test.ts src/spot/spot-paper-runtime.test.ts src/futures/futures-paper-runtime.test.ts src/research/research.test.ts --maxWorkers=1 --no-file-parallelism` | 46 passed and one failed initially because the default-off diagnostic lost its specific message. The message was restored. |
+| Engine · `node ./node_modules/vitest/vitest.mjs run src/futures/futures-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism` | 12 passed on the affected runtime, including the reviewed session entry and guarded drain. |
+| Engine · `node ./node_modules/vitest/vitest.mjs run src/research/research.test.ts src/market/binance-catalogue.test.ts --maxWorkers=1 --no-file-parallelism` | 14 passed after integrating the catalogue eligibility check. Across the focused files, 52 distinct engine tests passed. |
+| Dashboard · `node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism` | 12 passed, including canonical session Start and limits, emergency controls and fixture display. |
+| Shared types · `node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit` · Engine and dashboard · `node ./node_modules/typescript/bin/tsc --noEmit` in each | Passed sequentially after aligning the dashboard type import with its workspace convention. |
+
+Fixtures exercise explicit preflight, shared trade-count and duration limits, drain and latch transitions, fee-aware Spot settlement, isolated Futures leverage and reduction, loopback control rejection, native OCO net quantity, reduce-only SL/TP acceptance, rejected protection, unknown outcomes, and SQLite reopen. They use Fastify injection and mocked market and signed-request contracts. No dashboard build, application or exchange feed, private endpoint, credential or real order was used. Supervised paper operation, sustained Windows resource use, actual Binance order and protection behavior, and private reconciliation remain unverified. [Operator procedure](TRADING_SESSION_RUNBOOK.md)
+
 ## Consolidated Task 2 strategy intelligence news and replay
 
 **Offline PASS on the worktree based on `f88fb6f`.** Commands below ran from the stated package directories with one worker and file parallelism disabled. Counts report distinct cases.

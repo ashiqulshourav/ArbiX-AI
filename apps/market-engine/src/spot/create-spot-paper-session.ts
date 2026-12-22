@@ -14,7 +14,8 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     exitProtection?: (now: number) => boolean; onSample?: (now: number) => void;
     researchEntries?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchEntries"];
     researchManaged?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchManaged"];
-    researchDecision?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchDecision"] } = {}) {
+    researchDecision?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchDecision"];
+    sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
   if (resolvePaper03Selection(environment) || environment.ARBIX_ENABLE_PAPER_AUTOMATION === "1" ||

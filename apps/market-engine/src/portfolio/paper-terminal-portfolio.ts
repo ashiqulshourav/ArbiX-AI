@@ -77,6 +77,16 @@ export class PaperTerminalPortfolio {
     return null;
   }
 
+  sessionPreflight(now: number): string | null {
+    const { risk } = this.snapshotRisk(now);
+    if (risk.issue) return risk.issue;
+    if (new Decimal(risk.available).lte(0) || risk.remainingLoss === null || new Decimal(risk.remainingLoss).lte(0) ||
+        new Decimal(risk.budget).gt(this.ceiling) || new Decimal(risk.reserved).gt(0)) {
+      return "Paper account, reservation or portfolio loss preflight failed.";
+    }
+    return null;
+  }
+
   private snapshotRisk(now: number) {
     const sides = this.sides(now);
     const { spot, futures } = sides;

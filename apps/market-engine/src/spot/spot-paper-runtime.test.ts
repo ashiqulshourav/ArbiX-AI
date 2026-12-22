@@ -15,6 +15,7 @@ import { priceSpotFill } from "./spot-paper-pricing.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
 import { SpotStrategyRegistry, createSpotStrategies, spotRegime, type SpotStrategy } from "./strategies.js";
+import { PaperSession } from "../sessions/paper-session.js";
 
 const market = createMarket().exchanges.binance!;
 const nativeFee = loadSpotFeeConfig({ ARBIX_SPOT_FEES: "standard-estimate" })("binance", market.symbol)!;
@@ -82,6 +83,29 @@ async function rising(lastAskSize = "1") {
 
 function current() { return runtime!.projection(Date.now(), 0); }
 function fills() { return database.connection.prepare("SELECT side, reason, quantity FROM spot_fills ORDER BY id").all(); }
+
+it("commits one reviewed Spot entry through the session and drains it with the existing fee-aware executor", async () => {
+  const confirmedAt = Date.now();
+  let session: PaperSession;
+  const engine = openRuntime({}, {
+    sessionEntry: (at) => session.blockEntry(at), onEntry: () => session.entryCommitted(),
+    sessionFault: (reason) => session.disconnected(reason),
+    researchEntries: (id) => [{ id, price: "101", strategy: "trend-following", interval: "1m", confirmedAt,
+      expiresAt: confirmedAt + 60_000, evidence: "Reviewed paper fixture" }],
+  });
+  session = new PaperSession(engine, undefined, () => null, async () => {});
+  try {
+    session.start({ maxTrades: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    await rising();
+    expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 1, openPositions: 1 });
+    expect(fills()).toMatchObject([{ side: "buy" }]);
+    depth("100.35", "100.40");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "session drain" }]);
+    expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 1, openPositions: 0 });
+  } finally { await session.halt(false); }
+});
 
 it("requires reviewed Spot research evidence and consumes a confirmed candle only once", async () => {
   let reviewed = false;

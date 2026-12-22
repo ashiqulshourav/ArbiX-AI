@@ -11,6 +11,9 @@ export function terminalLaunchEnvironment(environment: NodeJS.ProcessEnv, fixtur
 }
 
 export function assertTerminalProductEnvironment(environment: NodeJS.ProcessEnv): void {
+  if (environment.ARBIX_LIVE_TRADING !== undefined && environment.ARBIX_LIVE_TRADING !== "0") {
+    throw new Error("Live trading is locked in this build. Use paper profiles only.");
+  }
   const legacy = Object.keys(environment).find((key) => key.startsWith("ARBIX_PAPER_03_") ||
     ["ARBIX_DATABASE_PATH", "ARBIX_CAPITAL_ALLOCATIONS", "ARBIX_PAPER_WALLET_BASELINE"].includes(key) ||
     ([PAPER_AUTOMATION_ENV, "ARBIX_ENABLE_GATE_PUBLIC_SPOT"].includes(key) && environment[key] !== "0"));

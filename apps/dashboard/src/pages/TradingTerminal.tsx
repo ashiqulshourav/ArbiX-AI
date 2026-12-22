@@ -186,6 +186,8 @@ function PositionDetails({ position, stale }: { position: TerminalPosition; stal
       {paper && <div><dt>Settled P&L · USDT</dt><dd><PaperPnl value={paper.realizedPnl} /></dd></div>}
       <div><dt>Stop-loss</dt><dd>{display(position.stopLoss)}</dd></div>
       <div><dt>Take-profit</dt><dd>{display(position.takeProfit)}</dd></div>
+      {paper && paper.state !== "closed" && <div><dt>Protection</dt><dd>{paper.state === "exit pending" ? paper.detail ?? "Guarded exit pending" :
+        position.stopLoss && position.takeProfit ? "Paper SL/TP recorded" : "Protection unavailable"}</dd></div>}
       <div><dt>Strategy</dt><dd>{paper?.strategy ?? details?.strategy ?? "Unavailable"}</dd></div>
       <div><dt>Entered (UTC)</dt><dd>{formatTime(paper?.enteredAt ?? details?.enteredAt ?? null)}</dd></div>
       {paper && <>
@@ -302,7 +304,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {projection && section === "spot" && <Portfolio projection={projection} stale={!!error} product="spot" />}
       {section === "futures" && <>
         {projection?.futuresControl ? <SectionCard title="Futures paper execution">
-          <SpotEngineControl control={projection.futuresControl} product="usdm" shared={!!projection.spotControl} stale={!!error} />
+          {!projection.session && <SpotEngineControl control={projection.futuresControl} product="usdm" shared={!!projection.spotControl} stale={!!error} />}
         </SectionCard> : <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
           <p>USDⓈ-M execution and leverage controls are unavailable. Fixture balances illustrate the Futures layout.</p>
         </SectionCard>}

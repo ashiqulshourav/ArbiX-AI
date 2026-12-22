@@ -80,6 +80,7 @@ export class ResearchWorkspace {
   private lastNewsRefresh = -Infinity;
   private lastScreen = -Infinity;
   private priorityCursor = 0;
+  private frameGeneration = 0;
 
   constructor(private readonly settings: Settings) {
     this.news = new NewsEvidence(settings.news ?? []);
@@ -119,6 +120,7 @@ export class ResearchWorkspace {
   }
 
   approvedSpot(id: BinanceInstrumentId, at: number) {
+    if (!this.hasSpotApproval(id, at)) return [];
     return (this.settings.approvals ?? []).flatMap((approval) => {
       if (approval.id !== id || approval.expiresAt <= at) return [];
       const frame = this.current(id, at, approval.interval);
@@ -132,8 +134,22 @@ export class ResearchWorkspace {
     return this.settings.approvals?.some((item) => item.id === id) ?? false;
   }
 
+  hasSpotApproval(id: BinanceInstrumentId, now: number): boolean {
+    return this.isEligible(id) && (this.settings.approvals?.some((item) => item.id === id && item.expiresAt > now) ?? false);
+  }
+
+  isEligible(id: BinanceInstrumentId): boolean {
+    return this.settings.catalogue.find(id)?.quoteAsset === "USDT" && this.settings.catalogue.isEligible(id, this.clock());
+  }
+
+  clearSessionFrames(): void {
+    this.frameGeneration++;
+    this.frames.clear();
+  }
+
   paperDecision(key: string, id: BinanceInstrumentId, side: "LONG" | "SHORT", at: number, entered = false,
     interval: TerminalInterval = "1m"): ResearchSignal | "hold" | "exit" | "unavailable" {
+    if (!entered && !this.isEligible(id)) return "unavailable";
     const name = RESEARCH_STRATEGIES.find((item) => key === `${item}@1`);
     const frame = this.current(id, at, interval);
     if (!name || !frame) return "unavailable";
@@ -159,6 +175,7 @@ export class ResearchWorkspace {
   }
 
   private async screenOnce() {
+    const generation = this.frameGeneration;
     const query = { search: "", product: "all", eligibility: "eligible", page: this.page } as const;
     const page = await this.settings.market.screen(this.settings.catalogue(query), "all", true);
     this.shutdown.signal.throwIfAborted();
@@ -180,7 +197,7 @@ export class ResearchWorkspace {
       const detail = await this.settings.market.detail(id, "1m", undefined, { context: "5m" });
       this.shutdown.signal.throwIfAborted();
       if (!detail) continue;
-      for (const value of this.observe(detail, true)) {
+      for (const value of this.observe(detail, generation === this.frameGeneration)) {
         if (id !== chosen) continue; // A separately prioritized holding supplies exit context, not new eligibility.
         const key = `${id}:${value.strategyId}`;
         this.signals.delete(key);

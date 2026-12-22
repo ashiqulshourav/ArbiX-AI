@@ -30,4 +30,4 @@ If verification reports a missing or stale bundle, run the same preparation comm
 
 Open [Home](http://127.0.0.1:5173/) and [Markets](http://127.0.0.1:5173/markets). Confirm **DEMO DATA** and **Read-only · STOPPED**. In Markets, search **SOL** to see both products. The preview cannot start a feed even if the launcher shell contains Spot opt-in settings. Press **Enter** in the launch terminal and wait for `ArbiX API closed. No paper ledger was opened.`
 
-For an approved Spot paper session, close the preview and follow the [Spot profile instructions](../README.md#binance-spot-paper-profile) using the same launcher without `-Preview`. Home and Positions now use `/` and `/positions`. Any prior Vite preview commands and the duplicate `/terminal` and `/terminal/positions` dashboard routes are retired. The `/api/terminal` API remains the active terminal data path.
+For an approved paper session, close the preview and follow the unified session runbook using the same launcher without `-Preview`. Home and Positions use `/` and `/positions`. The `/api/terminal` API remains the active terminal data path. [Trading session procedure](TRADING_SESSION_RUNBOOK.md)

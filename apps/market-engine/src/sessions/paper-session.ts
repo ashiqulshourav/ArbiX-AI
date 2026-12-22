@@ -1,0 +1,205 @@
+import type { TerminalPaperControl, TradingSessionView } from "@arbix/shared-types";
+
+interface Product {
+  readonly status: TerminalPaperControl;
+  start(recovery?: boolean): void | Promise<void>;
+  stop(emergency?: boolean): Promise<void>;
+  reset(): void;
+  sessionDrain(): void;
+  sessionReady(now: number): boolean;
+}
+
+const preflightMs = 30_000;
+const drainMs = 60_000;
+const cadence = 1_000;
+const screenCadence = 5_000;
+
+function limit(value: unknown, name: string, maximum: number): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
+    throw new Error(`Invalid ${name}. Enter a whole number from 1 to ${maximum}.`);
+  }
+  return value;
+}
+
+export class PaperSession {
+  private readonly products: readonly Product[];
+  private phase: TradingSessionView["state"] = "STOPPED";
+  private startedAt: number | null = null;
+  private endsAt: number | null = null;
+  private maxTrades: number | null = null;
+  private entries = 0;
+  private issue: string | null = null;
+  private deadline = 0;
+  private nextScreen = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private startup?: Promise<void>;
+  private stopping?: Promise<void>;
+  private screening?: Promise<void>;
+  private marketReady = false;
+
+  constructor(spot: Product | undefined, futures: Product | undefined, private readonly preflight: (at: number) => string | null,
+    private readonly screen: () => Promise<void>, private readonly clock = Date.now) {
+    this.products = [spot, futures].filter((product): product is Product => product !== undefined);
+  }
+
+  snapshot(): TradingSessionView {
+    const openPositions = this.products.reduce((count, product) => count + product.status.openPositions, 0);
+    const detected = this.products.find((product) => product.status.latched || product.status.openPositions > 0);
+    const state = (this.phase === "STOPPED" || this.phase === "SAFE_TO_EXIT") && detected ? "RECOVERY_REQUIRED" : this.phase;
+    const recovery = state === "RECOVERY_REQUIRED" && !this.stopping && !this.startup;
+    return { state, openPositions, issue: this.issue ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
+      startedAt: this.startedAt, endsAt: this.endsAt, maxTrades: this.maxTrades, entries: this.entries,
+      liveEnabled: false, marketReady: this.marketReady,
+      canRecover: recovery && openPositions > 0 && this.products.every((product) => !product.status.openPositions || product.status.canRecover),
+      canReset: recovery && openPositions === 0 && this.products.every((product) => product.status.canStart || product.status.canReset) };
+  }
+
+  start(body: unknown): TradingSessionView {
+    if (!this.products.length || this.startup || this.stopping ||
+        !["STOPPED", "SAFE_TO_EXIT"].includes(this.snapshot().state) || this.products.some((product) => !product.status.canStart)) {
+      throw new Error("Session Start requires healthy, stopped, flat paper ledgers.");
+    }
+    if (typeof body !== "object" || !body || Array.isArray(body)) throw new Error("Supply a session configuration object.");
+    const data = body as Record<string, unknown>;
+    if (Object.keys(data).some((key) => key !== "durationMinutes" && key !== "maxTrades")) throw new Error("Unknown paper session option.");
+    const minutes = limit(data.durationMinutes, "session duration in minutes", 480);
+    const trades = limit(data.maxTrades, "maximum entry count", 1000);
+    const now = this.clock();
+    const blocker = this.preflight(now);
+    if (blocker) { this.issue = blocker; throw new Error(blocker); }
+    this.maxTrades = trades;
+    this.entries = 0;
+    this.startedAt = null;
+    this.endsAt = null;
+    this.issue = null;
+    this.marketReady = false;
+    this.phase = "PREFLIGHT";
+    this.deadline = now + preflightMs;
+    this.begin(this.products, false);
+    this.schedule(minutes);
+    return this.snapshot();
+  }
+
+  private begin(products: readonly Product[], recovery: boolean): void {
+    this.startup = Promise.allSettled(products.map(async (product) => product.start(recovery))).then((settled) => {
+      if (settled.some((result) => result.status === "rejected") && !this.stopping) {
+        const failed = settled.find((result) => result.status === "rejected");
+        this.trip(failed?.status === "rejected" && failed.reason instanceof Error ? failed.reason.message : "Paper preflight failed.");
+      }
+    }).finally(() => { this.startup = undefined; });
+  }
+
+  private schedule(minutes: number | null = null): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      if (this.advance(this.clock(), minutes)) this.schedule(minutes);
+    }, cadence);
+    this.timer.unref();
+  }
+
+  private advance(at: number, minutes: number | null): boolean {
+    switch (this.phase) {
+      case "PREFLIGHT":
+        if (at >= this.deadline) { this.trip("Paper preflight timed out waiting for fresh market data."); return false; }
+        if (this.startup || !this.products.every((product) => product.sessionReady(at))) return true;
+        this.marketReady = true;
+        this.phase = "RUNNING";
+        this.startedAt = at;
+        this.endsAt = minutes === null ? null : at + minutes * 60_000;
+        this.nextScreen = at;
+        return true;
+      case "RUNNING":
+        if (this.blockEntry(at)) return true;
+        if (!this.screening && at >= this.nextScreen) {
+          this.nextScreen = at + screenCadence;
+          this.screening = Promise.resolve().then(() => this.screen()).catch(() => {
+            if (this.phase === "RUNNING") this.issue = "Market screening unavailable. Entries still require fresh reviewed evidence.";
+          }).finally(() => { this.screening = undefined; });
+        }
+        return true;
+      case "DRAINING":
+        if (!this.startup && this.products.every((product) => product.status.openPositions === 0)) {
+          void this.halt(false);
+          return false;
+        }
+        if (at >= this.deadline) { this.trip("Drain timed out. Unresolved positions require explicit recovery."); return false; }
+        return true;
+      default: return false;
+    }
+  }
+
+  blockEntry(at: number): string | null {
+    if (this.phase !== "RUNNING") return "Session is closed to new entries.";
+    if (this.products.some((product) => !product.sessionReady(at))) {
+      this.trip("Fresh session market data lost. Reconcile before starting again.");
+      return "Session market data is unavailable.";
+    }
+    if (this.endsAt !== null && at >= this.endsAt) {
+      this.drain("Session duration reached.");
+      return "Session duration reached.";
+    }
+    if (this.maxTrades !== null && this.entries >= this.maxTrades) {
+      this.drain("Session entry limit reached.");
+      return "Session entry limit reached.";
+    }
+    return null;
+  }
+
+  entryCommitted(): void {
+    this.entries++;
+    if (this.maxTrades !== null && this.entries >= this.maxTrades) this.drain("Session entry limit reached.");
+  }
+
+  drain(reason = "Operator stopped new entries."): void {
+    if (this.phase === "PREFLIGHT") { void this.halt(false, reason); return; }
+    if (this.phase !== "RUNNING") return;
+    this.phase = "DRAINING";
+    this.issue = reason;
+    this.deadline = this.clock() + drainMs;
+    for (const product of this.products) product.sessionDrain();
+  }
+
+  disconnected(reason: string): void {
+    if (this.phase === "RUNNING" || this.phase === "DRAINING") this.trip(reason);
+  }
+
+  private trip(reason: string): void { void this.halt(true, reason); }
+
+  halt(emergency: boolean, reason?: string): Promise<void> {
+    clearTimeout(this.timer);
+    if (emergency) this.phase = "RECOVERY_REQUIRED";
+    else if (this.phase !== "RECOVERY_REQUIRED") this.phase = "DRAINING";
+    this.marketReady = false;
+    if (reason) this.issue = reason;
+    if (this.stopping) {
+      if (emergency) return Promise.allSettled([this.stopping, ...this.products.map(async (product) => product.stop(true))]).then(() => {});
+      return this.stopping;
+    }
+    return this.stopping = Promise.allSettled(this.products.map(async (product) => product.stop(emergency))).then(async (results) => {
+      await this.startup;
+      if (results.some((result) => result.status === "rejected")) {
+        this.phase = "RECOVERY_REQUIRED";
+        this.issue = "A paper runtime could not confirm safe teardown.";
+      }
+      if (this.phase !== "RECOVERY_REQUIRED") this.phase = this.products.some((product) => product.status.latched || product.status.openPositions)
+        ? "RECOVERY_REQUIRED" : "SAFE_TO_EXIT";
+    }).finally(() => { this.stopping = undefined; });
+  }
+
+  recover(): void {
+    if (!this.snapshot().canRecover) throw new Error("The paper ledgers cannot start reduce-only reconciliation.");
+    this.phase = "DRAINING";
+    this.issue = "Explicit reduce-only reconciliation in progress.";
+    this.deadline = this.clock() + drainMs;
+    this.begin(this.products.filter((product) => product.status.openPositions > 0), true);
+    this.schedule();
+  }
+
+  reset(): void {
+    if (!this.snapshot().canReset) throw new Error("Reset requires reconciled, flat and stopped ledgers.");
+    for (const product of this.products) if (product.status.canReset) product.reset();
+    this.phase = "STOPPED";
+    this.issue = null;
+  }
+}

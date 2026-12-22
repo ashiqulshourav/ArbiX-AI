@@ -96,6 +96,22 @@ export interface TerminalPaperControl {
   canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
 }
 
+export const TRADING_SESSION_STATES = ["STOPPED", "PREFLIGHT", "RUNNING", "DRAINING", "SAFE_TO_EXIT", "RECOVERY_REQUIRED"] as const;
+
+export interface TradingSessionView {
+  state: typeof TRADING_SESSION_STATES[number];
+  startedAt: number | null;
+  endsAt: number | null;
+  maxTrades: number | null;
+  entries: number;
+  openPositions: number;
+  issue: string | null;
+  liveEnabled: false;
+  marketReady: boolean;
+  canRecover: boolean;
+  canReset: boolean;
+}
+
 export interface TerminalOpportunity {
   instrumentId: TerminalInstrumentId;
   side: "BUY" | "SELL" | "LONG" | "SHORT";
@@ -128,6 +144,7 @@ export interface TerminalProjection {
   futuresControl?: TerminalPaperControl;
   paperOverview?: TerminalPaperOverview;
   research?: ResearchHomeSummary;
+  session?: TradingSessionView;
   total: {
     equity: string | null;
     realizedPnl: string;

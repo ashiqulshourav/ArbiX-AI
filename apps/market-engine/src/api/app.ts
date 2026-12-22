@@ -12,6 +12,7 @@ import { readRegimeContext, readRegimeThresholds } from "../market/market-regime
 import { readStructureSettings } from "../market/market-structure.js";
 import type { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
 import { ResearchWorkspace } from "../research/research-workspace.js";
+import type { PaperSession } from "../sessions/paper-session.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
@@ -22,6 +23,7 @@ export function buildApiApp(
   intelligence = new BinanceMarketIntelligence(catalogue),
   paper?: PaperTerminalPortfolio,
   research = new ResearchWorkspace({ interactive: false, market: intelligence, catalogue }),
+  tradingSession?: PaperSession,
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -46,8 +48,9 @@ export function buildApiApp(
     const projection = paper || spot
       ? { ...(paper ?? spot)!.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
       : terminalFixture(Date.now(), page, chart, frame, periods);
-    return reply.header("Cache-Control", "no-store").send(terminalOnly && page === undefined && chart === undefined
-      ? { ...projection, research: research.home() } : projection);
+    return reply.header("Cache-Control", "no-store").send({ ...projection,
+      ...(terminalOnly && page === undefined && chart === undefined && { research: research.home() }),
+      ...(tradingSession && { session: tradingSession.snapshot() }) });
   });
 
   app.post<{ Params: { action: string }; Querystring: { product?: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
@@ -63,6 +66,13 @@ export function buildApiApp(
       return reply.code(403).send({ error: "Spot paper controls require a same-origin loopback JSON request." });
     }
     try {
+      if (tradingSession) {
+        if (request.params.action === "emergency-stop") {
+          await tradingSession.halt(true, "Operator emergency stop.");
+          return tradingSession.snapshot();
+        }
+        return reply.code(409).send({ error: "Use the unified trading session controls." });
+      }
       switch (request.params.action) {
         case "start": await engine.start(); break;
         case "recover": await engine.start(true); break;
@@ -88,6 +98,27 @@ export function buildApiApp(
 
   if (terminalOnly) {
     app.addHook("onClose", async () => { await Promise.all([intelligence.close(), research.close()]); });
+    app.post<{ Params: { action: string } }>(`${prefix}/terminal/session/:action`, async (request, reply) => {
+      if (!tradingSession) return reply.code(409).send({ error: "Trading sessions are unavailable in the read-only profile." });
+      const host = request.headers.host ?? "";
+      if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||
+          request.headers.origin && request.headers.origin !== `http://${host}` || request.headers["content-type"] !== "application/json") {
+        return reply.code(403).send({ error: "Session controls require a same-origin loopback JSON request." });
+      }
+      try {
+        switch (request.params.action) {
+          case "start": tradingSession.start(request.body); break;
+          case "stop": tradingSession.drain(); break;
+          case "emergency-stop": await tradingSession.halt(true, "Operator emergency stop."); break;
+          case "recover": tradingSession.recover(); break;
+          case "reset": tradingSession.reset(); break;
+          default: return reply.code(404).send({ error: "Unknown session action." });
+        }
+        return reply.header("Cache-Control", "no-store").send(tradingSession.snapshot());
+      } catch (error) {
+        return reply.code(409).send({ error: error instanceof Error ? error.message : "Session control failed." });
+      }
+    });
     app.get(`${prefix}/terminal/research`, async (_request, reply) =>
       reply.header("Cache-Control", "no-store").send(research.snapshot()));
     app.post<{ Params: { action: string } }>(`${prefix}/terminal/research/:action`, async (request, reply) => {

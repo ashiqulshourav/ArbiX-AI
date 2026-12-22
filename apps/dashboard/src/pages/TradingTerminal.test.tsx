@@ -10,6 +10,29 @@ import { TERMINAL_INTERVALS, type TerminalProjection } from "../../../../package
 import type { ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
 import { DashboardRoutes } from "../App";
 
+it("uses one paper session control for optional limits and keeps Emergency Stop available", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const session = { state: "STOPPED" as const, startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,
+    issue: null, liveEnabled: false as const, marketReady: false, canRecover: false, canReset: false };
+  const fetcher = vi.fn(async (path: string, input?: RequestInit) => {
+    if (input?.method === "POST") return Response.json(session);
+    if (path === "/api/terminal") return Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", session });
+    throw new Error("Unexpected route.");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
+  fireEvent.change(control.getByRole("spinbutton", { name: "Session minutes" }), { target: { value: "15" } });
+  fireEvent.change(control.getByRole("spinbutton", { name: "Max entries" }), { target: { value: "2" } });
+  await act(async () => { fireEvent.click(control.getByRole("button", { name: "Start Session" })); });
+  expect(fetcher.mock.calls).toContainEqual(["/api/terminal/session/start", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: '{"durationMinutes":15,"maxTrades":2}',
+  }]);
+  await act(async () => { fireEvent.click(control.getByRole("button", { name: "Emergency Stop" })); });
+  expect(fetcher.mock.calls.some(([path]) => path === "/api/terminal/session/emergency-stop")).toBe(true);
+  expect(screen.queryByRole("button", { name: "Start Spot" })).toBeNull();
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
