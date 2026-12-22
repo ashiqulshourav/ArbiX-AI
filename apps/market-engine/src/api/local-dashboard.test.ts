@@ -1,13 +1,17 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAPER03_ETH_MARK_ENV, PAPER03_MARK_ENV, PAPER03_PAIR_ENV } from "../ops/paper03-profile.js";
-import { loadLocalDashboard, preparePaper03Dashboard } from "./local-dashboard.js";
+import { loadLocalDashboard, preparePaper03Dashboard, verifyPaper03Dashboard } from "./local-dashboard.js";
 
 vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
 
 const spawnBuild = vi.mocked(spawn);
 const preview = { ARBIX_READ_ONLY_PREVIEW: "1" };
@@ -15,6 +19,14 @@ const paper03 = { [PAPER03_MARK_ENV]: "100000" };
 const ethTrial = { [PAPER03_PAIR_ENV]: "ETH/USDT", [PAPER03_ETH_MARK_ENV]: "2500" };
 const cachePath = join("tmp", "arbix-paper-03-dashboard");
 const bundlePath = join("assets", "index-fixture.js");
+const dashboardInput = join("apps", "dashboard", "src", "main.tsx");
+const rename = vi.mocked(renameSync);
+
+function refusePublication(): void {
+  rename.mockImplementationOnce(() => {
+    throw Object.assign(new Error("Windows refused to replace the receipt"), { code: "EPERM" });
+  });
+}
 
 function write(path: string, content: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -47,6 +59,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
       "apps/dashboard/node_modules/vite/package.json",
     ]) write(join(checkout, file), "{}");
     spawnBuild.mockReset();
+    rename.mockReset();
   });
 
   afterEach(() => rmSync(temp, { recursive: true, force: true }));
@@ -56,17 +69,75 @@ describe("local PAPER-03 dashboard artifacts", () => {
     const output = await preparePaper03Dashboard(checkout);
     expect(spawnBuild).toHaveBeenCalledExactlyOnceWith(process.execPath, expect.arrayContaining(["build"]),
       expect.objectContaining({ env: expect.objectContaining({ NODE_ENV: "production", VITE_API_BASE_URL: "/api", VITE_LIGHTWEIGHT_POLLING: "1" }) }));
-    expect(output).toBe(join(checkout, cachePath));
+    expect(dirname(output)).toBe(join(checkout, cachePath));
 
     await expect(loadLocalDashboard(paper03, checkout)).resolves.toBe(output);
     await expect(loadLocalDashboard(ethTrial, checkout)).resolves.toBe(output);
     await expect(loadLocalDashboard(preview, checkout)).resolves.toBe(output);
+    expect(verifyPaper03Dashboard(checkout)).toBe(output);
+    await expect(preparePaper03Dashboard(checkout)).resolves.toBe(output);
     expect(spawnBuild).toHaveBeenCalledOnce();
 
+    write(join(checkout, dashboardInput), "// changed dashboard input");
     mockBuild(1);
     await expect(preparePaper03Dashboard(checkout)).rejects.toThrow("exit code 1");
+    await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("build inputs changed");
+    write(join(checkout, dashboardInput), "{}");
     await expect(loadLocalDashboard(paper03, checkout)).resolves.toBe(output);
     expect(spawnBuild).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves the active receipt on EPERM and publishes the complete staged build without recompiling", async () => {
+    mockBuild();
+    const first = await preparePaper03Dashboard(checkout);
+    const receiptPath = join(checkout, cachePath, "build-receipt.json");
+    const originalReceipt = readFileSync(receiptPath, "utf8");
+    write(join(checkout, dashboardInput), "// changed dashboard input");
+
+    mockBuild();
+    refusePublication();
+    await expect(preparePaper03Dashboard(checkout)).rejects.toThrow("Verified build retained");
+    expect(readFileSync(receiptPath, "utf8")).toBe(originalReceipt);
+    expect(readFileSync(join(first, bundlePath), "utf8")).toBe("// fixture dashboard bundle");
+    await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("build inputs changed");
+    expect(spawnBuild).toHaveBeenCalledTimes(2);
+
+    const published = await preparePaper03Dashboard(checkout);
+    expect(published).not.toBe(first);
+    await expect(loadLocalDashboard(paper03, checkout)).resolves.toBe(published);
+    expect(rename.mock.calls.every(([from, to]) =>
+      String(from).endsWith("build-receipt.json") && String(to) === receiptPath)).toBe(true);
+    expect(spawnBuild).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a corrupt staged build without exposing it to prebuilt-only launch", async () => {
+    mockBuild();
+    refusePublication();
+    await expect(preparePaper03Dashboard(checkout)).rejects.toThrow("Verified build retained");
+    const cache = join(checkout, cachePath);
+    const [staged] = readdirSync(cache);
+    write(join(cache, staged!, bundlePath), "// modified after preparation");
+    await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("requires a verified prebuilt dashboard");
+    expect(spawnBuild).toHaveBeenCalledOnce();
+
+    mockBuild();
+    const published = await preparePaper03Dashboard(checkout);
+    expect(published).not.toBe(join(cache, staged!));
+    expect(verifyPaper03Dashboard(checkout)).toBe(published);
+    expect(spawnBuild).toHaveBeenCalledTimes(2);
+  });
+
+  it("continues to verify legacy receipts tied to this checkout", async () => {
+    mockBuild();
+    const current = await preparePaper03Dashboard(checkout);
+    const cache = join(checkout, cachePath);
+    const receiptPath = join(cache, "build-receipt.json");
+    const { checkout: owner, inputs, artifacts } = JSON.parse(readFileSync(receiptPath, "utf8"));
+    cpSync(join(current, "index.html"), join(cache, "index.html"));
+    cpSync(join(current, "assets"), join(cache, "assets"), { recursive: true });
+    write(receiptPath, JSON.stringify({ version: 1, checkout: owner, inputs, artifacts }));
+    await expect(loadLocalDashboard(paper03, checkout)).resolves.toBe(cache);
+    expect(spawnBuild).toHaveBeenCalledOnce();
   });
 
   it("refuses a missing prebuild and reports the separate preparation command", async () => {
@@ -85,6 +156,12 @@ describe("local PAPER-03 dashboard artifacts", () => {
     const otherCheckout = join(temp, "other-checkout");
     cpSync(checkout, otherCheckout, { recursive: true });
     await expect(loadLocalDashboard(paper03, otherCheckout)).rejects.toThrow("does not match this checkout");
+
+    const receiptPath = join(checkout, cachePath, "build-receipt.json");
+    const receipt = readFileSync(receiptPath, "utf8");
+    write(receiptPath, JSON.stringify({ ...JSON.parse(receipt), directory: "../unowned" }));
+    await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("Invalid dashboard build directory");
+    write(receiptPath, receipt);
 
     write(join(output, bundlePath), "// tampered bundle");
     await expect(loadLocalDashboard(paper03, checkout)).rejects.toThrow("build artifacts changed");

@@ -968,3 +968,27 @@ The proposed fresh-ledger seed is 10 USDT and 0.00021554 BTC at each venue, wort
 | NOT OBSERVED | Runtime trial | No application, trial ledger, Start, feed, automation or trade ran. Actual selected sizes and funding, recheck, timed Stop, settlement and reopen remain unobserved. |
 
 The approved 90-second trial remains unused. A verified dashboard prebuild and explicit operator confirmation of the preflight are required before launch. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Windows PAPER-03 dashboard receipt publication
+
+Investigated on the worktree based on `8799c73` on 2026-12-22 UTC. The previous log identifies `EPERM` at the second directory rename, from `tmp/arbix-paper-03-build-KEITqv/build` to `tmp/arbix-paper-03-dashboard`. Compilation, output hashing, receipt creation and moving the prior directory into staging had already completed. The `finally` cleanup then discarded both staged directories. A normal development bundle contained the same asset filenames but lacked a preparation receipt, so its checkout and build provenance could not be verified. [Original preparation log](../tmp/paper-03-bidirectional-preflight-550e79373159446a9056da6e3e3f2c03/dashboard-preparation.log)
+
+At investigation time the destination and both staged directories were absent. No ArbiX process or listener on 5173 or 3001 was detected. The scratch directory showed no deny entries. Fresh scratch probes successfully performed both directory renames and an atomic receipt replacement. The original Windows refusal could not be reproduced or attributed to a specific process, stale handle or ACL from the retained evidence. An elevated Restart Manager query found no holders on the newly published files. [Rename probes](../tmp/arbix-dashboard-rename-probe-pFqEw0/probe-result.json) · [Published file holders](../tmp/arbix-dashboard-rename-probe-pFqEw0/published-artifact-holders.json)
+
+The corrected preparation builds directly in a unique checkout-local directory. It verifies the inputs and complete assets, then publishes an atomic receipt that identifies that directory. A failed receipt rename preserves any active receipt and the verified staged build. The next explicit preparation revalidates and reuses that build when the inputs still match. The loader continues to accept a valid legacy receipt and rejects missing, incomplete, stale or foreign artifacts without invoking Vite.
+
+| Check | Result |
+| --- | --- |
+| Focused serial dashboard artifact tests | 7 passed. Covered the normal and preview paths, legacy receipts, stale or corrupt assets, foreign checkout and directory rejection, and injected `EPERM` followed by publish-only recovery. |
+| Market engine typecheck | Passed. |
+| Checkout prebuild | One necessary compilation completed in 191 ms. The preparation command exited 0 at 09:00:05.291 UTC and published `tmp/arbix-paper-03-dashboard/build-OqESfF`. [Build log](../tmp/arbix-dashboard-rename-probe-pFqEw0/dashboard-preparation.log) · [Timing](../tmp/arbix-dashboard-rename-probe-pFqEw0/dashboard-build-timing.json) |
+| Verify-only and prebuilt-only | The `--verify` command passed. The actual loader accepted the same checkout, input fingerprint and asset fingerprint for both the bidirectional PAPER-03 profile and read-only preview. [Verify-only log](../tmp/arbix-dashboard-rename-probe-pFqEw0/dashboard-verify.log) · [Loader evidence](../tmp/arbix-dashboard-rename-probe-pFqEw0/prebuilt-only-check.log) |
+
+```powershell
+pnpm --filter @arbix/market-engine exec vitest run src/api/local-dashboard.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/market-engine typecheck
+pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts
+pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts --verify
+```
+
+The verification opened no API listener, dashboard, feed or trial ledger and made no exchange request. The approved bidirectional trial remains unused. PAPER-03 execution acceptance and OPS-02 remain pending.

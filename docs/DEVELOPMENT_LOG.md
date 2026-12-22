@@ -300,3 +300,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added the opt-in Binance–Bybit bidirectional seed and up to three funded shared sizes. The fee model rounds cumulative base buy fees and quote sell fees, and the durable context preserves the model across reopen. Partial and unmatched fixtures verified inventory, P&L and hold release through the existing executor.
 - On the worktree based on `a70845b`, 32 focused engine and five dashboard cases passed serially with both typechecks. Reviewed the public fee conventions and recorded OKX evidence. OKX's separate market-order quote floor remains unverified. No build, public feed, or market trial ran. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#received-asset-fees-and-bidirectional-paper-03)
+
+## 2026-12-22 | Windows PAPER-03 dashboard receipt publication
+
+- Traced the previous `EPERM` to the completed bundle's directory rename after the old output moved aside. The new preparation publishes only a receipt after verifying the completed bundle. A failed publish keeps a reusable verified staging directory. The original Windows refusal could not be tied to a specific holder or ACL.
+- On the worktree based on `8799c73`, seven focused serial tests and engine typecheck passed. One necessary rebuild published successfully. The verify-only command and actual bidirectional and preview loaders accepted the artifact. No listener, feed, exchange request or trial ran. [Evidence](TESTING_AND_ACCEPTANCE.md#windows-paper-03-dashboard-receipt-publication)

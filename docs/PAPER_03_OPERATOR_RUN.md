@@ -10,14 +10,20 @@ The profile uses at most a 40 USDT paired limit and honors a lower protected sta
 
 ## Prepare the dashboard separately
 
-From the repository root, close any other ArbiX session and prepare the dashboard once when the PC has capacity. With the existing dependencies installed, this foreground command only builds and records the lightweight dashboard under checkout scratch. It holds the same checkout lock as the launcher. It starts no API or feeds and makes no exchange requests.
+From the repository root, close any other ArbiX session and verify the current prebuild with the command below. The check holds the checkout lock and exits without building or opening a listener.
+
+```powershell
+pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts --verify
+```
+
+If the prebuild is missing or stale, run the preparation command when the PC has capacity. It reuses a verified current build or one left staged by a refused publication. Otherwise it builds once. It verifies the assets inside checkout scratch before publishing the receipt. A refused receipt rename leaves the complete build available to the next explicit preparation.
 
 ```powershell
 pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts
 if ($LASTEXITCODE -ne 0) { throw 'PAPER-03 dashboard preparation failed.' }
 ```
 
-Trial launch, reopen and read-only preview require this verified prebuild from the same checkout. They refuse missing, stale or mismatched artifacts before opening the paper database or listening. If refused, close other ArbiX sessions, allow the PC to settle, and run the preparation command separately. Ordinary launches with the preview flag and PAPER-03 profile unset retain their normal build workflow.
+Trial launch, reopen and read-only preview require this verified prebuild from the same checkout. They refuse missing, stale or mismatched artifacts before opening the paper database or listening. Ordinary launches with the preview flag and PAPER-03 profile unset retain their normal build workflow. [Windows publication verification](TESTING_AND_ACCEPTANCE.md#windows-paper-03-dashboard-receipt-publication)
 
 ## Preview the dashboard with feeds off
 

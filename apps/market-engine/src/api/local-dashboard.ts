@@ -5,7 +5,7 @@ import {
   realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, extname, join, relative } from "node:path";
+import { basename, dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { resolvePaper03Selection } from "../ops/paper03-profile.js";
@@ -18,6 +18,7 @@ const pages = ["/", "/markets", "/scanner", "/order-books", "/paper-trading", "/
 const assetTypes: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 const prebuiltDirectory = "arbix-paper-03-dashboard";
 const receiptFile = "build-receipt.json";
+const buildDirectoryPattern = /^build-[a-zA-Z0-9]{6}$/;
 const preparationCommand = "pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts";
 const dashboardInputs = [
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json",
@@ -95,43 +96,83 @@ function outputFingerprint(output: string): string {
   return hash;
 }
 
+function verifyReceipt(root: string, cache: string, receipt: string, inputs: string, stagedBuild?: string): string {
+  if (!lstatSync(receipt).isFile()) throw new Error("Invalid build receipt.");
+  const { version, checkout, inputs: recordedInputs, artifacts, directory } = JSON.parse(readFileSync(receipt, "utf8"));
+  if ((version !== 1 && version !== 2) || checkout !== root) throw new Error("Build receipt does not match this checkout.");
+  if (recordedInputs !== inputs) throw new Error("Dashboard build inputs changed.");
+  if ((version === 2 && (typeof directory !== "string" || !buildDirectoryPattern.test(directory))) ||
+      (stagedBuild !== undefined && (version !== 2 || directory !== stagedBuild))) {
+    throw new Error("Invalid dashboard build directory in receipt.");
+  }
+  const output = version === 1 ? cache : dashboardDirectory(root, false, "tmp", prebuiltDirectory, directory);
+  if (artifacts !== outputFingerprint(output)) throw new Error("Dashboard build artifacts changed.");
+  return output;
+}
+
+export function verifyPaper03Dashboard(repositoryPath = repository): string {
+  const root = realpathSync(repositoryPath);
+  const cache = dashboardDirectory(root, false, "tmp", prebuiltDirectory);
+  return verifyReceipt(root, cache, join(cache, receiptFile), inputFingerprint(root));
+}
+
+function publishDashboardReceipt(build: string, cache: string): string {
+  try {
+    // Only the receipt moves. A refused rename preserves both the active receipt and the staged build.
+    renameSync(join(build, receiptFile), join(cache, receiptFile));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Dashboard receipt publication failed. Verified build retained in ${build}. Rerun the preparation command to publish it. ${reason}`, { cause: error });
+  }
+  return build;
+}
+
 export async function preparePaper03Dashboard(repositoryPath = repository): Promise<string> {
   const root = realpathSync(repositoryPath);
-  const scratch = dashboardDirectory(root, true, "tmp");
-  const output = join(scratch, prebuiltDirectory);
+  const cache = dashboardDirectory(root, true, "tmp", prebuiltDirectory);
   const inputs = inputFingerprint(root);
-  // A build interrupted before publication can only leave files in its own scratch directory.
-  const staging = mkdtempSync(join(scratch, "arbix-paper-03-build-"));
-  const build = join(staging, "build");
+  try {
+    return verifyReceipt(root, cache, join(cache, receiptFile), inputs);
+  } catch {
+    // Only a verified receipt for the current inputs can be reused.
+  }
+
+  for (const entry of readdirSync(cache, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !buildDirectoryPattern.test(entry.name)) continue;
+    let prepared: string;
+    try {
+      const staged = dashboardDirectory(root, false, "tmp", prebuiltDirectory, entry.name);
+      prepared = verifyReceipt(root, cache, join(staged, receiptFile), inputs, entry.name);
+    } catch {
+      continue;
+    }
+    return publishDashboardReceipt(prepared, cache);
+  }
+
+  // Vite owns this new directory. No launcher sees it until the verified receipt is published.
+  const build = mkdtempSync(join(cache, "build-"));
   try {
     await buildLocalDashboard(root, build, "1", true);
     if (inputFingerprint(root) !== inputs) throw new Error("Dashboard inputs changed during preparation. Run preparation again.");
     const artifacts = outputFingerprint(build);
-    writeFileSync(join(build, receiptFile), JSON.stringify({ version: 1, checkout: root, inputs, artifacts }), { flag: "wx" });
-    if (lstatSync(output, { throwIfNoEntry: false })) {
-      dashboardDirectory(root, false, "tmp", prebuiltDirectory);
-      renameSync(output, join(staging, "previous"));
+    writeFileSync(join(build, receiptFile), JSON.stringify({
+      version: 2, checkout: root, inputs, artifacts, directory: basename(build),
+    }), { flag: "wx" });
+  } catch (error) {
+    if (lstatSync(build, { throwIfNoEntry: false })) {
+      const incomplete = dashboardDirectory(root, false, "tmp", prebuiltDirectory, basename(build));
+      rmSync(incomplete, { recursive: true, force: true });
     }
-    renameSync(build, output);
-    return output;
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
+    throw error;
   }
+  return publishDashboardReceipt(build, cache);
 }
 
 export async function loadLocalDashboard(environment = process.env, repositoryPath = repository): Promise<string> {
-  const root = realpathSync(repositoryPath);
   const preview = readOnlyPreviewEnabled(environment);
   if (preview || resolvePaper03Selection(environment)) {
     try {
-      const output = dashboardDirectory(root, false, "tmp", prebuiltDirectory);
-      const receipt = join(output, receiptFile);
-      if (!lstatSync(receipt).isFile()) throw new Error("Invalid build receipt.");
-      const { version, checkout, inputs, artifacts } = JSON.parse(readFileSync(receipt, "utf8"));
-      if (version !== 1 || checkout !== root) throw new Error("Build receipt does not match this checkout.");
-      if (inputs !== inputFingerprint(root)) throw new Error("Dashboard build inputs changed.");
-      if (artifacts !== outputFingerprint(output)) throw new Error("Dashboard build artifacts changed.");
-      return output;
+      return verifyPaper03Dashboard(repositoryPath);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const mode = preview ? "Read-only preview" : "PAPER-03";
@@ -139,6 +180,7 @@ export async function loadLocalDashboard(environment = process.env, repositoryPa
     }
   }
 
+  const root = realpathSync(repositoryPath);
   const output = join(root, "tmp", "arbix-local-dashboard");
   await buildLocalDashboard(root, output, environment.VITE_LIGHTWEIGHT_POLLING ?? "1");
   return output;
