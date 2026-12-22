@@ -51,7 +51,7 @@ afterEach(async () => {
 
 function openRuntime({ readOnly = false, automation = true, capacity = true, feeLookup = fees, chartData }: {
   readOnly?: boolean; automation?: boolean; capacity?: boolean; feeLookup?: typeof fees; chartData?: BinanceChartData;
-} = {}) {
+} = {}, overrides: Partial<ConstructorParameters<typeof SpotPaperRuntime>[1]> = {}) {
   runtime = new SpotPaperRuntime(ledger, { readOnly, automation, symbols: ["BTC"], fees: feeLookup, strategies: createSpotStrategies(),
     discover, manager, chartData, resourceAvailable: () => capacity,
     feed: (markets) => {
@@ -61,6 +61,7 @@ function openRuntime({ readOnly = false, automation = true, capacity = true, fee
       return { start: () => manager.setConnectionState("binance", market.symbol, "connected"),
         stop: async () => { manager.remove("binance", market.symbol); } };
     },
+    ...overrides,
   });
   return runtime;
 }
@@ -81,6 +82,33 @@ async function rising(lastAskSize = "1") {
 
 function current() { return runtime!.projection(Date.now(), 0); }
 function fills() { return database.connection.prepare("SELECT side, reason, quantity FROM spot_fills ORDER BY id").all(); }
+
+it("requires reviewed Spot research evidence and consumes a confirmed candle only once", async () => {
+  let reviewed = false;
+  let invalidate = false;
+  const confirmedAt = Date.now();
+  const engine = openRuntime({}, {
+    researchManaged: () => true,
+    researchEntries: (id) => reviewed ? [{ id, price: "101", strategy: "trend-following", interval: "1m", confirmedAt,
+      expiresAt: confirmedAt + 60_000, evidence: "Reviewed paper fixture" }] : [],
+    researchDecision: () => invalidate ? "exit" : "hold",
+  });
+  await engine.start();
+  await rising();
+  expect(fills()).toEqual([]);
+  reviewed = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  depth("100.35", "100.40");
+  expect(ledger.get(market.symbol)).toMatchObject({ strategyId: "research:trend-following@1", researchAt: confirmedAt });
+  invalidate = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  depth("100.35", "100.40");
+  expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "research strategy invalidated" }]);
+  invalidate = false;
+  await vi.advanceTimersByTimeAsync(1000);
+  depth("100.35", "100.40");
+  expect(fills()).toHaveLength(2);
+});
 
 it("sizes fee-inclusive IOC fills on the legal grid and leaves any buy base fee out of inventory", () => {
   const partial = priceSpotFill("buy", market, nativeFee, [{ price: "100", quantity: "0.0739" }], new Decimal("12"))!;

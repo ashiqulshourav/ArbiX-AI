@@ -1,0 +1,111 @@
+import type { BinanceInstrumentId } from "./binance-catalogue.js";
+import type { TerminalInterval } from "./terminal.js";
+
+export const RESEARCH_STRATEGIES = ["trend-following", "mean-reversion", "breakout", "momentum", "volatility", "smc"] as const;
+export type ResearchStrategyId = typeof RESEARCH_STRATEGIES[number];
+export type ResearchSide = "BUY" | "SELL" | "LONG" | "SHORT";
+export interface ResearchStrategy {
+  id: ResearchStrategyId;
+  version: string;
+  label: string;
+  entryRule: string;
+  continuationRule: string;
+  stopBps: number;
+  targetBps: number;
+  maxBars: number;
+}
+
+export interface ResearchSignal {
+  instrumentId: BinanceInstrumentId;
+  interval: TerminalInterval;
+  strategyId: ResearchStrategyId;
+  version: string;
+  at: number;
+  confirmedAt: number | null;
+  side: ResearchSide | null;
+  entry: string | null;
+  stop: string | null;
+  target: string | null;
+  decision: "conditional" | "abstain";
+  reason: string;
+  context: string[];
+  expectedNet: string | null;
+  rank: string | null;
+}
+
+export interface ResearchNewsEvent {
+  id: string;
+  title: string;
+  url: string;
+  source: string;
+  kind: "announcement" | "news" | "statement";
+  speaker: string | null;
+  publishedAt: number;
+  availableAt: number;
+  instruments: BinanceInstrumentId[];
+  relevance: "direct" | "market-wide";
+  sentiment: "positive" | "negative" | "neutral" | "mixed" | null;
+  uncertainty: "low" | "medium" | "high" | "unknown";
+}
+
+export interface ResearchMetrics {
+  trades: number;
+  wins: number;
+  losses: number;
+  netPnl: string;
+  fees: string;
+  funding: string;
+  winRate: string | null;
+  expectancy: string | null;
+  profitFactor: string | null;
+  drawdown: string;
+  returnOverDrawdown: string | null;
+  unresolved: boolean;
+}
+
+export interface DirectionalResearchMetrics {
+  trades: number;
+  expectancy: string | null;
+  drawdown: string;
+  unresolved: boolean;
+}
+
+export interface ResearchRun {
+  id: number;
+  state: "running" | "completed" | "cancelled" | "failed";
+  instrumentId: BinanceInstrumentId;
+  interval: TerminalInterval;
+  source: "recorded" | "fixture";
+  strategyId: ResearchStrategyId;
+  version: string;
+  datasetId: string;
+  fingerprint: string;
+  newsFingerprint: string;
+  capital: string;
+  trainPercent: number;
+  processed: number;
+  bars: number;
+  error: string | null;
+  inSample: ResearchMetrics | null;
+  outOfSample: ResearchMetrics | null;
+  directions: { long: DirectionalResearchMetrics; short: DirectionalResearchMetrics } | null;
+  folds: { trainFrom: number; testFrom: number; through: number; training: ResearchMetrics; test: ResearchMetrics }[];
+  curve: { at: number; equity: string | null }[];
+}
+
+export interface ResearchWorkspaceView {
+  interactive: boolean;
+  strategies: ResearchStrategy[];
+  news: { sources: { id: string; status: "available" | "unavailable"; reason: string | null }[]; events: ResearchNewsEvent[] };
+  screen: { eligible: number; checked: number; detailed: number; signals: ResearchSignal[]; asOf: number } | null;
+  datasets: { id: string; instrumentId: BinanceInstrumentId; interval: TerminalInterval; bars: number;
+    source: ResearchRun["source"]; trainPercent: number }[];
+  run: ResearchRun | null;
+  comparisons: ResearchRun[];
+}
+
+export interface ResearchHomeSummary {
+  signals: ResearchSignal[];
+  news: ResearchNewsEvent[];
+  summaries: { strategyId: ResearchStrategyId; source: ResearchRun["source"]; trades: number; netPnl: string }[];
+}

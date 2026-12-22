@@ -85,6 +85,29 @@ async function sample(fresh = true) {
 async function warm() { await sample(); await sample(); await sample(); }
 const position = () => [...ledger.openPositions()][0]!;
 
+it("requires current versioned research evidence for enrolled Futures plans and retains protection on invalidation", async () => {
+  let allow = false;
+  let invalidate = false;
+  const reviewed = { ...plan(), strategy: "research:trend-following@1", stop: "99", takeProfit: "102" };
+  const { runtime } = engine({ plans: [reviewed],
+    researchDecision: (_key, instrumentId, side, at, entered) => entered ? invalidate ? "exit" : "hold" : !allow ? "unavailable" : {
+      instrumentId, at, interval: "1m", strategyId: "trend-following", version: "1", confirmedAt: at - 1, side,
+      decision: "conditional", entry: "100", stop: "99", target: "102", reason: "Reviewed fixture", context: [], expectedNet: null, rank: null,
+    },
+  });
+  runtime.start();
+  await warm();
+  expect(ledger.openCount).toBe(0);
+  expect(runtime.watchlist()[0]?.reason).toMatch(/research entry/);
+  allow = true;
+  await sample();
+  expect(position()).toMatchObject({ stop: "99", takeProfit: "102", strategy: "research:trend-following@1" });
+  invalidate = true;
+  await sample();
+  expect(ledger.position(1)).toMatchObject({ exitReason: "research strategy invalidated" });
+  expect(ledger.openCount).toBe(0);
+});
+
 it("requires explicit Start, honors default-off automation and rejects missing strategy evidence or combined headroom", async () => {
   const { runtime, market } = engine({ automation: false });
   await runtime.refresh();

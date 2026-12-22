@@ -11,6 +11,7 @@ import { readIndicatorPeriods } from "../market/technical-indicators.js";
 import { readRegimeContext, readRegimeThresholds } from "../market/market-regime.js";
 import { readStructureSettings } from "../market/market-structure.js";
 import type { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
+import { ResearchWorkspace } from "../research/research-workspace.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
@@ -20,6 +21,7 @@ export function buildApiApp(
   catalogue = spot ? createBinanceCatalogue() : binanceCatalogueFixture,
   intelligence = new BinanceMarketIntelligence(catalogue),
   paper?: PaperTerminalPortfolio,
+  research = new ResearchWorkspace({ interactive: false, market: intelligence, catalogue }),
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -41,9 +43,11 @@ export function buildApiApp(
     const periods = chart === undefined ? undefined : readIndicatorPeriods(new URL(request.url, "http://localhost").searchParams);
     if (periods === null) return reply.code(400).send({ error: "Invalid indicator periods." });
     const selected = chart && (paper || spot) ? await (paper ?? spot)!.chart(chart, frame, periods) : undefined;
-    return reply.header("Cache-Control", "no-store").send(paper || spot
+    const projection = paper || spot
       ? { ...(paper ?? spot)!.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
-      : terminalFixture(Date.now(), page, chart, frame, periods));
+      : terminalFixture(Date.now(), page, chart, frame, periods);
+    return reply.header("Cache-Control", "no-store").send(terminalOnly && page === undefined && chart === undefined
+      ? { ...projection, research: research.home() } : projection);
   });
 
   app.post<{ Params: { action: string }; Querystring: { product?: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
@@ -83,7 +87,29 @@ export function buildApiApp(
   }));
 
   if (terminalOnly) {
-    app.addHook("onClose", async () => { await intelligence.close(); });
+    app.addHook("onClose", async () => { await Promise.all([intelligence.close(), research.close()]); });
+    app.get(`${prefix}/terminal/research`, async (_request, reply) =>
+      reply.header("Cache-Control", "no-store").send(research.snapshot()));
+    app.post<{ Params: { action: string } }>(`${prefix}/terminal/research/:action`, async (request, reply) => {
+      if (!research.snapshot().interactive) return reply.code(409).send({ error: "Research actions are disabled in read-only preview." });
+      const host = request.headers.host ?? "";
+      if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||
+          request.headers.origin && request.headers.origin !== `http://${host}` || request.headers["content-type"] !== "application/json") {
+        return reply.code(403).send({ error: "Research actions require a same-origin loopback JSON request." });
+      }
+      try {
+        switch (request.params.action) {
+          case "screen": await research.screen(); break;
+          case "news": await research.refreshNews(); break;
+          case "replay": research.start(request.body); break;
+          case "cancel": research.cancel(); break;
+          default: return reply.code(404).send({ error: "Unknown research action." });
+        }
+        return reply.header("Cache-Control", "no-store").send(research.snapshot());
+      } catch (error) {
+        return reply.code(409).send({ error: error instanceof Error ? error.message : "Research action failed." });
+      }
+    });
     app.get(`${prefix}/terminal/catalogue`, async (request, reply) => {
       const params = new URL(request.url, "http://localhost").searchParams;
       const query = readBinanceCatalogueQuery(params);
@@ -107,7 +133,8 @@ export function buildApiApp(
       const structure = readStructureSettings(params);
       if (!structure) return reply.code(400).send({ error: "Invalid market structure settings." });
       const result = await intelligence.detail(id, interval, periods, { context, thresholds }, structure);
-      return result ?? reply.code(404).send({ error: "Instrument is unavailable in the catalogue." });
+      return result ? { ...result, strategySignals: research.observe(result) }
+        : reply.code(404).send({ error: "Instrument is unavailable in the catalogue." });
     });
     if (dashboardDirectory !== undefined) mountLocalDashboard(app, dashboardDirectory);
     return app;

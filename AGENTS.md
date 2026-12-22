@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under development. The unified terminal has opt-in Spot and isolated Futures paper profiles and offline evidence for aggregate portfolio risk. An explicit Start, independently configured automation, durable protection, and the combined USD 50 hard ceiling apply. The paper profiles use separate ledgers and never allocate from the other product's wallet. Supervised market acceptance, strategy research and Production packaging remain pending. Treat archived cross-exchange tools and PAPER-03 / OPS-02 results as historical research and recovery material. Preserve their ledgers, receipts, migrations and rollback references. [Project master](docs/PROJECT_MASTER.md) · [Product roadmap](docs/DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under development. The unified terminal has opt-in Spot and isolated Futures paper profiles and offline evidence for aggregate portfolio risk and confirmation-time strategy research. An explicit Start, independently configured automation, durable protection, and the combined USD 50 hard ceiling apply. The paper profiles use separate ledgers. Supervised market acceptance, validated strategy performance and Production packaging remain pending. Treat archived cross-exchange tools and PAPER-03 / OPS-02 results as historical research and recovery material. Preserve their ledgers, receipts, migrations and rollback references. [Project master](docs/PROJECT_MASTER.md) · [Product roadmap](docs/DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
 ## Before changing the repository
 

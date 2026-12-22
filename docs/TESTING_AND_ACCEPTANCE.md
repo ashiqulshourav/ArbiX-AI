@@ -1,5 +1,20 @@
 # Testing and acceptance
 
+## Consolidated Task 2 strategy intelligence news and replay
+
+**Offline PASS on the worktree based on `f88fb6f`.** Commands below ran from the stated package directories with one worker and file parallelism disabled. Counts report distinct cases.
+
+| Directory and command | Result |
+| --- | --- |
+| `apps/market-engine` · `node ./node_modules/vitest/vitest.mjs run src/research/research.test.ts src/spot/spot-paper-runtime.test.ts src/futures/futures-paper-runtime.test.ts src/api/local-dashboard.test.ts --maxWorkers=1 --no-file-parallelism` | 43 passed before the final replay fixture was added. Includes both runtime integrations, isolated SQLite settlement and replay-dedup reopen, and shared-source prebuild validation. |
+| `apps/market-engine` · `node ./node_modules/vitest/vitest.mjs run src/research/research.test.ts --maxWorkers=1 --no-file-parallelism` | Final research rerun passed all 9 cases and adds an explicit no-fill check when Futures depth predates required mark evidence. Across both runs, 44 distinct engine cases passed. |
+| `apps/dashboard` · `node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism` | Markets passed. An existing terminal control fixture initially expected every request to use one of two routes. It was updated to serve the new read-only News GET and assert the exact set of control POSTs. |
+| `apps/dashboard` · `node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism` | Final terminal rerun passed all 11 cases. Across the Markets and Terminal files, 21 distinct dashboard cases passed. Fixture coverage includes causal report rendering, demo provenance, attributed news without invented sentiment, and control isolation. |
+| `packages/shared-types` · `node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit` | Passed. |
+| `apps/market-engine` and `apps/dashboard` · `node ./node_modules/typescript/bin/tsc --noEmit` in each | Both passed sequentially. |
+
+The deterministic evidence covers six rule families, direction-specific ranking, rejection on stale or mismatched data, bounded catalogue traversal and priority, chronological split and walk-forward windows, adverse costs, omitted funding and missing-mark handling, optional news transport and receipt timing, one cancellable replay, and preview API rejection. The runtime tests exercise the research hooks using fixtures, including consumed Spot signals after reopen and stale Futures plan rejection. The application, dashboard bundle, public-feed sessions, remote news fetches, and exchange or private API requests were outside verification. Official publisher documentation was consulted for configuration. No independently verified replay dataset or reference repository was supplied. Runtime fit under broad-market use, real fills and funding calibration, and supervised paper acceptance remain open. [Operator workflow](RESEARCH_WORKSPACE.md)
+
 ## Consolidated Task 1 Binance Futures paper and portfolio risk
 
 **Implemented and offline-verified** on the uncommitted worktree based on clean `10ae833`. The tests used isolated temporary SQLite ledgers, mocked public responses and in-process API injection. They opened no live feeds, API listeners or exchange sessions.

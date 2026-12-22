@@ -14,6 +14,7 @@ import { MarketRegimePanel, useMarketEvidenceClock } from "./MarketRegimePanel";
 import { LiquiditySweepPanel, MarketStructurePanel } from "./MarketStructurePanel";
 import { marketSmcBands, smcLayerLabels, SmcZonePanel, type SmcLayers } from "./SmcZonePanel";
 import { display, formatTime, marketSourceLabel } from "./terminal-format";
+import { StrategyDecisions } from "./StrategyResearch";
 
 function label(value: MarketObservation) {
   return `${marketSourceLabel[value.source]} · ${value.freshness}`;
@@ -69,7 +70,8 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
   const value = current?.value;
   const structure = value?.structure;
   const higherStructure = structure?.context;
-  const now = useMarketEvidenceClock([structure, higherStructure]);
+  const strategyExpiry = value?.book.observedAt == null ? null : value.book.observedAt + 15_000;
+  const now = useMarketEvidenceClock([structure, higherStructure, { expiresAt: strategyExpiry }]);
   const structureExpired = typeof structure?.expiresAt === "number" && now >= structure.expiresAt;
   const higherExpired = typeof higherStructure?.expiresAt === "number" && now >= higherStructure.expiresAt;
   const bands = [...marketSmcBands(structureExpired ? undefined : structure, layers),
@@ -208,6 +210,11 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
       {structure ? <MarketStructurePanel value={structure} expired={structureExpired} /> : <p>Market structure unavailable.</p>}
       {structure?.sweeps && <LiquiditySweepPanel value={structure} expired={structureExpired} />}
       {structure?.zones && <SmcZonePanel value={structure} expired={structureExpired} />}
+      {value.strategySignals && <section aria-label="Instrument strategy decisions">
+        <h3>Instrument strategy decisions</h3>
+        {strategyExpiry !== null && now >= strategyExpiry ? <p>Refresh detail for current strategy evidence.</p> :
+          <StrategyDecisions entries={value.strategySignals} />}
+      </section>}
       {higherStructure && <SmcZonePanel value={higherStructure} expired={higherExpired} higher />}
       {structure && <fieldset className="terminal-smc-layers">
         <legend>SMC chart layers</legend>

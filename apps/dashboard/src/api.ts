@@ -17,6 +17,8 @@ import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STR
   type StructureSettings, type StructureSwing, type UnconfirmedLiquiditySweep } from "../../../packages/shared-types/src/market-structure";
 import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
   type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
+import { RESEARCH_STRATEGIES, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
+  type ResearchSignal, type ResearchWorkspaceView } from "../../../packages/shared-types/src/strategy-research";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -423,6 +425,140 @@ function decodeMarketBook(value: unknown): MarketBook {
     liquidity: requireOneOf(row.liquidity, ["sufficient", "insufficient", "unavailable"] as const, "market liquidity") };
 }
 
+function researchList(value: unknown, maximum: number): unknown[] {
+  if (!Array.isArray(value) || value.length > maximum) throw new Error("Invalid research list.");
+  return value;
+}
+
+function researchInstrument(value: unknown) {
+  const id = requireString(value, "research instrument");
+  const [, product, symbol] = id.split(":");
+  const normalized = binanceInstrumentId(requireOneOf(product, ["spot", "usdm"] as const, "research product"), symbol ?? "");
+  if (id !== normalized) throw new Error("Invalid research instrument.");
+  return normalized;
+}
+
+function decodeResearchSignal(value: unknown): ResearchSignal {
+  const row = requireRecord(value, "strategy signal");
+  const number = (key: string) => allowNull(row[key], requireNumericString, key);
+  return { instrumentId: researchInstrument(row.instrumentId), interval: requireOneOf(row.interval, TERMINAL_INTERVALS, "signal timeframe"),
+    strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"), version: requireNonEmptyString(row.version, "version"),
+    at: requireTimestamp(row.at, "evaluation time"), confirmedAt: allowNull(row.confirmedAt, requireTimestamp, "confirmation time"),
+    side: allowNull(row.side, (item, label) => requireOneOf(item, ["BUY", "SELL", "LONG", "SHORT"] as const, label), "signal side"),
+    entry: number("entry"), stop: number("stop"), target: number("target"), expectedNet: number("expectedNet"), rank: number("rank"),
+    decision: requireOneOf(row.decision, ["conditional", "abstain"] as const, "decision"), reason: requireString(row.reason, "reason"),
+    context: researchList(row.context, 10).map((item) => requireString(item, "supporting evidence")) };
+}
+
+function decodeNewsEvent(value: unknown): ResearchNewsEvent {
+  const row = requireRecord(value, "attributed news event");
+  const url = new URL(requireString(row.url, "publisher URL"));
+  if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid publisher URL.");
+  return { id: requireNonEmptyString(row.id, "news identity"), title: requireNonEmptyString(row.title, "news headline"),
+    url: url.href, source: requireNonEmptyString(row.source, "news source"),
+    kind: requireOneOf(row.kind, ["announcement", "news", "statement"] as const, "news kind"),
+    speaker: allowNull(row.speaker, requireString, "speaker"),
+    publishedAt: requireTimestamp(row.publishedAt, "published time"), availableAt: requireTimestamp(row.availableAt, "verified time"),
+    instruments: researchList(row.instruments, 32).map(researchInstrument),
+    relevance: requireOneOf(row.relevance, ["direct", "market-wide"] as const, "news relevance"),
+    sentiment: allowNull(row.sentiment, (item, label) => requireOneOf(item, ["positive", "negative", "neutral", "mixed"] as const, label), "sentiment"),
+    uncertainty: requireOneOf(row.uncertainty, ["low", "medium", "high", "unknown"] as const, "uncertainty") };
+}
+
+function decodeMetrics(value: unknown): ResearchMetrics {
+  const row = requireRecord(value, "replay metrics");
+  const number = (key: string) => allowNull(row[key], requireNumericString, key);
+  return { trades: requireCount(row.trades, "trades"), wins: requireCount(row.wins, "wins"), losses: requireCount(row.losses, "losses"),
+    netPnl: requireNumericString(row.netPnl, "net performance"), fees: requireNonNegativeNumericString(row.fees, "fees"),
+    funding: requireNumericString(row.funding, "funding"), winRate: number("winRate"), expectancy: number("expectancy"),
+    profitFactor: number("profitFactor"), drawdown: requireNonNegativeNumericString(row.drawdown, "drawdown"),
+    returnOverDrawdown: number("returnOverDrawdown"), unresolved: requireBoolean(row.unresolved, "unresolved exposure") };
+}
+
+function decodeResearchRun(value: unknown): ResearchRun {
+  const row = requireRecord(value, "research run");
+  return { id: requireCount(row.id, "run ID"), instrumentId: researchInstrument(row.instrumentId),
+    interval: requireOneOf(row.interval, TERMINAL_INTERVALS, "replay interval"), source: requireOneOf(row.source, ["recorded", "fixture"] as const, "dataset provenance"),
+    strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"), version: requireString(row.version, "strategy version"),
+    datasetId: requireNonEmptyString(row.datasetId, "dataset ID"), fingerprint: requireNonEmptyString(row.fingerprint, "dataset fingerprint"),
+    newsFingerprint: requireNonEmptyString(row.newsFingerprint, "news fingerprint"), capital: requireNonNegativeNumericString(row.capital, "replay capital"),
+    trainPercent: requireCount(row.trainPercent, "training percentage"),
+    state: requireOneOf(row.state, ["running", "completed", "cancelled", "failed"] as const, "replay state"),
+    processed: requireCount(row.processed, "bars processed"), bars: requireCount(row.bars, "bars in replay"),
+    error: allowNull(row.error, requireString, "replay issue"),
+    inSample: allowNull(row.inSample, decodeMetrics, "training results"), outOfSample: allowNull(row.outOfSample, decodeMetrics, "held-out results"),
+    directions: allowNull(row.directions, (value) => {
+      const directions = requireRecord(value, "directional results");
+      const decode = (value: unknown) => {
+        const direction = requireRecord(value, "directional metrics");
+        return { trades: requireCount(direction.trades, "trades"),
+          expectancy: allowNull(direction.expectancy, requireNumericString, "expectancy"),
+          drawdown: requireNonNegativeNumericString(direction.drawdown, "drawdown"),
+          unresolved: requireBoolean(direction.unresolved, "unresolved exposure") };
+      };
+      return { long: decode(directions.long), short: decode(directions.short) };
+    }, "directional results"),
+    folds: researchList(row.folds, 3).map((item) => {
+      const fold = requireRecord(item, "walk-forward fold");
+      return { trainFrom: requireTimestamp(fold.trainFrom, "training begins"), testFrom: requireTimestamp(fold.testFrom, "test begins"),
+        through: requireTimestamp(fold.through, "test ends"), training: decodeMetrics(fold.training), test: decodeMetrics(fold.test) };
+    }),
+    curve: researchList(row.curve, 120).map((item) => {
+      const point = requireRecord(item, "replay equity");
+      return { at: requireTimestamp(point.at, "equity observation time"), equity: allowNull(point.equity, requireNumericString, "equity") };
+    }) };
+}
+
+function decodeResearch(value: unknown): ResearchWorkspaceView {
+  const row = requireRecord(value, "research workspace");
+  const news = requireRecord(row.news, "news");
+  const screen = allowNull(row.screen, requireRecord, "market screen");
+  return { interactive: requireBoolean(row.interactive, "research controls"),
+    strategies: researchList(row.strategies, 6).map((item) => {
+      const candidate = requireRecord(item, "strategy definition");
+      return { id: requireOneOf(candidate.id, RESEARCH_STRATEGIES, "strategy"), version: requireString(candidate.version, "version"),
+        label: requireString(candidate.label, "strategy name"), entryRule: requireString(candidate.entryRule, "entry rule"),
+        continuationRule: requireString(candidate.continuationRule, "continuation rule"), stopBps: requireCount(candidate.stopBps, "stop distance"),
+        targetBps: requireCount(candidate.targetBps, "target distance"), maxBars: requireCount(candidate.maxBars, "holding limit") };
+    }),
+    news: { sources: researchList(news.sources, 12).map((item) => {
+      const source = requireRecord(item, "news source");
+      return { id: requireNonEmptyString(source.id, "publisher"), status: requireOneOf(source.status, ["available", "unavailable"] as const, "source status"),
+        reason: allowNull(source.reason, requireString, "source status reason") };
+    }), events: researchList(news.events, 25).map(decodeNewsEvent) },
+    screen: screen && { eligible: requireCount(screen.eligible, "eligible instruments"), checked: requireCount(screen.checked, "checked instruments"),
+      detailed: requireCount(screen.detailed, "detailed instruments"), asOf: requireTimestamp(screen.asOf, "screen time"),
+      signals: researchList(screen.signals, 36).map(decodeResearchSignal) },
+    run: allowNull(row.run, decodeResearchRun, "replay run"), comparisons: researchList(row.comparisons, 12).map(decodeResearchRun),
+    datasets: researchList(row.datasets, 12).map((item) => {
+      const data = requireRecord(item, "replay dataset");
+      return { id: requireNonEmptyString(data.id, "dataset ID"), instrumentId: researchInstrument(data.instrumentId),
+        interval: requireOneOf(data.interval, TERMINAL_INTERVALS, "dataset interval"), bars: requireCount(data.bars, "bars"),
+        source: requireOneOf(data.source, ["recorded", "fixture"] as const, "dataset provenance"),
+        trainPercent: requireCount(data.trainPercent, "predeclared training percentage") };
+    }) };
+}
+
+function decodeResearchHome(value: unknown): ResearchHomeSummary {
+  const row = requireRecord(value, "research summary");
+  return { signals: researchList(row.signals, 6).map(decodeResearchSignal), news: researchList(row.news, 3).map(decodeNewsEvent),
+    summaries: researchList(row.summaries, 6).map((item) => {
+      const result = requireRecord(item, "strategy performance summary");
+      return { strategyId: requireOneOf(result.strategyId, RESEARCH_STRATEGIES, "strategy"),
+        source: requireOneOf(result.source, ["recorded", "fixture"] as const, "provenance"),
+        trades: requireCount(result.trades, "trades"), netPnl: requireNumericString(result.netPnl, "net performance") };
+    }) };
+}
+
+export function loadResearchWorkspace(signal: AbortSignal) {
+  return getApiJson("/terminal/research", decodeResearch, signal);
+}
+
+export function requestResearch(action: "screen" | "news" | "replay" | "cancel", signal: AbortSignal, input: unknown = {}) {
+  return getApiJson(`/terminal/research/${action}`, decodeResearch, signal, (url, init) =>
+    fetch(url, { ...init, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
+}
+
 export function loadMarketIntelligence(id: RegimeFrame["id"], interval: TerminalInterval, signal: AbortSignal,
   periods?: IndicatorPeriods, regimeOptions?: RegimeOptions, structureSettings?: StructureOptions) {
   const params = new URLSearchParams({ id, interval });
@@ -458,6 +594,7 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
         ...(series.indicators === undefined ? {} : { indicators: decodeTechnicalIndicators(series.indicators) }) },
       ...(row.regime === undefined ? {} : { regime: decodeMarketRegime(row.regime, id, interval) }),
       ...(row.structure === undefined ? {} : { structure: decodeMarketStructure(row.structure, id, interval) }),
+      ...(row.strategySignals === undefined ? {} : { strategySignals: researchList(row.strategySignals, 6).map(decodeResearchSignal) }),
     };
   }, signal);
 }
@@ -647,6 +784,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   const open = source !== "fixture" && snapshot.openSummary != null ? requireRecord(snapshot.openSummary, "open positions summary") : null;
   return {
     source, asOf: requireTimestamp(snapshot.asOf, "update time"),
+    ...(snapshot.research === undefined ? {} : { research: decodeResearchHome(snapshot.research) }),
     spot: allowNull(snapshot.spot, account, "Spot"), futures: allowNull(snapshot.futures, account, "Futures"), total: summary(snapshot.total),
     daily: daily && {
       utcDate: requireNonEmptyString(daily.utcDate, "activity date"), total: requireCount(daily.total, "closed trades"),

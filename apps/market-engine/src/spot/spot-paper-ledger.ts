@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import type { TerminalDailyActivity, TerminalPaperOverview } from "@arbix/shared-types";
+import type { TerminalDailyActivity, TerminalInterval, TerminalPaperOverview } from "@arbix/shared-types";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
@@ -33,6 +33,12 @@ const schema = { applicationId, migrations: [{
   version: 2, name: "spot_daily_fill_index", up(database: EngineDatabase["connection"]) {
     database.exec("CREATE INDEX spot_sell_time ON spot_fills(observed_at, position_id) WHERE side = 'sell'");
   },
+}, {
+  version: 3, name: "spot_research_confirmation_identity", up(database: EngineDatabase["connection"]) {
+    database.exec(`CREATE UNIQUE INDEX spot_research_signal ON spot_positions(
+      symbol, json_extract(payload, '$.strategyId'), json_extract(payload, '$.researchAt')
+    ) WHERE json_extract(payload, '$.researchAt') IS NOT NULL`);
+  },
 }] };
 
 export interface SpotPosition {
@@ -55,6 +61,8 @@ export interface SpotPosition {
   exitedAt: number | null;
   expiresAt: number;
   exitReason: string | null;
+  researchAt?: number;
+  researchInterval?: TerminalInterval;
 }
 
 export interface SpotFill {
@@ -192,6 +200,11 @@ export class SpotPaperLedger {
   page(offset: number, limit: number): SpotPosition[] {
     return (this.database.connection.prepare("SELECT payload FROM spot_positions ORDER BY id DESC LIMIT ? OFFSET ?")
       .all(limit, offset) as { payload: string }[]).map(({ payload }) => JSON.parse(payload) as SpotPosition);
+  }
+
+  consumedResearch(symbol: string, strategy: string, at: number): boolean {
+    return !!this.database.connection.prepare(`SELECT 1 FROM spot_positions WHERE symbol=?
+      AND json_extract(payload, '$.strategyId')=? AND json_extract(payload, '$.researchAt')=?`).get(symbol, strategy, at);
   }
 
   recent(limit = 12): TerminalPaperOverview["recent"] {

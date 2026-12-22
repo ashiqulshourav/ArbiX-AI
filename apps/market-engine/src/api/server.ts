@@ -10,6 +10,7 @@ import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js"
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
 import { createFuturesPaperSession, paperPortfolioLimits } from "../futures/create-futures-paper-session.js";
 import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
+import { researchConfiguration, ResearchWorkspace } from "../research/research-workspace.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
@@ -22,6 +23,7 @@ let spotRuntime: SpotSession["spotRuntime"] | undefined;
 let engineDatabase: SpotSession["engineDatabase"] | undefined;
 let futuresSession: ReturnType<typeof createFuturesPaperSession>;
 let portfolio: PaperTerminalPortfolio | undefined;
+let research: ResearchWorkspace | undefined;
 let app: ReturnType<typeof buildApiApp> | undefined;
 let terminal: Interface | undefined;
 let shutdownTask: Promise<void> | undefined;
@@ -71,6 +73,8 @@ if (process.send) {
 try {
   if (!shutdownTask) session = acquireLocalSession();
   const dashboardDirectory = shutdownTask ? undefined : await loadLocalDashboard(environment);
+  const interactive = !readOnlyPreviewEnabled(environment);
+  const configuration = shutdownTask ? undefined : await researchConfiguration(environment.ARBIX_RESEARCH_CONFIG, interactive);
   if (shutdownTask) {
     await shutdownTask;
   } else {
@@ -78,12 +82,16 @@ try {
       entryGuard: (gross, loss, now) => portfolio?.guardSpot(gross, loss, now) ?? null,
       exitProtection: (now) => portfolio?.lossLimitReached(now) ?? false,
       onSample: (now) => portfolio?.observe(now),
+      researchEntries: (id, now) => research?.approvedSpot(id, now) ?? [],
+      researchManaged: (id) => research?.managesSpot(id) ?? false,
+      researchDecision: (key, id, now, interval) => research?.paperDecision(key, id, "LONG", now, true, interval) ?? "unavailable",
     });
     if (spot) ({ spotRuntime, engineDatabase } = spot);
     futuresSession = createFuturesPaperSession(environment, spotRuntime?.journal(Date.now()).budget ?? "0", {
       portfolio: () => portfolio?.forFutures(Date.now()) ??
         { gross: null, loss: null, equity: null, realized: "0", blocked: true, drawdown: null },
       onSample: (now) => portfolio?.observe(now),
+      researchDecision: (key, id, side, now, entered) => research?.paperDecision(key, id, side, now, entered) ?? "unavailable",
     });
     const productDatabase = futuresSession?.database ?? engineDatabase;
     if (productDatabase) {
@@ -93,15 +101,17 @@ try {
     }
     const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
     const catalogue = cataloguePath === undefined && !portfolio ? binanceCatalogueFixture : loadBinanceCatalogue(cataloguePath);
+    const openPositions = () => [...(spotRuntime?.marketWatchPositions() ?? []),
+      ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
     const intelligence = new BinanceMarketIntelligence(catalogue, {
       publicReads: environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1" && !readOnlyPreviewEnabled(environment),
       charts: spotRuntime?.marketChartCache(),
       sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`)
         : futuresSession?.runtime.marketBook(row.symbol),
-      openPositions: () => [...(spotRuntime?.marketWatchPositions() ?? []),
-        ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)],
+      openPositions,
     });
-    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence, portfolio);
+    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized: openPositions, ...configuration });
+    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence, portfolio, research);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

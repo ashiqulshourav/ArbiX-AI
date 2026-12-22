@@ -11,7 +11,10 @@ import { createSpotStrategies } from "./strategies.js";
 
 export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   hooks: { entryGuard?: (exposure: string, loss: string, now: number) => string | null;
-    exitProtection?: (now: number) => boolean; onSample?: (now: number) => void } = {}) {
+    exitProtection?: (now: number) => boolean; onSample?: (now: number) => void;
+    researchEntries?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchEntries"];
+    researchManaged?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchManaged"];
+    researchDecision?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchDecision"] } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
   if (resolvePaper03Selection(environment) || environment.ARBIX_ENABLE_PAPER_AUTOMATION === "1" ||

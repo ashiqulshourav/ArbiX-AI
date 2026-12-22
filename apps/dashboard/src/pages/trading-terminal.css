@@ -87,6 +87,8 @@
 .paper-pnl--gain { color: #2ebd85; }
 .paper-pnl--loss { color: #f6465d; }
 .paper-equity-line { color: var(--muted); display: block; width: 100%; height: 135px; }
+.terminal-research-events { display: grid; gap: 10px; margin: 0; padding-left: 1.2em; }
+.terminal-research-events small { display: block; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .paper-pnl { transition: none; } }
 .terminal-overlay { position: absolute; right: 0; border-top: 1px dashed currentColor; display: flex; justify-content: flex-end; }
 .terminal-overlay--entry { color: #7da6ff; }

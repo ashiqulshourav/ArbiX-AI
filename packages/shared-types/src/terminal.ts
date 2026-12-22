@@ -1,4 +1,5 @@
 import type { TechnicalIndicators } from "./technical-indicators.js";
+import type { ResearchHomeSummary } from "./strategy-research.js";
 
 export type TerminalProduct = "spot" | "usdm";
 export type TerminalInstrumentId = `binance:${TerminalProduct}:${string}`;
@@ -126,6 +127,7 @@ export interface TerminalProjection {
   spotControl?: TerminalPaperControl;
   futuresControl?: TerminalPaperControl;
   paperOverview?: TerminalPaperOverview;
+  research?: ResearchHomeSummary;
   total: {
     equity: string | null;
     realizedPnl: string;

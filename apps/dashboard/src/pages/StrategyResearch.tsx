@@ -1,0 +1,221 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import type { ResearchMetrics, ResearchNewsEvent, ResearchRun, ResearchSignal, ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
+import { loadResearchWorkspace, requestResearch } from "../api";
+import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
+import { PaperPnl } from "./PaperEvidence";
+import { display, formatTime } from "./terminal-format";
+
+const strategyLabel = (key: string) => key.replaceAll("-", " ");
+const instrumentLabel = (key: string) => {
+  const [, product, symbol] = key.split(":");
+  return `${symbol} ${product === "spot" ? "Spot" : "Futures"}`;
+};
+
+export function StrategyDecisions({ entries }: { entries?: readonly ResearchSignal[] }) {
+  if (!entries?.length) return <p>No screened strategy decisions.</p>;
+  return <div className="table-scroll"><table className="data-table">
+    <thead><tr><th>Instrument / timeframe</th><th>Strategy</th><th>Conditional levels</th><th>Held-out expectancy</th><th>Decision and evidence</th></tr></thead>
+    <tbody>{entries.map((row) => <tr key={`${row.instrumentId}:${row.interval}:${row.strategyId}`}>
+      <td>{instrumentLabel(row.instrumentId)} · {row.interval}</td>
+      <td>{strategyLabel(row.strategyId)} <small>v{row.version}</small></td>
+      <td>{row.side ? <>{row.side} · {display(row.entry)}
+        {row.stop && <small><br />SL {display(row.stop)} · TP {display(row.target)}</small>}</> : "Abstain"}</td>
+      <td>{row.expectedNet === null ? "Unavailable" : <><PaperPnl value={row.expectedNet} /> USDT</>}</td>
+      <td>{row.reason}<small><br />{row.context.join(" · ")}
+        {row.confirmedAt !== null && <><br />Confirmed {formatTime(row.confirmedAt)} UTC</>}</small></td>
+    </tr>)}</tbody>
+  </table></div>;
+}
+
+export function NewsEvents({ events }: { events?: readonly ResearchNewsEvent[] }) {
+  if (!events?.length) return <p>No verified, current events are available.</p>;
+  return <ul className="terminal-research-events">
+    {events.map((event) => <li key={event.id}>
+      <a href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
+      <small>{event.source}{event.speaker ? ` · ${event.speaker}` : ""} · Published {formatTime(event.publishedAt)} UTC
+        {" · "}Available {formatTime(event.availableAt)} UTC</small>
+      <small>{event.relevance === "market-wide" ? "Market-wide" : event.instruments.map(instrumentLabel).join(", ")}
+        {" · "}{event.sentiment ?? "Sentiment unavailable"} · Uncertainty {event.uncertainty}</small>
+    </li>)}
+  </ul>;
+}
+
+function Metrics({ value }: { value: ResearchMetrics }) {
+  return <dl className="terminal-account">
+    <div><dt>Net P&L</dt><dd><PaperPnl value={value.netPnl} /> USDT</dd></div>
+    <div><dt>Completed trades</dt><dd>{value.trades}</dd></div>
+    <div><dt>Win rate</dt><dd>{value.winRate === null ? "Unavailable" : `${value.winRate}%`}</dd></div>
+    <div><dt>Expectancy per trade</dt><dd><PaperPnl value={value.expectancy} /></dd></div>
+    <div><dt>Profit factor</dt><dd>{display(value.profitFactor)}</dd></div>
+    <div><dt>Maximum drawdown</dt><dd>{display(value.drawdown)} USDT</dd></div>
+    <div><dt>Net / drawdown</dt><dd>{display(value.returnOverDrawdown)}</dd></div>
+    <div><dt>Fees / funding</dt><dd>{display(value.fees)} / <PaperPnl value={value.funding} /></dd></div>
+    {value.unresolved && <div><dt>Ending exposure</dt><dd>Unresolved</dd></div>}
+  </dl>;
+}
+
+function ReplayCurve({ run }: { run: ResearchRun }) {
+  const known = run.curve.flatMap((point) => point.equity === null ? [] : [Number(point.equity)]);
+  if (known.length < 2) return <p>Held-out equity curve unavailable.</p>;
+  const low = Math.min(...known);
+  const high = Math.max(...known);
+  let drawing = false;
+  const segments = run.curve.map((point, index) => {
+    if (point.equity === null) { drawing = false; return ""; }
+    const x = 4 + index * 312 / Math.max(1, run.curve.length - 1);
+    const y = high === low ? 38 : 70 - 64 * (Number(point.equity) - low) / (high - low);
+    const command = drawing ? "L" : "M";
+    drawing = true;
+    return `${command}${x} ${y}`;
+  }).join(" ");
+  return <svg viewBox="0 0 320 76" className="paper-equity-line" role="img" aria-label="Simulated held-out equity">
+    <path d={segments} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+  </svg>;
+}
+
+function ReplayResult({ run }: { run: ResearchRun }) {
+  return <SectionCard title="Replay results" subtitle={`${instrumentLabel(run.instrumentId)} · ${run.interval} · ${run.source === "fixture" ? "DEMO DATA" : "Recorded inputs"}`}
+    action={<StatusBadge tone={run.state === "failed" ? "negative" : "teal"}>{run.state}</StatusBadge>}>
+    {run.state === "running" && <><progress aria-label="Replay progress" value={run.processed} max={run.bars} /> <span>{run.processed}/{run.bars} bars</span></>}
+    {run.error && <p>{run.error}</p>}
+    <details className="strategy-evidence">
+      <summary>Replay inputs</summary>
+      <dl>
+        <dt>Dataset</dt><dd>{run.datasetId}</dd>
+        <dt>Starting capital</dt><dd>{run.capital} USDT</dd>
+        <dt>Training split</dt><dd>{run.trainPercent}%</dd>
+        <dt>Dataset fingerprint</dt><dd><code>{run.fingerprint}</code></dd>
+        <dt>News evidence fingerprint</dt><dd><code>{run.newsFingerprint}</code></dd>
+      </dl>
+    </details>
+    {run.inSample && run.outOfSample && <>
+      <div className="terminal-accounts"><div><h3>Training</h3><Metrics value={run.inSample} /></div>
+        <div><h3>Held-out</h3><Metrics value={run.outOfSample} /></div></div>
+      {run.directions && <p>Held-out closed trades by side · {run.instrumentId.includes(":spot:") ? "Spot BUY" : "LONG"} {run.directions.long.trades}
+        {run.instrumentId.includes(":usdm:") && <> · SHORT {run.directions.short.trades}</>}</p>}
+      <ReplayCurve run={run} />
+      <h3>Walk-forward windows</h3>
+      <table className="data-table">
+        <thead><tr><th>Test begins (UTC)</th><th>Training net</th><th>Test net</th><th>Test trades</th><th>Test drawdown</th></tr></thead>
+        <tbody>{run.folds.map((fold) => <tr key={fold.testFrom}><td>{formatTime(fold.testFrom)}</td>
+          <td><PaperPnl value={fold.training.netPnl} /></td><td><PaperPnl value={fold.test.netPnl} /></td>
+          <td>{fold.test.trades}</td><td>{display(fold.test.drawdown)}</td></tr>)}</tbody>
+      </table>
+    </>}
+  </SectionCard>;
+}
+
+type Action = Parameters<typeof requestResearch>[0];
+function useWorkspace() {
+  const [value, setValue] = useState<ResearchWorkspaceView>();
+  const [error, setError] = useState<string>();
+  const [working, setWorking] = useState(false);
+  const session = useRef<AbortController>();
+  useEffect(() => {
+    const controller = new AbortController();
+    session.current = controller;
+    loadResearchWorkspace(controller.signal).then(setValue, (failure: unknown) => {
+      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Research data unavailable.");
+    });
+    return () => controller.abort();
+  }, []);
+  const running = value?.run?.state === "running";
+  useEffect(() => {
+    if (!running) return;
+    const controller = new AbortController();
+    let timer: number;
+    const update = async () => {
+      try {
+        const next = await loadResearchWorkspace(controller.signal);
+        if (controller.signal.aborted) return;
+        setValue(next);
+        setError(undefined);
+        if (next.run?.state === "running") timer = window.setTimeout(() => void update(), 800);
+      } catch {
+        if (!controller.signal.aborted) setError("Replay status is unavailable. The server still owns the job.");
+      }
+    };
+    timer = window.setTimeout(() => void update(), 800);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [running]);
+  const act = async (action: Action, input?: unknown) => {
+    const parent = session.current?.signal;
+    if (!parent || parent.aborted) return;
+    setWorking(true);
+    setError(undefined);
+    try {
+      const view = await requestResearch(action, AbortSignal.any([parent, AbortSignal.timeout(25_000)]), input);
+      if (!parent.aborted) setValue(view);
+    } catch (failure) {
+      if (!parent.aborted) setError(failure instanceof Error ? failure.message : "Research action failed.");
+    } finally { if (!parent.aborted) setWorking(false); }
+  };
+  return { value, error, working, act };
+}
+
+export function ResearchSection({ page }: { page: "strategies" | "news" | "backtesting" | "performance" | "markets" }) {
+  const { value, error, working, act } = useWorkspace();
+  const disabled = !value?.interactive || working;
+  if (!value && !error) return <LoadingState label="Loading research workspace" />;
+  return <>
+    {error && <ErrorState title="Research workspace" message={error} />}
+    {page === "markets" && <SectionCard title="Bounded strategy screen" action={<button type="button" className="refresh-button"
+      disabled={disabled} onClick={() => void act("screen")}>Screen next batch</button>}>
+      {value?.screen && <p>{value.screen.checked}/{value.screen.eligible} eligibility rows visited · {value.screen.detailed} details in latest batch</p>}
+      <StrategyDecisions entries={value?.screen?.signals} />
+    </SectionCard>}
+    {page === "strategies" && <>
+      <SectionCard title="Versioned strategy rules" subtitle="Paper admission requires separately reviewed evidence.">
+        <div className="table-scroll"><table className="data-table"><thead><tr><th>Strategy</th><th>Entry</th><th>Continuation and exit</th><th>Protection</th><th>Evaluation</th></tr></thead>
+          <tbody>{value?.strategies.map((rule) => {
+            const result = [...value.comparisons].reverse().find((run) => run.strategyId === rule.id && run.version === rule.version);
+            return <tr key={rule.id}>
+              <td>{rule.label} v{rule.version}</td><td>{rule.entryRule}</td><td>{rule.continuationRule}</td>
+              <td>SL {rule.stopBps} bps · TP {rule.targetBps} bps · {rule.maxBars} bars</td>
+              <td>{result?.outOfSample ? <>
+                <span>{result.source === "fixture" ? "DEMO DATA" : "Recorded replay"} · {instrumentLabel(result.instrumentId)} · </span>
+                <PaperPnl value={result.outOfSample.netPnl} />
+              </> : "Awaiting evidence"}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+        <Link to="/performance">Compare held-out results</Link>
+      </SectionCard>
+      <SectionCard title="Latest strategy decisions"><StrategyDecisions entries={value?.screen?.signals} /></SectionCard>
+    </>}
+    {page === "news" && <SectionCard title="Verified news and announcements" action={<button type="button" className="refresh-button"
+      disabled={disabled} onClick={() => void act("news")}>Refresh sources</button>}>
+      {value?.news.sources.length ? <ul className="terminal-research-events">{value.news.sources.map((source) => <li key={source.id}>
+        {source.id} · {source.status}{source.reason && ` · ${source.reason}`}
+      </li>)}</ul> : <p>No news sources are configured.</p>}
+      <NewsEvents events={value?.news.events} />
+    </SectionCard>}
+    {page === "backtesting" && <>
+      <SectionCard title="Confirmation-time replay" subtitle="One bounded job using configured observations, fees, depth and funding.">
+        {value?.datasets.length ? <form className="terminal-catalogue-filters" onSubmit={(event) => {
+          event.preventDefault();
+          const fields = new FormData(event.currentTarget);
+          void act("replay", { dataset: fields.get("dataset"), strategy: fields.get("strategy"), capital: fields.get("capital") });
+        }}>
+          <label>Recorded dataset <select name="dataset">{value.datasets.map((item) => <option key={item.id} value={item.id}>
+            {item.id} · {item.bars} bars · {item.trainPercent}% training · {item.source === "fixture" ? "Demo fixture" : "Recorded"}
+          </option>)}</select></label>
+          <label>Strategy <select name="strategy">{value.strategies.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+          <label>Paper USDT <input name="capital" type="number" min={1} max={50} step="0.01" defaultValue={20} required /></label>
+          <button className="refresh-button" type="submit" disabled={disabled || value.run?.state === "running"}>Run replay</button>
+          {value.run?.state === "running" && <button className="refresh-button" type="button" onClick={() => void act("cancel")}>Cancel replay</button>}
+        </form> : <p>No recorded dataset is configured.</p>}
+      </SectionCard>
+      {value?.run && <ReplayResult run={value.run} />}
+    </>}
+    {page === "performance" && <SectionCard title="Strategy comparison" action={<Link to="/backtesting">Backtesting</Link>}>
+      {!value?.comparisons.length ? <p>No completed held-out evaluations.</p> :
+        <div className="terminal-accounts">{value.comparisons.slice().reverse().map((run) => run.outOfSample && <article key={run.id}>
+          <h3>{strategyLabel(run.strategyId)} · {instrumentLabel(run.instrumentId)} · {run.interval}</h3>
+          <p>{run.source === "fixture" ? "DEMO DATA" : "Recorded inputs"} · Held-out results</p>
+          <Metrics value={run.outOfSample} />
+        </article>)}</div>}
+    </SectionCard>}
+  </>;
+}

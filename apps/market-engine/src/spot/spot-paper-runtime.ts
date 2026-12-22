@@ -15,6 +15,9 @@ import { spotRegime, type SpotStrategyRegistry } from "./strategies.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
 import { binanceInstrumentId, type BinanceInstrumentId, type IndicatorPeriods } from "@arbix/shared-types";
 import { summarizeIndicators } from "../market/technical-indicators.js";
+import { marketCandleStart } from "../market/candle-window.js";
+import { strategyDefinition } from "../research/strategies.js";
+import type { ResearchWorkspace } from "../research/research-workspace.js";
 
 const watchLimit = 2;
 const bookAge = 2_000;
@@ -38,6 +41,9 @@ interface SpotOptions {
   entryGuard?: (exposure: string, loss: string, now: number) => string | null;
   exitProtection?: (now: number) => boolean;
   onSample?: (now: number) => void;
+  researchEntries?: ResearchWorkspace["approvedSpot"];
+  researchManaged?: ResearchWorkspace["managesSpot"];
+  researchDecision?: (key: string, id: BinanceInstrumentId, now: number, interval: TerminalInterval) => ReturnType<ResearchWorkspace["paperDecision"]>;
 }
 interface MarketState {
   samples: Decimal[];
@@ -224,6 +230,11 @@ export class SpotPaperRuntime {
         if (bid.lte(position.stopLoss)) reason ??= "hard stop-loss";
         if (bid.gte(position.takeProfit)) reason ??= "take-profit";
         if (now >= position.expiresAt) reason ??= "maximum holding time";
+        if (!reason && position.researchInterval && position.strategyId.startsWith("research:") &&
+            this.options.researchDecision?.(position.strategyId.slice(9), terminalInstrumentId("spot", symbol.replace("/", "")),
+              now, position.researchInterval) === "exit") {
+          reason = "research strategy invalidated";
+        }
         if (features && !reason && strategy) {
           try { if (!strategy.hold(Object.freeze(features))) reason = "strategy exit"; } catch { this.issue = "Spot strategy evaluation failed."; }
         }
@@ -261,10 +272,23 @@ export class SpotPaperRuntime {
         if (!mark || now - mark.time > bookAge || this.manager.getConnectionState("binance", open.symbol) !== "connected") return;
         exposure = exposure.plus(Decimal.max(open.costBasis, mark.value.mul(open.quantity)));
       }
-      for (const strategy of this.options.strategies.entries(symbol, sampleInterval, features)) {
+      const instrumentId = terminalInstrumentId("spot", symbol.replace("/", ""));
+      const researchEntries = this.options.researchEntries?.(instrumentId, now) ?? [];
+      const reviewed = researchEntries.map((item) => {
+        const rule = strategyDefinition(item.strategy);
+        return { id: `research:${item.strategy}@${rule.version}`, version: rule.version, name: rule.label, limit: item.price,
+          researchAt: item.confirmedAt, researchInterval: item.interval,
+          risk: { budget: "12", stopBps: rule.stopBps, targetBps: rule.targetBps,
+            maxHoldMs: (marketCandleStart(now, item.interval, 1) - marketCandleStart(now, item.interval)) * rule.maxBars } };
+      });
+      const experimental = this.options.researchManaged?.(instrumentId) ? [] : this.options.strategies.entries(symbol, sampleInterval, features);
+      for (const strategy of [...reviewed, ...experimental]) {
+        if ("researchAt" in strategy && this.ledger.consumedResearch(symbol, strategy.id, strategy.researchAt)) continue;
         watch("BUY", ask.toFixed(), strategy.name, `${strategy.id} v${strategy.version}`, "Waiting for a legal, profitable fill.");
         const available = Decimal.min(account.cash, new Decimal(account.budget).minus(exposure), strategy.risk.budget);
-        const fill = priceSpotFill("buy", market, fee, asks ?? book.getAsks(12), available);
+        const levels = asks ?? book.getAsks(12);
+        const fill = priceSpotFill("buy", market, fee, "limit" in strategy
+          ? levels.filter((level) => new Decimal(level.price).lte(strategy.limit)) : levels, available);
         if (!fill) continue;
         const quantity = fill.quantity.minus(fill.fee.asset === market.baseAsset ? fill.fee.amount : "0");
         const stop = fill.average.mul(new Decimal(1).minus(new Decimal(strategy.risk.stopBps).div(10_000)));
@@ -293,6 +317,7 @@ export class SpotPaperRuntime {
           entryPrice: fill.average.toFixed(), quantity: quantity.toFixed(), costBasis: entryCost, entryCost,
           proceeds: "0", realized: "0", fees: fill.fee.quoteValue, stopLoss: stop.toFixed(), takeProfit: target.toFixed(),
           enteredAt: now, expiresAt: now + strategy.risk.maxHoldMs, exitedAt: null, exitReason: null,
+          ...("researchAt" in strategy && { researchAt: strategy.researchAt, researchInterval: strategy.researchInterval }),
         }, { side: "buy", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
           time: now, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry" },
         exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));

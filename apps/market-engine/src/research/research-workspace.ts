@@ -1,0 +1,260 @@
+import { createHash } from "node:crypto";
+import { Decimal } from "decimal.js";
+import { RESEARCH_STRATEGIES, TERMINAL_INTERVALS, type BinanceInstrumentId, type MarketIntelligence,
+  type ResearchRun, type ResearchSignal, type ResearchStrategyId, type ResearchWorkspaceView, type TerminalInterval } from "@arbix/shared-types";
+import type { createBinanceCatalogue } from "../market/binance-catalogue.js";
+import type { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
+import { backtest } from "./backtest.js";
+import { NewsEvidence, parseNewsSources, type NewsSource } from "./news-evidence.js";
+import { parseReplayDatasets, type ReplayDataset } from "./replay-input.js";
+import { amount, instrument, integer, limited, object, readResearchFile, text } from "./research-input.js";
+import { relevantNews, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
+import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
+
+type Catalogue = ReturnType<typeof createBinanceCatalogue>;
+type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail">;
+type Approval = { id: BinanceInstrumentId; strategy: ResearchStrategyId; interval: TerminalInterval; expiresAt: number; evidence: string };
+const comparisonLimit = 12;
+const watchLimit = 36;
+const detailedLimit = 2;
+const windowLimit = 24;
+
+function strategy(value: unknown): ResearchStrategyId {
+  const id = RESEARCH_STRATEGIES.find((candidate) => candidate === value);
+  if (!id) throw new Error("Unknown research strategy.");
+  return id;
+}
+
+function parseApproval(value: unknown): Approval {
+  const row = object(value);
+  const id = instrument(row.instrumentId);
+  const interval = TERMINAL_INTERVALS.find((item) => item === row.interval);
+  const strategyId = strategy(row.strategy);
+  integer(row.heldOutTrades, 10, 10_000_000);
+  integer(row.paperTrades, 5, 10_000_000);
+  if (!id.startsWith("binance:spot:") || interval !== "1m" || row.version !== "1" || row.approved !== true ||
+      new Decimal(amount(row.heldOutNet, 0)).lte(0) || new Decimal(amount(row.paperNet, 0)).lte(0)) {
+    throw new Error("Spot research approval requires positive scoped held-out and paper evidence.");
+  }
+  return { id, interval, strategy: strategyId, expiresAt: integer(row.expiresAt, 1, Number.MAX_SAFE_INTEGER), evidence: text(row.evidence) };
+}
+
+export async function researchConfiguration(path: string | undefined, enabled: boolean) {
+  if (!path || !enabled) return undefined;
+  const row = object(await readResearchFile(path, 256 * 1024));
+  if (row.version !== 1) throw new Error("Unknown research workspace configuration version.");
+  const news = parseNewsSources(row.newsSources ?? []);
+  const dataset = row.datasetFile === undefined ? [] : parseReplayDatasets(await readResearchFile(text(row.datasetFile, 1000), 12 * 1024 * 1024));
+  return { news, dataset, approvals: limited(row.spotApprovals ?? [], 24, parseApproval), allowRemoteNews: row.allowRemoteNews === true };
+}
+
+interface Settings {
+  interactive: boolean;
+  market: MarketReader;
+  catalogue: Catalogue;
+  news?: readonly NewsSource[];
+  dataset?: readonly ReplayDataset[];
+  approvals?: readonly Approval[];
+  allowRemoteNews?: boolean;
+  prioritized?: () => readonly BinanceInstrumentId[];
+  clock?: () => number;
+}
+
+export class ResearchWorkspace {
+  private readonly shutdown = new AbortController();
+  private readonly news;
+  private readonly clock;
+  private readonly frames = new Map<string, StrategyFrame>();
+  private readonly results: ResearchRun[] = [];
+  private readonly signals = new Map<string, ResearchSignal>();
+  private latestScreen: ResearchWorkspaceView["screen"] = null;
+  private page = 1;
+  private checked = 0;
+  private queue: BinanceInstrumentId[] = [];
+  private researchWork?: Promise<void>;
+  private screenWork?: Promise<void>;
+  private newsWork?: Promise<void>;
+  private run: ResearchRun | null = null;
+  private job?: AbortController;
+  private nextJob = 1;
+  private lastNewsRefresh = -Infinity;
+  private lastScreen = -Infinity;
+  private priorityCursor = 0;
+
+  constructor(private readonly settings: Settings) {
+    this.news = new NewsEvidence(settings.news ?? []);
+    this.clock = settings.clock ?? Date.now;
+  }
+
+  private available(): void {
+    this.shutdown.signal.throwIfAborted();
+    if (!this.settings.interactive) throw new Error("Research actions are disabled in read-only preview.");
+  }
+
+  observe(detail: MarketIntelligence, forScreen = false): ResearchSignal[] {
+    const at = this.clock();
+    const frame = strategyFrame(detail, at, this.news.history());
+    const key = `${detail.id}/${detail.series.interval}`;
+    if (forScreen) {
+      this.frames.delete(key);
+      if (frame && detail.series.source !== "demo") {
+        this.frames.set(key, frame);
+        if (this.frames.size > windowLimit) this.frames.delete(this.frames.keys().next().value!);
+      }
+    }
+    return RESEARCH_STRATEGIES.map((id) => {
+      const result = [...this.results].reverse().find((row) => row.instrumentId === detail.id && row.interval === detail.series.interval &&
+        row.strategyId === id && row.version === "1" && row.state === "completed" && row.source === "recorded" &&
+        (row.folds.at(-1)?.through ?? Infinity) <= at && detail.series.source !== "demo");
+      return evaluateStrategy(id, detail.id, detail.series.interval, at, frame,
+        result?.outOfSample?.unresolved ? undefined : result?.directions ?? undefined);
+    });
+  }
+
+  private current(id: BinanceInstrumentId, at: number, interval?: TerminalInterval) {
+    const readings = [...this.frames.values()].reverse();
+    const frame = readings.find((item) => item.id === id && (interval === undefined || item.interval === interval) &&
+      item.validUntil > at && item.at <= at);
+    return frame ? { ...frame, news: relevantNews(this.news.history(), id, at) } : null;
+  }
+
+  approvedSpot(id: BinanceInstrumentId, at: number) {
+    return (this.settings.approvals ?? []).flatMap((approval) => {
+      if (approval.id !== id || approval.expiresAt <= at) return [];
+      const frame = this.current(id, at, approval.interval);
+      const candidate = evaluateStrategy(approval.strategy, id, approval.interval, at, frame);
+      return candidate.side === "BUY" && candidate.entry && candidate.confirmedAt !== null
+        ? [{ ...approval, price: candidate.entry, confirmedAt: candidate.confirmedAt }] : [];
+    });
+  }
+
+  managesSpot(id: BinanceInstrumentId): boolean {
+    return this.settings.approvals?.some((item) => item.id === id) ?? false;
+  }
+
+  paperDecision(key: string, id: BinanceInstrumentId, side: "LONG" | "SHORT", at: number, entered = false,
+    interval: TerminalInterval = "1m"): ResearchSignal | "hold" | "exit" | "unavailable" {
+    const name = RESEARCH_STRATEGIES.find((item) => key === `${item}@1`);
+    const frame = this.current(id, at, interval);
+    if (!name || !frame) return "unavailable";
+    return entered ? continueStrategy(name, frame, side === "LONG" ? 1 : -1)
+      : evaluateStrategy(name, id, frame.interval, at, frame);
+  }
+
+  refreshNews(): Promise<void> {
+    this.available();
+    if (this.newsWork) return this.newsWork;
+    if (this.clock() - this.lastNewsRefresh < 60_000) return Promise.resolve();
+    this.lastNewsRefresh = this.clock();
+    return this.newsWork = this.news.refresh(this.shutdown.signal, this.settings.allowRemoteNews === true, this.clock())
+      .finally(() => { this.newsWork = undefined; });
+  }
+
+  screen(): Promise<void> {
+    this.available();
+    if (this.screenWork) return this.screenWork;
+    if (this.clock() - this.lastScreen < 1_000) return Promise.resolve();
+    this.lastScreen = this.clock();
+    return this.screenWork = this.screenOnce().finally(() => { this.screenWork = undefined; });
+  }
+
+  private async screenOnce() {
+    const query = { search: "", product: "all", eligibility: "eligible", page: this.page } as const;
+    const page = await this.settings.market.screen(this.settings.catalogue(query), "all", true);
+    this.shutdown.signal.throwIfAborted();
+    if (!this.queue.length && page.rows.length) {
+      this.queue = page.rows.slice().sort((a, b) =>
+        Number(b.market?.freshness === "fresh" ? b.market.volume24hQuote : 0) -
+        Number(a.market?.freshness === "fresh" ? a.market.volume24hQuote : 0) || a.id.localeCompare(b.id)).map((row) => row.id);
+      this.checked += page.rows.length;
+    }
+    const positions = this.settings.prioritized?.() ?? [];
+    const index = positions.length ? this.priorityCursor % positions.length : 0;
+    const holding = positions[index];
+    this.priorityCursor = positions.length ? (index + 1) % positions.length : 0;
+    const priority = holding !== undefined && this.settings.catalogue.find(holding)?.quoteAsset === "USDT" ? holding : undefined;
+    const chosen = this.queue.shift();
+    const ids = [...new Set([priority, chosen].filter((id): id is BinanceInstrumentId => id !== undefined))].slice(0, detailedLimit);
+    for (const id of ids) {
+      this.shutdown.signal.throwIfAborted();
+      const detail = await this.settings.market.detail(id, "1m", undefined, { context: "5m" });
+      this.shutdown.signal.throwIfAborted();
+      if (!detail) continue;
+      for (const value of this.observe(detail, true)) {
+        if (id !== chosen) continue; // A separately prioritized holding supplies exit context, not new eligibility.
+        const key = `${id}:${value.strategyId}`;
+        this.signals.delete(key);
+        this.signals.set(key, value);
+        if (this.signals.size > watchLimit) this.signals.delete(this.signals.keys().next().value!);
+      }
+    }
+    this.latestScreen = { eligible: page.total, checked: Math.min(this.checked, page.total), detailed: ids.length,
+      asOf: this.clock(), signals: [] };
+    if (this.queue.length === 0) {
+      if (this.checked >= page.total || !page.rows.length) { this.page = 1; this.checked = 0; }
+      else this.page++;
+    }
+  }
+
+  start(input: unknown): void {
+    this.available();
+    if (this.researchWork) throw new Error("One replay may run at a time.");
+    const row = object(input);
+    const dataset = this.settings.dataset?.find((item) => item.id === row.dataset);
+    if (!dataset) throw new Error("No configured replay dataset matches.");
+    const strategyId = strategy(row.strategy);
+    // A dataset declares its holdout before replay. UI requests cannot move the boundary.
+    const train = dataset.trainPercent;
+    const capital = new Decimal(amount(row.capital, 1, 50));
+    const news = [...this.news.history()];
+    const id = this.nextJob++;
+    this.run = { id, state: "running", instrumentId: dataset.instrumentId, interval: dataset.interval, source: dataset.source, strategyId, version: "1",
+      datasetId: dataset.id, fingerprint: dataset.fingerprint, newsFingerprint: createHash("sha256").update(JSON.stringify(news)).digest("hex"),
+      capital: capital.toFixed(), trainPercent: train, bars: dataset.depth.length, processed: 0, error: null,
+      inSample: null, outOfSample: null, directions: null, folds: [], curve: [] };
+    const controller = new AbortController();
+    this.job = controller;
+    const signal = AbortSignal.any([this.shutdown.signal, controller.signal]);
+    const running = this.run;
+    this.researchWork = backtest(dataset, strategyId, capital, train, news, signal, (processed) => {
+      running.processed = processed;
+    }).then((result) => {
+      if (signal.aborted) { running.state = "cancelled"; return; }
+      Object.assign(running, result, { state: "completed" });
+      this.results.push(running);
+      if (this.results.length > comparisonLimit) this.results.shift();
+    }).catch((error: unknown) => {
+      running.state = signal.aborted ? "cancelled" : "failed";
+      if (!signal.aborted) running.error = error instanceof Error ? error.message : "Replay failed.";
+    }).finally(() => { this.researchWork = undefined; this.job = undefined; });
+  }
+
+  cancel(): void { this.job?.abort(); }
+
+  snapshot(): ResearchWorkspaceView {
+    const now = this.clock();
+    const signals = [...this.signals.values()].map((entry) => {
+      if (now - entry.at <= 15_000) return entry;
+      return { ...entry, side: null, entry: null, stop: null, target: null, rank: null, expectedNet: null,
+        decision: "abstain" as const, reason: "Detailed evidence expired." };
+    }).sort((a, b) => b.rank !== null && a.rank !== null ? new Decimal(b.rank).cmp(a.rank) :
+      Number(b.rank !== null) - Number(a.rank !== null) || Number(b.decision === "conditional") - Number(a.decision === "conditional"));
+    return { interactive: this.settings.interactive, strategies: researchStrategies, news: this.news.view(now),
+      screen: this.latestScreen && { ...this.latestScreen, signals }, run: this.run,
+      datasets: (this.settings.dataset ?? []).map((item) => ({ id: item.id, instrumentId: item.instrumentId, interval: item.interval,
+        bars: item.depth.length, source: item.source, trainPercent: item.trainPercent })),
+      comparisons: this.results };
+  }
+
+  home() {
+    const view = this.snapshot();
+    return { signals: view.screen?.signals.slice(0, 6) ?? [], news: view.news.events.slice(0, 3),
+      summaries: view.comparisons.slice(-6).flatMap((run) => run.outOfSample
+        ? [{ strategyId: run.strategyId, source: run.source, trades: run.outOfSample.trades, netPnl: run.outOfSample.netPnl }] : []) };
+  }
+
+  async close() {
+    this.shutdown.abort();
+    await Promise.allSettled([this.researchWork, this.newsWork, this.screenWork]);
+  }
+}

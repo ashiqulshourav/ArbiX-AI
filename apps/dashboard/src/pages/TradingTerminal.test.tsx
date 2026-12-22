@@ -7,6 +7,7 @@ import { terminalFixture } from "../../../market-engine/src/api/terminal-fixture
 import { binanceCatalogueFixture } from "../../../market-engine/src/market/binance-catalogue-fixture";
 import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
 import { TERMINAL_INTERVALS, type TerminalProjection } from "../../../../packages/shared-types/src/terminal";
+import type { ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
 import { DashboardRoutes } from "../App";
 
 afterEach(() => {
@@ -60,6 +61,9 @@ it("keeps the Spot emergency control in the global header without sending legacy
   };
   const fetcher = vi.fn(async (path: string, input?: RequestInit) => {
     if (path === "/api/terminal") return Response.json(response);
+    if (path === "/api/terminal/research") return Response.json({
+      interactive: false, strategies: [], datasets: [], news: { sources: [], events: [] }, screen: null, run: null, comparisons: [],
+    });
     if (path === "/api/terminal/control/emergency-stop" && input?.method === "POST") return Response.json({});
     throw new Error("Unexpected route.");
   });
@@ -68,7 +72,8 @@ it("keeps the Spot emergency control in the global header without sending legacy
   const control = within(await screen.findByRole("region", { name: "Spot paper control" }));
   expect(control.getByText("RUNNING")).toBeTruthy();
   await act(async () => { fireEvent.click(control.getByRole("button", { name: "Emergency stop" })); });
-  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal", "/api/terminal/control/emergency-stop"]);
+  expect(fetcher.mock.calls.filter(([, input]) => input?.method === "POST").map(([path]) => path))
+    .toEqual(["/api/terminal/control/emergency-stop"]);
 });
 
 it("shows recorded portfolio evidence and uses the existing loopback control path for Futures Start", async () => {
@@ -111,6 +116,8 @@ function fixtureBackend() {
   let time = day + 16_000;
   const fetcher = vi.fn(async (path: string) => {
     const url = new URL(path, "http://localhost");
+    if (url.pathname === "/api/terminal/research") return Response.json({ interactive: false, strategies: [],
+      news: { sources: [], events: [] }, screen: null, datasets: [], run: null, comparisons: [] });
     if (url.pathname === "/api/terminal/catalogue") return Response.json(binanceCatalogueFixture(readBinanceCatalogueQuery(url.searchParams)!));
     if (url.pathname === "/api/status") return Response.json({
       status: "stopped", masterState: "STOPPED", mode: "paper-only", executionReady: false, readOnlyPreview: true,
@@ -153,6 +160,43 @@ it("uses the shared sidebar for all Binance sections without exposing legacy con
   expect(screen.queryByText("Legacy tools")).toBeNull();
   expect(screen.queryByRole("link", { name: "Paper Execution Monitor" })).toBeNull();
   expect(fetcher.mock.calls.every(([path]) => !path.startsWith("/api/control"))).toBe(true);
+});
+
+it("runs a configured replay through the existing app and shows held-out evidence and attributed news", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const at = Date.UTC(2026, 0, 12);
+  const fixture: ResearchWorkspaceView = { interactive: true, strategies: [{ id: "breakout", version: "1", label: "Breakout",
+    entryRule: "Range break", continuationRule: "EMA slope", stopBps: 120, targetBps: 240, maxBars: 14 }],
+    datasets: [{ id: "tape", instrumentId: "binance:usdm:SOLUSDT", interval: "1m", bars: 90, source: "fixture", trainPercent: 70 }],
+    news: { sources: [{ id: "reviewed", status: "available", reason: null }], events: [{
+      id: "receipt", title: "Reviewed public statement fixture", url: "https://example.org/1", source: "Reviewed publisher",
+      kind: "statement", speaker: "Fixture speaker", publishedAt: at, availableAt: at + 10,
+      instruments: ["binance:usdm:SOLUSDT"], relevance: "direct", sentiment: null, uncertainty: "unknown",
+    }] }, screen: null, run: null, comparisons: [] };
+  const metrics = { trades: 8, wins: 5, losses: 3, netPnl: "1.2", fees: "0.3", funding: "0.01",
+    winRate: "62.5", expectancy: "0.15", profitFactor: "2", drawdown: "0.4", returnOverDrawdown: "3", unresolved: false };
+  const post = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/terminal/research/replay") {
+      post(init?.body);
+      fixture.run = { id: 1, instrumentId: "binance:usdm:SOLUSDT", interval: "1m", source: "fixture", strategyId: "breakout",
+        version: "1", state: "completed", processed: 90, bars: 90, error: null, inSample: metrics, outOfSample: metrics,
+        datasetId: "tape", fingerprint: "a".repeat(64), newsFingerprint: "b".repeat(64), capital: "20", trainPercent: 70,
+        directions: { long: metrics, short: { trades: 0, expectancy: null, drawdown: "0", unresolved: false } },
+        folds: [{ trainFrom: at, testFrom: at + 100, through: at + 200, training: metrics, test: metrics }],
+        curve: [{ at, equity: "20" }, { at: at + 100, equity: "21.2" }] };
+      return Response.json(fixture);
+    }
+    return Response.json(path === "/api/terminal/research" ? fixture : terminalFixture(at));
+  }));
+  open("/backtesting");
+  fireEvent.click(await screen.findByRole("button", { name: "Run replay" }));
+  expect(await screen.findByRole("img", { name: "Simulated held-out equity" })).toBeTruthy();
+  expect(screen.getByText("Walk-forward windows")).toBeTruthy();
+  expect(JSON.parse(post.mock.calls[0]![0])).toEqual({ dataset: "tape", strategy: "breakout", capital: "20" });
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("link", { name: "News" }));
+  expect((await screen.findByRole("link", { name: "Reviewed public statement fixture" })).getAttribute("href")).toBe("https://example.org/1");
+  expect(screen.getByText(/Sentiment unavailable/)).toBeTruthy();
 });
 
 it("shows combined and separate fixture totals and updates through one scheduled read", async () => {

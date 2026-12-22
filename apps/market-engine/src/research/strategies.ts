@@ -1,0 +1,101 @@
+import { Decimal } from "decimal.js";
+import { RESEARCH_STRATEGIES, type BinanceInstrumentId, type DirectionalResearchMetrics, type ResearchSignal,
+  type ResearchStrategy, type ResearchStrategyId, type TerminalInterval } from "@arbix/shared-types";
+import { invalidatesNews, type StrategyFrame } from "./strategy-evidence.js";
+
+type Direction = 1 | -1;
+type Rule = ResearchStrategy & {
+  entry(frame: StrategyFrame): Direction | null;
+  hold(frame: StrategyFrame, direction: Direction): boolean;
+};
+
+function signal(up: boolean, down: boolean): Direction | null { return up === down ? null : up ? 1 : -1; }
+const adequateVolume = (frame: StrategyFrame) => frame.volume.gte(1);
+
+const rules: Record<ResearchStrategyId, Rule> = {
+  "trend-following": { id: "trend-following", version: "1", label: "Trend following",
+    entryRule: "Regime, EMA slope and close vs EMA agree.", continuationRule: "Close remains on its directional side of EMA.",
+    stopBps: 100, targetBps: 200, maxBars: 16,
+    entry: (f) => signal(f.regime === "BULLISH_TREND" && f.slope.gt(0) && f.price.gt(f.ema),
+      f.regime === "BEARISH_TREND" && f.slope.lt(0) && f.price.lt(f.ema)),
+    hold: (f, d) => f.price.minus(f.ema).mul(d).gt(0) },
+  "mean-reversion": { id: "mean-reversion", version: "1", label: "Mean reversion",
+    entryRule: "Sideways regime, RSI at 30/70 and close outside the mean.", continuationRule: "Exit at SMA or when the sideways regime ends.",
+    stopBps: 80, targetBps: 125, maxBars: 10,
+    entry: (f) => f.regime === "SIDEWAYS" ? signal(f.rsi.lte(30) && f.price.lt(f.sma), f.rsi.gte(70) && f.price.gt(f.sma)) : null,
+    hold: (f, d) => f.regime === "SIDEWAYS" && f.price.minus(f.sma).mul(d).lt(0) },
+  breakout: { id: "breakout", version: "1", label: "Breakout",
+    entryRule: "Closed price breaks the prior range on at least 1× relative volume.", continuationRule: "Keep while the directional EMA slope holds.",
+    stopBps: 120, targetBps: 240, maxBars: 14,
+    entry: (f) => adequateVolume(f) ? signal(f.price.gt(f.rangeHigh), f.price.lt(f.rangeLow)) : null,
+    hold: (f, d) => f.slope.mul(d).gt(0) },
+  momentum: { id: "momentum", version: "1", label: "Momentum",
+    entryRule: "Five-bar return reaches 60 bps with volume and directional book imbalance.", continuationRule: "Exit when momentum reverses.",
+    stopBps: 95, targetBps: 180, maxBars: 10,
+    entry: (f) => adequateVolume(f) ? signal(f.changeBps.gte(60) && f.book.imbalance.gte("0.10"),
+      f.changeBps.lte(-60) && f.book.imbalance.lte("-0.10")) : null,
+    hold: (f, d) => f.changeBps.mul(d).gt(0) },
+  volatility: { id: "volatility", version: "1", label: "Volatility expansion",
+    entryRule: "Normalized ATR is 100–400 bps with RSI, slope and return in agreement.", continuationRule: "Exit when ATR or directional slope fails.",
+    stopBps: 160, targetBps: 320, maxBars: 12,
+    entry: (f) => f.atrBps.gte(100) && f.atrBps.lte(400) ?
+      signal(f.changeBps.gt(80) && f.slope.gt(0) && f.rsi.gt(55), f.changeBps.lt(-80) && f.slope.lt(0) && f.rsi.lt(45)) : null,
+    hold: (f, d) => f.atrBps.gte(60) && f.atrBps.lte(400) && f.slope.mul(d).gt(0) },
+  smc: { id: "smc", version: "1", label: "SMC confirmation",
+    entryRule: "New confirmed break, sweep or zone with compatible structure and dealing range.", continuationRule: "Exit on opposing confirmed structure or event.",
+    stopBps: 120, targetBps: 230, maxBars: 16,
+    entry: (f) => signal(f.smcSide === "bullish" && f.structure !== "bearish" && f.dealingLocation !== "premium",
+      f.smcSide === "bearish" && f.structure !== "bullish" && f.dealingLocation !== "discount"),
+    hold: (f, d) => { const against = d === 1 ? "bearish" : "bullish"; return f.structure !== against && f.smcSide !== against; } },
+};
+
+export const researchStrategies: ResearchStrategy[] = RESEARCH_STRATEGIES.map((id) => {
+  const { entry, hold, ...definition } = rules[id];
+  return definition;
+});
+export const strategyDefinition = (id: ResearchStrategyId) => rules[id];
+
+export function evaluateStrategy(id: ResearchStrategyId, instrumentId: BinanceInstrumentId, interval: TerminalInterval,
+  at: number, frame: StrategyFrame | null, verified?: { long: DirectionalResearchMetrics; short: DirectionalResearchMetrics }): ResearchSignal {
+  const rule = rules[id];
+  const base: ResearchSignal = { instrumentId, interval, strategyId: id, version: rule.version, at, confirmedAt: null,
+    side: null, entry: null, stop: null, target: null, expectedNet: null, rank: null, decision: "abstain",
+    reason: "Closed candles or executable book evidence unavailable.", context: [] };
+  if (!instrumentId.endsWith("USDT")) return { ...base, reason: "Paper capital and cost rules require a USDT quote." };
+  if (!frame || frame.id !== instrumentId || frame.interval !== interval || frame.at > at || frame.validUntil <= at) return base;
+  base.confirmedAt = frame.confirmedAt;
+  const { book } = frame;
+  base.context = [frame.regime, `ATR ${frame.atrBps.toFixed(2)} bps`, `Relative volume ${frame.volume.toFixed(2)}×`,
+    `Spread ${book.spread.toFixed(2)} bps`, `Book imbalance ${book.imbalance.toFixed(2)}`];
+  if (frame.smcEvidence) base.context.push(frame.smcEvidence);
+  if (frame.dealingLocation) base.context.push(`SMC range ${frame.dealingLocation}`);
+  if (frame.news.length) base.context.push(`${frame.news.length} verified news items in scope`);
+  if (book.spread.gt(30) || Decimal.min(book.bidDepth.mul(book.bid), book.askDepth.mul(book.ask)).lt(20)) {
+    return { ...base, reason: "Spread or visible executable depth is outside policy." };
+  }
+  const direction = rule.entry(frame);
+  if (direction === null) return { ...base, reason: "Technical entry conditions were not met." };
+  if (invalidatesNews(frame, direction)) return { ...base, reason: "Verified adverse news blocks this direction." };
+  if (frame.higherDirection === (direction === 1 ? "bearish" : "bullish")) {
+    return { ...base, reason: "Available higher-timeframe evidence opposes the setup." };
+  }
+  const spot = frame.id.startsWith("binance:spot:");
+  const side = direction === 1 ? (spot ? "BUY" : "LONG") : (spot ? "SELL" : "SHORT");
+  const entry = direction === 1 ? frame.book.ask : frame.book.bid;
+  const protective = (riskBps: number) => entry.mul(new Decimal(1).plus(new Decimal(riskBps * direction).div(10_000))).toFixed();
+  const measured = direction === 1 ? verified?.long : verified?.short;
+  const distinct = measured && !measured.unresolved && measured.trades >= 10 && measured.expectancy !== null
+    && new Decimal(measured.expectancy).gt(0) && side !== "SELL";
+  const rank = distinct ? new Decimal(measured!.expectancy!).div(Decimal.max("0.01", measured!.drawdown)).toFixed(8) : null;
+  return { ...base, decision: "conditional", side, entry: entry.toFixed(),
+    stop: side === "SELL" ? null : protective(-rule.stopBps),
+    target: side === "SELL" ? null : protective(rule.targetBps),
+    reason: side === "SELL" ? "Spot inventory exit only." : distinct ? "Positive held-out expectancy. Operator review required." :
+      "Technical setup only. Eligible held-out performance unavailable.",
+    expectedNet: distinct ? measured!.expectancy : null, rank };
+}
+
+export function continueStrategy(id: ResearchStrategyId, frame: StrategyFrame | null, direction: Direction): "hold" | "exit" | "unavailable" {
+  if (!frame) return "unavailable";
+  return rules[id].hold(frame, direction) && !invalidatesNews(frame, direction) ? "hold" : "exit";
+}

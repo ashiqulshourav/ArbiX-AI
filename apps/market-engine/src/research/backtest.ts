@@ -1,0 +1,219 @@
+import { setImmediate } from "node:timers/promises";
+import { Decimal } from "decimal.js";
+import { TERMINAL_CANDLE_LIMIT, type DirectionalResearchMetrics, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
+  type ResearchStrategyId } from "@arbix/shared-types";
+import { closePnl, futuresFill } from "../futures/futures-paper-model.js";
+import { marketCandleStart } from "../market/candle-window.js";
+import { summarizeBook } from "../market/market-features.js";
+import type { RecordedStep, ReplayDataset } from "./replay-input.js";
+import { continueStrategy, evaluateStrategy, strategyDefinition } from "./strategies.js";
+import { replayDetail, researchBookAge, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
+
+interface Frame { step: RecordedStep; evidence: StrategyFrame | null }
+interface Holding {
+  direction: 1 | -1; quantity: Decimal; entry: Decimal; margin: Decimal; funding: Decimal;
+  net: Decimal; stop: Decimal; target: Decimal; index: number; due: number | null;
+}
+interface Intent { at: number; nextBar: number; direction: 1 | -1; limit: string; stop: string; target: string }
+
+const money = (value: Decimal) => value.toDecimalPlaces(12, Decimal.ROUND_HALF_UP).toFixed();
+
+function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: readonly Frame[], start: number, end: number,
+  capital: Decimal, collect: boolean) {
+  const futures = dataset.instrumentId.startsWith("binance:usdm:");
+  const fundingByTime = new Map(dataset.funding.map((item) => [item.at, item]));
+  const rules = strategyDefinition(strategy);
+  const stepSize = new Decimal(dataset.step);
+  const slippage = new Decimal(dataset.slippageBps).div(10_000);
+  const fees = { buy: new Decimal(dataset.fees.buy), sell: new Decimal(dataset.fees.sell) };
+  let cash = capital;
+  let realized = new Decimal(0), tradingFees = new Decimal(0), fundingNet = new Decimal(0);
+  let maxEquity = capital, drawdown = new Decimal(0), grossWins = new Decimal(0), grossLosses = new Decimal(0);
+  let trades = 0, wins = 0, losses = 0;
+  const totals = {
+    long: { trades: 0, net: new Decimal(0), high: new Decimal(0), drawdown: new Decimal(0) },
+    short: { trades: 0, net: new Decimal(0), high: new Decimal(0), drawdown: new Decimal(0) },
+  };
+  let pending: Intent | undefined, position: Holding | undefined;
+  let exitAfter: number | undefined, latestFill = -1;
+  const curve: ResearchRun["curve"] = [];
+  const cadence = Math.max(1, Math.ceil((end - start) / 119));
+  function executable(frame: Frame, side: "buy" | "sell", quantity: Decimal, limit?: string) {
+    const book = frame.step.book;
+    if (!book || latestFill === book.updateId || frame.step.availableAt - book.observedAt >= researchBookAge) return null;
+    const fill = futuresFill(side === "buy" ? book.asks : book.bids, side, quantity, dataset.step, limit === undefined ? undefined : new Decimal(limit));
+    if (!fill || fill.quantity.lt(dataset.minimum)) return null;
+    const price = fill.price.mul(new Decimal(1).plus(slippage.mul(side === "buy" ? 1 : -1)));
+    return { ...fill, price, notional: price.mul(fill.quantity), fee: price.mul(fill.quantity).mul(fees[side]), update: book.updateId };
+  }
+  for (let i = start; i < end; i++) {
+    const current = frames[i]!;
+    const { step, evidence } = current;
+    const now = step.availableAt;
+    const freshBook = step.book && now - step.book.observedAt < researchBookAge && new Decimal(step.book.asks[0]!.price).gt(step.book.bids[0]!.price);
+    const mark = futures ? step.mark && now - step.mark.observedAt < researchBookAge ? new Decimal(step.mark.price) : null
+      : freshBook ? new Decimal(step.book!.bids[0]!.price) : null;
+    let funded = true;
+    let settledFundingAt = 0;
+    if (position?.due !== undefined && position.due !== null && dataset.fundingSchedule) {
+      while (position.due <= now) {
+        const receipt = fundingByTime.get(position.due);
+        if (!receipt || receipt.availableAt > now) { funded = false; break; }
+        const charge = Decimal.max(new Decimal(receipt.rate).mul(receipt.mark).mul(position.quantity).mul(-position.direction),
+          Decimal.max(position.margin.plus(position.funding), 0).neg());
+        cash = cash.plus(charge);
+        realized = realized.plus(charge);
+        fundingNet = fundingNet.plus(charge);
+        position.funding = position.funding.plus(charge);
+        position.net = position.net.plus(charge);
+        settledFundingAt = Math.max(settledFundingAt, receipt.availableAt);
+        position.due += dataset.fundingSchedule.intervalMs;
+      }
+    }
+    const heldAtStart = !!position;
+    if (position) {
+      const currentPosition = position;
+      const gross = mark && closePnl(position.direction === 1 ? "LONG" : "SHORT", position.entry.toFixed(), mark, position.quantity);
+      const liquidation = futures && mark !== null && gross !== null && currentPosition.margin.plus(currentPosition.funding).plus(gross)
+        .lte(mark.mul(currentPosition.quantity).mul(new Decimal(dataset.maintenanceRate).plus(currentPosition.direction === 1 ? fees.sell : fees.buy)));
+      const protective = !!mark && (mark.minus(position.stop).mul(position.direction).lte(0) || mark.minus(position.target).mul(position.direction).gte(0));
+      const follow = i - position.index >= rules.maxBars || continueStrategy(strategy, evidence, position.direction) === "exit" ||
+        (!futures && evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence).side === "SELL");
+      if (follow) exitAfter ??= now;
+      const bookTime = step.book?.observedAt ?? 0;
+      const protectionKnown = !futures || bookTime >= (step.mark?.availableAt ?? Infinity);
+      if (funded && freshBook && bookTime >= settledFundingAt &&
+          ((liquidation || protective) && protectionKnown || exitAfter !== undefined && bookTime > exitAfter)) {
+        const fill = executable(current, position.direction === 1 ? "sell" : "buy", position.quantity);
+        if (fill) {
+          const fraction = fill.quantity.div(position.quantity);
+          const pnl = closePnl(position.direction === 1 ? "LONG" : "SHORT", position.entry.toFixed(), fill.price, fill.quantity);
+          const isolatedCap = Decimal.max(0, position.margin.plus(position.funding)).mul(fraction);
+          const appliedFee = futures ? Decimal.min(fill.fee, Decimal.max(pnl.plus(isolatedCap), 0)) : fill.fee;
+          const delta = (futures ? Decimal.max(pnl, isolatedCap.neg()) : pnl).minus(appliedFee);
+          cash = cash.plus(futures ? delta : fill.notional.minus(appliedFee));
+          realized = realized.plus(delta);
+          tradingFees = tradingFees.plus(appliedFee);
+          position.net = position.net.plus(delta);
+          position.quantity = position.quantity.minus(fill.quantity);
+          position.margin = position.margin.mul(new Decimal(1).minus(fraction));
+          position.funding = position.funding.mul(new Decimal(1).minus(fraction));
+          latestFill = fill.update;
+          if (position.quantity.isZero()) {
+            trades++;
+            if (position.net.gt(0)) { wins++; grossWins = grossWins.plus(position.net); }
+            if (position.net.lt(0)) { losses++; grossLosses = grossLosses.minus(position.net); }
+            const side = position.direction === 1 ? totals.long : totals.short;
+            side.trades++;
+            side.net = side.net.plus(position.net);
+            side.high = Decimal.max(side.high, side.net);
+            side.drawdown = Decimal.max(side.drawdown, side.high.minus(side.net));
+            position = undefined;
+            exitAfter = undefined;
+          } else exitAfter ??= now;
+        }
+      }
+    } else if (pending && step.candle.time === pending.nextBar && freshBook && mark && step.book!.observedAt > pending.at &&
+        (!futures || step.book!.observedAt >= step.mark!.availableAt)) {
+      const { direction } = pending;
+      const side = direction === 1 ? "buy" : "sell";
+      const level = direction === 1 ? step.book!.asks[0]!.price : step.book!.bids[0]!.price;
+      const worst = Decimal.max(pending.limit, level).mul(new Decimal(1).plus(slippage));
+      const available = Decimal.min(cash, capital);
+      const capped = Decimal.min(50, available.div(new Decimal(1).div(dataset.leverage).plus(fees.buy).plus(fees.sell)));
+      const quantity = capped.div(worst).div(stepSize).floor().mul(stepSize);
+      const fill = executable(current, side, quantity, pending.limit);
+      if (fill && fill.notional.gte(dataset.minNotional) && fill.price.minus(pending.stop).mul(direction).gt(0) &&
+          new Decimal(pending.target).minus(fill.price).mul(direction).gt(0) &&
+          mark.minus(pending.stop).mul(direction).gt(0) && new Decimal(pending.target).minus(mark).mul(direction).gt(0)) {
+        const schedule = dataset.fundingSchedule;
+        const margin = fill.notional.div(dataset.leverage);
+        const stopPrice = new Decimal(pending.stop).mul(new Decimal(1).minus(slippage.mul(direction)));
+        const closeReserve = stopPrice.mul(fill.quantity).mul(direction === 1 ? fees.sell : fees.buy);
+        const stopLoss = fill.price.minus(stopPrice).abs().mul(fill.quantity).plus(fill.fee).plus(closeReserve);
+        if ((!futures || margin.minus(stopLoss).gt(fill.notional.mul(dataset.maintenanceRate))) &&
+            margin.plus(fill.fee).plus(closeReserve).lte(available)) {
+          position = { direction, entry: fill.price, quantity: fill.quantity, margin, net: fill.fee.neg(), funding: new Decimal(0),
+            stop: new Decimal(pending.stop), target: new Decimal(pending.target), index: i,
+            due: schedule ? schedule.anchor + (Math.floor((now - schedule.anchor) / schedule.intervalMs) + 1) * schedule.intervalMs : null };
+          cash = cash.minus(futures ? fill.fee : fill.notional.plus(fill.fee));
+          realized = realized.minus(fill.fee);
+          tradingFees = tradingFees.plus(fill.fee);
+          latestFill = fill.update;
+        }
+      }
+      pending = undefined;
+    }
+    if (pending && step.candle.time >= pending.nextBar) pending = undefined;
+    if (!heldAtStart && !position && !pending && i < end - 1) {
+      const candidate = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence);
+      if (candidate.entry && candidate.stop && candidate.target && candidate.side !== "SELL") pending = {
+        at: now, nextBar: marketCandleStart(step.candle.time, dataset.interval, 1),
+        direction: candidate.side === "SHORT" ? -1 : 1, limit: candidate.entry, stop: candidate.stop, target: candidate.target,
+      };
+    }
+    const equity = position ? mark && funded ?
+      futures ? cash.plus(closePnl(position.direction === 1 ? "LONG" : "SHORT", position.entry.toFixed(), mark, position.quantity))
+        : cash.plus(mark.mul(position.quantity)) : null : cash;
+    if (equity) {
+      maxEquity = Decimal.max(maxEquity, equity);
+      drawdown = Decimal.max(drawdown, maxEquity.minus(equity));
+    }
+    if (collect && ((i - start) % cadence === 0 || i === end - 1)) curve.push({ at: now, equity: equity ? money(equity) : null });
+  }
+  const metrics: ResearchMetrics = { trades, wins, losses, netPnl: money(realized), fees: money(tradingFees), funding: money(fundingNet),
+    winRate: trades ? new Decimal(wins).div(trades).mul(100).toFixed(2) : null,
+    expectancy: trades ? money(grossWins.minus(grossLosses).div(trades)) : null,
+    profitFactor: grossLosses.gt(0) ? grossWins.div(grossLosses).toFixed(6) : null,
+    drawdown: money(drawdown), returnOverDrawdown: drawdown.gt(0) ? realized.div(drawdown).toFixed(6) : null,
+    unresolved: !!position };
+  const directional = (key: keyof typeof totals): DirectionalResearchMetrics => {
+    const value = totals[key];
+    return { trades: value.trades, expectancy: value.trades ? money(value.net.div(value.trades)) : null,
+      drawdown: money(value.drawdown), unresolved: key === "long" ? position?.direction === 1 : position?.direction === -1 };
+  };
+  return { metrics, curve, directions: { long: directional("long"), short: directional("short") } };
+}
+
+export async function backtest(dataset: ReplayDataset, strategy: ResearchStrategyId, capital: Decimal, trainPercent: number,
+  news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void) {
+  if (capital.lte(0) || capital.gt(50) || !Number.isInteger(trainPercent) || trainPercent < 50 || trainPercent > 80) {
+    throw new Error("Replay needs 0–50 USDT and a 50–80% chronological training split.");
+  }
+  const tape = dataset.depth;
+  const frames: Frame[] = [];
+  const candles: RecordedStep["candle"][] = [];
+  const higher: RecordedStep["candle"][] = [];
+  let nextHigher = 0;
+  for (const item of tape) {
+    signal.throwIfAborted();
+    candles.push(item.candle);
+    if (candles.length > TERMINAL_CANDLE_LIMIT) candles.shift();
+    while (dataset.context && nextHigher < dataset.context.bars.length &&
+        dataset.context.bars[nextHigher]!.availableAt <= item.availableAt) {
+      higher.push(dataset.context.bars[nextHigher++]!.candle);
+      if (higher.length > TERMINAL_CANDLE_LIMIT) higher.shift();
+    }
+    const book = summarizeBook(item.book, item.book?.observedAt ?? null, item.availableAt, "cached", dataset.minimum, researchBookAge);
+    const detail = replayDetail(dataset.instrumentId, dataset.interval, [...candles], book, item.availableAt,
+      dataset.context ? { interval: dataset.context.interval, candles: [...higher] } : undefined);
+    frames.push({ step: item, evidence: strategyFrame(detail, item.availableAt, news) });
+    if (frames.length % 16 === 0) { progress(frames.length); await setImmediate(undefined, { signal }); }
+  }
+  progress(tape.length);
+  signal.throwIfAborted();
+  const pivot = Math.floor(tape.length * trainPercent / 100);
+  const inSample = simulate(dataset, strategy, frames, 0, pivot, capital, false).metrics;
+  const heldOut = simulate(dataset, strategy, frames, pivot, tape.length, capital, true);
+  const folds: ResearchRun["folds"] = [];
+  for (let i = 0; i < 3; i++) {
+    await setImmediate(undefined, { signal });
+    const testFrom = pivot + Math.floor((tape.length - pivot) * i / 3);
+    const through = pivot + Math.floor((tape.length - pivot) * (i + 1) / 3);
+    const trainFrom = Math.max(0, testFrom - pivot);
+    folds.push({ trainFrom: tape[trainFrom]!.availableAt, testFrom: tape[testFrom]!.availableAt, through: tape[through - 1]!.availableAt,
+      training: simulate(dataset, strategy, frames, trainFrom, testFrom, capital, false).metrics,
+      test: simulate(dataset, strategy, frames, testFrom, through, capital, false).metrics });
+  }
+  return { inSample, outOfSample: heldOut.metrics, directions: heldOut.directions, curve: heldOut.curve, folds };
+}

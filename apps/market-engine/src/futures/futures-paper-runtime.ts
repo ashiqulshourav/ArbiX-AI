@@ -3,6 +3,8 @@ import { terminalInstrumentId, type TerminalAccountProjection, type TerminalOppo
   type TerminalPosition } from "@arbix/shared-types";
 import { FuturesRiskAndLeverageManager, type FuturesRiskPolicy } from "../risk/futures-risk-and-leverage-manager.js";
 import { OrderBook } from "../orderbook/order-book.js";
+import { strategyDefinition } from "../research/strategies.js";
+import type { ResearchWorkspace } from "../research/research-workspace.js";
 import type { FuturesPaperLedger } from "./futures-paper-ledger.js";
 import { closePnl, futuresFill, liquidationPrice, paperAmount, positionCollateral, sideSign,
   type FundingReceipt, type FuturesMarket, type FuturesPlan, type FuturesPosition, type FuturesTerms } from "./futures-paper-model.js";
@@ -31,6 +33,7 @@ interface Options {
   now?: () => number;
   intervalMs?: number | null;
   onSample?: (now: number) => void;
+  researchDecision?: ResearchWorkspace["paperDecision"];
 }
 
 export class FuturesPaperRuntime {
@@ -205,6 +208,18 @@ export class FuturesPaperRuntime {
       return deny("Conditional entry or executable minimum quantity/notional was not met.");
     }
     if (target.minus(fill.price).mul(sign).lte(0)) return deny("The executable entry does not leave a valid take-profit.");
+    const instrumentId = terminalInstrumentId("usdm", plan.symbol);
+    if (plan.strategy.startsWith("research:")) {
+      const decision = this.options.researchDecision?.(plan.strategy.slice(9), instrumentId, plan.side, now);
+      if (!decision || typeof decision === "string" || decision.side !== plan.side || !decision.entry ||
+          fill.price.minus(decision.entry).mul(sign).gt(0)) return deny("Fresh reviewed research entry conditions are unavailable or invalidated.");
+      const rule = strategyDefinition(decision.strategyId);
+      if (fill.price.minus(stop).mul(sign).div(fill.price).mul(10_000).gt(rule.stopBps) ||
+          target.minus(fill.price).mul(sign).div(fill.price).mul(10_000).lt(rule.targetBps) ||
+          decision.interval !== "1m" || plan.maxHoldingMs > rule.maxBars * 60_000) {
+        return deny("Configured protection or holding time exceeds the research rule envelope.");
+      }
+    }
     const stressed = stop.mul(new Decimal(1).minus(paperAmount(plan.stressBps).mul(sign).div(10_000)));
     const fee = fill.notional.mul(feeRate).toDecimalPlaces(12, Decimal.ROUND_UP);
     const reserve = Decimal.max(stressed, target, fill.price).mul(fill.quantity).mul(feeRate).toDecimalPlaces(12, Decimal.ROUND_UP);
@@ -221,7 +236,6 @@ export class FuturesPaperRuntime {
       return { leverage, initialMargin: initial.toFixed(), maintenanceMargin: fill.notional.mul(terms.maintenance).toFixed(),
         liquidationPrice: liquidationPrice(plan.side, fill.price, fill.quantity, initial, terms.maintenance, terms.fee)?.toFixed() ?? null };
     });
-    const instrumentId = terminalInstrumentId("usdm", plan.symbol);
     const decision = this.manager.evaluate({ requestedTier: plan.requestedTier, instrumentId, strategyId: plan.strategy, side: plan.side,
       quantity: fill.quantity.toFixed(), entryPrice: fill.price.toFixed(), stopPrice: plan.stop, stressedExitPrice: stressed.toFixed(),
       stopProtectionId: plan.id, roundTripFees: fee.plus(reserve).toFixed(), adverseFundingCost: funding.toFixed(), now,
@@ -255,7 +269,9 @@ export class FuturesPaperRuntime {
     const reason = liquidation ? "isolated liquidation" : position.exitReason ??
       (this.mode === "recovering" ? "operator recovery" : drawdown !== null && paperAmount(drawdown).gte(this.options.policy.drawdownLimit)
         ? "portfolio maximum loss" : mark.minus(position.stop).mul(sign).lte(0) ? "hard stop-loss"
-        : mark.minus(position.takeProfit).mul(sign).gte(0) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" : null);
+        : mark.minus(position.takeProfit).mul(sign).gte(0) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" :
+          position.strategy.startsWith("research:") && this.options.researchDecision?.(position.strategy.slice(9),
+            position.instrumentId, position.side, now, true) === "exit" ? "research strategy invalidated" : null);
     if (!reason) {
       if (position.nextFundingAt !== market.nextFundingAt) this.issue = "Futures funding schedule differs from the durable position.";
       return;

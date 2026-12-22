@@ -328,6 +328,14 @@ Spot and Futures use distinct wallets. Startup enforces the sum of their approve
 
 Confirmed paper fills and funding receipts feed recent activity and UTC statistics. A bounded equity journal records actual fresh valuations at most once per 30 seconds and persists measured peaks independently for restart-safe drawdown. Its Futures ledger binds to the original Spot ledger when paired. The terminal combines product accounting and paginated positions through its existing read channel. Fixture values never become paper records. [Verification](TESTING_AND_ACCEPTANCE.md#consolidated-task-1-binance-futures-paper-and-portfolio-risk)
 
+### Consolidated Task 2 strategy research
+
+The research workspace shares the existing product-qualified catalogue and market intelligence reader. Explicit screen requests rotate the eligible universe, refresh up to two instruments, and reserve one priority slot for rotating open positions. Markets display queries can explain a signal. Only the canonical screen supplies a short-lived confirmation frame to the paper runtime. No new streams, market loops, writers or services are added. Bounded state includes 24 reusable frames, 36 recent decisions, 12 completed simulations and 1,000 reviewed news records. Home receives a small projection through the terminal status response.
+
+Six fixed rule versions evaluate closed-candle indicators, regimes, SMC confirmation, recorded liquidity and attributed news for product-qualified Spot and Futures. Spot SELL refers to retained inventory. Futures LONG and SHORT have independent statistics. Evidence for ranking is same-instrument and same-timeframe held-out mean net P&L divided by directional realized drawdown with a 0.01 USDT denominator floor. The direction needs at least ten closed trades, positive expectancy and resolved evidence. Demo inputs and conflicting or stale evidence cannot authorize an entry. Runtime admission independently validates protection, inventory, margin, portfolio risk, capital and automation. The Spot ledger persists consumed setup times across restart. Futures research plans retain the existing durable intent and exit protection.
+
+Replay releases candles, books, marks, funding receipts, higher-timeframe evidence and news chronologically. Missing evidence is explicit. A pending entry can use later recorded depth in the next contiguous bar, with adverse slippage and modeled fees. The simulation has a predeclared split, three chronological walk-forward windows, bounded equity points, one in-process job and cancellation. Positions that cannot close stay unresolved in the result. Recorded exercise outcomes belong to research, separate from settled paper accounting. [Operator workflow and assumptions](RESEARCH_WORKSPACE.md)
+
 ## Configuration and operational limits
 
 ### Binance Spot paper Phase 2

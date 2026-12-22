@@ -1,0 +1,219 @@
+import { setImmediate } from "node:timers/promises";
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Decimal } from "decimal.js";
+import { expect, it, vi } from "vitest";
+import { buildApiApp } from "../api/app.js";
+import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
+import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
+import { backtest } from "./backtest.js";
+import { NewsEvidence, parseNewsSources } from "./news-evidence.js";
+import { parseReplayDatasets } from "./replay-input.js";
+import { ResearchWorkspace } from "./research-workspace.js";
+import { relevantNews, type StrategyFrame } from "./strategy-evidence.js";
+import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
+import type { BinanceCataloguePage, ResearchNewsEvent } from "@arbix/shared-types";
+
+const start = Date.UTC(2026, 0, 1, 12);
+const id = "binance:spot:BTCUSDT";
+const future = "binance:usdm:BTCUSDT";
+const number = (value: number | string) => new Decimal(value);
+const frame: StrategyFrame = { id, interval: "1m", at: start, confirmedAt: start - 1, price: number(100), sma: number(99),
+  ema: number(99), rsi: number(62), slope: number(5), atrBps: number(150), volume: number(1.2),
+  changeBps: number(100), rangeHigh: number(99), rangeLow: number(94), regime: "BULLISH_TREND",
+  higher: "unavailable", higherDirection: null, structure: "bullish", smcSide: "bullish", smcEvidence: "BOS", dealingLocation: "discount",
+  book: { bid: number("99.9"), ask: number(100), spread: number(10), imbalance: number("0.4"), bidDepth: number(10), askDepth: number(5) },
+  news: [], validUntil: start + 1000 };
+
+it("evaluates the six fixed rule families with real market fields and independent product directions", () => {
+  expect(researchStrategies).toHaveLength(6);
+  for (const { id: strategy } of researchStrategies) {
+    const input: StrategyFrame = strategy === "mean-reversion"
+      ? { ...frame, rsi: number(29), regime: "SIDEWAYS", sma: number(101) } : frame;
+    expect(evaluateStrategy(strategy, id, "1m", start, input)).toMatchObject({
+      decision: "conditional", side: "BUY", rank: null, confirmedAt: start - 1,
+    });
+  }
+  const down: StrategyFrame = { ...frame, sma: number(101), ema: number(101), slope: number(-5), regime: "BEARISH_TREND",
+    changeBps: number(-100), rsi: number(30), structure: "bearish", smcSide: "bearish", dealingLocation: "premium",
+    rangeLow: number(101), book: { ...frame.book, imbalance: number(-0.4) } };
+  expect(evaluateStrategy("trend-following", id, "1m", start, down)).toMatchObject({ side: "SELL", stop: null, target: null });
+  expect(evaluateStrategy("trend-following", future, "1m", start, { ...down, id: future })).toMatchObject({
+    side: "SHORT", stop: expect.any(String), target: expect.any(String),
+  });
+  expect(evaluateStrategy("trend-following", future, "1m", start, frame).decision).toBe("abstain");
+  expect(evaluateStrategy("trend-following", id, "1m", start + 1000, frame).decision).toBe("abstain");
+  expect(evaluateStrategy("trend-following", id, "1m", start - 1, frame).decision).toBe("abstain");
+  expect(continueStrategy("trend-following", down, 1)).toBe("exit");
+});
+
+it("ranks using held-out expectancy and downside while verified news can only block a technical setup", () => {
+  const long = { trades: 12, expectancy: "0.1", drawdown: "0.5", unresolved: false };
+  const short = { trades: 20, expectancy: "0.4", drawdown: "0.25", unresolved: false };
+  expect(evaluateStrategy("trend-following", id, "1m", start, frame, { long, short })).toMatchObject({ expectedNet: "0.1", rank: "0.20000000" });
+  expect(evaluateStrategy("trend-following", id, "1m", start, frame, { long: { ...long, unresolved: true }, short }).rank).toBeNull();
+  const news: ResearchNewsEvent[] = [{ id: "news", title: "Test receipt", url: "https://example.com/news", source: "Mock publisher", kind: "announcement",
+    speaker: null, publishedAt: start - 1000, availableAt: start, instruments: [id], relevance: "direct" as const,
+    sentiment: "negative" as const, uncertainty: "low" as const }];
+  expect(evaluateStrategy("trend-following", id, "1m", start, { ...frame, news }).reason).toMatch(/adverse/);
+  expect(evaluateStrategy("trend-following", id, "1m", start, { ...frame, news: [{ ...news[0]!, sentiment: "positive" }],
+    regime: "SIDEWAYS" }).decision).toBe("abstain");
+  const old = Array.from({ length: 8 }, (_, i) => ({ ...news[0]!, id: String(i), availableAt: start - 900 + i, sentiment: null }));
+  expect(relevantNews([...old, news[0]!, { ...news[0]!, id: "future", availableAt: start + 1 }], id, start)
+    .map((event) => event.id)).toEqual(["news", "7", "6", "5", "4", "3", "2", "1"]);
+});
+
+it("traverses every eligible catalogue row with bounded detail and preserves open-position priority", async () => {
+  const template = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 }).rows[0]!;
+  const rows = Array.from({ length: 27 }, (_, i) => ({ ...template, product: "spot" as const, id: `binance:spot:T${i}USDT` as const,
+    symbol: `T${i}USDT`, quoteAsset: "USDT", reasons: [] }));
+  const catalogue = Object.assign(({ page }: { page: number }): BinanceCataloguePage => ({
+    source: "cached", page, total: rows.length, observedAt: { spot: start, usdm: null }, ignoredRows: 0,
+    rows: rows.slice((page - 1) * 25, page * 25),
+  }), { source: "cached" as const, find: (id: string) => rows.find((row) => row.id === id) });
+  const detail = vi.fn(async (_id: string) => null);
+  let at = start;
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue, market: { detail, screen: async (page) => page },
+    clock: () => at, prioritized: () => [rows[0]!.id, rows[26]!.id] });
+  try {
+    for (let i = 0; i < 42; i++) {
+      at += 1000;
+      await workspace.screen();
+      expect(workspace.snapshot().screen?.detailed).toBeLessThanOrEqual(2);
+    }
+    expect(new Set(detail.mock.calls.map(([id]) => id))).toEqual(new Set(rows.map((row) => row.id)));
+    expect(detail.mock.calls[0]?.[0]).toBe(rows[0]!.id);
+    expect(detail.mock.calls[1]?.[0]).toBe(rows[26]!.id);
+  } finally { await workspace.close(); }
+});
+
+function tape(product = id, count = 108) {
+  const offsets = [0, 0.3, 0.6, 1.2, 1.05, 2.2, 3.3, 3.5];
+  const funding = product === future;
+  const bars = Array.from({ length: count }, (_, index) => {
+    const time = start + index * 60_000;
+    const availableAt = time + 60_001;
+    let value = 100 + 4 * Math.floor(index / offsets.length) + offsets[index % offsets.length]!;
+    if (funding) value = 200 - value;
+    return { time, closeTime: time + 59_999, availableAt, open: value.toFixed(2), close: value.toFixed(2),
+      high: (value + 0.05).toFixed(2), low: (value - 0.05).toFixed(2), volume: "100",
+      book: { availableAt, observedAt: availableAt, updateId: index + 1, bids: [[(value - 0.02).toFixed(2), "3"]],
+        asks: [[(value + 0.02).toFixed(2), "2"]] },
+      ...(funding && { mark: { price: value.toFixed(2), availableAt, observedAt: availableAt } }) };
+  });
+  const receipts = Array.from({ length: Math.ceil(count / 5) }, (_, i) => {
+    const at = start + i * 300_000;
+    return { at, availableAt: at + 1, mark: bars[i * 5]!.close, rate: "0.001" };
+  });
+  return { id: "capture-fixture", instrumentId: product, interval: "1m", source: "fixture", bars, step: "0.001", minimum: "0.001",
+    minNotional: "5", fees: { buy: "0.001", sell: "0.001" }, slippageBps: "3", leverage: 2, maintenanceRate: "0.005",
+    fundingSchedule: { anchor: start, intervalMs: 300_000 }, funding: receipts };
+}
+const parse = (raw: unknown) => parseReplayDatasets({ version: 1, datasets: [raw] })[0]!;
+const run = (raw: unknown, abort = new AbortController(), progress = (_bars: number) => undefined) =>
+  backtest(parse(raw), "breakout", number(30), 60, [], abort.signal, progress);
+
+it("replays Spot and Futures with costs, disjoint held-out windows, and causal fill decisions", async () => {
+  const spot = await run(tape());
+  expect(spot.inSample.trades).toBeGreaterThan(0);
+  expect(spot.outOfSample.trades).toBeGreaterThan(0);
+  expect(Number(spot.outOfSample.fees)).toBeGreaterThan(0);
+  expect(spot.outOfSample.funding).toBe("0");
+  expect(spot.folds).toHaveLength(3);
+  expect(spot.folds.every((fold, i, list) => fold.trainFrom < fold.testFrom && (i === 0 || list[i - 1]!.through < fold.testFrom))).toBe(true);
+  const changed = tape();
+  changed.bars.slice(90).forEach((bar) => { bar.volume = "900"; });
+  const replayed = await run(changed);
+  expect(replayed.inSample).toEqual(spot.inSample);
+  expect(replayed.folds[0]).toEqual(spot.folds[0]);
+  const cheaper = await run({ ...tape(), fees: { buy: "0", sell: "0" }, slippageBps: "0" });
+  expect(Number(cheaper.outOfSample.netPnl)).toBeGreaterThan(Number(spot.outOfSample.netPnl));
+  const futures = await run(tape(future));
+  expect(futures.outOfSample.trades).toBeGreaterThan(0);
+  expect(Number(futures.outOfSample.funding)).toBeGreaterThan(0);
+  const missing = await run({ ...tape(future), funding: [] });
+  expect(missing.outOfSample.unresolved).toBe(true);
+  expect(missing.curve.some(({ equity }) => equity === null)).toBe(true);
+});
+
+it("rejects temporal and product mismatches and cancels a replay during feature construction", async () => {
+  const input = tape();
+  expect(() => parse({ ...input, context: { instrumentId: future, interval: "5m", bars: [] } })).toThrow(/scope/);
+  const altered = tape();
+  altered.bars[0]!.book.availableAt += 1;
+  expect(() => parse(altered)).toThrow(/Future book/);
+  altered.bars[0]!.availableAt = altered.bars[0]!.closeTime;
+  expect(() => parse(altered)).toThrow(/UTC close/);
+  const cancel = new AbortController();
+  await expect(run(input, cancel, () => { cancel.abort(); return undefined; })).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("does not consume depth observed before a required Futures mark arrived", async () => {
+  const input = tape(future);
+  for (const bar of input.bars) {
+    bar.book.observedAt -= 1;
+    bar.book.availableAt -= 1;
+  }
+  const result = await run(input);
+  expect(result.inSample).toMatchObject({ trades: 0, fees: "0", unresolved: false });
+  expect(result.outOfSample).toMatchObject({ trades: 0, fees: "0", unresolved: false });
+});
+
+it("validates reviewer scope, rejects unverified events, deduplicates links, and preserves historical availability", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "arbix-news-"));
+  const file = join(dir, "news.json");
+  const receipt = { title: "Mock technology policy statement", url: "https://example.org/account/status/12?tracking=1", verified: true,
+    verificationRef: "Test reviewer 1", publishedAt: start - 10, observedAt: start, verifiedAt: start + 1,
+    relevance: "direct", instruments: [id], sentiment: "neutral", uncertainty: "low" };
+  writeFileSync(file, JSON.stringify({ version: 1, events: [receipt, { ...receipt, url: receipt.url.split("?")[0] },
+    { ...receipt, title: "Impersonator", url: "https://evil.example/account/status/12" },
+    { ...receipt, title: "Unverified claim", verified: false }] }));
+  const news = new NewsEvidence(parseNewsSources([{ id: "account", publisher: "Fixture publisher",
+    origin: "https://example.org", kind: "statement", speaker: "Fixture speaker", accountPath: "/account/status/", file }]));
+  try {
+    await news.refresh(new AbortController().signal, false, start + 20);
+    expect(news.view(start).events).toEqual([]);
+    expect(news.view(start + 1).events).toMatchObject([{ source: "Fixture publisher", availableAt: start + 1,
+      speaker: "Fixture speaker", sentiment: "neutral", instruments: [id] }]);
+    expect(news.view(start + 86_400_001).events).toEqual([]);
+    expect(news.view(start + 20).sources[0]?.reason).toMatch(/2 invalid/);
+  } finally { unlinkSync(file); rmdirSync(dir); }
+});
+
+it("uses a configured publisher RSS feed only after opt-in and does not infer sentiment", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(start);
+  try {
+    const rss = `<rss version="2.0"><channel><item><title>Bitcoin policy update</title>
+      <link>https://publisher.example/news/123</link><pubDate>${new Date(start - 5000).toUTCString()}</pubDate></item></channel></rss>`;
+    const fetcher = vi.fn(async () => new Response(rss));
+    const news = new NewsEvidence(parseNewsSources([{ id: "publisher", publisher: "Fixture official publisher", origin: "https://publisher.example",
+      kind: "announcement", feed: "https://publisher.example/rss", rssTopics: [{ phrase: "bitcoin", instruments: [id] }] }]), fetcher);
+    const signal = new AbortController().signal;
+    await news.refresh(signal, false);
+    expect(fetcher).not.toHaveBeenCalled();
+    await news.refresh(signal, true);
+    expect(news.view(start).events).toMatchObject([{ instruments: [id], sentiment: null, uncertainty: "unknown", availableAt: start }]);
+    expect(fetcher.mock.calls).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("protects the read-only research API and allows one loopback replay with cancellation", async () => {
+  const market = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const demo = buildApiApp(undefined, undefined, undefined, true);
+  const workspace = new ResearchWorkspace({ interactive: true, market, catalogue: binanceCatalogueFixture, dataset: [parse(tape())] });
+  const app = buildApiApp(undefined, undefined, undefined, true, binanceCatalogueFixture, market, undefined, workspace);
+  const post = { method: "POST" as const, url: "/terminal/research/replay",
+    payload: { dataset: "capture-fixture", strategy: "breakout", capital: "20", trainPercent: 60 } };
+  try {
+    expect((await demo.inject(post)).statusCode).toBe(409);
+    expect((await app.inject({ ...post, headers: { host: "outside.example" } })).statusCode).toBe(403);
+    const loopback = { host: "127.0.0.1:5173" };
+    expect((await app.inject({ ...post, headers: loopback })).json()).toMatchObject({ run: { state: "running" } });
+    expect((await app.inject({ ...post, headers: loopback })).statusCode).toBe(409);
+    await app.inject({ ...post, url: "/terminal/research/cancel", headers: loopback });
+    await setImmediate();
+    expect((await app.inject("/terminal/research")).json()).toMatchObject({ run: { state: "cancelled" }, comparisons: [] });
+  } finally { await demo.close(); await app.close(); }
+});

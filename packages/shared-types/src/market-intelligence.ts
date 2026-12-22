@@ -2,6 +2,7 @@ import type { BinanceInstrumentId } from "./binance-catalogue.js";
 import type { TerminalCandle, TerminalInterval } from "./terminal.js";
 import type { TechnicalIndicators } from "./technical-indicators.js";
 import type { MarketRegime } from "./market-regime.js";
+import type { ResearchSignal } from "./strategy-research.js";
 import type { MarketStructure } from "./market-structure.js";
 
 export const MARKET_INTELLIGENCE_VERSION = 1;
@@ -55,4 +56,5 @@ export interface MarketIntelligence {
   openPosition: boolean;
   regime?: MarketRegime;
   structure?: MarketStructure;
+  strategySignals?: ResearchSignal[];
 }

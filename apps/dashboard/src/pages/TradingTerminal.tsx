@@ -9,6 +9,7 @@ import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "
 import { BinanceMarkets } from "./BinanceMarkets";
 import { CandleChart } from "./CandleChart";
 import { PaperActivity, PaperEquity, PaperPnl, PaperRisk, PaperWatchlist } from "./PaperEvidence";
+import { NewsEvents, ResearchSection, StrategyDecisions } from "./StrategyResearch";
 import { display, formatTime } from "./terminal-format";
 import "./trading-terminal.css";
 
@@ -288,6 +289,15 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         <PaperEquity points={paper?.equity} />
         <PaperActivity overview={paper} />
         <PaperWatchlist entries={paper?.watchlist} />
+        <SectionCard title="Research decisions" action={<Link to="/markets">Market screen</Link>}>
+          <StrategyDecisions entries={projection?.research?.signals} />
+          {projection?.research?.summaries.map((summary, index) => <p key={`${summary.strategyId}:${index}`}>
+            {summary.strategyId} · {summary.source === "fixture" ? "Demo replay" : "Held-out"} · {summary.trades} trades · <PaperPnl value={summary.netPnl} /> USDT
+          </p>)}
+        </SectionCard>
+        <SectionCard title="Current news context" action={<Link to="/news">News sources</Link>}>
+          <NewsEvents events={projection?.research?.news} />
+        </SectionCard>
       </>}
       {projection && section === "spot" && <Portfolio projection={projection} stale={!!error} product="spot" />}
       {section === "futures" && <>
@@ -310,18 +320,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         </SectionCard>}
       </>}
       {section === "markets" && <><BinanceMarkets /><PaperWatchlist entries={paper?.watchlist} /></>}
-      {section === "strategies" && <SectionCard title="Spot trend following"
-        subtitle="Experimental paper strategy · v1" action={<StatusBadge>{projection?.spotControl?.automation ? "Opted in" : "Automation off"}</StatusBadge>}>
-        <dl className="terminal-account">
-          <div><dt>Inputs</dt><dd>Sampled mid-price, volatility, spread and depth</dd></div>
-          <div><dt>Protection</dt><dd>Stop-loss, take-profit and holding-time limit</dd></div>
-          <div><dt>Performance evidence</dt><dd>Unverified</dd></div>
-        </dl>
-      </SectionCard>}
-      {section === "news" && <SectionCard title="News feed unavailable"><p>No news source is configured.</p></SectionCard>}
-      {section === "backtesting" && <SectionCard title="Backtesting workspace">
-        <p>Binance directional backtest results are unavailable.</p><Link to="/performance">View paper performance</Link>
-      </SectionCard>}
+      {(section === "markets" || section === "strategies" || section === "news" || section === "backtesting" || section === "performance") &&
+        <ResearchSection key={section} page={section} />}
       {section === "risk" && (paper ? <PaperRisk risk={paper.risk} /> : <SectionCard title="Spot paper exposure">
         <dl className="terminal-account">
           <div><dt>Available cash</dt><dd>{projection?.spotControl ? `${display(projection.spot?.balance)} USDT` : "Unavailable"}</dd></div>
