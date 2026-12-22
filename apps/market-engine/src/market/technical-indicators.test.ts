@@ -134,7 +134,7 @@ it("validates period bounds and exposes market and terminal indicator snapshots 
   for (const query of ["sma=89", "ema=1", "volume=2&volume=3", "atr=2.5"]) {
     expect(readIndicatorPeriods(new URLSearchParams(query))).toBeNull();
   }
-  const app = buildApiApp(undefined, undefined, undefined, true);
+  const app = buildApiApp();
   try {
     const market = await app.inject("/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT&interval=1w&sma=2&ema=3");
     expect(market.json()).toMatchObject({ id: "binance:usdm:SOLUSDT", series: { interval: "1w",

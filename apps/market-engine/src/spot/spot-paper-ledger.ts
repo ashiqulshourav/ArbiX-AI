@@ -2,7 +2,7 @@ import { Decimal } from "decimal.js";
 import type { TerminalDailyActivity, TerminalInterval, TerminalPaperOverview } from "@arbix/shared-types";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { EngineDatabase } from "../persistence/database.js";
 
 const applicationId = 1_095_918_169;

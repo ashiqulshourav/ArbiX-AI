@@ -9,7 +9,7 @@ import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
 import { OrderBook } from "../orderbook/order-book.js";
 import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import { EngineDatabase } from "../persistence/database.js";
-import { createMarket } from "../portfolio/paper-execution-fixture.js";
+import type { SpotMarket } from "../market/market-discovery.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
 import { priceSpotFill } from "./spot-paper-pricing.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
@@ -17,7 +17,8 @@ import { BinanceChartData } from "../market/binance-chart-data.js";
 import { SpotStrategyRegistry, createSpotStrategies, spotRegime, type SpotStrategy } from "./strategies.js";
 import { PaperSession } from "../sessions/paper-session.js";
 
-const market = createMarket().exchanges.binance!;
+const market: SpotMarket = { exchange: "binance", symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT", baseAsset: "BTC",
+  quoteAsset: "USDT", priceTickSize: "0.01", quantityStepSize: "0.001", minQuantity: "0.001", minNotional: "5" };
 const nativeFee = loadSpotFeeConfig({ ARBIX_SPOT_FEES: "standard-estimate" })("binance", market.symbol)!;
 const fees = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([{
   ...nativeFee.record, buy: { ...nativeFee.record.buy, asset: "quote" },
@@ -27,7 +28,7 @@ let database: EngineDatabase;
 let runtime: SpotPaperRuntime | undefined;
 let ledger: SpotPaperLedger;
 let sequence = 0;
-const discover = vi.fn(async () => [market, { ...market, exchange: "bybit" as const }]);
+const discover = vi.fn(async () => [market, { ...market, symbol: "ADA/USDT", exchangeSymbol: "ADAUSDT", baseAsset: "ADA" }]);
 const manager = new MultiCoinOrderBookManager();
 
 beforeEach(() => {
@@ -219,7 +220,7 @@ it("keeps terminal-only routes separate and exposes persisted chart overlays whi
   await spot.start();
   await rising();
   await spot.stop();
-  const app = buildApiApp(undefined, undefined, spot, true);
+  const app = buildApiApp(undefined, spot);
   try {
     const result = await app.inject("/terminal?offset=0&chart=spot-1&interval=1M");
     expect(result.statusCode).toBe(200);
@@ -261,7 +262,7 @@ it("loads Futures trade candles and mark separately, and cancels a pending reque
   expect(await spot.chart("usdm-ETHUSDT", "1h")).toMatchObject({ source: "unavailable", marketMark: null });
   expect(request).not.toHaveBeenCalled();
   await spot.start();
-  const app = buildApiApp(undefined, undefined, spot, true);
+  const app = buildApiApp(undefined, spot);
   try {
     const chart = (await app.inject("/terminal?chart=usdm-ETHUSDT&interval=1h")).json().chart;
     expect(chart).toMatchObject({ instrumentId: "binance:usdm:ETHUSDT", marketMark: { price: "106.75", time }, candles: [{ close: "107" }] });
@@ -368,7 +369,7 @@ it("rolls back a failed financial write and durably blocks another Start", async
 });
 
 it("rejects preview and cross-origin Start and keeps legacy and Spot ledgers incompatible", async () => {
-  const app = buildApiApp(undefined, undefined, openRuntime({ readOnly: true }));
+  const app = buildApiApp(undefined, openRuntime({ readOnly: true }));
   try {
     expect((await app.inject({ method: "GET", url: "/terminal?offset=0" })).json()).toMatchObject({
       source: "spot-paper", futures: null, spotControl: { readOnly: true, canStart: false },

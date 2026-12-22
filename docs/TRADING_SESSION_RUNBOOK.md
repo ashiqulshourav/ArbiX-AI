@@ -34,12 +34,54 @@ Task 4 adds percent-encoded HMAC signing through an injected vault provider and 
 
 ## Bounded supervised paper validation
 
-Run only after approval, from Development. Close the preview. Provide one approved Spot base and one approved Futures plan. Keep only reviewed paper inputs in the named folder. If fees, legal sizes or inventory do not fit the example budgets, stop at preflight.
+### Stage 1 observation inputs
+
+Stage 1 keeps both automation flags off. A profitable strategy, replay result or promoted instrument is unnecessary for public observation. Read conditional decisions or abstention as diagnostics. Keep the separate execution eligibility, strategy, fee, risk and capital checks for any later automation.
+
+The prepared ETH/USDT bundle is `tmp/binance-stage1-inputs-20261223-eth`. It includes the scoped catalogue, Spot estimate and symbol configuration, Futures estimate, public funding evidence and observation plan. Its captured catalogue expires at 2026-12-22 19:08:52 UTC. After launch approval, refresh stale public evidence into a new folder using the bounded collector. The preparation scripts are local Development scratch files. Both steps preserve the original bundle and ledgers.
+
+```powershell
+$inputFolder = Join-Path $PWD.Path ('tmp\binance-stage1-refresh-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+node .\tmp\collect-binance-stage1.mjs $inputFolder
+Push-Location .\apps\market-engine
+try { node --import tsx ../../tmp/build-binance-stage1-inputs.mts $inputFolder } finally { Pop-Location }
+```
+
+Review the generated `observation-plan.json` before launch. It preserves the existing `tmp/session-validation-cV76cl` ledgers, verified `build-6KdQsO`, 20 USDT per ledger and USD 50 cap. Both captured catalogue rows deliberately deny execution enrollment. Use **Markets → All** and select the exact product-qualified ETHUSDT row to inspect public candles, indicators, SMC and advisory decisions. Public detail uses `ARBIX_MARKET_INTELLIGENCE_PUBLIC=1` only for the approved observation. Launch to Home and wait for the operator’s explicit Start before opening market details.
+
+The Futures paper runtime requires a current reviewed margin tier, notional cap and leverage limit, plus fee and funding terms. The captured funding and estimated fee inputs are available. Binance’s August 2025 tier is historical, and the generic exchange-info fields do not establish the current tier. Leave `ARBIX_FUTURES_PAPER=0` and the Futures ledger parked if the operator approves the reduced scope. Public USDⓈ-M detail can still be observed from Markets. Record Futures paper startup as **NOT OBSERVED** under that scope. The separate Futures manifest remains mandatory for acceptance of the full paired paper workflow. [Binance public margin table](https://www.binance.com/en-GB/futures/trading-rules/perpetual/leverage-margin) · [Signed Binance bracket API](https://developers.binance.com/docs/derivatives/usds-margined-futures/account/rest-api/Notional-and-Leverage-Brackets)
+
+For the narrower approved session, set the following in Development using the selected fresh bundle. Start the launcher only after approval. Confirm the dashboard is STOPPED before entering **1** minute and **1** max entry and using manual Start.
+
+```powershell
+$env:ARBIX_LIVE_TRADING = '0'
+$env:MAX_SAFETY_CAPITAL_LIMIT = '50'
+$env:ARBIX_SPOT_PAPER = '1'
+$env:ARBIX_FUTURES_PAPER = '0'
+$env:ARBIX_SPOT_PAPER_AUTOMATION = '0'
+$env:ARBIX_FUTURES_PAPER_AUTOMATION = '0'
+$env:ARBIX_SPOT_PAPER_BUDGET = '20'
+$env:ARBIX_SPOT_PAPER_DB = (Resolve-Path 'tmp\session-validation-cV76cl\spot.sqlite').Path
+$env:ARBIX_SPOT_FEES = Get-Content -Raw -LiteralPath (Join-Path $inputFolder 'spot-fees.json')
+$env:ARBIX_MARKET_SYMBOLS = (Get-Content -Raw -LiteralPath (Join-Path $inputFolder 'spot-base-symbol.txt')).Trim()
+$env:ARBIX_BINANCE_CATALOGUE_PATH = (Resolve-Path (Join-Path $inputFolder 'catalogue.json')).Path
+$env:ARBIX_RESEARCH_CONFIG = (Resolve-Path (Join-Path $inputFolder 'research.json')).Path
+$env:ARBIX_MARKET_INTELLIGENCE_PUBLIC = '1'
+Remove-Item Env:ARBIX_READ_ONLY_PREVIEW -ErrorAction SilentlyContinue
+.\scripts\Start-Arbix.ps1
+```
+
+### Stage 2 Spot strategy evidence
+
+Leave the guarded session closed until an approved v1 strategy exists for Binance Spot ETH/USDT at 1m. The same strategy must have at least 10 reviewed held-out and five reviewed paper trades with separately positive aggregate net results. Verify the review reference, expiry and fresh execution-eligible catalogue before enabling Spot automation. Keep Futures execution and automation off for this ETH/USDT trial. The isolated research procedure can collect candidate evidence without arming a session. Open shadow simulations and price-only history cannot supply closed performance. [Shadow research](RESEARCH_WORKSPACE.md#isolated-ethusdt-shadow-research)
+
+### Paired paper profile after evidence review
+
+Run only after approval, from Development. Close the preview and supply a reviewed Futures manifest. The example below uses the existing prepared ledgers. Do not replace or reseed them.
 
 ```powershell
 $inputs = (Resolve-Path 'tmp\approved-paper-inputs').Path
-$trial = Join-Path $PWD.Path ('tmp\session-validation-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $trial | Out-Null
+$trial = (Resolve-Path 'tmp\session-validation-cV76cl').Path
 $env:ARBIX_LIVE_TRADING = '0'
 $env:MAX_SAFETY_CAPITAL_LIMIT = '50'
 $env:ARBIX_SPOT_PAPER = '1'
@@ -55,7 +97,7 @@ $env:ARBIX_RESEARCH_CONFIG = Join-Path $inputs 'research.json'
 $env:ARBIX_FUTURES_PAPER_MANIFEST = Join-Path $inputs 'futures.json'
 $env:ARBIX_SPOT_FEES = Get-Content -Raw -LiteralPath (Join-Path $inputs 'spot-fees.json')
 $env:ARBIX_MARKET_SYMBOLS = (Get-Content -Raw -LiteralPath (Join-Path $inputs 'spot-base-symbol.txt')).Trim()
-$env:ARBIX_MARKET_INTELLIGENCE_PUBLIC = '0'
+$env:ARBIX_MARKET_INTELLIGENCE_PUBLIC = '1'
 Remove-Item Env:ARBIX_READ_ONLY_PREVIEW -ErrorAction SilentlyContinue
 .\scripts\Start-Arbix.ps1
 ```

@@ -3,7 +3,7 @@ import { freemem } from "node:os";
 import { performance } from "node:perf_hooks";
 import { readOnlyPreviewEnabled, resolveMarketSymbols } from "../api/server-config.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { createSpotStrategies } from "./strategies.js";

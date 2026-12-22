@@ -78,9 +78,9 @@ describe("Trading Rules Validator", () => {
 
   it("marks missing trading metadata as unavailable", () => {
     const marketWithoutRules: SpotMarket = {
-      exchange: "okx",
+      exchange: "binance",
       symbol: "BTC/USDT",
-      exchangeSymbol: "BTC-USDT",
+      exchangeSymbol: "BTCUSDT",
       baseAsset: "BTC",
       quoteAsset: "USDT",
     };

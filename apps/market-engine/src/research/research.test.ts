@@ -204,9 +204,9 @@ it("uses a configured publisher RSS feed only after opt-in and does not infer se
 
 it("protects the read-only research API and allows one loopback replay with cancellation", async () => {
   const market = new BinanceMarketIntelligence(binanceCatalogueFixture);
-  const demo = buildApiApp(undefined, undefined, undefined, true);
+  const demo = buildApiApp();
   const workspace = new ResearchWorkspace({ interactive: true, market, catalogue: binanceCatalogueFixture, dataset: [parse(tape())] });
-  const app = buildApiApp(undefined, undefined, undefined, true, binanceCatalogueFixture, market, undefined, workspace);
+  const app = buildApiApp(undefined, undefined, binanceCatalogueFixture, market, undefined, workspace);
   const post = { method: "POST" as const, url: "/terminal/research/replay",
     payload: { dataset: "capture-fixture", strategy: "breakout", capital: "20", trainPercent: 60 } };
   try {

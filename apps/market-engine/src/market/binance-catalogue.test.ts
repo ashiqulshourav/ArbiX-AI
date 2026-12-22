@@ -110,8 +110,8 @@ it("paginates an arbitrary instrument universe with case-insensitive search and 
 it("exposes the bounded terminal GET and keeps unavailable snapshots distinct", async () => {
   const directory = mkdtempSync(join(tmpdir(), "arbix-catalogue-"));
   const path = join(directory, "snapshot.json");
-  const app = buildApiApp(undefined, undefined, undefined, true);
-  const absent = buildApiApp(undefined, undefined, undefined, true, loadBinanceCatalogue(path));
+  const app = buildApiApp();
+  const absent = buildApiApp(undefined, undefined, loadBinanceCatalogue(path));
   try {
     const read = await app.inject("/terminal/catalogue?product=usdm&eligibility=rejected");
     expect(read.headers["cache-control"]).toBe("no-store");

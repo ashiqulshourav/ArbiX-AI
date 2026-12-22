@@ -1,9 +1,9 @@
 import { Decimal } from "decimal.js";
-import { calculateBuyVwap, calculateSellVwap } from "../arbitrage/vwap-calculator.js";
+import { calculateBuyVwap, calculateSellVwap } from "../market/depth-vwap.js";
 import { calculatePaperTakerFee, paperTakerRate, type ExchangeFee } from "../config/trading-fees.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
-import { sharedQuantityGrid } from "../ops/paper-research-sizes.js";
+import { sharedQuantityGrid } from "../market/quantity-grid.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
 
 export const minimumSpotNet = new Decimal("0.01");

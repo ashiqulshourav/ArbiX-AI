@@ -2,6 +2,10 @@
 
 These instructions describe the retired product through checkpoint `d2e5718`. They preserve prior command and architecture context. Use a matching historical checkout and keep the original ledgers and receipts protected. The [Binance-only README](../README.md) describes the active product. PAPER-03 and OPS-02 verdicts remain historical.
 
+## Recover archived source
+
+Development no longer contains the archived adapters, scanner, paired executor, API, wallet-onboarding command or verification harnesses. Git checkpoint `91ad170` retains these source paths and package manifests as they existed immediately before cleanup. For an older operator receipt, use its recorded checkpoint when behavior differs. View a file without touching the working tree with `git show 91ad170:apps/market-engine/src/api/server-runtime.ts`. To reproduce an archived procedure, prepare a separate checkout of that revision and a verified backup copy of the archived ledger. Preserve its emergency latch, unresolved reservations and original writer ownership. The current tree retains the shared SQLite migrations and explicit stale writer-lock recovery.
+
 ## Original project goals
 
 - Monitor multiple cryptocurrency exchanges in real time.

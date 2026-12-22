@@ -1,7 +1,7 @@
 import { Decimal } from "decimal.js";
 import { type IndicatorPeriods, type MarketBook, type MarketCandles, type MarketDataSource,
   type TerminalCandle, type TerminalInterval } from "@arbix/shared-types";
-import { calculateBuyVwap, calculateSellVwap } from "../arbitrage/vwap-calculator.js";
+import { calculateBuyVwap, calculateSellVwap } from "./depth-vwap.js";
 import type { OrderBookSnapshot } from "../orderbook/order-book.js";
 import { inspectCandleWindow } from "./candle-window.js";
 import { summarizeIndicators } from "./technical-indicators.js";

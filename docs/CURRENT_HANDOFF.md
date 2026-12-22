@@ -6,9 +6,32 @@
 
 **Candidate and evidence.** Final dashboard `build-6KdQsO`. Release `D:\Dream\arbix-ai-starter\ArbiX-Production\releases\0.1.0-rc.1`, with native SQLite and 1,415 manifest files verified. Read-only candidate preview on port 5173 opened no financial ledger. Backup refused while preview held the Production session lock. Fifty distinct engine tests, 22 dashboard tests, three typechecks and Chromium checks passed. [Verification](TESTING_AND_ACCEPTANCE.md#consolidated-task-4-release-candidate) · [Production runbook](PRODUCTION_RELEASE_RUNBOOK.md)
 
-## Next implementation task
+## Latest acceptance
 
-**Next acceptance:** Approve and run the bounded Development paper procedure with independently reviewed inputs, then verify a populated isolated backup/restore and rollback. Review private event reconciliation, scoped credential handling and exchange-native protective repair separately before requesting any live activation. [Supervised paper procedure](TRADING_SESSION_RUNBOOK.md#bounded-supervised-paper-validation)
+**Stage 1 PASS on Development base `91ad170`.** The operator reported that the dashboard worked after manually starting ETH/USDT Spot observation. Spot automation was off and USDⓈ-M used public Markets detail only. The 60-second timer reached SAFE_TO_EXIT after 61.900 s as sampled. Later samples showed fresh live depth, 90 five-minute candles, ready indicators and ready SMC for both markets. Six advisory strategies per product abstained. Available memory stayed at or above 1.872 GiB and sampled host CPU peaked at 54.9%. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#stage-1-supervised-ethusdt-observation-on-2026-12-23-local-time)
+
+**Closed and reconciled.** Build `build-6KdQsO` was reused. Enter closed the launcher with code 0. Port 5173 and writer markers released. The Spot ledger is flat and stopped with 20 USDT, zero submissions, no reservations and zero fees or settled P&L. The parked Futures ledger remains byte-identical with 20 USDT. Preserve `tmp/session-validation-cV76cl` and `tmp/stage1-observation-20261223-eth`.
+
+**Stage 2 remains blocked on Development base `91ad170`.** Stage 2 was authorized, then redirected to research after the operator confirmed no approved Spot strategy file exists. The guarded session was never launched. Keep Spot automation off, Futures execution disabled and both reconciled ledgers intact. [Operator runbook](TRADING_SESSION_RUNBOOK.md#stage-2-spot-strategy-evidence)
+
+**ETH/USDT research pilot.** The isolated CLI evaluated all six v1 rules with 480 consecutive Binance 1m closed candles and 144 held-out evaluations per rule. There was no historical depth and zero modeled held-out trades. Five subsequent fresh public depth receipts supported two SMC BUY setups and one open shadow entry for 0.0135 ETH at 1474.4422 USDT with an estimated 0.0199049697 USDT entry fee. There were zero closed shadow trades. The other five strategies abstained. The simulator opened no application, trading account or SQLite ledger. [Evidence](TESTING_AND_ACCEPTANCE.md#ethusdt-isolated-shadow-research-on-2026-12-23-local-time)
+
+**Depth-backed evidence and resumed shadow.** All six unchanged v1 strategies ran on depth-backed ETH/USDT and BTC/USDT held-out data, 54 held-out bars per instrument. ETH breakout closed one trade at −0.130415395793 USDT and SMC closed four at −0.195544772579 USDT. BTC breakout closed one at +0.162378756999 USDT and SMC closed three at −0.222058558967 USDT. The original ETH SMC shadow entry closed once at 1478.286381 USDT using later recorded depth, net +0.012034607657 USDT after estimated fees, drawdown 0.0364046697 USDT. All other rules had zero closes. The shadow checkpoint and its original receipts remain in `tmp/ethusdt-shadow-research-20261223`. The two historical tapes and reports are in `tmp/binance-depth-research-20261223`. [Evidence](TESTING_AND_ACCEPTANCE.md#depth-backed-strategy-research-and-development-cleanup)
+
+**Development cleanup.** Removed retired venue adapters, arbitrage runtime and API, old harnesses, tests, and the unused `@arbix/exchange-interface` workspace dependency. Kept Binance rules, pricing, portfolio controls, the SQLite migration and writer-recovery paths, and all saved ledgers and evidence. The published release was untouched. Old dashboard receipt `build-6KdQsO` now fails verification against the changed lockfile. Prepare a fresh bundle only before the next approved launch. [Archive and rollback](LEGACY_ARBITRAGE_REFERENCE.md#recover-archived-source) · [Dashboard verification](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
+**Next task.** Gather additional independent, depth-backed ETH/USDT test windows and bounded forward observations with contemporaneous rules where possible. No strategy met the existing same-scope gate of 10 held-out and five paper trades with separately positive aggregate net results. A reviewed eligible strategy and a fresh execution-eligible catalogue are required before preparing the one-entry supervised ETH/USDT Spot session. Leave both guarded ledgers closed. [Research CLI and limits](RESEARCH_WORKSPACE.md#isolated-ethusdt-shadow-research)
+
+<details>
+<summary>Earlier Stage 1 preparation</summary>
+
+**Supervised paper Stage 1 preparation on base `91ad170`.** The Development ETH/USDT observation bundle is `tmp/binance-stage1-inputs-20261223-eth`. Seven sequential unsigned Binance REST requests returned HTTP 200. Both instruments were TRADING. The bundle has reviewed public rule evidence, documented fee estimates, actual funding data, a scoped observation plan and ArbiX-validated Spot fee, research and catalogue files. Both catalogue rows deny execution enrollment. The saved catalogue expires at 2026-12-22 19:08:52 UTC, so refresh if stale after approval. [Supervised paper procedure](TRADING_SESSION_RUNBOOK.md#bounded-supervised-paper-validation)
+
+**Launch remains pending.** The current applicable Futures margin bracket was unavailable. Public USDⓈ-M observation in Markets can accompany a separately approved Spot-only paper profile, with both automation flags off. This does not verify Futures paper-runtime startup. The Futures manifest stays absent and the 20 USDT Futures ledger remains parked. Reuse the untouched Development ledgers at `tmp/session-validation-cV76cl` and verified dashboard `build-6KdQsO`. No application, WebSocket session or orders ran. Wait for operator launch approval and explicit Dashboard Start. Stage 2 still requires separate approval after Stage 1 acceptance. [Earlier preparation evidence](TESTING_AND_ACCEPTANCE.md#supervised-binance-paper-acceptance)
+
+</details>
+
+**Later acceptance.** Verify a populated isolated backup, restore and rollback. Private event reconciliation, scoped credential handling and exchange-side protection remain separately gated.
 
 ## Archived handoff and prior evidence
 

@@ -1,7 +1,7 @@
 import { Decimal } from "decimal.js";
 import type { TerminalDailyActivity, TerminalPaperOverview } from "@arbix/shared-types";
 import { EngineDatabase } from "../persistence/database.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { closePnl, paperAmount, positionCollateral, sideSign, type FundingReceipt, type FuturesFill, type FuturesPosition } from "./futures-paper-model.js";
 
 const applicationId = 1_095_918_170;

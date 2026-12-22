@@ -1,6 +1,6 @@
 import { assert, describe, it } from "vitest";
 
-import { calculateBuyVwap, calculateSellVwap } from "./vwap-calculator.js";
+import { calculateBuyVwap, calculateSellVwap } from "./depth-vwap.js";
 
 describe("VWAP Calculator", () => {
   const levels = [

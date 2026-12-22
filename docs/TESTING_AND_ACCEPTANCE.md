@@ -1,5 +1,79 @@
 # Testing and acceptance
 
+## Supervised Binance paper acceptance
+
+### Stage 1 preparation on 2026-12-23
+
+Development checkout base `91ad170`. The Stage 1 scope is a manual one-minute Binance Spot and USDⓈ-M Futures market session with both automation flags off. Stage 2 needs a separate approval after Stage 1 acceptance.
+
+| Result | Observation |
+| --- | --- |
+| PASS | `node --import tsx ../../tmp/prepare-supervised-paper-ledgers.mts` from `apps/market-engine` verified the checkout prebuild `build-6KdQsO` without compiling. The same offline preparation used the existing ledger constructors to initialize `tmp/session-validation-cV76cl/spot.sqlite` and `futures.sqlite`. Both accounts were stopped with 20 USDT each, USD 50 configured ceiling, zero positions, fills and receipts, zero fees and realized P&L, and zero Futures funding. Both writer markers released. |
+| PASS | Enter in the original Production preview launcher returned exit code 0 and reported `ArbiX API closed. No paper ledger was opened.` The preview process and port 5173 listener were absent afterward. Production had no paper ledger changes. |
+| PASS | One idle resource sample at 01:01:08 UTC+06 found 2.124 GiB available RAM and 32.5% host CPU over the preceding second. This is preparation evidence. Running-session resource usage remains unobserved. |
+| FAIL | Required reviewed input bundle was unavailable. The `tmp/approved-paper-inputs` folder did not exist and no reviewed Futures terms/plan, Spot fee and enrollment configuration, or paired catalogue/research bundle was identified in the inspected Development inputs. Binance marks its Futures commission and leverage bracket endpoints as signed account data. Public schema examples do not establish applicable rates or maintenance brackets. [Binance USDⓈ-M account API](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account#notional-and-leverage-brackets-user_data) |
+| NOT OBSERVED | Development launch, operator Start, public Feed/API connectivity, live candles, indicators, SMC, strategy analysis, runtime resource use, timed Stop and post-session reconciliation. There were no trial trades or market requests. Stage 2 remains pending. |
+
+Reuse the two untouched, flat Development ledgers after the operator identifies the reviewed local bundle. Verify the configured product scope, current evidence, automation OFF and STOPPED before asking the operator to Start. [Supervised procedure](TRADING_SESSION_RUNBOOK.md#bounded-supervised-paper-validation)
+
+### Stage 1 supervised ETH/USDT observation on 2026-12-23 local time
+
+**PASS for the approved observation scope on Development base `91ad170`.** Spot used the paper market runtime with automation off. USDⓈ-M ETHUSDT used public Markets detail with the Futures paper profile disabled. Evidence is in `tmp/stage1-observation-20261223-eth`.
+
+| Result | Observation |
+| --- | --- |
+| PASS · Preflight | The prepared catalogue had expired. Seven sequential unsigned public REST GETs returned 200 and produced the refreshed scoped bundle at 19:09:54 UTC. The verified `build-6KdQsO` loaded on port 5173 without rebuilding. The initial projection showed STOPPED, both automation flags off, no Futures paper control, zero open positions or entries and 20 USDT Spot balance under the configured USD 50 cap. The 20 USDT Futures ledger remained parked. |
+| PASS · Explicit Start and timed Stop | The operator manually used Dashboard Start and reported that the dashboard worked after Start. ETH/USDT Spot connected and synchronized. The session recorded 19:11:23.727 UTC to its 19:12:23.727 UTC deadline with a one-entry maximum. The first DRAINING sample was at elapsed 60.894 s and SAFE_TO_EXIT at 61.900 s. No safety Stop or trial retry was issued. |
+| PASS · Public market detail and analysis | Initial samples had missing candles and unavailable Futures depth. Later samples showed fresh live Spot and USDⓈ-M books and 90 live 5m candles per product, including 89 closed candles. Indicators and SMC were ready, with 24 Spot and 25 Futures structure events, and both regimes were LOW_VOLATILITY. All six advisory strategies per product abstained because technical entry conditions were unmet. The requested 15m context remained unavailable. |
+| PASS · Dashboard channel and resources | 64 distinct timestamped terminal projections covered preflight through SAFE_TO_EXIT, including 60 RUNNING samples. Minimum available memory was 1.872 GiB and peak host CPU was 54.9% over this window. |
+| PASS · Zero submissions, teardown and reconciliation | Zero session entries, durable fills, positions, P&L, fees, retained exposure or reservations. Enter returned launcher exit code 0 and confirmed API and paper SQLite close. Listener and writer markers released. Offline SQLite quick checks were OK. Spot reopened for reconciliation with 20 USDT and stopped control. The parked Futures main file matched its preflight SHA-256 and held 20 USDT with zero receipts, fees and funding. SQLite closed its empty sidecars. |
+| FAIL | None for the approved observation scope. |
+| NOT OBSERVED | Futures paper-runtime preflight, eligible entries, execution, funding settlement, 15m analysis context and simultaneous paired freshness. Spot and Futures samples were staggered. No independent browser inspection of live chart rendering ran. Stage 2 remains pending separate approval and applicable Futures terms and funding reconciliation. |
+
+The session remained paper-only. No private endpoints, credentials, live orders or repeated tests were used. The original preparation receipts and both Development ledgers remain preserved.
+
+### ETH/USDT isolated shadow research on 2026-12-23 local time
+
+Development base `91ad170` plus the standalone CLI and shared replay changes. Evidence folder `tmp/ethusdt-shadow-research-20261223`. The worktree retained earlier Stage 1 documentation edits.
+
+| Result | Observation |
+| --- | --- |
+| PASS | Seventeen bounded unsigned Binance Spot GETs returned 200. They provided current ETHUSDT TRADING rules, 480 contiguous 1m closed candles from 11:20 to 19:19:59.999 UTC on December 22, and five forward receipts with fresh books. The quantity grid and base minimum were 0.0001 ETH, the price tick was 0.01 USDT and the market minimum notional was 5 USDT. The 0.10% taker rate per leg and 3 bps adverse slippage were estimates. [Binance public REST](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints) · [Published fee schedule](https://www.binance.com/en/fee/trading) |
+| PASS | `historical-report.json` contains a 70/30 chronological split and three walk-forward folds for all six rules. Indicators were ready on 460 bars and SMC structure on 436. Each strategy abstained on all 144 held-out bars because historical depth was absent. |
+| PASS | `shadow-report-1797967440000.json` covers five complete frames from 19:21:17.308 to 19:25:31.730 UTC. SMC returned two conditional BUY evaluations and modeled one later depth-backed BUY of 0.0135 ETH at 1474.4422 USDT. Estimated fee was 0.0199049697 USDT. Modeled SL/TP were 1457.053 and 1508.66925 USDT. The open shadow position carried forward through the fifth receipt. All five other rules abstained. |
+| PASS | Nine focused serial Vitest cases passed and four nonmatching cases were skipped. Market-engine typecheck passed. Peak process RSS was 253,732 KiB for the historical report and 255,476 KiB for the final shadow replay. Available RAM spot samples during the last two successful captures were 2.312 and 2.239 GiB. No application launch, WebSocket, actual order or ledger open occurred. |
+| FAIL | Stage 2 strategy approval prerequisites remain unmet. There were zero trades in the historical test and zero closed shadow trades. The Stage 1 catalogue remains observation-only. |
+| NOT OBSERVED | Profitable held-out or forward samples, closed shadow P&L, a real-market protective exit, guarded paper submissions and Stage 2 runtime acceptance. The SMC entry fee is simulated and contributes no settled paper P&L. |
+
+From `apps/market-engine`, ran `node --import tsx src/research/shadow-paper-cli.ts` with `capture-history`, `historical`, five successful `capture-shadow` invocations and `shadow` against `../../tmp/ethusdt-shadow-research-20261223`. A duplicate-minute forward invocation refused before any request. Ran `node ./node_modules/vitest/vitest.mjs run src/research/shadow-paper.test.ts src/research/research.test.ts --maxWorkers=1 --no-file-parallelism -t 'recorded|replay|shadow|held-out|timing|causal|six fixed'` and `node ./node_modules/typescript/bin/tsc --noEmit`. The first typecheck exposed untyped fixture payloads, which were corrected. No dashboard build or full suite ran.
+
+### Depth-backed strategy research and Development cleanup
+
+Development base `91ad170` plus the source cleanup and isolated research changes. The archive receipts and reports are under `tmp/binance-depth-research-20261223`. The historical sample covers 2026-12-01 from 00:00 to 03:00 UTC. Two public top-five-depth archives provided 180 usable book samples per symbol. The ETH file was 21,438,961 bytes and the BTC file was 19,248,402 bytes. Their SHA-256 digests and normalized input fingerprints are in the reports. Four unsigned Binance Spot REST requests retrieved matching 1m candles and current venue rules. Candle release and the use of current rules on historical data are explicit model assumptions. The runs use 0.10% estimated taker per side, 3 bps additional adverse slippage and 20 USDT of separate hypothetical cash per rule. [Binance public market data](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/market) · [Provider provenance](https://docs.tardis.dev/historical-data-details/binance)
+
+| Scope and strategy | Closed | Net USDT | Sampled drawdown USDT |
+| --- | ---: | ---: | ---: |
+| ETH/USDT held-out breakout | 1 | −0.130415395793 | 0.130415395793 |
+| ETH/USDT held-out SMC | 4 | −0.195544772579 | 0.195544772579 |
+| BTC/USDT held-out breakout | 1 | +0.162378756999 | 0.0540474 |
+| BTC/USDT held-out SMC | 3 | −0.222058558967 | 0.222058558967 |
+| ETH/USDT forward shadow SMC | 1 | +0.012034607657 | 0.0364046697 |
+
+Both historical runs had 54 held-out bars per strategy and three walk-forward folds. Other strategy/scope combinations had zero closed trades. Three new public observations extended the original five-receipt ETH shadow tape. The original BUY remained the only entry. The hold-time rule requested exit after the gap. A later book filled the modeled SELL at 19:42:31.710 UTC at 1478.286381 USDT for 0.0135 ETH. Total modeled fees were 0.039861835844 USDT. There was no remaining shadow position. The eight receipts contain five complete strategy frames. Unsampled periods do not establish SL/TP behavior or actual drawdown. The final replay peaked at 263,644 KiB process RSS. [Research setup](RESEARCH_WORKSPACE.md#historical-depth-and-other-binance-spot-instruments)
+
+| Result | Observation |
+| --- | --- |
+| PASS | Resumed ETH shadow from immutable receipts, closed without duplicating the entry and published `shadow-latest.json`. Both historical reports evaluated all six fixed rules on recorded depth. |
+| PASS | Engine and dashboard `node ./node_modules/typescript/bin/tsc --noEmit` passed sequentially. Fifteen directly affected Vitest files passed 126 cases with one worker and file parallelism disabled. Coverage includes depth archive provenance, deterministic append/resume, preview controls and retired route absence, shutdown, market-rule filters, fees, and Spot/Futures paper sessions. |
+| PASS | Legacy routes and non-Binance adapter sources were removed. The financial SQLite migrations and stale writer recovery are retained. Prior ledgers, receipts and the separate Production release were untouched. |
+| FAIL | Stage 2 approval criteria remain unmet. No same-instrument strategy has 10 positive-aggregate held-out and five separately positive-aggregate paper trades. No promotion file was written. |
+| FAIL | Checkout prebuild verification rejected `build-6KdQsO` after the lockfile changed. This is the expected stale-receipt behavior. No build or application launch ran. |
+| NOT OBSERVED | Guarded Stage 2 automation, actual executed orders, contemporary historical fee/rule parity, account-specific commissions and real-market protective exits. |
+
+Source accounting used tracked and nonignored code and launcher files under `apps`, `packages` and `scripts`, excluding docs, lockfiles, dependencies and temporary evidence. Counts were **212 files / 47,628 physical lines before** and **126 files / 19,832 lines after**. The engine source subset was **173 / 41,835 before** and **90 / 14,593 after**. Removed 93 tracked paths in total, including the three files of the unused `@arbix/exchange-interface` package. No external dependency was removed.
+
+From `apps/market-engine`, ran the shadow CLI with `capture-shadow`, `shadow`, `capture-history` for BTC, and `archive-inputs` and `archive` for both pairs. Ran `node ./node_modules/vitest/vitest.mjs run` with the research, canonical API, Binance teardown, depth/order-book, configured fee and Spot/Futures session files listed in the worktree, plus `--maxWorkers=1 --no-file-parallelism`. The first archive attempt exposed an early stream-close error. The corrected bounded reader passed the archive regression. A retired venue in two order-book test fixtures and a Node type incompatibility were corrected before final typecheck.
+
 ## Consolidated Task 4 release candidate
 
 **Offline and browser verification on worktree base `c0b6c18`.** Chromium rendered the final self-contained release candidate on `127.0.0.1:5173` at 1440 × 1000. The observed Home page showed the demo equity chart, green and red P&L, the conditional watchlist with stop and target levels, and separate unavailable persisted statistics. Browser navigation covered all eleven pages. The position chart rendered simulated candles, all four overlays and a 5m timeframe selection. Light mode persisted on reload. The verified candidate returned fixture source, no Spot or Futures control and no daily ledger data. HTTP 409 rejected direct preview Start. The retired status route returned 404. The Production database directory remained empty.

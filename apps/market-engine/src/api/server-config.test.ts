@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildApiApp } from "./app.js";
-import { DEFAULT_API_HOST, resolveApiHost, resolveMarketSymbols } from "./server-config.js";
+import { assertTerminalProductEnvironment, DEFAULT_API_HOST, resolveApiHost, resolveMarketSymbols } from "./server-config.js";
 
 describe("API server binding", () => {
   it("defaults to IPv4 loopback", () => {
@@ -44,4 +44,12 @@ describe("local market workload configuration", () => {
       expect(() => resolveMarketSymbols(value)).toThrow(/ARBIX_MARKET_SYMBOLS/);
     },
   );
+});
+
+it("refuses archived trading configuration and live opt-in before canonical startup", () => {
+  for (const env of [{ ARBIX_PAPER_03_PAIR: "ETH/USDT" }, { ARBIX_ENABLE_GATE_PUBLIC_SPOT: "1" },
+    { ARBIX_DATABASE_PATH: "old-ledger.sqlite" }, { ARBIX_LIVE_TRADING: "1" }]) {
+    expect(() => assertTerminalProductEnvironment(env)).toThrow();
+  }
+  expect(() => assertTerminalProductEnvironment({ ARBIX_LIVE_TRADING: "0" })).not.toThrow();
 });

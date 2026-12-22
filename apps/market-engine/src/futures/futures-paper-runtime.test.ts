@@ -320,7 +320,7 @@ it("projects isolated liquidation and preserves a bounded debit in an adverse SH
 it("exposes real ledger data and protected lifecycle through the existing API, including flat equity and limits", async () => {
   const { runtime, market } = engine();
   const portfolio = new PaperTerminalPortfolio(undefined, runtime, database, "50", "2", undefined);
-  const app = buildApiApp(undefined, undefined, undefined, true, undefined, undefined, portfolio);
+  const app = buildApiApp(undefined, undefined, undefined, undefined, portfolio);
   try {
     expect(terminalLaunchEnvironment({ ARBIX_FUTURES_PAPER: "1" }, true).ARBIX_FUTURES_PAPER).toBe("0");
     expect((await app.inject("/terminal")).json()).toMatchObject({ spot: null, futures: { balance: "20" },

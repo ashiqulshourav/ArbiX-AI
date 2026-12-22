@@ -3,7 +3,7 @@ import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { terminalInstrumentId } from "@arbix/shared-types";
 import { readOnlyPreviewEnabled } from "../api/server-config.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import type { FuturesRiskPolicy } from "../risk/futures-risk-and-leverage-manager.js";
 import { binanceFuturesPaperData, type ReviewedFuturesTerms } from "./futures-paper-data.js";
 import { FuturesPaperLedger, openFuturesPaperDatabase } from "./futures-paper-ledger.js";

@@ -65,3 +65,38 @@ Replay processes one bounded job with no standalone worker. Each run uses a fixe
 Only the canonical screen can supply a research frame to either paper runtime. An explicitly RUNNING paper session advances that bounded screen automatically. A new session clears previous admission frames. Display-only market queries, demo data, stale inputs, and replay jobs cannot arm entries. An entry still needs independently enabled paper automation, explicit Start, an eligible fresh catalogue row, an executable book and current product and portfolio admission. Durable protective exits remain active without the research frame. [Trading session procedure](TRADING_SESSION_RUNBOOK.md)
 
 A separately reviewed Spot authorization in `spotApprovals` identifies the `instrumentId`, `strategy`, `version: "1"`, `interval: "1m"`, `approved: true`, UTC `expiresAt`, review reference `evidence`, and supplied `heldOutTrades`, `heldOutNet`, `paperTrades` and `paperNet`. The validator requires at least ten held-out and five paper trades with separately positive net outcomes. These are operator attestations. Keep the underlying evidence for independent approval. Each confirmed setup can be consumed only once per scoped strategy. An expired authorization does not fall back to the experimental strategy for the instrument. Futures research is an explicit reviewed plan using a strategy such as `research:breakout@1`, subject to the existing plan, side, leverage, stop, target and hold-time controls. Research results never promote a strategy automatically.
+
+## Isolated ETH/USDT shadow research
+
+Run the separate Development CLI from the checkout root. Choose a new folder under `tmp` for each research window. The CLI uses neither the application nor either paper ledger. It has no credential configuration, execution transport, promotion output or worker. Each of the six fixed v1 rules is an independent 20 USDT counterfactual with at most one open simulated position. The model uses captured depth, the shared quantity grid, venue size bounds, 3 bps modeled adverse slippage and a quote-valued 0.10% taker estimate per leg. Account fees, fee-token rounding, true fill outcomes and persistent execution protections remain outside this model. [Published Binance fees](https://www.binance.com/en/fee/trading)
+
+```powershell
+Set-Location apps/market-engine
+$research = '../../tmp/ethusdt-shadow-research-next'
+node --import tsx src/research/shadow-paper-cli.ts capture-history $research
+node --import tsx src/research/shadow-paper-cli.ts historical $research
+# Run once after each newly closed UTC minute selected for forward observation.
+node --import tsx src/research/shadow-paper-cli.ts capture-shadow $research
+node --import tsx src/research/shadow-paper-cli.ts shadow $research
+```
+
+History captures 480 closed Spot candles plus public rules with two sequential GETs. It uses modeled availability at the candle close boundary. Historical candles have no book values, so the six held-out evaluations and three walk-forward folds abstain from fills. A zero-trade result supplies no profitability evidence. [Binance Spot public data](https://github.com/binance/binance-public-data) · [Binance public REST market data](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints)
+
+Each explicit forward capture performs three sequential public GETs for rules, the newly closed candle and 20 levels per side, with a receipt timestamp and a book update ID. Start with the first minute after the last historical candle. A gap blocks new setups until the candle window becomes contiguous again. A held position can still use fresh depth for sampled protection or a time-based exit. No missed interval can establish what happened intraminute. The maximum holding period uses elapsed candle time, and a strategy/time-based exit needs later depth.
+
+Continue sessions in the same folder and with the same symbol. Saved receipts form the durable journal. The `shadow` command reconstructs the positions, verifies any existing report for that receipt set, and atomically publishes `shadow-latest.json`. It never submits an order. The folder accepts at most 60 forward receipts. Keep unresolved evidence at the limit for explicit review before rotating the tape. NTFS hard links provide exclusive atomic publication for new receipts and reports.
+
+The simulator records actual observed market inputs and hypothetical decisions, fills and fees. Only later eligible depth can fill an entry. Missing fills and unresolved shadow positions stay visible. Reported simulated outcomes require independent review before anyone considers them part of a supporting evidence package. The held-out and paper approval thresholds remain unchanged.
+
+### Historical depth and other Binance Spot instruments
+
+Pass an explicit Binance USDT symbol as the third argument and keep a separate folder per instrument. Public trading status and normalized Binance rules must pass. Depth and 20 USDT modeled capital can still make a trade ineligible. This research scope has no effect on the live or guarded paper symbol configuration.
+
+```powershell
+# From apps/market-engine, with the verified sample already saved locally.
+$archive = '../../tmp/binance-depth-research-20261223'
+node --import tsx src/research/shadow-paper-cli.ts archive-inputs $archive ETHUSDT 2026-12-01
+node --import tsx src/research/shadow-paper-cli.ts archive $archive ETHUSDT 2026-12-01 "$archive/ETHUSDT-book5-2026-12-01.csv.gz"
+```
+
+`archive-inputs` captures matching candles and current rule evidence with two public GETs. Use it once per new date and instrument. `archive` operates offline on the saved inputs and a provider CSV.gz of at most 26 MB and reads up to 500,000 rows. The fixed UTC 00:00–03:00 candle window uses the first five-level snapshot arriving at least 2 ms and less than 12 seconds after each close boundary. Candle availability is modeled. Historical book ordering comes from the recorder's receipt time and source row number. The first 70% is training and 54 bars are held out per instrument. Archive outcomes use the same fee and slippage assumptions, with current trading rules applied retrospectively. Account rates, historical exchange rules, missed intraminute paths and actual executions remain unverified. [Archive provider and timestamps](https://docs.tardis.dev/historical-data-details/binance) · [CSV schema](https://docs.tardis.dev/downloadable-csv-files/data-types#book_snapshot_5)

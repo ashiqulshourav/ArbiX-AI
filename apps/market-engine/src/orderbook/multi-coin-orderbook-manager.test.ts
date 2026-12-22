@@ -26,23 +26,6 @@ describe("MultiCoinOrderBookManager", () => {
     assert.equal(manager.getCount(), 1);
   });
 
-  it("allows the same symbol on different exchanges", () => {
-    const manager = new MultiCoinOrderBookManager();
-
-    const binanceBook = createValidBook();
-    const bybitBook = createValidBook();
-    const okxBook = createValidBook();
-
-    manager.register("binance", "BTC/USDT", binanceBook);
-    manager.register("bybit", "BTC/USDT", bybitBook);
-    manager.register("okx", "BTC/USDT", okxBook);
-
-    assert.equal(manager.getCount(), 3);
-    assert.equal(manager.get("binance", "BTC/USDT"), binanceBook);
-    assert.equal(manager.get("bybit", "BTC/USDT"), bybitBook);
-    assert.equal(manager.get("okx", "BTC/USDT"), okxBook);
-  });
-
   it("rejects duplicate registration on the same exchange", () => {
     const manager = new MultiCoinOrderBookManager();
 
@@ -58,25 +41,9 @@ describe("MultiCoinOrderBookManager", () => {
     const manager = new MultiCoinOrderBookManager();
 
     manager.register("binance", "BTC/USDT", createValidBook());
-    manager.register("okx", "ETH/USDT", createValidBook());
+    manager.register("binance", "ETH/USDT", createValidBook());
 
     assert.equal(manager.getAll().length, 2);
-  });
-
-  it("returns books filtered by symbol", () => {
-    const manager = new MultiCoinOrderBookManager();
-
-    manager.register("binance", "BTC/USDT", createValidBook());
-    manager.register("okx", "BTC/USDT", createValidBook());
-    manager.register("bybit", "ETH/USDT", createValidBook());
-
-    const books = manager.getBySymbol("BTC/USDT");
-
-    assert.equal(books.length, 2);
-    assert.equal(
-      books.every((item) => item.symbol === "BTC/USDT"),
-      true,
-    );
   });
 
   it("returns only valid books", () => {
@@ -88,12 +55,13 @@ describe("MultiCoinOrderBookManager", () => {
     invalidBook.invalidate();
 
     manager.register("binance", "BTC/USDT", validBook);
-    manager.register("okx", "BTC/USDT", invalidBook);
+    manager.register("binance", "ETH/USDT", invalidBook);
 
     const validBooks = manager.getValidBooks("BTC/USDT");
 
     assert.equal(validBooks.length, 1);
     assert.equal(validBooks[0].exchange, "binance");
+    assert.equal(manager.getValidBooks("ETH/USDT").length, 0);
   });
 
   it("removes an order book", () => {
@@ -110,7 +78,7 @@ describe("MultiCoinOrderBookManager", () => {
     const manager = new MultiCoinOrderBookManager();
 
     manager.register("binance", "BTC/USDT", createValidBook());
-    manager.register("okx", "ETH/USDT", createValidBook());
+    manager.register("binance", "ETH/USDT", createValidBook());
 
     manager.clear();
 

@@ -1,11 +1,5 @@
 import { Decimal } from "decimal.js";
-import type { SpotMarket } from "../market/market-discovery.js";
-
-export const RESEARCH_TARGETS = [10, 15, 20] as const;
-export const RESEARCH_VENUES = ["binance", "bybit"] as const;
-export type ResearchTarget = typeof RESEARCH_TARGETS[number];
-export type ResearchSize = { targetUsdt: ResearchTarget; quantity: string } |
-  { targetUsdt: ResearchTarget; reason: "quantityRulesUnavailable" | "belowMinimumQuantity" };
+import type { SpotMarket } from "./market-discovery.js";
 
 function commonMultiple(left: bigint, right: bigint): bigint {
   let x = left;
@@ -32,16 +26,4 @@ export function sharedQuantityGrid(rules: readonly (QuantityRules | undefined)[]
   const minimum = Decimal.max(grid, ...minima.filter((value): value is string => value !== undefined));
   const definedMaxima = maxima.filter((value): value is string => value !== undefined);
   return { step: grid, minimum, maximum: definedMaxima.length ? Decimal.min(...definedMaxima) : null };
-}
-
-export function researchSizes(rules: readonly (QuantityRules | undefined)[], mark: Decimal): ResearchSize[] {
-  const grid = sharedQuantityGrid(rules);
-  if (!grid) return RESEARCH_TARGETS.map((targetUsdt) => ({ targetUsdt, reason: "quantityRulesUnavailable" }));
-  return RESEARCH_TARGETS.map((targetUsdt) => {
-    const target = new Decimal(targetUsdt).div(mark);
-    const limit = grid.maximum ? Decimal.min(target, grid.maximum) : target;
-    const quantity = limit.div(grid.step).floor().mul(grid.step);
-    return quantity.lt(grid.minimum) ? { targetUsdt, reason: "belowMinimumQuantity" }
-      : { targetUsdt, quantity: quantity.toFixed() };
-  });
 }

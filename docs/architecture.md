@@ -8,12 +8,11 @@ ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under dev
 | --- | --- | --- |
 | `apps/market-engine` | Node.js, TypeScript, tsx, Fastify, ws, Decimal.js, and better-sqlite3. It owns public data ingestion, paper execution, accounting, and runtime controls. | [API server](../apps/market-engine/src/api/server.ts) · [Package scripts](../apps/market-engine/package.json) |
 | `apps/dashboard` | React 18, React Router, and Vite. It decodes HTTP payloads, displays status, and calls paper Start and Stop. | [App](../apps/dashboard/src/App.tsx) · [API client](../apps/dashboard/src/api.ts) · [Vite config](../apps/dashboard/vite.config.ts) |
-| `packages/shared-types` | Exchange-neutral TypeScript market, level, snapshot, and adapter status contracts. | [Exports](../packages/shared-types/src/index.ts) |
-| `packages/exchange-interface` | Generic asynchronous adapter contract that imports the shared types. | [ExchangeAdapter](../packages/exchange-interface/src/index.ts) |
+| `packages/shared-types` | Product-qualified terminal, Binance catalogue, market intelligence and research projections. | [Exports](../packages/shared-types/src/index.ts) |
 
-pnpm workspaces cover both apps and packages. TypeScript is strict, with an ES2022 target and NodeNext shared defaults. The engine declares dependencies on the two shared packages. Source imports show that its current venue clients, market discovery, and internal book types use local contracts. The dashboard also owns its wire decoders and DTOs. Vitest runs engine and dashboard suites. The build performs no-emit type checks for the TypeScript packages and builds frontend assets through Vite. [Workspace](../pnpm-workspace.yaml) · [TypeScript base](../tsconfig.base.json) · [Root scripts](../package.json)
+pnpm workspaces cover both apps and the shared type package. TypeScript is strict, with an ES2022 target and NodeNext shared defaults. The Binance adapters, market discovery and book types use local contracts. The dashboard owns its wire decoders. Vitest runs engine and dashboard tests. The build performs no-emit type checks and builds frontend assets through Vite. [Workspace](../pnpm-workspace.yaml) · [TypeScript base](../tsconfig.base.json) · [Root scripts](../package.json)
 
-`scripts/Start-Arbix.ps1` is the product launcher. A single Fastify process binds `127.0.0.1:5173` and serves the verified dashboard plus its same-origin terminal API, with optional in-process Spot paper execution. The launcher takes the checkout guard before opening a financial ledger. Spot storage also takes its own writer guard. The default fixture and explicit `-Preview` use no financial ledger. An explicit Spot profile opens stopped with automation off unless separately selected. Archived research harnesses still construct their runtime independently of the product launcher. [Operator runbook](CENTRAL_APPLICATION_RUNBOOK.md) · [API route registration](../apps/market-engine/src/api/app.ts)
+`scripts/Start-Arbix.ps1` is the product launcher. A single Fastify process binds `127.0.0.1:5173` and serves the verified dashboard and its same-origin terminal API. The launcher takes the checkout guard before opening a financial ledger. The paper ledgers retain independent writer guards. Fixture preview opens no financial ledger. An explicit paper profile opens stopped and automation requires separate opt-in. The offline shadow CLI reads isolated files. It registers no Fastify routes and cannot call a paper executor. [Operator runbook](CENTRAL_APPLICATION_RUNBOOK.md) · [Research isolation](RESEARCH_WORKSPACE.md#isolated-ethusdt-shadow-research)
 
 ## Target Binance architecture
 
@@ -40,7 +39,7 @@ The planned release layout uses separate `Development/` and `Production/` folder
 
 ## Archived cross-exchange architecture
 
-The diagram and multi-venue sections below describe historical runtime and recovery paths outside the current product. The active terminal implementation is documented in [Binance trading terminal foundation](#binance-trading-terminal-foundation) and [Binance Spot paper Phase 2](#binance-spot-paper-phase-2).
+The diagram and multi-venue sections below describe historical runtime and recovery paths. Use checkpoint `91ad170` to inspect the removed source paths. The active terminal implementation is documented in [Binance trading terminal foundation](#binance-trading-terminal-foundation) and [Binance Spot paper Phase 2](#binance-spot-paper-phase-2). [Archived source](LEGACY_ARBITRAGE_REFERENCE.md#recover-archived-source)
 
 ```mermaid
 flowchart LR
@@ -362,7 +361,7 @@ Position count is bounded by the currently enrolled instruments, one open positi
 
 Start records an armed marker before adapters open. Stop closes admission and awaits socket teardown. Stop with open inventory, emergency Stop and interrupted sessions retain inventory and require explicit reconciliation. Recovery starts only markets needed for guarded exits using each position's recorded fee schedule. Stale books, unavailable rules, or an unsellable residual retain the exit intent. The operator cannot reset a latch with open inventory. The preview rejects controls server-side.
 
-Development and supervised paper sessions use isolated ledgers and an explicit verified prebuild. The Spot profile is offline-verified. The retained archived scanner and non-Binance clients have historical research, recovery and test callers. The Binance product never enrolls them. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper)
+Development and supervised paper sessions use isolated ledgers and an explicit verified prebuild. The Spot profile is offline-verified. The former scanner and non-Binance clients are available in the historical Git checkpoint. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper) · [Archived source](LEGACY_ARBITRAGE_REFERENCE.md#recover-archived-source)
 
 ### Archived cross-exchange configuration
 

@@ -4,16 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "paper:screen": "node --import tsx src/arbitrage/paper-profitability-cli.ts",
-    "paper:validate": "node --import tsx src/ops/paper-validation-cli.ts",
-    "paper:research": "node --import tsx src/ops/paper-research-cli.ts",
-    "onboard:baseline": "tsx src/persistence/onboard-wallet-baseline-cli.ts",
     "recover:writer-lock": "node --import tsx src/persistence/recover-writer-lock-cli.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@arbix/exchange-interface": "workspace:*",
     "@arbix/shared-types": "workspace:*",
     "better-sqlite3": "^13.2.0",
     "decimal.js": "^10.6.0",

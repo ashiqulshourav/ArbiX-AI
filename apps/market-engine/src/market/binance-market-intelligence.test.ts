@@ -121,7 +121,7 @@ it("coalesces concurrent REST refreshes and suppresses public work on limited ho
 });
 
 it("serves product-qualified demo intelligence through the existing terminal router", async () => {
-  const app = buildApiApp(undefined, undefined, undefined, true);
+  const app = buildApiApp();
   try {
     const endpoint = "/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT";
     expect((await app.inject(endpoint + "&interval=1M")).json()).toMatchObject({

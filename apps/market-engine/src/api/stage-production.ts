@@ -16,7 +16,7 @@ const scratch = join(root, "tmp");
 mkdirSync(scratch, { recursive: true });
 const stage = mkdtempSync(join(scratch, `arbix-release-${version}-`));
 const workspace = new Map([
-  ["@arbix/shared-types", "packages/shared-types/src/index.ts"], ["@arbix/exchange-interface", "packages/exchange-interface/src/index.ts"],
+  ["@arbix/shared-types", "packages/shared-types/src/index.ts"],
 ]);
 const sources = new Set<string>();
 const installed = new Map<string, string>();

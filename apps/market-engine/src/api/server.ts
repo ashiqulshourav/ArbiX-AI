@@ -149,7 +149,7 @@ try {
         return blocker;
       }, () => research!.screen());
     }
-    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true, catalogue, intelligence, portfolio, research, tradingSession);
+    app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

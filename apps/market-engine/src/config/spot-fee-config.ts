@@ -1,7 +1,6 @@
 import type { ExchangeFee } from "./trading-fees.js";
 
 export const SPOT_FEES_ENV = "ARBIX_SPOT_FEES";
-const venues = ["binance", "bybit"] as const;
 const symbols = ["BTC/USDT", "ETH/USDT"] as const;
 
 interface SpotSideFees {
@@ -12,7 +11,7 @@ interface SpotSideFees {
 }
 
 export interface SpotFeeRecord {
-  readonly venue: (typeof venues)[number];
+  readonly venue: "binance";
   readonly symbol: (typeof symbols)[number];
   readonly status: "estimated" | "account-verified";
   readonly source: string;
@@ -27,10 +26,6 @@ export interface ConfiguredSpotFee extends ExchangeFee {
 }
 
 export type SpotFeeLookup = (venue: string, symbol: string) => ConfiguredSpotFee | undefined;
-export interface ExecutionFeeSnapshot {
-  readonly buy: SpotFeeRecord;
-  readonly sell: SpotFeeRecord;
-}
 
 function objectWithKeys(value: unknown, keys: readonly string[], label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
@@ -65,7 +60,7 @@ function readObservationTime(value: unknown, required: boolean): string | null {
 function readFee(value: unknown): ConfiguredSpotFee {
   const entry = objectWithKeys(value, ["venue", "symbol", "status", "source", "version", "observedAt", "buy", "sell"], "fee entry");
   const { venue, symbol, status, source, version, observedAt } = entry;
-  if ((venue !== "binance" && venue !== "bybit") || (symbol !== "BTC/USDT" && symbol !== "ETH/USDT") ||
+  if (venue !== "binance" || (symbol !== "BTC/USDT" && symbol !== "ETH/USDT") ||
       (status !== "estimated" && status !== "account-verified") ||
       typeof source !== "string" || source.trim().length === 0 || source.length > 200 || /[\x00-\x1f\x7f]/.test(source) ||
       typeof version !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(version)) {
@@ -89,12 +84,12 @@ export function loadSpotFeeConfig(environment: NodeJS.ProcessEnv): SpotFeeLookup
   let entries: unknown;
   if (input === undefined) entries = [];
   else if (input === "standard-estimate") {
-    entries = venues.flatMap((venue) => symbols.map((symbol) => ({
-      venue, symbol, status: "estimated", version: "regular-spot-v1", observedAt: null,
-      source: venue === "binance" ? "Binance published regular spot schedule" : "Bybit published VIP 0 crypto-to-crypto spot schedule",
+    entries = symbols.map((symbol) => ({
+      venue: "binance", symbol, status: "estimated", version: "regular-spot-v1", observedAt: null,
+      source: "Binance published regular spot schedule",
       buy: { maker: "0.001", taker: "0.001", asset: "base", decimals: 8 },
       sell: { maker: "0.001", taker: "0.001", asset: "quote", decimals: 8 },
-    })));
+    }));
   } else {
     try {
       if (input.length > 8_192) throw new Error();
@@ -103,7 +98,7 @@ export function loadSpotFeeConfig(environment: NodeJS.ProcessEnv): SpotFeeLookup
       throw new Error(`${SPOT_FEES_ENV} must be standard-estimate or a JSON array of spot fee entries.`);
     }
   }
-  if (!Array.isArray(entries) || entries.length > 4) throw new Error("Expected at most four spot fee entries.");
+  if (!Array.isArray(entries) || entries.length > symbols.length) throw new Error("Expected at most two spot fee entries.");
   for (const entry of entries) {
     const fee = readFee(entry);
     const key = `${fee.record.venue} ${fee.record.symbol}`;
@@ -111,17 +106,6 @@ export function loadSpotFeeConfig(environment: NodeJS.ProcessEnv): SpotFeeLookup
     lookup.set(key, fee);
   }
   return (venue, symbol) => lookup.get(`${venue} ${symbol}`);
-}
-
-export function restoreExecutionFees(value: unknown, symbol: string, buyVenue: string, sellVenue: string) {
-  const snapshot = objectWithKeys(value, ["buy", "sell"], "execution fee snapshot");
-  const buy = readFee(snapshot.buy);
-  const sell = readFee(snapshot.sell);
-  if (buy.record.symbol !== symbol || sell.record.symbol !== symbol ||
-      buy.venue !== buyVenue || sell.venue !== sellVenue || buyVenue === sellVenue) {
-    throw new Error("Persisted fee configuration does not match the execution route.");
-  }
-  return { buy, sell };
 }
 
 export function restoreBinanceSpotFee(value: unknown, symbol: string): ConfiguredSpotFee {

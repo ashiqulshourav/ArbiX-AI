@@ -116,8 +116,8 @@ it("keeps emergency and hung drain fail-closed", async () => {
 it("guards the canonical loopback control and leaves live credentials and preview Start locked", async () => {
   const a = product();
   const session = new PaperSession(a, undefined, () => null, async () => {});
-  const live = buildApiApp(undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, session);
-  const preview = buildApiApp(undefined, undefined, undefined, true);
+  const live = buildApiApp(undefined, undefined, undefined, undefined, undefined, undefined, session);
+  const preview = buildApiApp();
   const post = { method: "POST" as const, url: "/terminal/session/start", payload: { maxTrades: 2 } };
   try {
     expect(() => assertTerminalProductEnvironment({ ARBIX_LIVE_TRADING: "1" })).toThrow(/locked/);

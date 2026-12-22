@@ -1,4 +1,3 @@
-import type { MarketExchangeId } from "../market/market-discovery.js";
 import { OrderBook } from "./order-book.js";
 
 export type OrderBookConnectionState =
@@ -8,13 +7,13 @@ export type OrderBookConnectionState =
   | "disconnected";
 
 export interface ManagedOrderBook {
-  exchange: MarketExchangeId;
+  exchange: "binance";
   symbol: string;
   book: OrderBook;
 }
 
 export interface OrderBookStatus {
-  exchange: MarketExchangeId;
+  exchange: "binance";
   symbol: string;
   valid: boolean;
   lastUpdatedAt: number;
@@ -27,11 +26,11 @@ export class MultiCoinOrderBookManager {
   private connectionStates = new Map<string, OrderBookConnectionState>();
   private connectionListeners = new Map<string, Set<() => void>>();
 
-  private getKey(exchange: MarketExchangeId, symbol: string): string {
+  private getKey(exchange: "binance", symbol: string): string {
     return `${exchange}:${symbol}`;
   }
 
-  register(exchange: MarketExchangeId, symbol: string, book: OrderBook): void {
+  register(exchange: "binance", symbol: string, book: OrderBook): void {
     const key = this.getKey(exchange, symbol);
 
     if (this.books.has(key)) {
@@ -47,12 +46,12 @@ export class MultiCoinOrderBookManager {
     this.connectionStates.set(key, "disconnected");
   }
 
-  get(exchange: MarketExchangeId, symbol: string): OrderBook | undefined {
+  get(exchange: "binance", symbol: string): OrderBook | undefined {
     return this.books.get(this.getKey(exchange, symbol))?.book;
   }
 
   setConnectionState(
-    exchange: MarketExchangeId,
+    exchange: "binance",
     symbol: string,
     state: OrderBookConnectionState,
   ): void {
@@ -69,7 +68,7 @@ export class MultiCoinOrderBookManager {
     }
   }
 
-  onConnectionLost(exchange: MarketExchangeId, symbol: string, listener: () => void): () => void {
+  onConnectionLost(exchange: "binance", symbol: string, listener: () => void): () => void {
     const key = this.getKey(exchange, symbol);
     const listeners = this.connectionListeners.get(key) ?? new Set();
     listeners.add(listener);
@@ -81,13 +80,13 @@ export class MultiCoinOrderBookManager {
   }
 
   getConnectionState(
-    exchange: MarketExchangeId,
+    exchange: "binance",
     symbol: string,
   ): OrderBookConnectionState | undefined {
     return this.connectionStates.get(this.getKey(exchange, symbol));
   }
 
-  remove(exchange: MarketExchangeId, symbol: string): boolean {
+  remove(exchange: "binance", symbol: string): boolean {
     const key = this.getKey(exchange, symbol);
     this.connectionStates.delete(key);
     return this.books.delete(key);

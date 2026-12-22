@@ -1,6 +1,6 @@
 import { Decimal } from "decimal.js";
 import type { TerminalInstrumentId } from "@arbix/shared-types";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
+import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 
 const tiers = ["NORMAL", "MEDIUM", "HIGH"] as const;
 export type FuturesRiskTier = typeof tiers[number];

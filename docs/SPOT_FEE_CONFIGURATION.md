@@ -1,8 +1,8 @@
 # Spot paper fee configuration
 
-The [current Binance Spot paper profile](../README.md#binance-spot-paper-profile) uses the Binance rows for BTC/USDT and ETH/USDT. Set `ARBIX_SPOT_FEES=standard-estimate` explicitly to use the published regular estimate, or provide configured rows for the symbols in scope. The Spot profile enrolls only symbols with a valid matching row. Invalid configuration fails startup. The estimate and fee asset are paper inputs. Futures fees, funding and margin have no financial integration at present.
+The current Binance Spot paper profile uses Binance rows for BTC/USDT and ETH/USDT. Set `ARBIX_SPOT_FEES=standard-estimate` explicitly to use the published regular estimate, or provide configured rows for the symbols in scope. The Spot profile enrolls only symbols with a valid matching row. Invalid configuration fails startup. The estimate and fee asset are paper inputs. Futures fees, funding and margin use a separate profile. [Spot operator setup](../README.md#binance-spot-paper-profile) · [Futures profile](FUTURES_PAPER_RUNBOOK.md)
 
-The shared parser still supports Binance and Bybit rows for the archived PAPER-03 workflow. The Bybit schedules and multi-venue settlement details below preserve that historical context. [Archived procedure](PAPER_03_OPERATOR_RUN.md)
+The current parser accepts Binance rows. The published Bybit schedule below documents the archived PAPER-03 evidence at its original scope. [Archived procedure](LEGACY_ARBITRAGE_REFERENCE.md#recover-archived-source)
 
 ## Published schedules and account evidence
 
@@ -25,7 +25,7 @@ To select the published regular estimate explicitly, set this in the launcher te
 $env:ARBIX_SPOT_FEES = 'standard-estimate'
 ```
 
-Alternatively, set the variable to a JSON array of up to four unique venue/pair entries. The example below is a single estimated row. Include a row for each required venue and pair. Unlisted entries have no fallback.
+Alternatively, set the variable to a JSON array with up to two unique Binance pair rows. The example below is a single estimated row. Include a row for each enrolled pair. Unlisted entries have no fallback.
 
 ```json
 [
@@ -50,4 +50,4 @@ $env:ARBIX_SPOT_FEES = Get-Content -Raw -LiteralPath '.\tmp\spot-fees.local.json
 
 Rates are decimal fractions as strings with up to 12 decimal places. Use `account-verified` only if the operator checked the effective rates and their conditions. Supply a non-sensitive source label, a version and an ISO UTC observation time. The monitor labels this as operator-attested evidence. It displays the selected fee rows and observation time with no automatic lookup. Review the evidence when fees, tier, region or promotion change.
 
-Paper fills use the taker fields. Fee precision is explicit per side and the simulator rounds cumulative charges upward in the charged asset, subtracting prior committed fees on partial fills. The standard estimate uses eight decimals. This rounding policy is a paper assumption. Funding uses the actual modeled debit on each leg and additionally checks the existing paired exposure bound. Paper settlement reconciles simulated fills and keeps estimated opportunity P&L separate. Each admitted cycle stores its fee snapshot in the existing SQLite execution context. Recovery uses those rates and denominations when a later launch changes the fee selection. Earlier cycles and the versioned historical research tools retain their original fee assumptions. [Architecture](ARCHITECTURE.md) · [Focused evidence](TESTING_AND_ACCEPTANCE.md#explicit-binance-and-bybit-spot-fees)
+Paper fills use the taker fields. Fee precision is explicit per side and the simulator rounds cumulative charges upward in the charged asset, subtracting prior committed fees on partial fills. The standard estimate uses eight decimals as a paper assumption. Spot position records preserve their fee configuration for recovery. The separate historical and forward research estimator uses quote-valued fee assumptions for comparable replay. [Spot architecture](architecture.md#binance-spot-paper-phase-2) · [Research fees](RESEARCH_WORKSPACE.md#isolated-ethusdt-shadow-research)
