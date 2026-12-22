@@ -4,6 +4,8 @@ These rules govern ArbiX-AI paper trading. ACC-01 and OPS-01 acceptance evidence
 
 ## Financial and operational boundaries
 
+The Binance terminal uses a separate, opt-in Spot paper ledger. The fixture profile opens no financial ledger and rejects mutations. Public chart requests require an explicitly running eligible Spot session and are cancelled and drained at Stop. The archived arbitrage safeguards below still govern the retained research and recovery harnesses. [Terminal architecture](architecture.md#terminal-activity-and-market-charts)
+
 | Requirement | Source evidence and acceptance boundary |
 | --- | --- |
 | **USD 50 hard maximum.** A startup ceiling may be lower and stays fixed for the life of the process. Active limits must fit the effective ceiling and may never increase implicitly. | The manager rejects invalid ceilings, including direct construction. The startup loader and API validate their inputs. A persisted global limit above the current ceiling blocks startup. [Manager](../apps/market-engine/src/portfolio/capital-allocation-manager.ts) · [Startup config](../apps/market-engine/src/api/server-config.ts) |

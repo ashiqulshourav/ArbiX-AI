@@ -1095,3 +1095,29 @@ pnpm --filter @arbix/dashboard dev --mode terminal-preview
 ```
 
 The local preview on port 5174 served Home, Positions, Futures and the App module with HTTP 200. Its terminal response reported 100 fixture positions and returned the selected Futures chart. Scoped status reported STOPPED, zero adapters, Start disabled and automation disabled. A POST to a fixture-only probe returned HTTP 405. The existing listener on port 5173 was left untouched. No build, exchange request, trading runtime or database access occurred for the preview. Browser visual review remains with the operator. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Binance terminal activity, charts and product cleanup
+
+Tested the uncommitted worktree based on clean `d2e5718`. Tests ran serially with one worker at a time. Engine tests used isolated SQLite and mocked Binance responses.
+
+| Check | Result |
+| --- | --- |
+| Engine and launcher helpers | **24 passed**. Verified UTC-day counts and net sell slices across midnight, migration and reopen of a populated v1 test ledger, protection state, fixture and paper chart separation, separate Futures mark, cancellation at Stop, malformed OHLCV, retired API scope, and the existing prebuilt verification. |
+| Dashboard | **7 passed**. Verified unavailable fixture trade stats, persisted paper activity, virtualized selection and intervals, distinct Futures mark and last trade, read-only demo, and Spot emergency control. An initial fixture clock at Unix epoch caused invalid historical candle timestamps. The fixture test now uses a realistic calendar date. |
+| Typechecks | **Passed** for market engine and dashboard. Direct local binaries avoided pnpm's automatic dependency preflight after removing the unused test dependency. An earlier preflight was denied by the sandbox and installed nothing. |
+| Loopback preview | **PASS**. Positions HTTP 200. The final page still reported 100 fixture positions and returned 24 monthly candles for demo USDⓈ-M BTCUSDT. Daily activity and persisted open summary were null. Status returned STOPPED, automation disabled and zero adapters. A POST to a fixture-only mutation probe returned HTTP 405. The existing listener on 5173 kept PID `10160`. |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/spot/spot-paper-runtime.test.ts src/api/terminal-fixture.test.ts src/api/local-dashboard.test.ts --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+**Removed from the product:** Legacy Tools and its eight pages, route-specific CSS and components, unused dashboard decoders and test dependency, standard launcher access to legacy API routes and the cross-exchange runtime, and the standalone scanner with its two unused adapter wrappers. The maintained Binance adapter, shared books, fees, risk and durable recovery still serve their existing callers. The archived multi-venue scanner, clients and API harness remain needed by historical research, restart and evidence tooling. Historical databases, migrations, scripts with these callers, and the rollback checkpoint remain. Use a compatible archived checkout and matching bundle for historical UI reproduction. Keep a pre-migration copy if an older binary needs to reopen a Spot ledger.
+
+**Pending:** Browser visual sign-off, public access to the chart endpoints, production deployment, Futures financial execution, PAPER-03 execution acceptance, and OPS-02. The only running preview is fixture-only. This batch did not start the trading application, make exchange API requests, write existing ledgers, run a market trial, or build production assets. Fixture smoke results and chart parser tests are distinct from real-market evidence.

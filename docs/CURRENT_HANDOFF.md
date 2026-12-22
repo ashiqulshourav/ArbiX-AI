@@ -1,6 +1,8 @@
 # Current handoff
 
-**On-demand Windows operation is the standard workflow.** Run `.\scripts\Start-Arbix.ps1` and open `http://127.0.0.1:5173`. Healthy startup displays STOPPED. Start from the dashboard when the PC and connection are available. Stop and review exposure, then press Enter in the launcher terminal to close the API and SQLite. Wait for the confirmed close message before shutting down Windows. Fixed UTC research and peak-hour comparisons are optional. [Operator workflow and recovery](../README.md#on-demand-local-operation-on-windows)
+**The Binance terminal is the current product.** The dashboard-only preview runs at `http://127.0.0.1:5174/` with no SQLite ledger, no feeds and no automation. Review Home and select a Positions row to inspect the chart intervals and details. Close the preview with Ctrl+C in its own terminal. Port 5173 was left with its existing session. A later supervised Spot test requires the separate Spot profile and a matching build. [Preview](../README.md#trading-terminal-fixture-preview) · [Spot launch](../README.md#binance-spot-paper-profile)
+
+**Latest implementation on worktree base `d2e5718`.** UTC-day metrics derive from persisted Spot records, including fee-net partial exits. Position details and public Spot/Futures chart handling passed deterministic tests. Product navigation, standard API entry points and unused source files shed their legacy arbitrage surfaces. Historical harnesses, migrations, ledgers and evidence remain. Operator visual review and public chart and Spot acceptance remain pending. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification and cleanup inventory](TESTING_AND_ACCEPTANCE.md#binance-terminal-activity-charts-and-product-cleanup)
 
 | Field | Current state |
 | --- | --- |
@@ -55,19 +57,19 @@
 | Next gate | OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending. Require a single approved `btc30` pass with both measured and dashboard evidence before `btceth2h`, followed by `btcethsol24h` after the 2-hour stage passes. |
 | Trading Terminal Phase 1 | **Implemented and verified offline** on the worktree based on `e370f8c`. `/terminal` and `/terminal/positions` display fixture data through one bounded read channel. Tests covered 100 reachable rows with a small rendered window, product-qualified identities and stale marks. The separate Futures leverage manager is a pure evaluator. No exchange connectivity, deployment, positions or durable stops were exercised. [Phase 1 verification](TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal) |
 | Trading Terminal Phase 2 | **Implemented and verified offline** on the worktree based on `20e602b`. The separate Binance Spot paper ledger stores fills, venue-local inventory, basis, stops and fees. It supports explicit protective recovery and a versioned strategy registry. The same terminal serves paper positions and leaves Futures inactive. [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#phase-2-binance-spot-paper) |
-| Next decision | Review the unified Binance layout on the read-only dashboard preview at `http://127.0.0.1:5174/`. For a later Spot paper launch, close any existing launcher safely, prepare one current verified build and use a fresh isolated development ledger. Separately approve any supervised Spot public-data validation. Preserve earlier PAPER-03 evidence and database files. PAPER-03 execution acceptance and OPS-02 remain pending. Await separate approval before Futures. [Preview commands](../README.md#trading-terminal-fixture-preview) |
+| Next decision | Review the updated Home and Positions views at `http://127.0.0.1:5174/`. Separately approve any supervised public-data validation. Use a fresh development Spot ledger and keep all existing ledgers separate. Futures financial integration still requires approval. [Preview commands](../README.md#trading-terminal-fixture-preview) |
 
 [Startup evidence](TESTING_AND_ACCEPTANCE.md#ops-02-development-startup-evidence) · [Operator recovery](../README.md#recover-a-stale-local-writer-lock) · [Operational safety](SAFETY_INVARIANTS.md#writer-ownership)
 
 The 30-minute attempts used isolated loopback APIs and temporary SQLite stores. The startup-failure repeat confirmed release of the API listener, sockets and writer lock and recorded matching preflight hashes for the application database and sidecars. The RSS-failure run reported verified teardown and empty scratch.
 
-## Proposed next work
+## Historical research tasks
 
 1. **Collect ordinary operator-session evidence.** Use sampled time and fresh-scan counts alongside opportunity estimates. Use a bounded guarded capture when the estimates justify investigating fills. PROF-02 is available for an optional controlled comparison. [Decision criteria](DEVELOPMENT_ROADMAP.md#shortest-proposed-path-to-a-profitability-decision)
 2. **Keep PAPER-03 evidence separate from PAPER-02.** Record fresh-feed coverage even when the trial yields zero qualifying candidates. Credit actual candidate rechecks, settlement or recovery only when present in the operator evidence. Retain the pending OPS-02 sequence. [Operator runbook](PAPER_03_OPERATOR_RUN.md)
 3. **Keep the no-spend hosting target.** Use `ARBIX_MARKET_SYMBOLS=BTC` and optionally `VITE_LIGHTWEIGHT_POLLING=1` for local work. Namecheap Stellar Plus restricts unattached daemons. Keep the persistent engine local and consider only approved static assets or sanitized reports for the existing account. A low-resource benchmark and engine deployment approval remain pending. [Hosting boundary](DEVELOPMENT_ROADMAP.md#production-readiness-for-a-paper-only-service)
 
-## Next authorized OPS-02 operator session
+## Archived OPS-02 follow-up
 
 Run `Invoke-Ops02 start short` and review its complete report. Use the three-preflight sequence if the connection changes or the short check fails. Start `Invoke-Ops02 start btc30` after approval. Review the ten browser captures, paired API responses, all resource telemetry and clean teardown for that run. Retain both earlier BTC receipts. The 2-hour stage follows operator acceptance of a fully evidenced 30-minute pass.
 

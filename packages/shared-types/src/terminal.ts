@@ -8,6 +8,12 @@ export function terminalInstrumentId(product: TerminalProduct, symbol: string): 
 
 export type TerminalFreshness = "fresh" | "stale" | "unavailable";
 export const TERMINAL_PAGE_SIZE = 30;
+export const TERMINAL_INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"] as const;
+export type TerminalInterval = typeof TERMINAL_INTERVALS[number];
+export const TERMINAL_CANDLE_LIMIT = 90;
+export const TERMINAL_FILL_MARKER_LIMIT = 12;
+export const TERMINAL_CHART_MAX_AGE = 30_000;
+export const TERMINAL_FUTURES_CHART_SYMBOLS = ["BTCUSDT", "ETHUSDT"] as const;
 
 export interface TerminalPosition {
   id: string;
@@ -24,6 +30,7 @@ export interface TerminalPosition {
   takeProfit: string;
   liquidationPrice: string | null;
   freshness: TerminalFreshness;
+  details?: { strategy: string; enteredAt: number; leverage?: string; margin?: string; executablePrice?: string | null };
   paper?: {
     costBasis: string; realizedPnl: string; fees: string; strategy: string;
     state: "open" | "exit pending" | "closed"; enteredAt: number; exitedAt: number | null; detail: string | null;
@@ -44,6 +51,8 @@ export interface TerminalAccountProjection {
 
 export interface TerminalCandle {
   time: number;
+  closeTime: number;
+  volume: string;
   open: string;
   high: string;
   low: string;
@@ -53,8 +62,21 @@ export interface TerminalCandle {
 export interface TerminalChart {
   positionId: string;
   instrumentId: TerminalInstrumentId;
+  interval: TerminalInterval;
+  source: "fixture" | "binance" | "unavailable";
+  observedAt: number | null;
+  marketMark?: { price: string; time: number } | null;
   candles: readonly TerminalCandle[];
   overlays: readonly { kind: "entry" | "exit" | "sl" | "tp"; price: string; time: number }[];
+}
+
+export interface TerminalDailyActivity {
+  utcDate: string;
+  total: number;
+  profitable: number;
+  losing: number;
+  realizedNetPnl: string;
+  winRate: string | null;
 }
 
 export interface TerminalProjection {
@@ -62,6 +84,8 @@ export interface TerminalProjection {
   asOf: number;
   spot: TerminalAccountProjection;
   futures: TerminalAccountProjection | null;
+  daily?: TerminalDailyActivity | null;
+  openSummary?: { count: number; exitPending: number; exposure: string | null } | null;
   spotControl?: {
     mode: "stopped" | "starting" | "running" | "recovering";
     readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;

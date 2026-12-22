@@ -1,22 +1,18 @@
 # ArbiX-AI
 
-**Intelligent Cross-Exchange Cryptocurrency Spot Arbitrage System**
+**Binance Spot paper trading and USDⓈ-M Futures market charts**
 
-ArbiX-AI is a modular, real-time cryptocurrency spot arbitrage research and paper-trading platform built with Node.js and TypeScript.
-
-It monitors multiple cryptocurrency exchanges, analyzes live order books, evaluates cross-exchange price differences, and identifies potential arbitrage opportunities after considering trading fees, liquidity, market depth, and exchange trading rules.
-
-The goal is to build a reliable, risk-aware arbitrage engine with a professional monitoring dashboard.
-
-> **Current Status: Paper Trading Only**
->
-> ArbiX-AI currently uses public market data and simulated execution. It does not place real exchange orders or move real funds. Live trading is not implemented.
+Start with the [read-only Trading Terminal preview](#trading-terminal-fixture-preview) or the [isolated Spot paper profile](#binance-spot-paper-profile). The standard launcher serves a read-only demo unless the operator selects Spot paper. Spot execution is simulated and requires explicit Start. Futures execution is inactive.
 
 Start with the [living project master](docs/PROJECT_MASTER.md) for architecture,
 development history, and governance. The [current handoff](docs/CURRENT_HANDOFF.md)
 records the next task and the current verification status.
 
-## Project Goals
+## Archived arbitrage product
+
+The cross-exchange material below records historical interfaces and acceptance work. Those product pages and APIs are absent from the current launcher. Use the [archived PAPER-03 runbook](docs/PAPER_03_OPERATOR_RUN.md) to interpret existing evidence.
+
+### Original project goals
 
 - Monitor multiple cryptocurrency exchanges in real time.
 - Discover and map common trading pairs across exchanges.
@@ -226,6 +222,8 @@ Any future live-trading capability would require separate explicit approval and 
 
 ## On-demand local operation on Windows
 
+For the current product, use the [Binance Spot paper profile](#binance-spot-paper-profile). The older lifecycle commands and messages in the following arbitrage sections apply to the archived checkout.
+
 Install the workspace dependencies once with `pnpm install`. Then run this from the repository root in PowerShell.
 
 ```powershell
@@ -297,21 +295,23 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 
 ### Trading Terminal fixture preview
 
-The Binance terminal opens at **Home**. Use its sidebar for Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management, and Settings. **Legacy tools** contains the existing arbitrage overview, market lists, scanner, order books, paper execution monitor, risk, and system tools. Dark is the default theme. Change it from Settings or the header.
+The Binance terminal opens at **Home**. Use its sidebar for Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management, and Settings. Dark is the default theme. Change it from Settings or the header.
 
 To inspect the navigation without launching ArbiX or preparing a build, run the dashboard-only fixture preview.
 
 ```powershell
-pnpm --filter @arbix/dashboard dev --mode terminal-preview
+pnpm --config.verify-deps-before-run=false --filter @arbix/dashboard dev --mode terminal-preview
 ```
 
 Open [the read-only fixture preview](http://127.0.0.1:5174/). Use **Ctrl+C** in its terminal to close it. The preview serves local fixture responses, rejects mutation requests and has no upstream API proxy. Port 5173 and any existing launcher are independent of this preview.
 
-The fixture portfolio shows separate Spot and USDⓈ-M Futures values under **DEMO DATA**. The virtualized [Positions preview](http://127.0.0.1:5174/positions) presents 100 sample rows and selected-instrument candlesticks with entry, exit, stop-loss and take-profit overlays. News and Backtesting show unavailable states. Futures execution stays inactive. [Verification](docs/TESTING_AND_ACCEPTANCE.md#unified-trading-terminal-navigation)
+The fixture portfolio shows separate Spot and USDⓈ-M Futures values under **DEMO DATA**. Today's trading statistics are unavailable in demo mode. Select a row in the virtualized [Positions preview](http://127.0.0.1:5174/positions) to see position details, switch intervals and inspect entry, exit, stop-loss and take-profit overlays. [Verification](docs/TESTING_AND_ACCEPTANCE.md#binance-terminal-activity-charts-and-product-cleanup)
 
 ### Binance Spot paper profile
 
-The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and a guarded experimental trend strategy. Futures execution is inactive. The existing dashboard remains the legacy arbitrage entry point. On the terminal, paper cash, capital allocated to positions, marked equity, estimated unrealized P&L, settled P&L and fees come from the Spot ledger and current marks. The Positions page shows guarded fills, strategy, protection and accounting details. Dark mode is the default and Light mode is remembered for the terminal.
+The opt-in Windows Spot paper profile uses a separate SQLite ledger, Binance public Spot books and a guarded experimental trend strategy. Home counts each fully closed position once on its UTC exit day. Breakeven positions count toward the denominator of win rate. Today's realized net P&L includes the fee-net portion of every persisted exit fill that day, including partial exits. Position marks and unrealized P&L show freshness separately. The Futures balance is unavailable.
+
+Select a persisted Spot position for Binance OHLCV and up to 12 recent durable exit markers. During an explicitly started Spot session, the Futures page offers on-demand BTCUSDT and ETHUSDT trade candles and a separately labeled Binance mark snapshot. The last traded price comes from OHLCV. Executable Futures quotes are unavailable. Use **Refresh chart** for another snapshot after the cache ages. Candle refresh opens no WebSocket and adds no polling loop. [Binance Spot market data](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/market-data-endpoints) · [Binance USDⓈ-M Futures market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)
 
 Use a new PowerShell terminal from the checkout root after closing the earlier launcher. Prepare the verified dashboard once for the new checkout using the documented builder. The following opens an empty, isolated development Spot paper ledger while the engine is STOPPED and automation is off.
 
@@ -324,7 +324,7 @@ $env:ARBIX_SPOT_FEES = 'standard-estimate'
 .\scripts\Start-Arbix.ps1
 ```
 
-Open [Trading Terminal](http://127.0.0.1:5173/terminal) or [Positions](http://127.0.0.1:5173/terminal/positions). For an enforced read-only preview, close the STOPPED launcher with Enter, keep the same paper database path, set `$env:ARBIX_READ_ONLY_PREVIEW = '1'` and run the same launcher. This requires an existing Spot ledger and disables all Spot lifecycle mutations, including direct Start. To preview the fixture chart and populated demo grid, use the original isolated [fixture preview profile](docs/PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off) with all Spot paper profile variables unset.
+Open [Trading Terminal](http://127.0.0.1:5173/terminal) or [Positions](http://127.0.0.1:5173/terminal/positions). For an enforced read-only preview, close the STOPPED launcher with Enter, keep the same paper database path, set `$env:ARBIX_READ_ONLY_PREVIEW = '1'` and run the same launcher. This requires an existing Spot ledger and disables all Spot lifecycle mutations, including direct Start and chart requests to Binance. For a preview that opens no SQLite ledger, use the [fixture preview](#trading-terminal-fixture-preview).
 
 Only a separately supervised Spot session should opt into the strategy using `ARBIX_SPOT_PAPER_AUTOMATION=1` with the preview flag unset. Start is always explicit. Use one or two base symbols in `ARBIX_MARKET_SYMBOLS` with matching [fee configuration](docs/SPOT_FEE_CONFIGURATION.md). Stop with retained inventory latches the session. **Recover open inventory** explicitly opens only the required public books for guarded exits. An off-grid or below-minimum remainder stays in the ledger and blocks reset. Use a fresh development ledger or fixture backend for experimentation. Preserve ledgers and evidence as separate files and leave production deployment gated. [Spot architecture and limits](docs/architecture.md#binance-spot-paper-phase-2)
 

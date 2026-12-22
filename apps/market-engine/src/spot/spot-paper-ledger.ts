@@ -1,4 +1,5 @@
 import { Decimal } from "decimal.js";
+import type { TerminalDailyActivity } from "@arbix/shared-types";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/capital-allocation-manager.js";
@@ -27,6 +28,10 @@ const schema = { applicationId, migrations: [{
         UNIQUE(position_id, side, book_session, book_update)
       ) STRICT;
     `);
+  },
+}, {
+  version: 2, name: "spot_daily_fill_index", up(database: EngineDatabase["connection"]) {
+    database.exec("CREATE INDEX spot_sell_time ON spot_fills(observed_at, position_id) WHERE side = 'sell'");
   },
 }] };
 
@@ -65,6 +70,15 @@ export interface SpotFill {
 
 export interface SpotState { budget: string; cash: string; realized: string; fees: string; control: "stopped" | "armed" | "latched" }
 
+function exitAmounts(base: string, before: Decimal, basis: Decimal, fill: Pick<SpotFill, "quantity" | "notional" | "fee">) {
+  const sold = new Decimal(fill.quantity).plus(fill.fee.asset === base ? fill.fee.amount : "0");
+  const remaining = before.minus(sold);
+  const proceeds = new Decimal(fill.notional).minus(fill.fee.asset === "USDT" ? fill.fee.amount : "0");
+  if (sold.lte(0) || remaining.lt(0) || proceeds.lte(0)) throw new Error("Spot exit would overdraw inventory or receive no proceeds.");
+  const basisUsed = remaining.isZero() ? basis : basis.mul(sold).div(before).toDecimalPlaces(12, Decimal.ROUND_DOWN);
+  return { remaining, proceeds, basisUsed };
+}
+
 export function openSpotPaperDatabase(path: string): EngineDatabase {
   if (!path.trim() || path.trim() === ":memory:") throw new Error("Spot paper requires an isolated file-backed ledger.");
   return new EngineDatabase({ path, schema });
@@ -74,6 +88,7 @@ export class SpotPaperLedger {
   private readonly active = new Map<string, SpotPosition>();
   private state: SpotState;
   private total: number;
+  private daily?: TerminalDailyActivity;
 
   constructor(private readonly database: EngineDatabase, budget: string, readOnly = false) {
     const amount = validateMaximumSafetyCapitalLimit(budget).toFixed();
@@ -179,6 +194,65 @@ export class SpotPaperLedger {
       .all(limit, offset) as { payload: string }[]).map(({ payload }) => JSON.parse(payload) as SpotPosition);
   }
 
+  position(id: number): SpotPosition | undefined {
+    const row = this.database.connection.prepare("SELECT payload FROM spot_positions WHERE id = ?").get(id) as { payload: string } | undefined;
+    return row && JSON.parse(row.payload) as SpotPosition;
+  }
+
+  exitMarkers(id: number, limit: number) {
+    const fills = this.database.connection.prepare(`SELECT observed_at, notional, quantity FROM spot_fills
+      WHERE position_id = ? AND side = 'sell' ORDER BY id DESC LIMIT ?`).all(id, limit) as {
+        observed_at: number; notional: string; quantity: string;
+      }[];
+    return fills.reverse().map((fill) => ({
+      kind: "exit" as const, time: fill.observed_at, price: new Decimal(fill.notional).div(fill.quantity).toFixed(),
+    }));
+  }
+
+  dailyActivity(now: number): TerminalDailyActivity {
+    const dayMs = 86_400_000;
+    const start = Math.floor(now / dayMs) * dayMs;
+    const end = start + dayMs;
+    const utcDate = new Date(start).toISOString().slice(0, 10);
+    if (this.daily?.utcDate === utcDate) return this.daily;
+    const db = this.database.connection;
+    const positions = db.prepare(`SELECT payload FROM spot_positions WHERE id IN (
+      SELECT position_id FROM spot_fills WHERE side = 'sell' AND observed_at >= ? AND observed_at < ?)`);
+    const receipts = db.prepare(`SELECT side, observed_at, quantity, notional, fee_asset, fee_amount, fee_quote
+      FROM spot_fills WHERE position_id = ? AND observed_at < ? ORDER BY id`);
+    let total = 0;
+    let profitable = 0;
+    let losing = 0;
+    let net = new Decimal(0);
+    for (const { payload } of positions.iterate(start, end) as Iterable<{ payload: string }>) {
+      const position = JSON.parse(payload) as SpotPosition;
+      if (position.exitedAt !== null && position.exitedAt >= start && position.exitedAt < end) {
+        total++;
+        if (new Decimal(position.realized).gt(0)) profitable++;
+        if (new Decimal(position.realized).lt(0)) losing++;
+      }
+      const base = position.symbol.split("/")[0]!;
+      let inventory = new Decimal(0);
+      let basis = new Decimal(position.entryCost);
+      for (const fill of receipts.iterate(position.id, end) as Iterable<{
+        side: string; observed_at: number; quantity: string; notional: string; fee_asset: string; fee_amount: string; fee_quote: string;
+      }>) {
+        if (fill.side === "buy") {
+          inventory = new Decimal(fill.quantity).minus(fill.fee_asset === base ? fill.fee_amount : "0");
+          continue;
+        }
+        const { remaining, proceeds, basisUsed } = exitAmounts(base, inventory, basis, {
+          ...fill, fee: { asset: fill.fee_asset, amount: fill.fee_amount, quoteValue: fill.fee_quote },
+        });
+        inventory = remaining;
+        basis = basis.minus(basisUsed);
+        if (fill.observed_at >= start) net = net.plus(proceeds).minus(basisUsed);
+      }
+    }
+    return this.daily = { utcDate, total, profitable, losing, realizedNetPnl: net.toFixed(),
+      winRate: total ? new Decimal(profitable).div(total).mul(100).toFixed(2) : null };
+  }
+
   enter(position: Omit<SpotPosition, "id">, fill: SpotFill, exposure: Decimal): void {
     let committed = new Decimal(position.entryCost);
     for (const { costBasis } of this.active.values()) committed = committed.plus(costBasis);
@@ -193,14 +267,8 @@ export class SpotPaperLedger {
     if (fill.side !== "sell" || this.state.control === "stopped" || this.active.get(position.symbol)?.id !== position.id) {
       throw new Error("Spot exit requires the current open position and active protection.");
     }
-    const base = position.symbol.split("/")[0];
-    const sold = new Decimal(fill.quantity).plus(fill.fee.asset === base ? fill.fee.amount : "0");
-    const before = new Decimal(position.quantity);
-    const remaining = before.minus(sold);
-    const proceeds = new Decimal(fill.notional).minus(fill.fee.asset === "USDT" ? fill.fee.amount : "0");
-    if (sold.lte(0) || remaining.lt(0) || proceeds.lte(0)) throw new Error("Spot exit would overdraw inventory or receive no proceeds.");
     const basis = new Decimal(position.costBasis);
-    const basisUsed = remaining.isZero() ? basis : basis.mul(sold).div(before).toDecimalPlaces(12, Decimal.ROUND_DOWN);
+    const { remaining, proceeds, basisUsed } = exitAmounts(position.symbol.split("/")[0]!, new Decimal(position.quantity), basis, fill);
     this.commit({ ...position, quantity: remaining.toFixed(), costBasis: basis.minus(basisUsed).toFixed(),
       proceeds: new Decimal(position.proceeds).plus(proceeds).toFixed(),
       realized: new Decimal(position.realized).plus(proceeds).minus(basisUsed).toFixed(),
@@ -227,6 +295,7 @@ export class SpotPaperLedger {
       return position;
     });
     this.state = next;
+    if (!isEntry) this.daily = undefined;
     if (open) this.active.set(saved.symbol, saved);
     else this.active.delete(saved.symbol);
     if (isEntry) this.total++;

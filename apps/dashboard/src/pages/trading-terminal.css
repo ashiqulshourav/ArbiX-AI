@@ -74,6 +74,12 @@
 .terminal-overlay { position: absolute; right: 0; border-top: 1px dashed currentColor; display: flex; justify-content: flex-end; }
 .terminal-overlay--entry { color: #7da6ff; }
 .terminal-overlay--exit { color: #f0b90b; }
+.terminal-overlay--current { color: var(--muted); }
+.terminal-overlay--marker { right: auto; border: 0; transform: translate(-50%, -50%); }
+.terminal-intervals { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.terminal-intervals button[aria-pressed="true"] { border-color: #2ebd85; }
+.terminal-volume { position: relative; height: 36px; margin: 4px 0; }
+.terminal-volume i { position: absolute; bottom: 0; width: 4px; background: #2ebd85; opacity: .42; }
 .terminal-overlay span { background: var(--surface); padding: 1px 6px; font-size: 11px; white-space: nowrap; }
 .terminal-time-axis, .terminal-chart-key { font-size: 12px; color: var(--muted); display: flex; gap: 14px; }
 .terminal-time-axis { justify-content: space-between; }

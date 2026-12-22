@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import {
-  TERMINAL_PAGE_SIZE, type TerminalProjection, type TerminalChart, type TerminalPosition,
+  TERMINAL_CHART_MAX_AGE, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS, TERMINAL_PAGE_SIZE,
+  type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition,
 } from "../../../../packages/shared-types/src/terminal";
 import { loadTerminalProjection, postSpotPaperControl } from "../api";
 import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "../components/ui";
@@ -13,7 +14,8 @@ const markLabel = { fresh: "Fresh", stale: "Stale", unavailable: "Unavailable" }
 const productLabel = { spot: "Spot", usdm: "USDⓈ-M Futures" } as const;
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
-export function useTerminalProjection(enabled: boolean, offset: number | undefined, chartId: string | undefined) {
+export function useTerminalProjection(enabled: boolean, offset: number | undefined, chartId: string | undefined,
+  interval: TerminalInterval = "1m", chartRevision = 0) {
   const [state, setState] = useState<{
     projection: TerminalProjection | null; chart?: TerminalChart | null; error?: string;
   }>({ projection: null });
@@ -30,7 +32,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
       updating = true;
       try {
         const signal = AbortSignal.any([session.signal, AbortSignal.timeout(5_000)]);
-        const next = await loadTerminalProjection(offset, pendingChart, signal);
+        const next = await loadTerminalProjection(offset, pendingChart, signal, interval);
         if (session.signal.aborted) return;
         if (next.chart !== undefined) pendingChart = undefined;
         setState((previous) => ({ projection: next, chart: next.chart === undefined ? previous.chart : next.chart }));
@@ -53,7 +55,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [enabled, offset, chartId]);
+  }, [enabled, offset, chartId, interval, chartRevision]);
 
   return state;
 }
@@ -62,8 +64,8 @@ function Portfolio({ projection, stale, product }: { projection: TerminalProject
   const valuation = stale ? "Stale snapshot" : markLabel[projection.total.freshness];
   return <>
     {!product && <div className="terminal-metrics">
-      <MetricCard label="Total portfolio · USDT" value={display(projection.total.equity)} note={valuation} icon="wallet" />
-      <MetricCard label="Realized P&L · USDT" value={display(projection.total.realizedPnl)} note="Closed positions" icon="activity" tone="green" />
+      <MetricCard label="Total portfolio equity · USDT" value={display(projection.total.equity)} note={valuation} icon="wallet" />
+      <MetricCard label="Lifetime realized P&L · USDT" value={display(projection.total.realizedPnl)} note="Settled fills" icon="activity" tone="green" />
       <MetricCard label="Unrealized P&L · USDT" value={display(projection.total.unrealizedPnl)} note={valuation} icon="spark" tone="amber" />
     </div>}
     <div className="terminal-accounts">
@@ -91,6 +93,26 @@ function Portfolio({ projection, stale, product }: { projection: TerminalProject
   </>;
 }
 
+function HomeActivity({ projection, stale }: { projection: TerminalProjection; stale: boolean }) {
+  const daily = projection.daily;
+  const open = projection.openSummary;
+  return <SectionCard title="Today's paper activity"
+    subtitle={daily ? `${daily.utcDate} UTC · One trade per closed position · Realized net includes partial exits` : "Persisted trading statistics unavailable"}
+    action={stale ? <StatusBadge tone="warning">Stale snapshot</StatusBadge> : undefined}>
+    <dl className="terminal-account">
+      <div><dt>Total trades</dt><dd>{daily?.total ?? "Unavailable"}</dd></div>
+      <div><dt>Profitable trades</dt><dd>{daily?.profitable ?? "Unavailable"}</dd></div>
+      <div><dt>Losing trades</dt><dd>{daily?.losing ?? "Unavailable"}</dd></div>
+      <div><dt>Realized net P&L · USDT</dt><dd>{display(daily?.realizedNetPnl)}</dd></div>
+      <div><dt>Win rate</dt><dd>{daily?.winRate == null ? "Unavailable" : `${daily.winRate}%`}</dd></div>
+      <div><dt>Open positions</dt><dd>{open?.count ?? "Unavailable"}</dd></div>
+      <div><dt>Exits pending</dt><dd>{open?.exitPending ?? "Unavailable"}</dd></div>
+      <div><dt>Open exposure · USDT</dt><dd>{display(open?.exposure)}
+        {open?.exposure != null && (stale || projection.total.freshness === "stale") && " · Stale"}</dd></div>
+    </dl>
+  </SectionCard>;
+}
+
 const ROW_HEIGHT = 44;
 const WINDOW_ROWS = 12;
 const positionColumns = ["Instrument", "Side", "Entry", "Mark", "Quantity", "Exposure", "Unrealized", "Stop-loss", "Take-profit", "Liquidation", "Freshness"];
@@ -115,7 +137,8 @@ function PositionTable({ rows, total, offset, chartId, select, paper }: {
             aria-rowindex={offset + start + i + 2}
             style={{ top: (start + i) * ROW_HEIGHT, height: ROW_HEIGHT }}>
             {position.paper ? <>
-              <div role="cell"><strong>{position.symbol}</strong><small> · {markLabel[position.freshness]}</small></div>
+              <div role="cell"><button type="button" className="terminal-instrument" aria-pressed={chartId === position.id}
+                onClick={() => select(position.id)}><strong>{position.symbol}</strong><small>{markLabel[position.freshness]}</small></button></div>
               {[position.entry, position.mark, position.quantity, position.paper.costBasis, position.unrealizedPnl,
                 position.paper.realizedPnl, position.paper.fees, position.stopLoss, position.takeProfit].map((value, column) =>
                 <div role="cell" key={paperColumns[column + 1]}>{display(value)}</div>)}
@@ -140,33 +163,93 @@ function PositionTable({ rows, total, offset, chartId, select, paper }: {
   </div>;
 }
 
-function CandleChart({ chart }: { chart: TerminalChart }) {
+function PositionDetails({ position }: { position: TerminalPosition }) {
+  const paper = position.paper;
+  const details = position.details;
+  return <SectionCard title={`${position.symbol} · ${productLabel[position.product]}`}
+    action={<StatusBadge tone={position.side === "LONG" ? "positive" : "warning"}>{position.side}</StatusBadge>}>
+    <dl className="terminal-account">
+      <div><dt>Entry price</dt><dd>{display(position.entry)}</dd></div>
+      <div><dt>{position.product === "spot" ? "Current bid" : "Futures mark price"}</dt>
+        <dd>{display(position.mark)} · {markLabel[position.freshness]}</dd></div>
+      {position.product === "usdm" && <div><dt>Executable price</dt><dd>{display(details?.executablePrice)}</dd></div>}
+      <div><dt>Quantity</dt><dd>{display(position.quantity)}</dd></div>
+      <div><dt>Position size · USDT</dt><dd>{display(position.exposure)}</dd></div>
+      <div><dt>Estimated unrealized P&L · USDT</dt><dd>{display(position.unrealizedPnl)}</dd></div>
+      {paper && <div><dt>Settled P&L · USDT</dt><dd>{display(paper.realizedPnl)}</dd></div>}
+      <div><dt>Stop-loss</dt><dd>{display(position.stopLoss)}</dd></div>
+      <div><dt>Take-profit</dt><dd>{display(position.takeProfit)}</dd></div>
+      <div><dt>Strategy</dt><dd>{paper?.strategy ?? details?.strategy ?? "Unavailable"}</dd></div>
+      <div><dt>Entered (UTC)</dt><dd>{formatTime(paper?.enteredAt ?? details?.enteredAt ?? null)}</dd></div>
+      {position.product === "usdm" && <>
+        <div><dt>Leverage</dt><dd>{details?.leverage ? `${details.leverage}×` : "Unavailable"}</dd></div>
+        <div><dt>Margin · USDT</dt><dd>{display(details?.margin)}</dd></div>
+        <div><dt>Liquidation price</dt><dd>{display(position.liquidationPrice)}</dd></div>
+      </>}
+    </dl>
+  </SectionCard>;
+}
+
+function CandleChart({ chart, position, now }: { chart: TerminalChart; position?: TerminalPosition; now: number }) {
   const bars = chart.candles;
-  const values = [...bars.flatMap((bar) => [Number(bar.low), Number(bar.high)]), ...chart.overlays.map((line) => Number(line.price))];
+  const endTime = bars.at(-1)?.closeTime ?? 0;
+  const last = bars.at(-1);
+  const start = bars[0]?.time ?? 0;
+  const overlays = chart.overlays.filter((event) => event.kind === "sl" || event.kind === "tp" || event.time >= start && event.time <= endTime);
+  const price = position?.product === "spot" && position.freshness === "fresh" ? position.mark : null;
+  const values = [...bars.flatMap((bar) => [Number(bar.low), Number(bar.high)]), ...overlays.map((line) => Number(line.price)),
+    ...(price === null ? [] : [Number(price)])];
   const min = Math.min(...values);
   const max = Math.max(...values);
-  const start = bars[0]?.time ?? 0;
   const end = bars.at(-1)?.time ?? 0;
   const y = (price: string) => 6 + 88 * (max - Number(price)) / (max - min || 1);
-  const x = (time: number) => 3 + 92 * (time - start) / (end - start || 1);
-  if (!bars.length) return <p>Candles unavailable.</p>;
+  const x = (index: number) => 3 + 92 * index / (bars.length - 1 || 1);
+  const stale = chart.observedAt === null || now - chart.observedAt >= TERMINAL_CHART_MAX_AGE ||
+    !!last && now - last.closeTime >= TERMINAL_CHART_MAX_AGE;
+  const forming = !!last && now <= last.closeTime;
+  const maxVolume = Math.max(1, ...bars.map((bar) => Number(bar.volume)));
+  const market = chart.instrumentId.startsWith("binance:usdm:") ? "USDⓈ-M Futures" : "Spot";
+  const markerKey = <div className="terminal-chart-key">{chart.overlays.map((overlay, index) =>
+    <span key={index}><strong>{overlayLabels[overlay.kind]}</strong> {display(overlay.price)} · {formatTime(overlay.time)} UTC</span>)}</div>;
+  if (!last) return <><p>Candles unavailable.</p>{markerKey}</>;
 
   return <div className="terminal-chart">
-    <div className="terminal-plot" role="img" aria-label={`Fixture candlestick chart for ${chart.instrumentId}`}>
-      {bars.map((bar) => <div className={`terminal-candle ${Number(bar.close) >= Number(bar.open) ? "terminal-candle--up" : "terminal-candle--down"}`}
-        key={bar.time} style={{ left: `${x(bar.time)}%`, top: `${y(bar.high)}%`, height: `${y(bar.low) - y(bar.high)}%` }}>
+    <div className="terminal-chart-key">
+      <StatusBadge tone={stale ? "warning" : "teal"}>{stale ? "Stale candles" : "Fresh candles"}</StatusBadge>
+      <span>{stale ? "Last snapshot close" : forming ? "Forming candle" : "Last closed candle"} · {display(last.close)}</span>
+      <span>Volume {display(last.volume)}</span>
+      <span>Fetched {formatTime(chart.observedAt)} UTC</span>
+    </div>
+    {chart.marketMark !== undefined && <div className="terminal-chart-key">
+      <span>Futures mark price {display(chart.marketMark?.price)}
+        {chart.marketMark && (now - chart.marketMark.time >= TERMINAL_CHART_MAX_AGE ? " · Stale" : " · Fresh")}</span>
+      {chart.marketMark && <span>{formatTime(chart.marketMark.time)} UTC</span>}
+      <span>Last traded price {display(last.close)}</span><span>Executable price unavailable</span>
+    </div>}
+    <div className="terminal-plot" role="img" aria-label={`${chart.source === "fixture" ? "Fixture" : `Binance ${market}`} candlestick chart for ${chart.instrumentId}`}>
+      {bars.map((bar, index) => <div className={`terminal-candle ${Number(bar.close) >= Number(bar.open) ? "terminal-candle--up" : "terminal-candle--down"}`}
+        key={bar.time} title={`O ${bar.open} H ${bar.high} L ${bar.low} C ${bar.close} V ${bar.volume}`}
+        style={{ left: `${x(index)}%`, top: `${y(bar.high)}%`, height: `${y(bar.low) - y(bar.high)}%` }}>
         <span style={{ top: `${(Math.min(y(bar.open), y(bar.close)) - y(bar.high)) / (y(bar.low) - y(bar.high) || 1) * 100}%`,
           height: `${Math.abs(y(bar.close) - y(bar.open)) / (y(bar.low) - y(bar.high) || 1) * 100}%` }} />
       </div>)}
-      {chart.overlays.map((event) => <div key={event.kind}
-        className={`terminal-overlay terminal-overlay--${event.kind}`}
-        style={{ top: `${y(event.price)}%`, left: `${event.kind === "entry" || event.kind === "exit" ? x(event.time) : 0}%` }}>
-        <span>{overlayLabels[event.kind]}</span>
-      </div>)}
+      {overlays.map((event, index) => {
+        const marker = event.kind === "entry" || event.kind === "exit";
+        const candle = bars.findIndex((bar) => event.time >= bar.time && event.time <= bar.closeTime);
+        return marker && candle < 0 ? null : <div key={index}
+          className={`terminal-overlay terminal-overlay--${event.kind}${marker ? " terminal-overlay--marker" : ""}`}
+          style={{ top: `${y(event.price)}%`, left: marker ? `${x(candle)}%` : 0 }}>
+          <span>{overlayLabels[event.kind]}</span>
+        </div>;
+      })}
+      {price !== null && <div className="terminal-overlay terminal-overlay--current" style={{ top: `${y(price)}%`, left: 0 }}>
+        <span>Current bid {display(price)}</span>
+      </div>}
     </div>
-    <div className="terminal-time-axis"><span>{new Date(start).toISOString().slice(11, 16)} UTC</span><span>{new Date(end).toISOString().slice(11, 16)} UTC</span></div>
-    <div className="terminal-chart-key">{chart.overlays.map((overlay) =>
-      <span key={overlay.kind}><strong>{overlayLabels[overlay.kind]}</strong> {display(overlay.price)}</span>)}</div>
+    <div className="terminal-volume" aria-hidden="true">{bars.map((bar, index) =>
+      <i key={bar.time} style={{ left: `${x(index)}%`, height: `${100 * Number(bar.volume) / maxVolume}%` }} />)}</div>
+    <div className="terminal-time-axis"><span>{formatTime(start)} UTC</span><span>{formatTime(end)} UTC</span></div>
+    {markerKey}
   </div>;
 }
 
@@ -213,6 +296,7 @@ export type TerminalSection = "home" | "markets" | "spot" | "futures" | "positio
 export type TerminalOutlet = {
   terminal: ReturnType<typeof useTerminalProjection>;
   offset: number; chartId?: string; movePage: (next: number) => void; selectChart: (id: string) => void;
+  interval: TerminalInterval; setInterval: (next: TerminalInterval) => void; refreshChart: () => void;
   light: boolean; toggleTheme: () => void;
 };
 
@@ -222,12 +306,19 @@ const sectionTitles: Record<TerminalSection, string> = {
 };
 
 export function TradingTerminal({ section = "home" }: { section?: TerminalSection }) {
-  const { terminal: { projection, chart, error }, offset, chartId, selectChart, movePage, light, toggleTheme } = useOutletContext<TerminalOutlet>();
+  const { terminal: { projection, chart, error }, offset, chartId, selectChart, movePage, light, toggleTheme,
+    interval, setInterval, refreshChart } = useOutletContext<TerminalOutlet>();
   const page = projection?.positions;
   const pageReady = page?.offset === offset;
   const isPaper = projection?.source === "spot-paper";
   const demo = projection?.source === "fixture";
   const positions = section === "positions";
+  const selected = pageReady ? page?.rows.find((row) => row.id === chartId) : undefined;
+  const intervalControls = <div className="terminal-intervals" aria-label="Chart interval">
+    {TERMINAL_INTERVALS.map((item) => <button key={item} type="button" className="refresh-button"
+      aria-pressed={interval === item} onClick={() => setInterval(item)}>{item}</button>)}
+    <button type="button" className="refresh-button" onClick={refreshChart}>Refresh chart</button>
+  </div>;
   return <div className="overview-page">
       <div className="terminal-title">
         <div><p>BINANCE / SPOT + USDⓈ-M</p><h1>{sectionTitles[section]}</h1></div>
@@ -237,15 +328,25 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {error && <ErrorState title={projection ? "Terminal snapshot is stale" : "Terminal data unavailable"} message={error} />}
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
       {projection && (section === "home" || section === "performance") && <Portfolio projection={projection} stale={!!error} />}
+      {projection && section === "home" && <HomeActivity projection={projection} stale={!!error} />}
       {projection && section === "spot" && <Portfolio projection={projection} stale={!!error} product="spot" />}
       {section === "futures" && <>
         <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
           <p>USDⓈ-M execution and leverage controls are unavailable. Fixture balances illustrate the Futures layout.</p>
         </SectionCard>
         {demo && <Portfolio projection={projection} stale={!!error} product="usdm" />}
+        {isPaper && <SectionCard title="Futures market chart" subtitle="Binance public OHLCV · On request">
+          <div className="terminal-intervals" aria-label="Futures instrument">
+            {TERMINAL_FUTURES_CHART_SYMBOLS.map((symbol) => <button className="refresh-button" key={symbol} type="button"
+              aria-pressed={chartId === `usdm-${symbol}`} onClick={() => selectChart(`usdm-${symbol}`)}>{symbol}</button>)}
+          </div>
+          {chartId && intervalControls}
+          {chart && chart.positionId === chartId && chart.interval === interval ? <CandleChart chart={chart} now={projection.asOf} />
+            : <p>{!chartId ? "Select a contract during a running Spot paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
+        </SectionCard>}
       </>}
       {section === "markets" && <SectionCard title="Binance market coverage">
-        <div className="scanner-table-scroll"><table className="data-table">
+        <div className="table-scroll"><table className="data-table">
           <thead><tr><th>Market</th><th>Scope</th><th>Availability</th></tr></thead>
           <tbody>
             <tr><td><Link to="/spot">Spot</Link></td><td>USDT spot instruments</td>
@@ -288,11 +389,14 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
               onClick={() => page.nextOffset !== null && movePage(page.nextOffset)}>Next</button>
           </div>
         </SectionCard>
-        {!isPaper && <SectionCard title={chart ? chart.instrumentId.split(":").slice(1).join(" · ").toUpperCase() : "Instrument chart"}
-          subtitle="Fixture candlesticks · 1 minute">
-          {chart && chart.positionId === chartId ? <CandleChart chart={chart} />
-            : <p className="terminal-chart-hint">{chart === null ? "Chart unavailable." : chartId ? "Loading chart…" : "Select a position to view its chart."}</p>}
-        </SectionCard>}
+        {selected && <PositionDetails position={selected} />}
+        <SectionCard title="Instrument chart" subtitle={demo ? "DEMO DATA · Simulated OHLCV" : "Binance Spot OHLCV · On request"}>
+          {selected && intervalControls}
+          {selected && chart && chart.positionId === selected.id && chart.interval === interval
+            ? <CandleChart chart={chart} position={selected} now={projection.asOf} />
+            : <p className="terminal-chart-hint">{!selected ? "Select a position to view its chart."
+              : chart === null || error ? "Chart unavailable." : "Loading chart…"}</p>}
+        </SectionCard>
       </>}
   </div>;
 }

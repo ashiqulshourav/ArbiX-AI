@@ -1,11 +1,9 @@
 import { createInterface, type Interface } from "node:readline";
-import { resolveDatabasePath } from "../persistence/database.js";
 import { buildApiApp } from "./app.js";
 import { loadLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
-import { resolveApiHost } from "./server-config.js";
-import { createApiRuntime } from "./server-runtime.js";
+import { assertTerminalProductEnvironment, resolveApiHost } from "./server-config.js";
 import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
 
 const local = process.argv.includes("--local-dashboard");
@@ -15,21 +13,19 @@ const host = local ? "127.0.0.1" : resolveApiHost();
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error(`Invalid API_PORT: ${process.env.API_PORT}`);
 }
-if (local && resolveDatabasePath() === ":memory:") {
-  throw new Error("The on-demand local launcher requires a file-backed paper database for interruption recovery.");
-}
+assertTerminalProductEnvironment(process.env);
 
 let session: ReturnType<typeof acquireLocalSession> | undefined;
-let runtime: ReturnType<typeof createApiRuntime>["runtime"] | undefined;
-let spotRuntime: NonNullable<ReturnType<typeof createSpotPaperSession>>["spotRuntime"] | undefined;
-let engineDatabase: ReturnType<typeof createApiRuntime>["engineDatabase"];
+type SpotSession = NonNullable<ReturnType<typeof createSpotPaperSession>>;
+let spotRuntime: SpotSession["spotRuntime"] | undefined;
+let engineDatabase: SpotSession["engineDatabase"] | undefined;
 let app: ReturnType<typeof buildApiApp> | undefined;
 let preparation: ReturnType<typeof loadLocalDashboard> | undefined;
 let terminal: Interface | undefined;
 let shutdownTask: Promise<void> | undefined;
 
 const finishShutdown = createServerShutdown(async () => spotRuntime ? spotRuntime.stopForProcessExit()
-  : runtime ? runtime.stopForProcessExit() : { state: "STOPPED" }, async () => {
+  : { state: "STOPPED" }, async () => {
   try {
     // Retain the startup guard until a cancelled build stops writing its assets.
     await preparation?.catch(() => undefined);
@@ -49,8 +45,8 @@ async function shutdown(startupFailed = false): Promise<void> {
     console.error("Shutdown failed:", error);
   }
   process.exitCode = startupFailed ? 1 : result.exitCode;
-  if (result.exitCode === 0 && !startupFailed && app && engineDatabase) {
-    console.info("ArbiX API and paper database closed.");
+  if (result.exitCode === 0 && !startupFailed && app) {
+    console.info(engineDatabase ? "ArbiX API and paper database closed." : "ArbiX API closed. No paper ledger was opened.");
   }
   if (process.connected) process.disconnect?.();
 }
@@ -83,16 +79,12 @@ try {
     const environment = local ? { ...process.env, ARBIX_MARKET_SYMBOLS: process.env.ARBIX_MARKET_SYMBOLS ?? "BTC" } : process.env;
     const spot = createSpotPaperSession(environment);
     if (spot) ({ spotRuntime, engineDatabase } = spot);
-    else ({ runtime, engineDatabase } = createApiRuntime(environment));
-    app = buildApiApp(runtime, dashboardDirectory, spotRuntime);
+    app = buildApiApp(undefined, dashboardDirectory, spotRuntime, true);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX ${local ? "dashboard and API" : "API"} listening on http://${host}:${port}`);
-      const status = runtime?.getStatus();
-      if (status?.startupError) console.error(status.startupError);
-      if (status?.emergencyStop) console.warn(status.shutdownReason);
-      if (status?.masterState === "STOPPED" && status.canStart) console.info("Paper engine is stopped. Use Start to connect public feeds.");
       if (spotRuntime) console.info(`Spot paper is stopped. Open http://${host}:${port}/terminal.`);
+      else console.info("Read-only demo. Paper automation and exchange feeds are disabled.");
       if (local && process.stdin.isTTY) {
         console.info("Press Enter in this terminal to close the local session.");
         terminal = createInterface({ input: process.stdin, terminal: false });

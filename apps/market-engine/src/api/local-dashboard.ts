@@ -16,8 +16,7 @@ export const LOCAL_DASHBOARD_PORT = 5173;
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const pages = [
   "/", "/markets", "/spot", "/futures", "/positions", "/strategies", "/news", "/backtesting", "/performance", "/risk", "/settings",
-  "/terminal", "/terminal/positions", "/overview", "/legacy/markets", "/legacy/risk",
-  "/scanner", "/order-books", "/paper-trading", "/paper-execution", "/system",
+  "/terminal", "/terminal/positions",
 ];
 const assetTypes: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 const prebuiltDirectory = "arbix-paper-03-dashboard";

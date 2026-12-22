@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
+import { TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS } from "@arbix/shared-types";
 import type { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { mountLocalDashboard } from "./local-dashboard.js";
 import { terminalFixture } from "./terminal-fixture.js";
@@ -8,21 +9,27 @@ export function buildApiApp(
   runtime?: MarketEngineRuntime,
   dashboardDirectory?: string,
   spot?: SpotPaperRuntime,
+  terminalOnly = false,
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
   });
   const prefix = dashboardDirectory === undefined ? "" : "/api";
 
-  app.get<{ Querystring: { offset?: string; chart?: string } }>(`${prefix}/terminal`, (request, reply) => {
-    const { offset, chart } = request.query;
+  app.get<{ Querystring: { offset?: string; chart?: string; interval?: string } }>(`${prefix}/terminal`, async (request, reply) => {
+    const { offset, chart, interval } = request.query;
+    const frame = TERMINAL_INTERVALS.find((value) => value === (interval ?? "1m"));
+    const futures = TERMINAL_FUTURES_CHART_SYMBOLS.some((symbol) => chart === `usdm-${symbol}`);
     if ((offset !== undefined && (!/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
-        (chart !== undefined && !/^fixture-\d{1,12}$/.test(chart))) {
+        !frame || (chart !== undefined && (typeof chart !== "string" ||
+          !(spot ? /^spot-\d{1,12}$/.test(chart) || futures : /^fixture-\d{1,12}$/.test(chart))))) {
       return reply.code(400).send({ error: "Invalid terminal page or chart." });
     }
     const page = offset === undefined ? undefined : Number(offset);
-    return reply.header("Cache-Control", "no-store")
-      .send(spot ? spot.projection(Date.now(), page) : terminalFixture(Date.now(), page, chart));
+    const selected = chart && spot ? await spot.chart(chart, frame) : undefined;
+    return reply.header("Cache-Control", "no-store").send(spot
+      ? { ...spot.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
+      : terminalFixture(Date.now(), page, chart, frame));
   });
 
   app.post<{ Params: { action: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
@@ -56,6 +63,11 @@ export function buildApiApp(
     mode: "paper-only",
     executionReady: false,
   }));
+
+  if (terminalOnly) {
+    if (dashboardDirectory !== undefined) mountLocalDashboard(app, dashboardDirectory);
+    return app;
+  }
 
   app.get<{ Querystring: { view?: string } }>(`${prefix}/status`, async (request) => {
     if (!runtime) {

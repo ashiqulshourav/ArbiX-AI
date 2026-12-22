@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { MarketExchangeId } from "../api";
 import { Icon, type IconName } from "./icons";
 
 export type BadgeTone = "positive" | "warning" | "negative" | "neutral" | "teal";
@@ -45,29 +44,6 @@ export function MetricCard({
   );
 }
 
-export function PageHeader({
-  eyebrow,
-  title,
-  description,
-  action,
-}: {
-  eyebrow: string;
-  title: string;
-  description: string;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="page-header">
-      <div>
-        <div className="eyebrow">{eyebrow}</div>
-        <h1>{title}</h1>
-        <p>{description}</p>
-      </div>
-      {action ? <div className="page-header__action">{action}</div> : null}
-    </div>
-  );
-}
-
 export function SectionCard({
   title,
   subtitle,
@@ -92,24 +68,6 @@ export function SectionCard({
       </div>
       {children}
     </section>
-  );
-}
-
-export function EmptyState({
-  title,
-  description,
-}: {
-  title: string;
-  description: string;
-}) {
-  return (
-    <div className="empty-state">
-      <span className="empty-state__icon"><Icon name="activity" size={19} /></span>
-      <div>
-        <strong>{title}</strong>
-        <p>{description}</p>
-      </div>
-    </div>
   );
 }
 
@@ -139,111 +97,3 @@ export function ErrorState({
     </div>
   );
 }
-
-export function ChartContainer({
-  children,
-  caption,
-}: {
-  children: ReactNode;
-  caption: string;
-}) {
-  return (
-    <div className="chart-container">
-      {children}
-      <p className="chart-container__caption">{caption}</p>
-    </div>
-  );
-}
-
-export interface TableColumn<Row> {
-  key: string;
-  heading: string;
-  render: (row: Row) => ReactNode;
-  align?: "left" | "right";
-}
-
-export function DataTable<Row>({
-  columns,
-  rows,
-  rowKey,
-  emptyTitle,
-  emptyDescription,
-}: {
-  columns: TableColumn<Row>[];
-  rows: Row[];
-  rowKey: (row: Row) => string;
-  emptyTitle: string;
-  emptyDescription: string;
-}) {
-  if (rows.length === 0) {
-    return <EmptyState title={emptyTitle} description={emptyDescription} />;
-  }
-  return (
-    <div className="table-scroll">
-      <table className="data-table">
-        <thead>
-          <tr>
-            {columns.map((column) => (
-              <th
-                key={column.key}
-                className={column.align === "right" ? "align-right" : undefined}
-                scope="col"
-              >
-                {column.heading}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={rowKey(row)}>
-              {columns.map((column) => (
-                <td
-                  key={column.key}
-                  className={column.align === "right" ? "align-right" : undefined}
-                >
-                  {column.render(row)}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-export function ExchangeStatus({
-  exchange,
-  state,
-  detail,
-  compact = false,
-}: {
-  exchange: MarketExchangeId;
-  state: "connected" | "disconnected" | "unknown";
-  detail: string;
-  compact?: boolean;
-}) {
-  const label = exchange === "gate" ? "Gate.io" : exchange === "okx" ? "OKX" : exchange[0].toUpperCase() + exchange.slice(1);
-  const tone: BadgeTone = state === "connected"
-    ? "positive"
-    : state === "disconnected"
-      ? "negative"
-      : "neutral";
-  return (
-    <div
-      className={`exchange-status${compact ? " exchange-status--compact" : ""}`}
-      title={detail}
-    >
-      <span className={`exchange-status__dot exchange-status__dot--${state}`} />
-      <div className="exchange-status__copy">
-        <strong>{label}</strong>
-        {!compact ? <span>{detail}</span> : null}
-      </div>
-      <StatusBadge tone={tone}>
-        {state === "unknown" ? "Unreported" : state}
-      </StatusBadge>
-    </div>
-  );
-}
-

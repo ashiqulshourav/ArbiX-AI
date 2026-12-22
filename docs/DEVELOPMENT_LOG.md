@@ -330,3 +330,9 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Moved the Binance terminal into the existing dashboard shell. The shared header uses the current session's existing controls, and Settings persists the shell theme. Kept the arbitrage routes under **Legacy tools**.
 - Added a dashboard-only fixture preview running on loopback port 5174. It has no runtime or upstream API connection, and rejects mutation methods. [Preview and verification](TESTING_AND_ACCEPTANCE.md#unified-trading-terminal-navigation)
+
+## 2026-12-22 | Terminal activity, charts and product cleanup
+
+- Added UTC-day Spot counts and fee-net exit P&L from persisted fills, bounded position details and on-demand Binance Spot and USDⓈ-M OHLCV. Futures mark data stays separate from trade candles and account values. Demo activity is excluded from ledger statistics.
+- Removed the legacy product sidebar, pages, active API enrollment and standalone scanner. Kept the shared Binance book client, safety and accounting modules, historical ledgers, deterministic recovery harnesses and rollback checkpoint.
+- On the worktree based on `d2e5718`, 24 engine and 7 dashboard cases passed serially. Both package typechecks passed. The refreshed fixture preview served port 5174 with automation disabled, no runtime or feeds, and writes rejected. No trading application was started and no exchange API was called. PAPER-03 execution acceptance and OPS-02 remain pending. [Acceptance evidence and commands](TESTING_AND_ACCEPTANCE.md#binance-terminal-activity-charts-and-product-cleanup)

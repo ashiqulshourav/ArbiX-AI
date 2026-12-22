@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/main.ts",
+    "dev": "node --import tsx src/api/dev-api.ts",
     "dev:api": "node --import tsx src/api/dev-api.ts",
-    "start": "tsx src/main.ts",
+    "start": "node --import tsx src/api/server.ts",
     "paper:screen": "node --import tsx src/arbitrage/paper-profitability-cli.ts",
     "paper:validate": "node --import tsx src/ops/paper-validation-cli.ts",
     "paper:research": "node --import tsx src/ops/paper-research-cli.ts",

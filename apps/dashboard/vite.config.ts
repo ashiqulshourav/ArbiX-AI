@@ -1,4 +1,5 @@
 import { defineConfig, type UserConfig } from "vite";
+import { TERMINAL_INTERVALS } from "../../packages/shared-types/src/terminal.ts";
 
 const soakApiPort = process.env.ARBIX_SOAK_API_PORT;
 if (soakApiPort !== undefined && (!/^\d{1,5}$/.test(soakApiPort) || Number(soakApiPort) < 1024 || Number(soakApiPort) > 65535)) {
@@ -27,9 +28,10 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
             if (url.pathname === "/api/terminal") {
               const rawOffset = url.searchParams.get("offset");
               const chart = url.searchParams.get("chart");
+              const interval = TERMINAL_INTERVALS.find((value) => value === (url.searchParams.get("interval") ?? "1m"));
               if ((rawOffset !== null && (!/^\d+$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset)))) ||
-                  (chart !== null && !/^fixture-\d{1,12}$/.test(chart))) return send(400, { error: "Invalid preview page or chart." });
-              return send(200, terminalFixture(Date.now(), rawOffset === null ? undefined : Number(rawOffset), chart ?? undefined));
+                  !interval || (chart !== null && !/^fixture-\d{1,12}$/.test(chart))) return send(400, { error: "Invalid preview page or chart." });
+              return send(200, terminalFixture(Date.now(), rawOffset === null ? undefined : Number(rawOffset), chart ?? undefined, interval));
             }
             if (url.pathname === "/api/status") return send(200, {
               status: "stopped", masterState: "STOPPED", mode: "paper-only", executionReady: false,
@@ -37,7 +39,7 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => {
               activeExecutionCount: 0, unresolvedExecutionCount: 0,
               paperAutomation: { state: "disabled", submissions: 0, lastEstimatedNetProfit: null, lastOutcome: null },
             });
-            return send(503, { error: "Legacy data is unavailable in the fixture preview." });
+            return send(404, { error: "Unknown preview route." });
           });
         },
       }],

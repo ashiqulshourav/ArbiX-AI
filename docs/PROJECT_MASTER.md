@@ -2,7 +2,7 @@
 
 ## Identity and purpose
 
-ArbiX-AI is a local research and paper-trading platform for cross-exchange cryptocurrency spot arbitrage. It uses public market data to estimate whether a buy on one venue and a sell on another remain economically interesting after order-book depth, taker fees, trading constraints, and operational risk are considered. It also provides a simulator and durable accounting for studying execution failures, incomplete fills, and restarts. Profitability depends on market conditions and execution assumptions. Paper results are estimates.
+The current product is a local Binance Spot paper-trading terminal with read-only USDⓈ-M Futures market charts. The Spot ledger owns inventory, fees, cost basis, exit safeguards and paper performance. Futures execution remains gated. The cross-exchange research platform described below is historical. Its ledgers, recovery code and acceptance evidence remain available for rollback and research. [Current handoff](CURRENT_HANDOFF.md)
 
 The original problem described in the project materials is that a visible price difference alone cannot establish a viable cross-exchange trade. The two books can age or diverge, available depth can disappear, fees can consume the spread, and the sell venue needs inventory before the cycle begins. The code and Git history suggest a staged design that starts with public data, models execution and exposure, and establishes durable paper safety before considering private exchange access. [README](../README.md) · [Initial architecture note](architecture-initial.md)
 
@@ -18,7 +18,7 @@ The business objectives are to screen out uneconomic candidates early, make expo
 
 The current operating model serves a local operator or researcher and the developers testing the engine. A Fastify API starts public spot adapters and shares diagnostics with a local React dashboard. The API scans on request and offers paper lifecycle and capital controls. A separate, default-disabled PAPER-01 coordinator consumes changed public books during operator-started sessions and calls the in-process guarded paper executor. Submission and recovery stay inside the runtime. [Architecture](architecture.md) · [Runtime](../apps/market-engine/src/runtime/market-engine-runtime.ts) · [API routes](../apps/market-engine/src/api/app.ts)
 
-## Strategy and workflow
+## Historical cross-exchange strategy and workflow
 
 1. Discover active public spot instruments from Binance, Bybit, and OKX. Map native symbols to common base and quote pairs. The runtime selects allowlisted base assets with a `USDT` quote on at least two venues.
 2. Synchronize per-exchange books from public WebSockets and venue-specific snapshot handling. The scanner evaluates both directions for each available venue pair at a configured quantity.

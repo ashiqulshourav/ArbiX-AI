@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { terminalFixture } from "../../../market-engine/src/api/terminal-fixture";
-import type { TerminalProjection } from "../../../../packages/shared-types/src/terminal";
+import { TERMINAL_INTERVALS, type TerminalProjection } from "../../../../packages/shared-types/src/terminal";
 import { DashboardRoutes } from "../App";
 
 afterEach(() => {
@@ -68,7 +68,8 @@ it("keeps the Spot emergency control in the global header without sending legacy
 
 function fixtureBackend() {
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  let time = 16_000;
+  const day = Date.UTC(2026, 0, 12);
+  let time = day + 16_000;
   const fetcher = vi.fn(async (path: string) => {
     const url = new URL(path, "http://localhost");
     if (url.pathname === "/api/status") return Response.json({
@@ -78,10 +79,11 @@ function fixtureBackend() {
     });
     if (url.pathname !== "/api/terminal") throw new Error("Unexpected read.");
     const offset = url.searchParams.get("offset");
-    return Response.json(terminalFixture(time, offset === null ? undefined : Number(offset), url.searchParams.get("chart") ?? undefined));
+    const interval = TERMINAL_INTERVALS.find((frame) => frame === url.searchParams.get("interval"));
+    return Response.json(terminalFixture(time, offset === null ? undefined : Number(offset), url.searchParams.get("chart") ?? undefined, interval));
   });
   vi.stubGlobal("fetch", fetcher);
-  return { fetcher, hidden, setTime: (value: number) => { time = value; } };
+  return { fetcher, hidden, setTime: (value: number) => { time = day + value; } };
 }
 
 function open(path: string) {
@@ -90,7 +92,7 @@ function open(path: string) {
   </MemoryRouter>);
 }
 
-it("uses the shared sidebar for all Binance sections and keeps the legacy routes accessible", async () => {
+it("uses the shared sidebar for all Binance sections without exposing legacy controls or routes", async () => {
   const { fetcher } = fixtureBackend();
   open("/");
   const navigation = within(screen.getByRole("navigation", { name: "Main navigation" }));
@@ -100,18 +102,16 @@ it("uses the shared sidebar for all Binance sections and keeps the legacy routes
     ["Risk Management", "Risk Management"], ["Settings", "Settings"],
   ];
   expect(navigation.getAllByRole("link").map((link) => link.textContent)).toEqual(pages.map(([name]) => name));
-  const controls = within(await screen.findByRole("region", { name: "Engine Control" }));
-  expect((controls.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(await controls.findByText("Read-only preview")).toBeTruthy();
+  expect(await screen.findByText(/Read-only · STOPPED/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /start/i })).toBeNull();
   expect(screen.queryByRole("navigation", { name: "Trading terminal" })).toBeNull();
   for (const [name, heading] of pages) {
     fireEvent.click(navigation.getByRole("link", { name }));
     expect(await screen.findByRole("heading", { name: heading, level: 1 })).toBeTruthy();
     expect(navigation.getByRole("link", { name }).getAttribute("aria-current")).toBe("page");
   }
-  fireEvent.click(screen.getByText("Legacy tools", { selector: "summary" }));
-  expect(screen.getByRole("link", { name: "Paper Execution Monitor" }).getAttribute("href")).toBe("/paper-execution");
-  expect(screen.getByRole("link", { name: "Arbitrage Scanner" }).getAttribute("href")).toBe("/scanner");
+  expect(screen.queryByText("Legacy tools")).toBeNull();
+  expect(screen.queryByRole("link", { name: "Paper Execution Monitor" })).toBeNull();
   expect(fetcher.mock.calls.every(([path]) => !path.startsWith("/api/control"))).toBe(true);
 });
 
@@ -124,6 +124,7 @@ it("shows combined and separate fixture totals and updates through one scheduled
     expect(screen.getByText("12.00 USDT")).toBeTruthy();
     expect(screen.getByText("14.00 USDT")).toBeTruthy();
     expect(screen.getAllByText("DEMO DATA")).not.toHaveLength(0);
+    expect(screen.getByText("Persisted trading statistics unavailable")).toBeTruthy();
     const projections = () => backend.fetcher.mock.calls.filter(([path]) => path === "/api/terminal");
     expect(projections()).toHaveLength(1);
     backend.setTime(17_000);
@@ -167,9 +168,52 @@ it("virtualizes one positions page, selects the Futures instrument chart, and re
   const future = within(screen.getByRole("table")).getAllByRole("button", { name: /BTCUSDT.*Futures/ })[0]!;
   fireEvent.click(future);
   expect(await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:BTCUSDT" })).toBeTruthy();
+  expect(screen.getByText("Futures mark price")).toBeTruthy();
+  expect(screen.getByText("Executable price")).toBeTruthy();
+  expect(screen.getByText("Leverage")).toBeTruthy();
   for (const label of ["Entry", "Exit", "Stop-loss", "Take-profit"]) expect(screen.getAllByText(label).length).toBeGreaterThan(1);
+  fireEvent.click(screen.getByRole("button", { name: "1M" }));
+  expect(await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:BTCUSDT" })).toBeTruthy();
   expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path.startsWith("/api/terminal"))).toEqual([
     "/api/terminal?offset=0", "/api/terminal?offset=30", "/api/terminal?offset=60", "/api/terminal?offset=90",
-    "/api/terminal?offset=90&chart=fixture-94",
+    "/api/terminal?offset=90&chart=fixture-94&interval=1m", "/api/terminal?offset=90&chart=fixture-94&interval=1M",
   ]);
+});
+
+it("displays persisted daily counts, partial-exit net P&L and open exposure", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    ...terminalFixture(16_000), source: "spot-paper", futures: null,
+    daily: { utcDate: "2026-12-22", total: 3, profitable: 2, losing: 1, realizedNetPnl: "-0.25", winRate: "66.67" },
+    openSummary: { count: 4, exitPending: 1, exposure: "5.2" },
+  })));
+  open("/");
+  expect(await screen.findByText(/2026-12-22 UTC/)).toBeTruthy();
+  expect(screen.getByText("-0.25")).toBeTruthy();
+  expect(screen.getByText("66.67%")).toBeTruthy();
+  expect(screen.getByText("5.20")).toBeTruthy();
+  expect(screen.queryByText("DEMO DATA")).toBeNull();
+});
+
+it("shows Binance Futures traded candles beside a separately labeled market mark", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const now = Date.UTC(2026, 11, 22, 12);
+  const projection = { ...terminalFixture(now), source: "spot-paper", futures: null };
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === "/api/terminal") return Response.json(projection);
+    if (path !== "/api/terminal?chart=usdm-ETHUSDT&interval=1m") throw new Error("Unexpected query");
+    return Response.json({ ...projection, chart: {
+      instrumentId: "binance:usdm:ETHUSDT", positionId: "usdm-ETHUSDT", source: "binance", interval: "1m",
+      observedAt: now, marketMark: { price: "106.75", time: now }, overlays: [],
+      candles: [{ time: now, closeTime: now + 59_999, open: "103", high: "108", low: "101", close: "107", volume: "5" }],
+    } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open("/futures");
+  fireEvent.click(await screen.findByRole("button", { name: "ETHUSDT" }));
+  expect(await screen.findByRole("img", { name: /Binance.*Futures candlestick chart for binance:usdm:ETHUSDT/ })).toBeTruthy();
+  expect(screen.getByText(/Futures mark price 106.75/)).toBeTruthy();
+  expect(screen.getByText("Last traded price 107.00")).toBeTruthy();
+  expect(screen.getByText("Executable price unavailable")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { Decimal } from "decimal.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
+import { assertTerminalProductEnvironment } from "../api/server-config.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
 import { OrderBook } from "../orderbook/order-book.js";
 import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
@@ -12,6 +13,7 @@ import { createMarket } from "../portfolio/paper-execution-fixture.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
 import { priceSpotFill } from "./spot-paper-pricing.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
+import { BinanceChartData } from "../market/binance-chart-data.js";
 import { SpotStrategyRegistry, createSpotStrategies, spotRegime, type SpotStrategy } from "./strategies.js";
 
 const market = createMarket().exchanges.binance!;
@@ -47,9 +49,11 @@ afterEach(async () => {
   }
 });
 
-function openRuntime({ readOnly = false, automation = true, capacity = true, feeLookup = fees } = {}) {
+function openRuntime({ readOnly = false, automation = true, capacity = true, feeLookup = fees, chartData }: {
+  readOnly?: boolean; automation?: boolean; capacity?: boolean; feeLookup?: typeof fees; chartData?: BinanceChartData;
+} = {}) {
   runtime = new SpotPaperRuntime(ledger, { readOnly, automation, symbols: ["BTC"], fees: feeLookup, strategies: createSpotStrategies(),
-    discover, manager, resourceAvailable: () => capacity,
+    discover, manager, chartData, resourceAvailable: () => capacity,
     feed: (markets) => {
       expect(markets.map(({ exchange, symbol }) => [exchange, symbol])).toEqual([["binance", "BTC/USDT"]]);
       const book = new OrderBook();
@@ -126,6 +130,106 @@ it("only starts on explicit control and reports estimates, fills, fees and settl
   } });
   expect(sold.spot).toMatchObject({ balance: "50.191728", equity: "50.191728", tradingFees: "0.016272", reservedCapital: "0" });
   expect(sold.total).toMatchObject({ realizedPnl: "0.191728", unrealizedPnl: "0" });
+  expect(sold.daily).toEqual({ utcDate: "2026-12-22", total: 1, profitable: 1, losing: 0, realizedNetPnl: "0.191728", winRate: "100.00" });
+  expect(sold.openSummary).toEqual({ count: 0, exitPending: 0, exposure: "0" });
+});
+
+it("uses durable UTC sell receipts for daily net while counting each position once on close", async () => {
+  await openRuntime().start();
+  await rising();
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("98.95", "99", "0.06");
+  const reduced = current();
+  expect(reduced.daily).toMatchObject({ utcDate: "2026-12-22", total: 0, winRate: null, realizedNetPnl: reduced.total.realizedPnl });
+  expect(new Decimal(reduced.daily!.realizedNetPnl).isNegative()).toBe(true);
+  expect(reduced.openSummary).toMatchObject({ count: 1, exitPending: 1 });
+  await runtime!.stop(true);
+  const path = database.path;
+  // Simulate an existing v1 ledger with real fixture fills before reopening it.
+  database.connection.exec("DROP INDEX spot_sell_time; DELETE FROM schema_migrations WHERE version = 2");
+  database.close();
+  database = openSpotPaperDatabase(path);
+  ledger = new SpotPaperLedger(database, "50");
+  expect(ledger.dailyActivity(Date.now())).toEqual(reduced.daily);
+  vi.setSystemTime(new Date("2026-12-23T00:00:00Z"));
+  const reopened = openRuntime();
+  expect(reopened.projection(Date.now()).daily).toMatchObject({ utcDate: "2026-12-23", total: 0, realizedNetPnl: "0" });
+  await reopened.start(true);
+  depth("98", "99");
+  const after = current();
+  const todayOnly = new Decimal(after.total.realizedPnl).minus(reduced.total.realizedPnl).toFixed();
+  expect(after.daily).toEqual({ utcDate: "2026-12-23", total: 1, profitable: 0, losing: 1, realizedNetPnl: todayOnly, winRate: "0.00" });
+  expect(ledger.dailyActivity(Date.UTC(2026, 11, 22, 23))).toEqual(reduced.daily);
+});
+
+it("keeps terminal-only routes separate and exposes persisted chart overlays while stopped", async () => {
+  const spot = openRuntime();
+  await spot.start();
+  await rising();
+  await spot.stop();
+  const app = buildApiApp(undefined, undefined, spot, true);
+  try {
+    const result = await app.inject("/terminal?offset=0&chart=spot-1&interval=1M");
+    expect(result.statusCode).toBe(200);
+    expect(result.json().chart).toMatchObject({ source: "unavailable", interval: "1M", candles: [],
+      overlays: [{ kind: "entry" }, { kind: "sl" }, { kind: "tp" }] });
+    expect((await app.inject("/terminal?chart=spot-1&interval=2m")).statusCode).toBe(400);
+    expect((await app.inject("/orderbooks")).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: "/control/start" })).statusCode).toBe(404);
+  } finally { await app.close(); }
+});
+
+it("shares one bounded Binance history request and fails closed on invalid OHLCV", async () => {
+  const time = Date.now();
+  const valid = [[time, "100", "102", "99", "101", "44", time + 59_999]];
+  const request = vi.fn<typeof fetch>()
+    .mockImplementationOnce(async () => Response.json(valid))
+    .mockImplementationOnce(async () => Response.json([[time, "100", "90", "99", "101", "44", time + 59_999]]));
+  const chart = new BinanceChartData(request);
+  const signal = new AbortController().signal;
+  expect(await chart.get("BTCUSDT", "1m", time)).toBeUndefined();
+  const first = chart.get("BTCUSDT", "1m", time, signal);
+  expect(chart.get("BTCUSDT", "1m", time, signal)).toBe(first);
+  expect(await chart.get("ETHUSDT", "1m", time, signal)).toBeUndefined();
+  expect((await first)?.candles[0]).toEqual({ time, open: "100", high: "102", low: "99", close: "101", volume: "44", closeTime: time + 59_999 });
+  expect(String(request.mock.calls[0]?.[0])).toContain("data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=90");
+  expect(await chart.get("BTCUSDT", "5m", time, signal)).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("loads Futures trade candles and mark separately, and cancels a pending request on Spot Stop", async () => {
+  const time = Date.now();
+  const request = vi.fn<typeof fetch>()
+    .mockImplementationOnce(async () => Response.json([[time, "103", "108", "101", "107", "5", time + 59_999]]))
+    .mockImplementationOnce(async () => Response.json({ symbol: "ETHUSDT", markPrice: "106.75", time }))
+    .mockImplementationOnce(async (_url, options) => new Promise<Response>((_resolve, reject) => {
+      options!.signal!.addEventListener("abort", () => reject(options!.signal!.reason), { once: true });
+    }));
+  const spot = openRuntime({ chartData: new BinanceChartData(request), automation: false });
+  expect(await spot.chart("usdm-ETHUSDT", "1h")).toMatchObject({ source: "unavailable", marketMark: null });
+  expect(request).not.toHaveBeenCalled();
+  await spot.start();
+  const app = buildApiApp(undefined, undefined, spot, true);
+  try {
+    const chart = (await app.inject("/terminal?chart=usdm-ETHUSDT&interval=1h")).json().chart;
+    expect(chart).toMatchObject({ instrumentId: "binance:usdm:ETHUSDT", marketMark: { price: "106.75", time }, candles: [{ close: "107" }] });
+    expect(request.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://fapi.binance.com/fapi/v1/klines?symbol=ETHUSDT&interval=1h&limit=90",
+      "https://fapi.binance.com/fapi/v1/premiumIndex?symbol=ETHUSDT",
+    ]);
+    expect((await app.inject("/terminal?chart=usdm-BNBUSDT")).statusCode).toBe(400);
+    const waiting = spot.chart("usdm-BTCUSDT", "1d");
+    await spot.stop();
+    expect(request.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+    expect(await waiting).toMatchObject({ source: "unavailable" });
+    expect(fills()).toEqual([]);
+  } finally { await app.close(); }
+});
+
+it("fails closed on archived product launch settings", () => {
+  expect(() => assertTerminalProductEnvironment({ ARBIX_PAPER_03_FUNDING: "bidirectional" })).toThrow(/archived/);
+  expect(() => assertTerminalProductEnvironment({ ARBIX_DATABASE_PATH: "old.sqlite" })).toThrow(/archived/);
+  expect(() => assertTerminalProductEnvironment({ ARBIX_ENABLE_PAPER_AUTOMATION: "0", ARBIX_SPOT_PAPER: "1" })).not.toThrow();
 });
 
 it("holds a continuing trend and exits on regime invalidation inside the stop and target", async () => {

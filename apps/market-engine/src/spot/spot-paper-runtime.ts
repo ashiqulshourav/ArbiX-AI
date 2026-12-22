@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
-import { TERMINAL_PAGE_SIZE, terminalInstrumentId, type TerminalPosition, type TerminalProjection } from "@arbix/shared-types";
+import { TERMINAL_FILL_MARKER_LIMIT, TERMINAL_PAGE_SIZE, terminalInstrumentId, type TerminalChart,
+  type TerminalInterval, type TerminalPosition, type TerminalProjection } from "@arbix/shared-types";
 import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
 import type { SpotFeeLookup } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
@@ -11,6 +12,7 @@ import type { PriceLevel } from "../orderbook/order-book.js";
 import { minimumSpotNet, priceSpotFill, spotFee } from "./spot-paper-pricing.js";
 import { type SpotPaperLedger, type SpotPosition } from "./spot-paper-ledger.js";
 import { spotRegime, type SpotStrategyRegistry } from "./strategies.js";
+import { BinanceChartData } from "../market/binance-chart-data.js";
 
 const watchLimit = 2;
 const bookAge = 2_000;
@@ -30,6 +32,7 @@ interface SpotOptions {
   discover?: typeof fetchBinanceMarkets;
   feed?: (markets: readonly SpotMarket[]) => SpotFeed;
   resourceAvailable?: () => boolean;
+  chartData?: BinanceChartData;
 }
 interface MarketState {
   samples: Decimal[];
@@ -40,6 +43,7 @@ interface MarketState {
 
 export class SpotPaperRuntime {
   private readonly manager;
+  private readonly charts;
   private readonly states = new Map<string, MarketState>();
   private readonly markets = new Map<string, SpotMarket>();
   private readonly detach: (() => void)[] = [];
@@ -59,6 +63,7 @@ export class SpotPaperRuntime {
 
   constructor(private readonly ledger: SpotPaperLedger, private readonly options: SpotOptions) {
     this.manager = options.manager ?? orderBookManager;
+    this.charts = options.chartData ?? new BinanceChartData();
     if (!options.symbols.length || options.symbols.length > watchLimit || new Set(options.symbols).size !== options.symbols.length) {
       throw new Error("Select one or two distinct Binance Spot base symbols.");
     }
@@ -297,6 +302,7 @@ export class SpotPaperRuntime {
     this.controller?.abort();
     clearTimeout(this.refreshTimer);
     this.stopping = Promise.resolve().then(async () => {
+      await this.charts.drain();
       await this.startup?.catch(() => undefined);
       await this.metadataTask;
       try { await this.stopFeed(); } catch (error) {
@@ -335,7 +341,9 @@ export class SpotPaperRuntime {
     let missingEstimate = false;
     let stale = false;
     let reserved = new Decimal(0);
+    let exitPending = 0;
     for (const position of this.ledger.openPositions()) {
+      if (position.exitReason) exitPending++;
       const value = this.value(position, now);
       reserved = reserved.plus(position.costBasis);
       if (value.exposure === null) missing = true;
@@ -351,6 +359,8 @@ export class SpotPaperRuntime {
     const freshness = missing ? "unavailable" : stale ? "stale" : "fresh";
     return {
       source: "spot-paper", asOf: now, spotControl: this.status,
+      daily: this.ledger.dailyActivity(now),
+      openSummary: { count: this.ledger.openCount, exitPending, exposure: missing ? null : marked.toFixed() },
       total: { equity, unrealizedPnl, realizedPnl: account.realized, freshness },
       spot: { equity, unrealizedPnl, realizedPnl: account.realized, balance: account.cash, tradingFees: account.fees,
         fundingPnl: "0", availableMargin: null, freshness, reservedCapital: reserved.toFixed() },
@@ -360,6 +370,31 @@ export class SpotPaperRuntime {
         rows: this.ledger.page(offset, TERMINAL_PAGE_SIZE).map((position) => this.value(position, now)),
       },
     };
+  }
+
+  async chart(id: string, interval: TerminalInterval): Promise<TerminalChart | null> {
+    const signal = !this.options.readOnly && (this.mode === "running" || this.mode === "recovering")
+      ? this.controller?.signal : undefined;
+    if (id.startsWith("usdm-")) {
+      const symbol = id.slice(5);
+      const series = await this.charts.get(symbol, interval, Date.now(), signal, "usdm");
+      return { positionId: id, instrumentId: terminalInstrumentId("usdm", symbol), interval, overlays: [],
+        source: series ? "binance" : "unavailable", observedAt: series?.observedAt ?? null,
+        candles: series?.candles ?? [], marketMark: series?.marketMark ?? null };
+    }
+    const position = this.ledger.position(Number(id.slice(5)));
+    if (!position) return null;
+    const symbol = position.symbol.replace("/", "");
+    const instrumentId = terminalInstrumentId("spot", symbol);
+    const overlays: TerminalChart["overlays"] = [
+      { kind: "entry", price: position.entryPrice, time: position.enteredAt },
+      { kind: "sl", price: position.stopLoss, time: position.enteredAt },
+      { kind: "tp", price: position.takeProfit, time: position.enteredAt },
+      ...this.ledger.exitMarkers(position.id, TERMINAL_FILL_MARKER_LIMIT),
+    ];
+    const series = await this.charts.get(symbol, interval, Date.now(), this.markets.has(position.symbol) ? signal : undefined);
+    return { positionId: id, instrumentId, interval, overlays, source: series ? "binance" : "unavailable",
+      observedAt: series?.observedAt ?? null, candles: series?.candles ?? [] };
   }
 
   private value(position: SpotPosition, now: number): TerminalPosition {
