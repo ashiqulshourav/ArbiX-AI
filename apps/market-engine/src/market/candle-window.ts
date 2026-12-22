@@ -7,7 +7,7 @@ const widths = { "1m": minute, "5m": 5 * minute, "15m": 15 * minute, "1h": 60 * 
   "1d": 1440 * minute, "1w": 10080 * minute } as const;
 const monday = Date.UTC(1970, 0, 5);
 
-function slot(time: number, interval: TerminalInterval): number {
+export function marketCandleIndex(time: number, interval: TerminalInterval): number {
   if (interval === "1M") {
     const date = new Date(time);
     return 12 * date.getUTCFullYear() + date.getUTCMonth();
@@ -16,7 +16,7 @@ function slot(time: number, interval: TerminalInterval): number {
 }
 
 export function marketCandleStart(time: number, interval: TerminalInterval, offset = 0): number {
-  const index = slot(time, interval) + offset;
+  const index = marketCandleIndex(time, interval) + offset;
   if (interval === "1M") return Date.UTC(Math.floor(index / 12), index % 12, 1);
   return index * widths[interval] + (interval === "1w" ? monday : 0);
 }
@@ -48,7 +48,7 @@ function parseWindow(candles: readonly TerminalCandle[], interval: TerminalInter
   let previous: number | undefined;
   try {
     for (const bar of view) {
-      const index = slot(bar.time, interval);
+      const index = marketCandleIndex(bar.time, interval);
       if (!Number.isSafeInteger(bar.time) || bar.time <= 0 || bar.time > observedAt ||
           bar.time !== marketCandleStart(bar.time, interval) || bar.closeTime !== marketCandleStart(bar.time, interval, 1) - 1 ||
           previous !== undefined && index <= previous) return invalid;
@@ -79,8 +79,9 @@ export function inspectCandleWindow(candles: readonly TerminalCandle[], interval
   if (cached?.window !== window) windows.set(candles, { interval, observedAt, window });
   const latest = window.closed.at(-1);
   const last = window.candles.at(-1);
-  const currentSlot = slot(now, interval);
-  const trailing = latest ? currentSlot - slot(latest.time, interval) - 1 : last ? currentSlot - slot(last.time, interval) : 0;
+  const currentSlot = marketCandleIndex(now, interval);
+  const trailing = latest ? currentSlot - marketCandleIndex(latest.time, interval) - 1
+    : last ? currentSlot - marketCandleIndex(last.time, interval) : 0;
   const missingIntervals = window.gaps + Math.max(0, trailing);
   const freshness: MarketDataFreshness = !window.valid ? "invalid" : !last ? "missing"
     : observedAt > now || now - observedAt >= TERMINAL_CHART_MAX_AGE ? "stale" : missingIntervals ? "missing" : "fresh";

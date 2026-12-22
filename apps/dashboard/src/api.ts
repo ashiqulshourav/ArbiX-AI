@@ -11,6 +11,8 @@ import { MARKET_INTELLIGENCE_VERSION, type MarketBook, type MarketIntelligence, 
 import { INDICATOR_PERIOD_LIMIT, type IndicatorPeriods, type TechnicalIndicators } from "../../../packages/shared-types/src/technical-indicators";
 import { MARKET_REGIMES, MARKET_REGIME_VERSION, REGIME_ALIGNMENTS, REGIME_REASONS,
   type MarketRegime, type RegimeFrame, type RegimeOptions } from "../../../packages/shared-types/src/market-regime";
+import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STRUCTURE_WINDOW_LIMIT,
+  type MarketStructure, type StructureEvent, type StructureSettings, type StructureSwing } from "../../../packages/shared-types/src/market-structure";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -216,6 +218,63 @@ function decodeCandle(value: unknown) {
     volume: requireNonNegativeNumericString(bar.volume, "candle volume") };
 }
 
+function decodeSwing(row: Record<string, unknown>, observedAt: number): StructureSwing {
+  const eventTime = requireTimestamp(row.eventTime, "swing time");
+  const confirmedAt = requireTimestamp(row.confirmedAt, "swing confirmation time");
+  if (row.status !== "confirmed" || eventTime >= confirmedAt || confirmedAt > observedAt) throw new Error("Unexpected swing timing.");
+  return { kind: requireOneOf(row.kind, ["SWING_HIGH", "SWING_LOW"] as const, "swing kind"), status: "confirmed",
+    eventTime, confirmedAt, price: requirePositiveNumericString(row.price, "swing price") };
+}
+
+function decodeBreak(row: Record<string, unknown>, observedAt: number) {
+  const eventTime = requireTimestamp(row.eventTime, "break time");
+  const reference = decodeSwing(requireRecord(row.reference, "break reference"), observedAt);
+  if (eventTime < reference.confirmedAt || eventTime >= observedAt) throw new Error("Unexpected break timing.");
+  return { eventTime, reference, kind: requireOneOf(row.kind, ["BOS", "CHOCH"] as const, "break kind"),
+    direction: requireOneOf(row.direction, ["bullish", "bearish"] as const, "break direction"),
+    priorDirection: requireOneOf(row.priorDirection, STRUCTURE_DIRECTIONS, "prior structure direction"),
+    price: requirePositiveNumericString(row.price, "breaking close"), closedCount: requireCount(row.closedCount, "break closes") };
+}
+
+function decodeMarketStructure(value: unknown, id: MarketStructure["id"], interval: TerminalInterval): MarketStructure {
+  const row = requireRecord(value, "market structure");
+  if (row.version !== MARKET_STRUCTURE_VERSION || row.id !== id || row.interval !== interval ||
+      !Array.isArray(row.events) || row.events.length > 3 * TERMINAL_CANDLE_LIMIT ||
+      !Array.isArray(row.pending) || row.pending.length > 2) throw new Error("Invalid market structure response.");
+  const settings = requireRecord(row.settings, "structure settings");
+  const setting = (field: keyof StructureSettings) => {
+    const number = requireCount(settings[field], field);
+    if (number < 1 || number > STRUCTURE_WINDOW_LIMIT) throw new Error("Unexpected structure settings.");
+    return number;
+  };
+  const observation = decodeObservation(row);
+  const observedAt = observation.observedAt ?? 0;
+  const breakCloses = setting("breakCloses");
+  return { ...observation, version: MARKET_STRUCTURE_VERSION, id, interval,
+    settings: { swingLeft: setting("swingLeft"), swingRight: setting("swingRight"), breakCloses },
+    status: requireOneOf(row.status, STRUCTURE_STATUSES, "structure status"),
+    direction: allowNull(row.direction, (item, label) => requireOneOf(item, STRUCTURE_DIRECTIONS, label), "structure direction"),
+    closedThrough: allowNull(row.closedThrough, requireTimestamp, "structure candle time"),
+    expiresAt: allowNull(row.expiresAt, requireTimestamp, "structure expiry"),
+    events: row.events.map((item): StructureEvent => {
+      const event = requireRecord(item, "structure event");
+      if (event.kind === "SWING_HIGH" || event.kind === "SWING_LOW") return decodeSwing(event, observedAt);
+      const evidence = decodeBreak(event, observedAt);
+      const confirmedAt = requireTimestamp(event.confirmedAt, "break confirmation time");
+      if (event.status !== "confirmed" || confirmedAt <= evidence.eventTime || confirmedAt > observedAt ||
+          evidence.closedCount !== breakCloses) throw new Error("Unexpected confirmed break.");
+      return { ...evidence, status: "confirmed", confirmedAt };
+    }),
+    pending: row.pending.map((item) => {
+      const event = requireRecord(item, "pending structure event");
+      const evidence = decodeBreak(event, observedAt);
+      if (event.status !== "unconfirmed" || event.confirmedAt !== null || evidence.closedCount < 1 ||
+          evidence.closedCount >= breakCloses) throw new Error("Unexpected pending break.");
+      return { ...evidence, status: "unconfirmed", confirmedAt: null };
+    }),
+  };
+}
+
 function decodeMarketBook(value: unknown): MarketBook {
   const row = requireRecord(value, "market book");
   const number = (field: keyof MarketBook) => allowNull(row[field], requireNumericString, field);
@@ -226,7 +285,7 @@ function decodeMarketBook(value: unknown): MarketBook {
 }
 
 export function loadMarketIntelligence(id: RegimeFrame["id"], interval: TerminalInterval, signal: AbortSignal,
-  periods?: IndicatorPeriods, regimeOptions?: RegimeOptions) {
+  periods?: IndicatorPeriods, regimeOptions?: RegimeOptions, structureSettings?: StructureSettings) {
   const params = new URLSearchParams({ id, interval });
   if (periods) {
     for (const [key, value] of Object.entries(periods)) params.set(key, String(value));
@@ -234,6 +293,9 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
   if (regimeOptions?.context) params.set("context", regimeOptions.context);
   if (regimeOptions?.thresholds) {
     for (const [key, value] of Object.entries(regimeOptions.thresholds)) params.set(key, value);
+  }
+  if (structureSettings) {
+    for (const [key, value] of Object.entries(structureSettings)) params.set(key, String(value));
   }
   return getApiJson(`/terminal/intelligence?${params}`, (value): MarketIntelligence => {
     const row = requireRecord(value, "market intelligence");
@@ -250,6 +312,7 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
         volatilityPercent: allowNull(series.volatilityPercent, requireNonNegativeNumericString, "market volatility"),
         ...(series.indicators === undefined ? {} : { indicators: decodeTechnicalIndicators(series.indicators) }) },
       ...(row.regime === undefined ? {} : { regime: decodeMarketRegime(row.regime, id, interval) }),
+      ...(row.structure === undefined ? {} : { structure: decodeMarketStructure(row.structure, id, interval) }),
     };
   }, signal);
 }

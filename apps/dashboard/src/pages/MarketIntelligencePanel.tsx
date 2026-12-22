@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import type { BinanceCatalogueInstrument } from "../../../../packages/shared-types/src/binance-catalogue";
 import type { MarketIntelligence, MarketObservation } from "../../../../packages/shared-types/src/market-intelligence";
 import { DEFAULT_REGIME_THRESHOLDS, type RegimeFrame, type RegimeThresholds } from "../../../../packages/shared-types/src/market-regime";
+import { DEFAULT_STRUCTURE_SETTINGS, STRUCTURE_WINDOW_LIMIT, type StructureSettings } from "../../../../packages/shared-types/src/market-structure";
 import { DEFAULT_INDICATOR_PERIODS, INDICATOR_PERIOD_LIMIT, type IndicatorPeriods } from "../../../../packages/shared-types/src/technical-indicators";
 import { TERMINAL_INTERVALS, type TerminalInterval } from "../../../../packages/shared-types/src/terminal";
 import { loadMarketIntelligence } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { CandleChart } from "./CandleChart";
-import { MarketRegimePanel } from "./MarketRegimePanel";
+import { MarketRegimePanel, useMarketEvidenceClock } from "./MarketRegimePanel";
+import { MarketStructurePanel } from "./MarketStructurePanel";
 import { display, formatTime, marketSourceLabel } from "./terminal-format";
 
 function label(value: MarketObservation) {
@@ -19,6 +21,8 @@ const thresholdLabels: Record<keyof RegimeThresholds, string> = {
   highAtrBps: "High ATR (bps)", lowAtrBps: "Low ATR (bps)", minRelativeVolume: "Trend relative volume",
 };
 const thresholdNames = Object.keys(thresholdLabels) as (keyof RegimeThresholds)[];
+const structureLabels = { swingLeft: "Left candles", swingRight: "Right candles", breakCloses: "Consecutive break closes" } as const;
+const structureNames = Object.keys(structureLabels) as (keyof StructureSettings)[];
 
 export function MarketIntelligencePanel({ instrument, onRegime }: {
   instrument: BinanceCatalogueInstrument;
@@ -29,16 +33,17 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
   const [periods, setPeriods] = useState<IndicatorPeriods>();
   const [context, setContext] = useState<TerminalInterval>();
   const [thresholds, setThresholds] = useState<RegimeThresholds>();
+  const [structureSettings, setStructureSettings] = useState<StructureSettings>();
   const [thresholdError, setThresholdError] = useState<string>();
   const [result, setResult] = useState<{ key: string; value?: MarketIntelligence; error?: string; receivedAt?: number }>();
   const contextIntervals = TERMINAL_INTERVALS.slice(TERMINAL_INTERVALS.indexOf(interval) + 1);
   const contextInterval = context && contextIntervals.includes(context) ? context : undefined;
-  const key = `${instrument.id}:${interval}:${revision}:${periods?.sma ?? ""}:${periods?.ema ?? ""}:${contextInterval ?? ""}:${JSON.stringify(thresholds)}`;
+  const key = `${instrument.id}:${interval}:${revision}:${periods?.sma ?? ""}:${periods?.ema ?? ""}:${contextInterval ?? ""}:${JSON.stringify(thresholds)}:${JSON.stringify(structureSettings)}`;
   const { id, symbol, quoteAsset } = instrument;
   useEffect(() => {
     const request = new AbortController();
     loadMarketIntelligence(id, interval, AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]), periods,
-      { context: contextInterval, thresholds }).then(
+      { context: contextInterval, thresholds }, structureSettings).then(
       (value) => {
         if (request.signal.aborted) return;
         setResult({ key, value, receivedAt: Date.now() });
@@ -47,9 +52,12 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
       (error: unknown) => { if (!request.signal.aborted) setResult({ key, error: error instanceof Error ? error.message : "Request failed." }); },
     );
     return () => request.abort();
-  }, [id, interval, key, periods, contextInterval, thresholds, onRegime]);
+  }, [id, interval, key, periods, contextInterval, thresholds, structureSettings, onRegime]);
   const current = result?.key === key ? result : undefined;
   const value = current?.value;
+  const structure = value?.structure;
+  const now = useMarketEvidenceClock([structure]);
+  const structureExpired = typeof structure?.expiresAt === "number" && now >= structure.expiresAt;
   const pct = (amount: string | null) => amount === null ? "Unavailable" : `${display(amount)}%`;
   const unit = instrument.product === "spot" ? "Spot" : "USDⓈ-M Futures";
   return <SectionCard title={`${symbol} · ${unit} intelligence`}>
@@ -103,6 +111,21 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
       </form>
       {thresholdError && <p role="alert">{thresholdError}</p>}
     </details>
+    <details>
+      <summary>Market structure settings</summary>
+      <form className="terminal-catalogue-filters" onSubmit={(event) => {
+        event.preventDefault();
+        const settings = new FormData(event.currentTarget);
+        const next = { swingLeft: Number(settings.get("swingLeft")), swingRight: Number(settings.get("swingRight")),
+          breakCloses: Number(settings.get("breakCloses")) };
+        if (Object.values(next).some((amount) => !Number.isInteger(amount) || amount < 1 || amount > STRUCTURE_WINDOW_LIMIT)) return;
+        if (structureNames.some((name) => next[name] !== (structureSettings ?? DEFAULT_STRUCTURE_SETTINGS)[name])) setStructureSettings(next);
+      }}>
+        {structureNames.map((name) => <label key={name}>{structureLabels[name]}
+          <input name={name} type="number" min={1} max={STRUCTURE_WINDOW_LIMIT} required defaultValue={DEFAULT_STRUCTURE_SETTINGS[name]} /></label>)}
+        <button type="submit" className="refresh-button">Apply structure settings</button>
+      </form>
+    </details>
     {!current && <LoadingState label="Loading market intelligence" />}
     {current?.error && <ErrorState title="Market intelligence unavailable" message={current.error} />}
     {value && <>
@@ -127,7 +150,9 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
         </dl>
       </div>
       {value.regime ? <MarketRegimePanel value={value.regime} /> : <p>Market regime · UNKNOWN · Evidence unavailable</p>}
-      <CandleChart now={current.receivedAt ?? Date.now()} staleSnapshot={value.series.freshness !== "fresh"} chart={{
+      {structure ? <MarketStructurePanel value={structure} expired={structureExpired} /> : <p>Market structure unavailable.</p>}
+      <CandleChart structureEvents={structureExpired ? undefined : structure?.events}
+        now={current.receivedAt ?? Date.now()} staleSnapshot={value.series.freshness !== "fresh"} chart={{
         instrumentId: id, positionId: id, interval, candles: value.series.candles, observedAt: value.series.observedAt, overlays: [],
         source: value.series.source === "demo" ? "fixture" : value.series.source === "unavailable" ? "unavailable" : "binance",
         indicators: value.series.indicators,

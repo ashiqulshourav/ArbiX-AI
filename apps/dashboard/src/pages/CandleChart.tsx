@@ -1,18 +1,22 @@
 import { TERMINAL_CHART_MAX_AGE, type TerminalChart, type TerminalPosition } from "../../../../packages/shared-types/src/terminal";
+import type { StructureEvent } from "../../../../packages/shared-types/src/market-structure";
 import { StatusBadge } from "../components/ui";
 import { IndicatorPanel } from "./IndicatorPanel";
+import { structureEventLabel } from "./MarketStructurePanel";
 import { display, formatTime } from "./terminal-format";
 
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
-export function CandleChart({ chart, position, now, staleSnapshot }: {
+export function CandleChart({ chart, position, now, staleSnapshot, structureEvents }: {
   chart: TerminalChart; position?: TerminalPosition; now: number; staleSnapshot: boolean;
+  structureEvents?: readonly StructureEvent[];
 }) {
   const bars = chart.candles;
   const endTime = bars.at(-1)?.closeTime ?? 0;
   const last = bars.at(-1);
   const start = bars[0]?.time ?? 0;
   const overlays = chart.overlays.filter((event) => event.kind === "sl" || event.kind === "tp" || event.time >= start && event.time <= endTime);
+  const structureMarkers = !staleSnapshot ? structureEvents?.slice(-24) : undefined;
   const price = !staleSnapshot && position?.product === "spot" && position.freshness === "fresh" ? position.mark : null;
   const values = [...bars.flatMap((bar) => [Number(bar.low), Number(bar.high)]), ...overlays.map((line) => Number(line.price)),
     ...(price === null ? [] : [Number(price)])];
@@ -58,6 +62,18 @@ export function CandleChart({ chart, position, now, staleSnapshot }: {
           className={`terminal-overlay terminal-overlay--${event.kind}${marker ? " terminal-overlay--marker" : ""}`}
           style={{ top: `${y(event.price)}%`, left: marker ? `${x(candle)}%` : 0 }}>
           <span>{overlayLabels[event.kind]}</span>
+        </div>;
+      })}
+      {structureMarkers?.map((event) => {
+        const candle = bars.findIndex((bar) => event.eventTime >= bar.time && event.eventTime <= bar.closeTime);
+        if (candle < 0) return null;
+        const label = structureEventLabel(event);
+        const side = "direction" in event ? event.direction : event.kind === "SWING_HIGH" ? "bullish" : "bearish";
+        return <div key={`${event.kind}:${event.eventTime}:${event.price}`}
+          className={`terminal-overlay terminal-overlay--marker terminal-structure-marker terminal-structure-marker--${side}`}
+          title={`${label} · Event ${formatTime(event.eventTime)} UTC · Confirmed ${formatTime(event.confirmedAt)} UTC`}
+          style={{ top: `${y(event.price)}%`, left: `${x(candle)}%` }}>
+          <span>{event.kind === "SWING_HIGH" ? "SH" : event.kind === "SWING_LOW" ? "SL" : event.kind}</span>
         </div>;
       })}
       {price !== null && <div className="terminal-overlay terminal-overlay--current" style={{ top: `${y(price)}%`, left: 0 }}>

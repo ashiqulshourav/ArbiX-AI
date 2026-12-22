@@ -1,5 +1,36 @@
 # Testing and acceptance
 
+## Phase 6A SMC market structure foundation
+
+**Implemented and offline-verified** on the uncommitted worktree based on clean `3f6a387`.
+
+| Check | Result |
+| --- | --- |
+| Market engine | **31 focused serial tests passed.** Covered swing timing in all eight intervals, equal extrema, wick-only and equal-close rejection, bullish and bearish BOS and CHOCH, pending confirmation and cancellation, single use of confirmed references, no look-ahead on successive prefixes, no reclassification after rollover, Spot/Futures isolation and rejection of missing, malformed and stale data. Included existing indicator and artifact verification. |
+| Dashboard | **17 focused serial tests passed.** Covered demo provenance, settings on the existing detail request, confirmed overlays and timestamps, provisional breakdown, stale evidence removal and the existing terminal chart. |
+| Typechecks | Shared types, market engine and dashboard passed sequentially. |
+| Preview and market evidence | Port 5173 remained on PID 9392. No preview launch, dashboard build, exchange request or execution ran. Visual inspection of the updated preview and real-market observations remain pending. |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/market/market-structure.test.ts src/market/binance-market-intelligence.test.ts src/market/technical-indicators.test.ts src/api/local-dashboard.test.ts --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/market-engine
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+The acceptance scope is causal classification on bounded fixture and mocked inputs. The first 44 bars with default settings supply context for published break labels. A confirmed event can age out with the input window or be hidden when freshness expires. [Rules and timing](architecture.md#phase-6a-smc-market-structure) · [Preview procedure](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
 ## Phase 5 market regime detection
 
 **Implemented and offline-verified.** The uncommitted working tree was tested on clean base `af2b495` with deterministic candles, mocked REST responses and in-process API injection.

@@ -20,7 +20,7 @@ const alignmentLabel: Record<MarketRegime["alignment"], string> = {
   unavailable: "Context comparison unavailable", "not-requested": "Context not selected",
 };
 
-export function useRegimeClock(frames: readonly (RegimeFrame | null | undefined)[]) {
+export function useMarketEvidenceClock(frames: readonly ({ expiresAt: number | null } | null | undefined)[]) {
   const [tick, setTick] = useState(Date.now);
   const now = Math.max(tick, Date.now());
   const next = frames.reduce((deadline, item) => item?.expiresAt && item.expiresAt > now
@@ -61,7 +61,7 @@ function FrameDetails({ frame, title }: { frame: RegimeFrame; title: string }) {
 }
 
 export function MarketRegimePanel({ value }: { value: MarketRegime }) {
-  const now = useRegimeClock([value.primary, value.context]);
+  const now = useMarketEvidenceClock([value.primary, value.context]);
   const primary = regimeFrameAt(value.primary, now);
   const context = value.context && regimeFrameAt(value.context, now);
   return <section aria-label="Market regime" className="terminal-indicators">

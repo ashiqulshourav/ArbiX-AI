@@ -126,6 +126,9 @@ it("serves product-qualified demo intelligence through the existing terminal rou
     const endpoint = "/terminal/intelligence?id=binance%3Ausdm%3ASOLUSDT";
     expect((await app.inject(endpoint + "&interval=1M")).json()).toMatchObject({
       version: 1, id: "binance:usdm:SOLUSDT", series: { source: "demo", interval: "1M" }, book: { source: "demo" },
+      structure: { id: "binance:usdm:SOLUSDT", interval: "1M", source: "demo", freshness: "fresh", status: "ready",
+        events: expect.arrayContaining([expect.objectContaining({ kind: "BOS", status: "confirmed" }),
+          expect.objectContaining({ kind: "CHOCH", status: "confirmed" })]) },
     });
     expect((await app.inject(endpoint + "&interval=2m")).statusCode).toBe(400);
     const regime = await app.inject(endpoint + "&interval=1h&context=4h&highAtrBps=100&lowAtrBps=30");
@@ -135,6 +138,10 @@ it("serves product-qualified demo intelligence through the existing terminal rou
     expect((await app.inject(endpoint + "&interval=1h&context=5m")).statusCode).toBe(400);
     expect((await app.inject(endpoint + "&interval=1h&context=4h&context=1d")).statusCode).toBe(400);
     expect((await app.inject(endpoint + "&lowAtrBps=150&highAtrBps=150")).statusCode).toBe(400);
+    expect((await app.inject(endpoint + "&interval=15m&swingLeft=3&swingRight=1&breakCloses=1")).json())
+      .toMatchObject({ structure: { interval: "15m", settings: { swingLeft: 3, swingRight: 1, breakCloses: 1 } } });
+    expect((await app.inject(endpoint + "&swingRight=9")).statusCode).toBe(400);
+    expect((await app.inject(endpoint + "&breakCloses=2&breakCloses=3")).statusCode).toBe(400);
     expect((await app.inject("/terminal/intelligence?id=unknown")).statusCode).toBe(404);
     expect((await app.inject("/terminal/catalogue?q=SOL")).json().rows[0].market.source).toBe("demo");
   } finally { await app.close(); }
@@ -163,15 +170,30 @@ it("uses only same-product cached context, adds no retrieval and expires the ove
     expect(await service.detail(spotId, "1h", undefined, { context: "4h" })).toMatchObject({ regime: {
       primary: { id: spotId, evidence: { closedPrice: "100" } },
       context: { id: spotId, interval: "4h", evidence: { closedPrice: "100" } },
-    } });
+    }, structure: { id: spotId, source: "cached" } });
     expect(await service.detail(futuresId, "1h", undefined, { context: "4h" })).toMatchObject({ regime: {
       primary: { id: futuresId, evidence: { closedPrice: "90" } },
       context: { id: futuresId, interval: "4h", source: "unavailable", regime: "UNKNOWN" }, alignment: "unavailable",
-    } });
+    }, structure: { id: futuresId, source: "cached" } });
     expect((await service.screen(catalogue(query, now), "all", false)).rows.map((row) => row.regime?.id)).toEqual([spotId, futuresId]);
     vi.setSystemTime(now + 30_000);
     expect((await service.screen(catalogue(query, now), "all", false)).rows.map((row) => row.regime?.reason))
       .toEqual(["stale-candles", "stale-candles"]);
     expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally { await service.close(); }
+});
+
+it("preserves overlapping DEMO candles and their confirmed structure when a timeframe rolls", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const service = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  try {
+    const first = (await service.detail("binance:spot:SOLUSDT", "1h"))!;
+    vi.setSystemTime(now + 3_600_000);
+    const next = (await service.detail("binance:spot:SOLUSDT", "1h"))!;
+    expect(next.series.candles.slice(0, -1)).toEqual(first.series.candles.slice(1));
+    const retained = next.structure!.events.filter((event) => event.confirmedAt <= now && "direction" in event);
+    expect(retained.length).toBeGreaterThan(1);
+    expect(first.structure!.events).toEqual(expect.arrayContaining(retained));
   } finally { await service.close(); }
 });

@@ -6,12 +6,14 @@ import { binanceCatalogueFixture } from "../../../market-engine/src/market/binan
 import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
 import { BinanceMarketIntelligence } from "../../../market-engine/src/market/binance-market-intelligence";
 import { classifyMarketRegime, readRegimeContext, readRegimeThresholds } from "../../../market-engine/src/market/market-regime";
+import { readStructureSettings } from "../../../market-engine/src/market/market-structure";
 import { readIndicatorPeriods } from "../../../market-engine/src/market/technical-indicators";
 import { DEFAULT_INDICATOR_PERIODS, type TechnicalIndicators } from "../../../../packages/shared-types/src/technical-indicators";
 import type { TerminalInterval } from "../../../../packages/shared-types/src/terminal";
 import { BinanceMarkets } from "./BinanceMarkets";
 import { IndicatorPanel } from "./IndicatorPanel";
 import { MarketRegimePanel } from "./MarketRegimePanel";
+import { MarketStructurePanel } from "./MarketStructurePanel";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -123,6 +125,58 @@ it("explains conflicting timeframes and clears stale regime evidence without fet
   expect(screen.getByText("Context comparison unavailable")).toBeTruthy();
   expect(screen.getByText("BEARISH TREND")).toBeTruthy();
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("renders timestamped DEMO structure, overlays confirmed events, and submits settings in the existing request", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.UTC(2026, 11, 22, 12, 0, 1));
+  const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const fetcher = vi.fn(async (path: string) => {
+    const { pathname, searchParams } = new URL(path, "http://localhost");
+    if (!pathname.endsWith("/intelligence")) return Response.json(binanceCatalogueFixture(readBinanceCatalogueQuery(searchParams)!));
+    return Response.json(await demo.detail(searchParams.get("id")!, searchParams.get("interval") as TerminalInterval,
+      undefined, undefined, readStructureSettings(searchParams)!));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<BinanceMarkets />);
+  fireEvent.click(await screen.findByRole("button", { name: "SOLUSDT Spot market details" }));
+  const structure = within(await screen.findByRole("region", { name: "Market structure" }));
+  expect(structure.getByText("DEMO · fresh")).toBeTruthy();
+  expect(structure.getByText(/1h · Structure available/)).toBeTruthy();
+  expect(structure.getByText("Direction bullish")).toBeTruthy();
+  expect(structure.getAllByText(/Confirmed .* UTC/).length).toBeGreaterThan(1);
+  const chart = within(screen.getByRole("img", { name: "Fixture candlestick chart for binance:spot:SOLUSDT" }));
+  for (const event of ["Swing high", "Swing low", "Bullish BOS", "Bearish CHOCH"]) {
+    expect(chart.getAllByTitle(new RegExp(`^${event}.*Confirmed`)).length).toBeGreaterThan(0);
+  }
+  fireEvent.click(screen.getByText("Market structure settings"));
+  fireEvent.change(screen.getByLabelText("Right candles"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply structure settings" }));
+  expect(await screen.findByRole("region", { name: "Market structure" })).toBeTruthy();
+  expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path.includes("/intelligence"))).toEqual([
+    "/api/terminal/intelligence?id=binance%3Aspot%3ASOLUSDT&interval=1h",
+    "/api/terminal/intelligence?id=binance%3Aspot%3ASOLUSDT&interval=1h&swingLeft=2&swingRight=1&breakCloses=2",
+  ]);
+  await demo.close();
+});
+
+it("labels provisional breaks and hides expired structure evidence", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.UTC(2026, 11, 22, 12, 0, 1));
+  const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const value = (await demo.detail("binance:usdm:SOLUSDT", "1h"))!.structure!;
+  const confirmed = value.events.find((event) => "direction" in event && event.kind === "BOS" && event.direction === "bullish");
+  if (!confirmed || !("direction" in confirmed)) throw new Error("Missing demo break.");
+  const pending = { ...confirmed, status: "unconfirmed", confirmedAt: null, closedCount: 1 } as const;
+  const view = render(<MarketStructurePanel value={{ ...value, source: "cached", pending: [pending] }} expired={false} />);
+  expect(screen.getByText(/Unconfirmed Bullish BOS.*1\/2 closes/)).toBeTruthy();
+  expect(screen.getByText("CACHED · fresh")).toBeTruthy();
+  view.rerender(<MarketStructurePanel value={{ ...value, source: "live", pending: [pending] }} expired />);
+  expect(screen.getByText("LIVE · stale")).toBeTruthy();
+  expect(screen.getByText(/Candle observation expired/)).toBeTruthy();
+  expect(screen.queryByText(/Unconfirmed Bullish BOS/)).toBeNull();
+  expect(screen.queryByRole("list", { name: "Recent confirmed structure events" })).toBeNull();
+  await demo.close();
 });
 
 it("shows fixture provenance and lets the operator search and filter by product and decision", async () => {

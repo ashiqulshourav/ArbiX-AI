@@ -9,6 +9,7 @@ import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js"
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
 import { readIndicatorPeriods } from "../market/technical-indicators.js";
 import { readRegimeContext, readRegimeThresholds } from "../market/market-regime.js";
+import { readStructureSettings } from "../market/market-structure.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
@@ -96,7 +97,9 @@ export function buildApiApp(
       const context = readRegimeContext(params, interval);
       const thresholds = readRegimeThresholds(params);
       if (context === null || !thresholds) return reply.code(400).send({ error: "Invalid regime thresholds or context timeframe." });
-      const result = await intelligence.detail(id, interval, periods, { context, thresholds });
+      const structure = readStructureSettings(params);
+      if (!structure) return reply.code(400).send({ error: "Invalid market structure settings." });
+      const result = await intelligence.detail(id, interval, periods, { context, thresholds }, structure);
       return result ?? reply.code(404).send({ error: "Instrument is unavailable in the catalogue." });
     });
     if (dashboardDirectory !== undefined) mountLocalDashboard(app, dashboardDirectory);

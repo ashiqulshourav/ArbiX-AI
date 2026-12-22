@@ -7,7 +7,7 @@ import type { RegimeFrame } from "../../../../packages/shared-types/src/market-r
 import { loadBinanceCataloguePage } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { MarketIntelligencePanel } from "./MarketIntelligencePanel";
-import { RegimeSummary, useRegimeClock } from "./MarketRegimePanel";
+import { RegimeSummary, useMarketEvidenceClock } from "./MarketRegimePanel";
 import { display, marketSourceLabel } from "./terminal-format";
 
 const initialQuery: BinanceCatalogueQuery = { search: "", product: "all", eligibility: "all", page: 1 };
@@ -59,7 +59,7 @@ export function BinanceMarkets() {
   }, [query, refreshQuery]);
   const data = result?.query === query ? result.data : undefined;
   const error = result?.query === query ? result.error : undefined;
-  const regimeNow = useRegimeClock(data?.rows.map((row) => row.regime) ?? []);
+  const regimeNow = useMarketEvidenceClock(data?.rows.map((row) => row.regime) ?? []);
   const setFilter = (filter: Partial<BinanceCatalogueQuery>) => setQuery((previous) => ({ ...previous, ...filter, page: 1 }));
   const lastPage = Math.max(1, Math.ceil((data?.total ?? 0) / BINANCE_CATALOGUE_PAGE_SIZE));
   const selected = data?.rows.find(({ id }) => id === selectedId);
