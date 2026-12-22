@@ -127,6 +127,8 @@ it("serves product-qualified demo intelligence through the existing terminal rou
     expect((await app.inject(endpoint + "&interval=1M")).json()).toMatchObject({
       version: 1, id: "binance:usdm:SOLUSDT", series: { source: "demo", interval: "1M" }, book: { source: "demo" },
       structure: { id: "binance:usdm:SOLUSDT", interval: "1M", source: "demo", freshness: "fresh", status: "ready",
+        sweeps: { confirmed: expect.arrayContaining([expect.objectContaining({ side: "upper", status: "confirmed" }),
+          expect.objectContaining({ side: "lower", status: "confirmed" })]) },
         events: expect.arrayContaining([expect.objectContaining({ kind: "BOS", status: "confirmed" }),
           expect.objectContaining({ kind: "CHOCH", status: "confirmed" })]) },
     });
@@ -142,6 +144,11 @@ it("serves product-qualified demo intelligence through the existing terminal rou
       .toMatchObject({ structure: { interval: "15m", settings: { swingLeft: 3, swingRight: 1, breakCloses: 1 } } });
     expect((await app.inject(endpoint + "&swingRight=9")).statusCode).toBe(400);
     expect((await app.inject(endpoint + "&breakCloses=2&breakCloses=3")).statusCode).toBe(400);
+    expect((await app.inject(endpoint + "&sweepMinBps=100&sweepMinVolumeRatio=2")).json()).toMatchObject({
+      structure: { sweeps: { settings: { minPenetrationBps: "100", minVolumeRatio: "2" }, confirmed: [],
+        candidates: expect.arrayContaining([expect.objectContaining({ status: "rejected", reason: "penetration-below-minimum" })]) } },
+    });
+    expect((await app.inject(endpoint + "&sweepMinVolumeRatio=0")).statusCode).toBe(400);
     expect((await app.inject("/terminal/intelligence?id=unknown")).statusCode).toBe(404);
     expect((await app.inject("/terminal/catalogue?q=SOL")).json().rows[0].market.source).toBe("demo");
   } finally { await app.close(); }
@@ -195,5 +202,8 @@ it("preserves overlapping DEMO candles and their confirmed structure when a time
     const retained = next.structure!.events.filter((event) => event.confirmedAt <= now && "direction" in event);
     expect(retained.length).toBeGreaterThan(1);
     expect(first.structure!.events).toEqual(expect.arrayContaining(retained));
+    const retainedSweeps = next.structure!.sweeps!.confirmed.filter((event) => event.confirmedAt <= now);
+    expect(retainedSweeps.length).toBeGreaterThan(1);
+    expect(first.structure!.sweeps!.confirmed).toEqual(expect.arrayContaining(retainedSweeps));
   } finally { await service.close(); }
 });

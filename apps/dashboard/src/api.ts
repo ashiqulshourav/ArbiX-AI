@@ -8,11 +8,12 @@ import {
 } from "../../../packages/shared-types/src/binance-catalogue";
 import { MARKET_INTELLIGENCE_VERSION, type MarketBook, type MarketIntelligence, type MarketObservation,
   type MarketTicker } from "../../../packages/shared-types/src/market-intelligence";
-import { INDICATOR_PERIOD_LIMIT, type IndicatorPeriods, type TechnicalIndicators } from "../../../packages/shared-types/src/technical-indicators";
+import { DEFAULT_INDICATOR_PERIODS, INDICATOR_PERIOD_LIMIT, type IndicatorPeriods, type TechnicalIndicators } from "../../../packages/shared-types/src/technical-indicators";
 import { MARKET_REGIMES, MARKET_REGIME_VERSION, REGIME_ALIGNMENTS, REGIME_REASONS,
   type MarketRegime, type RegimeFrame, type RegimeOptions } from "../../../packages/shared-types/src/market-regime";
 import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STRUCTURE_WINDOW_LIMIT,
-  type MarketStructure, type StructureEvent, type StructureSettings, type StructureSwing } from "../../../packages/shared-types/src/market-structure";
+  type ConfirmedLiquiditySweep, type LiquiditySweeps, type MarketStructure, type StructureEvent, type StructureOptions,
+  type StructureSettings, type StructureSwing, type UnconfirmedLiquiditySweep } from "../../../packages/shared-types/src/market-structure";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -236,6 +237,53 @@ function decodeBreak(row: Record<string, unknown>, observedAt: number) {
     price: requirePositiveNumericString(row.price, "breaking close"), closedCount: requireCount(row.closedCount, "break closes") };
 }
 
+function decodeSweep(row: Record<string, unknown>, observedAt: number) {
+  const side = requireOneOf(row.side, ["upper", "lower"] as const, "sweep side");
+  const eventTime = requireTimestamp(row.eventTime, "sweep candle time");
+  const evaluatedAt = requireTimestamp(row.evaluatedAt, "sweep evaluation time");
+  const reference = decodeSwing(requireRecord(row.reference, "swept swing"), observedAt);
+  const volume = requireRecord(row.volume, "sweep volume");
+  const samples = requireCount(volume.samples, "sweep volume samples");
+  if (reference.kind !== (side === "upper" ? "SWING_HIGH" : "SWING_LOW") || reference.confirmedAt > eventTime ||
+      eventTime >= evaluatedAt || evaluatedAt > observedAt || samples < 1 || samples > DEFAULT_INDICATOR_PERIODS.volume) {
+    throw new Error("Unexpected sweep evidence.");
+  }
+  return { side, eventTime, evaluatedAt, reference, wickPrice: requirePositiveNumericString(row.wickPrice, "sweep wick"),
+    closePrice: requirePositiveNumericString(row.closePrice, "sweep close"),
+    penetration: requirePositiveNumericString(row.penetration, "sweep penetration"),
+    penetrationBps: requirePositiveNumericString(row.penetrationBps, "sweep penetration bps"),
+    volume: { actual: requireNonNegativeNumericString(volume.actual, "sweep volume"),
+      baseline: requireNonNegativeNumericString(volume.baseline, "sweep volume baseline"), samples,
+      relative: allowNull(volume.relative, requireNonNegativeNumericString, "sweep relative volume") } };
+}
+
+function decodeLiquiditySweeps(value: unknown, observedAt: number): LiquiditySweeps {
+  const row = requireRecord(value, "liquidity sweeps");
+  if (!Array.isArray(row.confirmed) || !Array.isArray(row.candidates) ||
+      row.confirmed.length + row.candidates.length > 2 * TERMINAL_CANDLE_LIMIT) throw new Error("Invalid liquidity sweep response.");
+  const settings = requireRecord(row.settings, "sweep settings");
+  return { settings: { minPenetrationBps: requireNonNegativeNumericString(settings.minPenetrationBps, "minimum penetration bps"),
+    minVolumeRatio: allowNull(settings.minVolumeRatio, requirePositiveNumericString, "minimum sweep volume ratio") },
+  confirmed: row.confirmed.map((item): ConfirmedLiquiditySweep => {
+    const sweep = requireRecord(item, "confirmed sweep");
+    const evidence = decodeSweep(sweep, observedAt);
+    if (sweep.status !== "confirmed" || sweep.confirmedAt !== evidence.evaluatedAt) throw new Error("Unexpected sweep confirmation.");
+    return { ...evidence, status: "confirmed", confirmedAt: evidence.evaluatedAt };
+  }),
+  candidates: row.candidates.map((item): UnconfirmedLiquiditySweep => {
+    const sweep = requireRecord(item, "sweep candidate");
+    const evidence = decodeSweep(sweep, observedAt);
+    if (sweep.status === "provisional" && sweep.reason === "volume-unavailable") {
+      return { ...evidence, status: "provisional", reason: "volume-unavailable" };
+    }
+    if (sweep.status === "rejected") {
+      return { ...evidence, status: "rejected", reason: requireOneOf(sweep.reason,
+        ["penetration-below-minimum", "volume-below-minimum"] as const, "sweep rejection") };
+    }
+    throw new Error("Unexpected sweep candidate status.");
+  }) };
+}
+
 function decodeMarketStructure(value: unknown, id: MarketStructure["id"], interval: TerminalInterval): MarketStructure {
   const row = requireRecord(value, "market structure");
   if (row.version !== MARKET_STRUCTURE_VERSION || row.id !== id || row.interval !== interval ||
@@ -256,6 +304,7 @@ function decodeMarketStructure(value: unknown, id: MarketStructure["id"], interv
     direction: allowNull(row.direction, (item, label) => requireOneOf(item, STRUCTURE_DIRECTIONS, label), "structure direction"),
     closedThrough: allowNull(row.closedThrough, requireTimestamp, "structure candle time"),
     expiresAt: allowNull(row.expiresAt, requireTimestamp, "structure expiry"),
+    ...(row.sweeps === undefined ? {} : { sweeps: decodeLiquiditySweeps(row.sweeps, observedAt) }),
     events: row.events.map((item): StructureEvent => {
       const event = requireRecord(item, "structure event");
       if (event.kind === "SWING_HIGH" || event.kind === "SWING_LOW") return decodeSwing(event, observedAt);
@@ -285,7 +334,7 @@ function decodeMarketBook(value: unknown): MarketBook {
 }
 
 export function loadMarketIntelligence(id: RegimeFrame["id"], interval: TerminalInterval, signal: AbortSignal,
-  periods?: IndicatorPeriods, regimeOptions?: RegimeOptions, structureSettings?: StructureSettings) {
+  periods?: IndicatorPeriods, regimeOptions?: RegimeOptions, structureSettings?: StructureOptions) {
   const params = new URLSearchParams({ id, interval });
   if (periods) {
     for (const [key, value] of Object.entries(periods)) params.set(key, String(value));
@@ -295,7 +344,12 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
     for (const [key, value] of Object.entries(regimeOptions.thresholds)) params.set(key, value);
   }
   if (structureSettings) {
-    for (const [key, value] of Object.entries(structureSettings)) params.set(key, String(value));
+    const { sweep, ...settings } = structureSettings;
+    for (const [key, value] of Object.entries(settings)) params.set(key, String(value));
+    if (sweep) {
+      params.set("sweepMinBps", sweep.minPenetrationBps);
+      if (sweep.minVolumeRatio !== null) params.set("sweepMinVolumeRatio", sweep.minVolumeRatio);
+    }
   }
   return getApiJson(`/terminal/intelligence?${params}`, (value): MarketIntelligence => {
     const row = requireRecord(value, "market intelligence");

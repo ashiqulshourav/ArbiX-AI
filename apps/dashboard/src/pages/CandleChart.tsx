@@ -1,15 +1,16 @@
 import { TERMINAL_CHART_MAX_AGE, type TerminalChart, type TerminalPosition } from "../../../../packages/shared-types/src/terminal";
-import type { StructureEvent } from "../../../../packages/shared-types/src/market-structure";
+import type { ConfirmedLiquiditySweep, StructureEvent } from "../../../../packages/shared-types/src/market-structure";
 import { StatusBadge } from "../components/ui";
 import { IndicatorPanel } from "./IndicatorPanel";
-import { structureEventLabel } from "./MarketStructurePanel";
+import { liquiditySweepLabel, structureEventLabel } from "./MarketStructurePanel";
 import { display, formatTime } from "./terminal-format";
 
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
-export function CandleChart({ chart, position, now, staleSnapshot, structureEvents }: {
+export function CandleChart({ chart, position, now, staleSnapshot, structureEvents, sweeps }: {
   chart: TerminalChart; position?: TerminalPosition; now: number; staleSnapshot: boolean;
   structureEvents?: readonly StructureEvent[];
+  sweeps?: readonly ConfirmedLiquiditySweep[];
 }) {
   const bars = chart.candles;
   const endTime = bars.at(-1)?.closeTime ?? 0;
@@ -17,6 +18,7 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
   const start = bars[0]?.time ?? 0;
   const overlays = chart.overlays.filter((event) => event.kind === "sl" || event.kind === "tp" || event.time >= start && event.time <= endTime);
   const structureMarkers = !staleSnapshot ? structureEvents?.slice(-24) : undefined;
+  const sweepMarkers = !staleSnapshot ? sweeps?.slice(-16) : undefined;
   const price = !staleSnapshot && position?.product === "spot" && position.freshness === "fresh" ? position.mark : null;
   const values = [...bars.flatMap((bar) => [Number(bar.low), Number(bar.high)]), ...overlays.map((line) => Number(line.price)),
     ...(price === null ? [] : [Number(price)])];
@@ -74,6 +76,15 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
           title={`${label} · Event ${formatTime(event.eventTime)} UTC · Confirmed ${formatTime(event.confirmedAt)} UTC`}
           style={{ top: `${y(event.price)}%`, left: `${x(candle)}%` }}>
           <span>{event.kind === "SWING_HIGH" ? "SH" : event.kind === "SWING_LOW" ? "SL" : event.kind}</span>
+        </div>;
+      })}
+      {sweepMarkers?.map((event) => {
+        const candle = bars.findIndex((bar) => bar.time === event.eventTime);
+        if (candle < 0) return null;
+        return <div key={`${event.side}:${event.eventTime}`} className="terminal-overlay terminal-overlay--marker terminal-sweep-marker"
+          title={`${liquiditySweepLabel(event.side)} · Level ${event.reference.price} · ${event.penetrationBps} bps · Confirmed ${formatTime(event.confirmedAt)} UTC`}
+          style={{ top: `${y(event.wickPrice)}%`, left: `${x(candle)}%` }}>
+          <span>{event.side === "upper" ? "↑ Sweep" : "↓ Sweep"}</span>
         </div>;
       })}
       {price !== null && <div className="terminal-overlay terminal-overlay--current" style={{ top: `${y(price)}%`, left: 0 }}>

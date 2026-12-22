@@ -374,3 +374,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added causal swings, close-confirmed BOS and CHOCH, and provisional breaks to the selected Markets timeframe. Swing and break evidence records separate event and confirmation timestamps. Bounded reference lifetimes preserve labels as the candle window rolls. The demo now anchors its synthetic prices and volume to UTC candle slots so retained bars remain stable.
 - On base `3f6a387`, 31 engine and 17 dashboard tests passed serially, alongside shared-types, engine and dashboard typechecks. Port 5173 retained PID 9392. Operator visual inspection and public-market observations remain open. Phase 6B liquidity sweeps are next. [Verification](TESTING_AND_ACCEPTANCE.md#phase-6a-smc-market-structure-foundation)
+
+## 2026-12-22 | Phase 6B SMC Liquidity Sweep Detection
+
+- Added upper and lower sweeps against previously confirmed swings. Closed-candle evidence includes event and confirmation times, the swept level, penetration and pivot-bounded volume. Markets plots confirmed sweeps and keeps rejected and provisional candidates visible separately.
+- On base `dc4103c`, 22 engine and 18 dashboard tests passed serially, with all affected typechecks passing. No preview, feed or execution ran as part of verification. Browser review and real-market evidence remain pending. Phase 6C fair value gaps are next. [Verification](TESTING_AND_ACCEPTANCE.md#phase-6b-smc-liquidity-sweep-detection)

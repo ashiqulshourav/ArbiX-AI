@@ -1,4 +1,5 @@
-import type { MarketStructure, PendingStructureBreak, StructureEvent } from "../../../../packages/shared-types/src/market-structure";
+import type { ConfirmedLiquiditySweep, MarketStructure, PendingStructureBreak, StructureEvent,
+  UnconfirmedLiquiditySweep } from "../../../../packages/shared-types/src/market-structure";
 import { StatusBadge } from "../components/ui";
 import { display, formatTime, marketSourceLabel } from "./terminal-format";
 
@@ -37,5 +38,53 @@ export function MarketStructurePanel({ value, expired }: { value: MarketStructur
       {" · "}{formatTime(event.eventTime)} UTC
     </p>)}
     {!events.length && status === "ready" && <p>No confirmed events in the current candle window.</p>}
+  </section>;
+}
+
+export function liquiditySweepLabel(side: ConfirmedLiquiditySweep["side"]) {
+  return side === "upper" ? "Upper liquidity sweep" : "Lower liquidity sweep";
+}
+
+const sweepReason: Record<UnconfirmedLiquiditySweep["reason"], string> = {
+  "penetration-below-minimum": "Below minimum penetration",
+  "volume-below-minimum": "Below minimum relative volume",
+  "volume-unavailable": "Relative volume unavailable",
+};
+
+export function LiquiditySweepPanel({ value, expired }: { value: MarketStructure; expired: boolean }) {
+  const sweeps = value.sweeps;
+  if (!sweeps) return null;
+  const freshness = expired ? "stale" : value.freshness;
+  const ready = freshness === "fresh";
+  const events = ready ? sweeps.confirmed.slice(-6).reverse() : [];
+  const candidates = ready ? sweeps.candidates.slice(-4).reverse() : [];
+  return <section aria-label="Liquidity sweeps" className="terminal-indicators">
+    <h3>Liquidity sweeps</h3>
+    <div className="terminal-chart-key">
+      <StatusBadge tone={ready ? "teal" : "warning"}>{marketSourceLabel[value.source]} · {freshness}</StatusBadge>
+      <span>{value.interval}</span>
+      <span>Minimum {sweeps.settings.minPenetrationBps} bps</span>
+      <span>{sweeps.settings.minVolumeRatio === null ? "Volume confirmation off" : `Volume minimum ${sweeps.settings.minVolumeRatio}×`}</span>
+    </div>
+    {!ready && <p>{statusLabel[freshness]}</p>}
+    {ready && !events.length && <p>No confirmed sweeps in the current candle window.</p>}
+    {!!events.length && <ol className="terminal-structure-events" aria-label="Recent confirmed liquidity sweeps">
+      {events.map((event) => <li key={`${event.side}:${event.eventTime}`}>
+        <strong>{liquiditySweepLabel(event.side)}</strong> · Level {event.reference.price}
+        <small>Penetration {event.penetration} ({event.penetrationBps} bps)</small>
+        <small>Candle {formatTime(event.eventTime)} UTC · Confirmed {formatTime(event.confirmedAt)} UTC</small>
+        <small>Volume {event.volume.actual} · Baseline {event.volume.baseline} ({event.volume.samples} bars)
+          · {event.volume.relative === null ? "Relative volume unavailable" : `${event.volume.relative}× relative volume`}</small>
+      </li>)}
+    </ol>}
+    {!!candidates.length && <details>
+      <summary>Unconfirmed sweep candidates</summary>
+      <ul className="terminal-structure-events">
+        {candidates.map((event) => <li key={`${event.side}:${event.eventTime}`}>
+          <strong>{event.status === "provisional" ? "Provisional" : "Rejected"} {event.side} sweep</strong>
+          <small>{sweepReason[event.reason]} · Level {event.reference.price} · {formatTime(event.eventTime)} UTC</small>
+        </li>)}
+      </ul>
+    </details>}
   </section>;
 }

@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import type { BinanceCatalogueInstrument } from "../../../../packages/shared-types/src/binance-catalogue";
 import type { MarketIntelligence, MarketObservation } from "../../../../packages/shared-types/src/market-intelligence";
 import { DEFAULT_REGIME_THRESHOLDS, type RegimeFrame, type RegimeThresholds } from "../../../../packages/shared-types/src/market-regime";
-import { DEFAULT_STRUCTURE_SETTINGS, STRUCTURE_WINDOW_LIMIT, type StructureSettings } from "../../../../packages/shared-types/src/market-structure";
+import { DEFAULT_STRUCTURE_SETTINGS, DEFAULT_SWEEP_SETTINGS, STRUCTURE_WINDOW_LIMIT, SWEEP_MAX_PENETRATION_BPS, SWEEP_MAX_VOLUME_RATIO,
+  type StructureOptions, type StructureSettings } from "../../../../packages/shared-types/src/market-structure";
 import { DEFAULT_INDICATOR_PERIODS, INDICATOR_PERIOD_LIMIT, type IndicatorPeriods } from "../../../../packages/shared-types/src/technical-indicators";
 import { TERMINAL_INTERVALS, type TerminalInterval } from "../../../../packages/shared-types/src/terminal";
 import { loadMarketIntelligence } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { CandleChart } from "./CandleChart";
 import { MarketRegimePanel, useMarketEvidenceClock } from "./MarketRegimePanel";
-import { MarketStructurePanel } from "./MarketStructurePanel";
+import { LiquiditySweepPanel, MarketStructurePanel } from "./MarketStructurePanel";
 import { display, formatTime, marketSourceLabel } from "./terminal-format";
 
 function label(value: MarketObservation) {
@@ -33,7 +34,7 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
   const [periods, setPeriods] = useState<IndicatorPeriods>();
   const [context, setContext] = useState<TerminalInterval>();
   const [thresholds, setThresholds] = useState<RegimeThresholds>();
-  const [structureSettings, setStructureSettings] = useState<StructureSettings>();
+  const [structureSettings, setStructureSettings] = useState<StructureOptions>();
   const [thresholdError, setThresholdError] = useState<string>();
   const [result, setResult] = useState<{ key: string; value?: MarketIntelligence; error?: string; receivedAt?: number }>();
   const contextIntervals = TERMINAL_INTERVALS.slice(TERMINAL_INTERVALS.indexOf(interval) + 1);
@@ -119,10 +120,26 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
         const next = { swingLeft: Number(settings.get("swingLeft")), swingRight: Number(settings.get("swingRight")),
           breakCloses: Number(settings.get("breakCloses")) };
         if (Object.values(next).some((amount) => !Number.isInteger(amount) || amount < 1 || amount > STRUCTURE_WINDOW_LIMIT)) return;
-        if (structureNames.some((name) => next[name] !== (structureSettings ?? DEFAULT_STRUCTURE_SETTINGS)[name])) setStructureSettings(next);
+        const minPenetrationBps = String(Number(settings.get("sweepMinBps")));
+        const volumeInput = settings.get("sweepMinVolumeRatio");
+        const minVolumeRatio = volumeInput ? String(Number(volumeInput)) : null;
+        const current = structureSettings?.sweep ?? DEFAULT_SWEEP_SETTINGS;
+        if (structureNames.some((name) => next[name] !== (structureSettings ?? DEFAULT_STRUCTURE_SETTINGS)[name]) ||
+            minPenetrationBps !== current.minPenetrationBps || minVolumeRatio !== current.minVolumeRatio) {
+          const sweep = minPenetrationBps !== DEFAULT_SWEEP_SETTINGS.minPenetrationBps || minVolumeRatio !== null
+            ? { minPenetrationBps, minVolumeRatio } : undefined;
+          setStructureSettings({ ...next, sweep });
+        }
       }}>
         {structureNames.map((name) => <label key={name}>{structureLabels[name]}
           <input name={name} type="number" min={1} max={STRUCTURE_WINDOW_LIMIT} required defaultValue={DEFAULT_STRUCTURE_SETTINGS[name]} /></label>)}
+        <label>Minimum sweep penetration (bps)
+          <input name="sweepMinBps" type="number" min={0} max={SWEEP_MAX_PENETRATION_BPS} step="0.000001" required
+            defaultValue={DEFAULT_SWEEP_SETTINGS.minPenetrationBps} />
+        </label>
+        <label>Minimum sweep volume ratio
+          <input name="sweepMinVolumeRatio" type="number" min="0.000001" max={SWEEP_MAX_VOLUME_RATIO} step="0.000001" placeholder="Optional" />
+        </label>
         <button type="submit" className="refresh-button">Apply structure settings</button>
       </form>
     </details>
@@ -151,7 +168,9 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
       </div>
       {value.regime ? <MarketRegimePanel value={value.regime} /> : <p>Market regime · UNKNOWN · Evidence unavailable</p>}
       {structure ? <MarketStructurePanel value={structure} expired={structureExpired} /> : <p>Market structure unavailable.</p>}
+      {structure?.sweeps && <LiquiditySweepPanel value={structure} expired={structureExpired} />}
       <CandleChart structureEvents={structureExpired ? undefined : structure?.events}
+        sweeps={structureExpired ? undefined : structure?.sweeps?.confirmed}
         now={current.receivedAt ?? Date.now()} staleSnapshot={value.series.freshness !== "fresh"} chart={{
         instrumentId: id, positionId: id, interval, candles: value.series.candles, observedAt: value.series.observedAt, overlays: [],
         source: value.series.source === "demo" ? "fixture" : value.series.source === "unavailable" ? "unavailable" : "binance",

@@ -7,8 +7,13 @@ export const STRUCTURE_WINDOW_LIMIT = 5;
 export const DEFAULT_STRUCTURE_SETTINGS: StructureSettings = { swingLeft: 2, swingRight: 2, breakCloses: 2 };
 export const STRUCTURE_STATUSES = ["ready", "insufficient-history", "missing", "stale", "invalid"] as const;
 export const STRUCTURE_DIRECTIONS = ["bullish", "bearish", "undetermined"] as const;
+export const DEFAULT_SWEEP_SETTINGS: SweepSettings = { minPenetrationBps: "0", minVolumeRatio: null };
+export const SWEEP_MAX_PENETRATION_BPS = 10_000;
+export const SWEEP_MAX_VOLUME_RATIO = 100;
 
 export interface StructureSettings { swingLeft: number; swingRight: number; breakCloses: number }
+export interface StructureOptions extends StructureSettings { sweep?: SweepSettings }
+export interface SweepSettings { minPenetrationBps: string; minVolumeRatio: string | null }
 export type StructureDirection = typeof STRUCTURE_DIRECTIONS[number];
 
 export interface StructureSwing {
@@ -33,6 +38,27 @@ export type StructureBreak = BreakEvidence & { status: "confirmed"; confirmedAt:
 export type PendingStructureBreak = BreakEvidence & { status: "unconfirmed"; confirmedAt: null };
 export type StructureEvent = StructureSwing | StructureBreak;
 
+interface SweepEvidence {
+  side: "upper" | "lower";
+  eventTime: number;
+  evaluatedAt: number;
+  reference: StructureSwing;
+  wickPrice: string;
+  closePrice: string;
+  penetration: string;
+  penetrationBps: string;
+  volume: { actual: string; baseline: string; relative: string | null; samples: number };
+}
+
+export type ConfirmedLiquiditySweep = SweepEvidence & { status: "confirmed"; confirmedAt: number };
+export type UnconfirmedLiquiditySweep = SweepEvidence & ({ status: "provisional"; reason: "volume-unavailable" } |
+  { status: "rejected"; reason: "penetration-below-minimum" | "volume-below-minimum" });
+export interface LiquiditySweeps {
+  settings: SweepSettings;
+  confirmed: readonly ConfirmedLiquiditySweep[];
+  candidates: readonly UnconfirmedLiquiditySweep[];
+}
+
 export interface MarketStructure extends MarketObservation {
   version: typeof MARKET_STRUCTURE_VERSION;
   id: BinanceInstrumentId;
@@ -44,4 +70,5 @@ export interface MarketStructure extends MarketObservation {
   direction: StructureDirection | null;
   events: readonly StructureEvent[];
   pending: readonly PendingStructureBreak[];
+  sweeps?: LiquiditySweeps;
 }

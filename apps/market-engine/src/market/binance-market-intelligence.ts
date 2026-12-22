@@ -2,7 +2,7 @@ import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { MARKET_INTELLIGENCE_VERSION, regimeFrameAt, type BinanceCatalogueInstrument, type BinanceCataloguePage,
   type BinanceInstrumentId, type IndicatorPeriods, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
-  type StructureSettings, type TechnicalIndicators, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
+  type StructureOptions, type TechnicalIndicators, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
 import { OrderBook, type OrderBookSnapshot } from "../orderbook/order-book.js";
 import { BinanceChartData } from "./binance-chart-data.js";
 import { marketCandleIndex } from "./candle-window.js";
@@ -127,7 +127,7 @@ export class BinanceMarketIntelligence {
   }
 
   async detail(id: string, interval: TerminalInterval, periods?: IndicatorPeriods, regimeOptions?: RegimeOptions,
-    structureSettings?: StructureSettings): Promise<MarketIntelligence | null> {
+    structureSettings?: StructureOptions): Promise<MarketIntelligence | null> {
     const row = this.catalogue.find(id);
     if (!row) return null;
     const open = this.options.openPositions?.() ?? [];
@@ -175,7 +175,7 @@ export class BinanceMarketIntelligence {
   }
 
   private withAnalysis(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: TechnicalIndicators,
-    structureSettings?: StructureSettings): MarketIntelligence {
+    structureSettings?: StructureOptions): MarketIntelligence {
     const regime = classifyMarketRegime(result.id, result.series.interval, result.series.indicators, now, options?.thresholds,
       options?.context ? { interval: options.context, indicators: higher } : undefined);
     this.regimeOverview.delete(result.id);
@@ -266,8 +266,10 @@ export class BinanceMarketIntelligence {
       const phase = (offset % demoMoves.length + demoMoves.length) % demoMoves.length;
       const close = base.mul(new Decimal(1).plus(new Decimal(demoMoves[phase]!).mul("0.004")));
       const open = close.mul(phase % 2 ? "0.9996" : "1.0004");
+      const high = Decimal.max(open, close).mul(phase === 7 ? "1.0011" : "1.0003");
+      const low = phase === 12 ? base.mul("0.9905") : Decimal.min(open, close).mul("0.9997");
       return { time, closeTime: marketCandleStart(time, interval, 1) - 1, open: open.toFixed(), close: close.toFixed(),
-        high: Decimal.max(open, close).mul("1.0003").toFixed(), low: Decimal.min(open, close).mul("0.9997").toFixed(), volume: String(125 + phase * 3) };
+        high: high.toFixed(), low: low.toFixed(), volume: String(125 + phase * 3) };
     });
   }
 

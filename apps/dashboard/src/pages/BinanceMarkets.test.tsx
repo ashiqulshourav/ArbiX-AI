@@ -13,7 +13,7 @@ import type { TerminalInterval } from "../../../../packages/shared-types/src/ter
 import { BinanceMarkets } from "./BinanceMarkets";
 import { IndicatorPanel } from "./IndicatorPanel";
 import { MarketRegimePanel } from "./MarketRegimePanel";
-import { MarketStructurePanel } from "./MarketStructurePanel";
+import { LiquiditySweepPanel, MarketStructurePanel } from "./MarketStructurePanel";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -149,14 +149,53 @@ it("renders timestamped DEMO structure, overlays confirmed events, and submits s
   for (const event of ["Swing high", "Swing low", "Bullish BOS", "Bearish CHOCH"]) {
     expect(chart.getAllByTitle(new RegExp(`^${event}.*Confirmed`)).length).toBeGreaterThan(0);
   }
+  const sweeps = within(screen.getByRole("region", { name: "Liquidity sweeps" }));
+  expect(sweeps.getByText("DEMO · fresh")).toBeTruthy();
+  expect(sweeps.getAllByText(/Candle .* UTC · Confirmed .* UTC/).length).toBeGreaterThan(0);
+  expect(sweeps.getAllByText(/Penetration .* bps/).length).toBeGreaterThan(0);
+  expect(sweeps.getAllByText(/Volume .* Baseline .* relative volume/).length).toBeGreaterThan(0);
+  expect(chart.getAllByTitle(/^Upper liquidity sweep · Level .* Confirmed/).length).toBeGreaterThan(0);
+  expect(chart.getAllByTitle(/^Lower liquidity sweep · Level .* Confirmed/).length).toBeGreaterThan(0);
   fireEvent.click(screen.getByText("Market structure settings"));
   fireEvent.change(screen.getByLabelText("Right candles"), { target: { value: "1" } });
   fireEvent.click(screen.getByRole("button", { name: "Apply structure settings" }));
   expect(await screen.findByRole("region", { name: "Market structure" })).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Minimum sweep penetration (bps)"), { target: { value: "100" } });
+  fireEvent.change(screen.getByLabelText("Minimum sweep volume ratio"), { target: { value: "1.5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply structure settings" }));
+  expect(await screen.findByText("No confirmed sweeps in the current candle window.")).toBeTruthy();
+  expect(screen.queryAllByTitle(/liquidity sweep · Level/)).toHaveLength(0);
+  fireEvent.click(screen.getByText("Unconfirmed sweep candidates"));
+  expect(screen.getAllByText(/Rejected (upper|lower) sweep/).length).toBeGreaterThan(0);
   expect(fetcher.mock.calls.map(([path]) => path).filter((path) => path.includes("/intelligence"))).toEqual([
     "/api/terminal/intelligence?id=binance%3Aspot%3ASOLUSDT&interval=1h",
     "/api/terminal/intelligence?id=binance%3Aspot%3ASOLUSDT&interval=1h&swingLeft=2&swingRight=1&breakCloses=2",
+    "/api/terminal/intelligence?id=binance%3Aspot%3ASOLUSDT&interval=1h&swingLeft=2&swingRight=1&breakCloses=2&sweepMinBps=100&sweepMinVolumeRatio=1.5",
   ]);
+  await demo.close();
+});
+
+it("explains provisional volume evidence and hides sweeps when the selected snapshot expires", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.UTC(2026, 11, 22, 12, 0, 1));
+  const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const value = (await demo.detail("binance:usdm:SOLUSDT", "1h"))!.structure!;
+  const sweeps = value.sweeps!;
+  const confirmed = sweeps.confirmed.find((event) => event.side === "upper")!;
+  const { confirmedAt, ...evidence } = confirmed;
+  expect(confirmedAt).toBeGreaterThan(evidence.eventTime);
+  const provisional = { ...evidence, status: "provisional", reason: "volume-unavailable",
+    volume: { ...evidence.volume, baseline: "0", relative: null } } as const;
+  const view = render(<LiquiditySweepPanel value={{ ...value, source: "cached", sweeps: { ...sweeps, candidates: [provisional] } }} expired={false} />);
+  expect(screen.getByText("CACHED · fresh")).toBeTruthy();
+  fireEvent.click(screen.getByText("Unconfirmed sweep candidates"));
+  expect(screen.getByText("Provisional upper sweep")).toBeTruthy();
+  expect(screen.getByText(/Relative volume unavailable · Level/)).toBeTruthy();
+  view.rerender(<LiquiditySweepPanel value={{ ...value, source: "live", sweeps: { ...sweeps, candidates: [provisional] } }} expired />);
+  expect(screen.getByText("LIVE · stale")).toBeTruthy();
+  expect(screen.getByText("Candle observation expired")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Recent confirmed liquidity sweeps" })).toBeNull();
+  expect(screen.queryByText("Unconfirmed sweep candidates")).toBeNull();
   await demo.close();
 });
 

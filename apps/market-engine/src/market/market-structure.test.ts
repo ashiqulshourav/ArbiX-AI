@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { DEFAULT_STRUCTURE_SETTINGS, TERMINAL_INTERVALS, type BinanceInstrumentId, type MarketDataSource,
-  type StructureBreak, type StructureSettings, type TerminalCandle, type TerminalInterval } from "@arbix/shared-types";
+  type StructureBreak, type StructureOptions, type TerminalCandle, type TerminalInterval } from "@arbix/shared-types";
 import { marketCandleStart } from "./candle-window.js";
 import { summarizeCandles } from "./market-features.js";
 import { readStructureSettings, summarizeMarketStructure } from "./market-structure.js";
@@ -18,7 +18,7 @@ function bars(values: readonly number[], interval: TerminalInterval = "1m", pref
 }
 const after = (input: readonly TerminalCandle[]) => input.at(-1)!.closeTime + 1;
 function project(input: readonly TerminalCandle[], options: {
-  interval?: TerminalInterval; settings?: StructureSettings; now?: number; observedAt?: number; id?: BinanceInstrumentId; source?: MarketDataSource;
+  interval?: TerminalInterval; settings?: StructureOptions; now?: number; observedAt?: number; id?: BinanceInstrumentId; source?: MarketDataSource;
 } = {}) {
   const { interval = "1m", settings, now = after(input), observedAt = now, id = spot, source = "cached" } = options;
   return summarizeMarketStructure(id, summarizeCandles(input, interval, now, observedAt, source), now, settings);
@@ -126,5 +126,120 @@ it("fails closed on stale, missing and malformed observations and rejects invali
     .toEqual({ swingLeft: 2, swingRight: 5, breakCloses: 1 });
   for (const query of ["swingLeft=0", "swingRight=6", "breakCloses=2&breakCloses=3", "breakCloses=1.5"]) {
     expect(readStructureSettings(new URLSearchParams(query))).toBeNull();
+  }
+});
+
+function sweepBars(interval: TerminalInterval = "1m", prefix = 0) {
+  const input = bars([0, 1, 4, 1, 0, 1, 0, -5, -1, 0, 0, 0], interval, prefix);
+  Object.assign(input[prefix + 5]!, { high: "106", volume: "20" });
+  Object.assign(input[prefix + 10]!, { low: "93", volume: "15" });
+  return input;
+}
+
+const sweepSettings = (minPenetrationBps = "0", minVolumeRatio: string | null = null): StructureOptions =>
+  ({ ...DEFAULT_STRUCTURE_SETTINGS, sweep: { minPenetrationBps, minVolumeRatio } });
+
+it("confirms upper and lower sweeps from previously confirmed levels in all eight timeframes", () => {
+  for (const interval of TERMINAL_INTERVALS) {
+    const input = sweepBars(interval);
+    const value = project(input, { interval });
+    expect(value.sweeps).toMatchObject({ confirmed: [
+      { side: "upper", status: "confirmed", eventTime: input[5]!.time, confirmedAt: input[5]!.closeTime + 1, evaluatedAt: input[5]!.closeTime + 1,
+        reference: { kind: "SWING_HIGH", eventTime: input[2]!.time, confirmedAt: input[5]!.time, price: "104.25" },
+        wickPrice: "106", closePrice: "101", penetration: "1.75", volume: { actual: "20", baseline: "10", relative: "2", samples: 3 } },
+      { side: "lower", status: "confirmed", eventTime: input[10]!.time, confirmedAt: input[10]!.closeTime + 1,
+        reference: { kind: "SWING_LOW", eventTime: input[7]!.time, price: "94.75" },
+        wickPrice: "93", closePrice: "100", penetration: "1.75", volume: { actual: "15", baseline: "10", relative: "1.5", samples: 3 } },
+    ], candidates: [] });
+    expect(breaks(value.events)).toEqual([]);
+  }
+});
+
+it("requires strict wick and close boundaries and includes exact minimum penetration", () => {
+  const input = bars([-3, -2, -1, -2, -3, -2], "1m", 0);
+  input[2]!.high = "100";
+  input[5]!.high = "101";
+  const sweep = (settings = sweepSettings()) => project(input.slice(), { settings }).sweeps!;
+  expect(sweep(sweepSettings("100")).confirmed).toMatchObject([{ side: "upper", penetration: "1", penetrationBps: "100" }]);
+  expect(sweep(sweepSettings("100.000001")).candidates).toMatchObject([{ status: "rejected", reason: "penetration-below-minimum" }]);
+  input[5]!.high = "100";
+  expect(sweep().confirmed).toEqual([]);
+  input[5]!.high = "102";
+  for (const close of ["100", "101"]) {
+    input[5]!.close = close;
+    expect(sweep()).toMatchObject({ confirmed: [], candidates: [] });
+  }
+  const lower = sweepBars();
+  lower[10]!.low = "94.75";
+  expect(project(lower.slice()).sweeps!.confirmed.map(({ side }) => side)).toEqual(["upper"]);
+  Object.assign(lower[10]!, { low: "93", close: "94.75" });
+  expect(project(lower).sweeps!.confirmed.map(({ side }) => side)).toEqual(["upper"]);
+});
+
+it("checks volume against earlier closed bars and distinguishes a failed gate from unavailable evidence", () => {
+  const input = sweepBars();
+  const gated = project(input, { settings: sweepSettings("0", "2") }).sweeps!;
+  expect(gated.confirmed).toMatchObject([{ side: "upper", volume: { relative: "2" } }]);
+  expect(gated.candidates).toMatchObject([{ side: "lower", status: "rejected", reason: "volume-below-minimum" }]);
+  expect(project(input, { settings: sweepSettings("0", "2.000001") }).sweeps!.confirmed).toEqual([]);
+  const zeros = input.map((bar, i) => i >= 2 && i < 5 ? { ...bar, volume: "0" } : bar);
+  expect(project(zeros, { settings: sweepSettings("0", "1") }).sweeps!.candidates).toMatchObject([
+    { side: "upper", status: "provisional", reason: "volume-unavailable", volume: { baseline: "0", relative: null } },
+  ]);
+  expect(project(zeros).sweeps!.confirmed[0]).toMatchObject({ side: "upper", volume: { baseline: "0", relative: null } });
+});
+
+it("excludes forming candles and swings whose confirmation was unavailable at the event candle", () => {
+  const input = sweepBars();
+  const now = input[5]!.time;
+  const forming = project(input.slice(0, 6), { now });
+  expect(forming.events).toContainEqual(expect.objectContaining({ kind: "SWING_HIGH", confirmedAt: now }));
+  expect(forming.sweeps).toMatchObject({ confirmed: [], candidates: [] });
+  expect(project(input.slice(0, 6)).sweeps!.confirmed).toHaveLength(1);
+  const unconfirmed = project(input.slice(0, 6), { settings: { ...DEFAULT_STRUCTURE_SETTINGS, swingRight: 3 } });
+  expect(unconfirmed.events).not.toContainEqual(expect.objectContaining({ kind: "SWING_HIGH", eventTime: input[2]!.time }));
+  expect(unconfirmed.sweeps).toMatchObject({ confirmed: [], candidates: [] });
+});
+
+it("keeps sweep evidence stable when future bars arrive or leading candles roll out", () => {
+  const padding = 12;
+  const input = sweepBars("1m", padding);
+  const volumeGate = sweepSettings("0", "1.5");
+  const full = project(input, { settings: volumeGate }).sweeps!.confirmed;
+  expect(full).toHaveLength(2);
+  for (let end = padding + 3; end <= input.length; end++) {
+    const prefix = input.slice(0, end);
+    expect(project(prefix, { settings: volumeGate }).sweeps!.confirmed).toEqual(full.filter((event) => event.confirmedAt <= after(prefix)));
+  }
+  expect(project(input.slice(padding), { settings: volumeGate }).sweeps!.confirmed).toEqual(full);
+  expect(project(input.slice(padding + 1), { settings: volumeGate }).sweeps!.confirmed).toEqual(full.slice(1));
+});
+
+it("clears sweep evidence on stale, missing or invalid data and separates Spot and Futures", () => {
+  const input = sweepBars();
+  const observedAt = after(input);
+  const untrusted = [
+    project(input, { observedAt, now: observedAt + 30_000 }),
+    project(input.filter((_, i) => i !== 3)),
+    project(input.map((bar, i) => i === 5 ? { ...bar, volume: "-10" } : bar)),
+  ];
+  expect(untrusted.map(({ freshness }) => freshness)).toEqual(["stale", "missing", "invalid"]);
+  for (const value of untrusted) expect(value.sweeps).toMatchObject({ confirmed: [], candidates: [] });
+  const futureBars = input.map((bar, i) => i === 5 ? { ...bar, high: "104.25" } : bar);
+  expect(project(futureBars, { id: futures, source: "live" })).toMatchObject({
+    id: futures, source: "live", sweeps: { confirmed: [{ side: "lower" }] },
+  });
+  expect(project(input, { id: spot, source: "cached" })).toMatchObject({
+    id: spot, source: "cached", sweeps: { confirmed: [{ side: "upper" }, { side: "lower" }] },
+  });
+});
+
+it("validates optional sweep settings without affecting the existing structure defaults", () => {
+  expect(readStructureSettings(new URLSearchParams("sweepMinBps=4.125000&sweepMinVolumeRatio=2")))
+    .toEqual({ ...DEFAULT_STRUCTURE_SETTINGS, sweep: { minPenetrationBps: "4.125", minVolumeRatio: "2" } });
+  expect(readStructureSettings(new URLSearchParams("sweepMinBps=0"))).toEqual(sweepSettings());
+  for (const settings of ["sweepMinBps=-1", "sweepMinBps=10001", "sweepMinBps=0.0000001", "sweepMinVolumeRatio=0",
+    "sweepMinVolumeRatio=101", "sweepMinVolumeRatio=1&sweepMinVolumeRatio=2"]) {
+    expect(readStructureSettings(new URLSearchParams(settings))).toBeNull();
   }
 });

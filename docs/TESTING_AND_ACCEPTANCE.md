@@ -1,5 +1,36 @@
 # Testing and acceptance
 
+## Phase 6B SMC liquidity sweep detection
+
+**Implemented and offline-verified** on the uncommitted worktree based on clean `dc4103c`.
+
+| Check | Result |
+| --- | --- |
+| Market engine | **22 focused serial tests passed.** Covered upper and lower sweeps in all eight timeframes, strict wick and close boundaries, inclusive minimum penetration and volume thresholds, rejected and provisional candidates, unconfirmed swing and forming candle exclusion, missing or stale data, Spot/Futures isolation, and stable evidence as candles are appended and the window rolls. Verified settings validation and separate candidate and confirmation arrays on the existing market detail route. |
+| Dashboard | **18 focused serial tests passed.** Covered confirmed chart markers, settings in the existing detail request, event and confirmation timestamps, level, penetration, volume evidence, provenance, rejected and provisional statuses, and removal of expired evidence. |
+| Typechecks | Shared types, market engine and dashboard passed sequentially. |
+| Existing preview | PID 9392 listened on port 5173 at the first check. No listener was present at the final check after work resumed. This task issued no launcher, Stop or process termination command. Updated bundle and browser review remain pending. |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/market/market-structure.test.ts src/market/binance-market-intelligence.test.ts --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/market-engine
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+No exchange requests, build, trade or strategy execution ran. The results establish deterministic classification, with real-market observations and threshold calibration still pending. [Detection rules](architecture.md#phase-6b-liquidity-sweeps) · [Preview procedure](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
 ## Phase 6A SMC market structure foundation
 
 **Implemented and offline-verified** on the uncommitted worktree based on clean `3f6a387`.

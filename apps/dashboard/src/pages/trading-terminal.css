@@ -90,6 +90,8 @@
 .terminal-overlay--marker { right: auto; border: 0; transform: translate(-50%, -50%); }
 .terminal-structure-marker--bullish { color: #2ebd85; }
 .terminal-structure-marker--bearish { color: #f6465d; }
+.terminal-sweep-marker { color: var(--muted); }
+.terminal-sweep-marker span { border: 1px solid var(--line-strong); border-radius: 3px; }
 .terminal-structure-events { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 0; list-style: none; font-size: 12px; }
 .terminal-structure-events small { display: block; color: var(--muted); }
 .terminal-intervals { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
