@@ -992,3 +992,26 @@ pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper0
 ```
 
 The verification opened no API listener, dashboard, feed or trial ledger and made no exchange request. The approved bidirectional trial remains unused. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Final bidirectional BTC/USDT PAPER-03 preflight
+
+On clean `ec0d815`, five sequential public REST responses returned HTTP 200 from 09:05:55.418 to 09:05:57.513 UTC on 2026-12-22. The Binance BTC/USDT last price was 45,561.01 USDT and the Binance filter reference was 45,574.23056759 USDT. Bybit last/bid/ask were 45,559.2, 45,559.1 and 45,559.2 USDT. The normalized market notional floor was 5 USDT on both venues, and the Binance and Bybit lot increments of 0.00001 and 0.000001 BTC gave a shared increment of 0.00001 BTC. [REST receipts](../tmp/paper-03-bidirectional-79cf2f68cb644386a7223834087b75d9/rest-receipts.json) · [Sizing replay](../tmp/paper-03-bidirectional-79cf2f68cb644386a7223834087b75d9/sizing-result.json)
+
+The existing selector passed all three sizes in both directions. Funding below uses the common Binance inventory mark, the configured 0.1% received-asset taker estimates and the existing conservative capital reservation calculation. These are estimates at the captured references. The sell wallet requires the indicated gross BTC size.
+
+| Size and sell inventory (BTC) | Buy quote debit (USDT) | Buy fee (BTC) | Sell fee (USDT) | Paired capital hold estimate (USDT) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.00011 | 5.01171110 | 0.00000011 | 0.00501172 | 10.03344564 |
+| 0.00016 | 7.28976160 | 0.00000016 | 0.00728977 | 14.59410274 |
+| 0.00021 | 9.56781210 | 0.00000021 | 0.00956782 | 19.15475984 |
+
+Ran the documented `pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts --verify` command, the saved sizing replay with the new receipts, and `.\scripts\Start-Arbix.ps1` with the isolated trial configuration.
+
+| Result | Check | Evidence |
+| --- | --- | --- |
+| PASS | Verified prebuilt launch | The checkout-locked command verified `build-OqESfF`. The monitor route returned HTTP 200 and its HTML matched the verified bundle. No rebuild ran. |
+| PASS | Actual SQLite startup and limits | At 09:07:18 UTC the scoped status reported a healthy file-backed ledger at `tmp/paper-03-bidirectional-79cf2f68cb644386a7223834087b75d9/paper.sqlite` with a writer marker. Actual balances were 10 USDT and 0.00021509 BTC per venue, worth 39.5994352818 USDT marked. Actual allocations were 20 USDT each, global limit 40 USDT, zero exposure and reservations, and no active or unresolved cycles. Source inspection confirmed the USD 50 hard cap. |
+| PASS | STOPPED and scoped | Binance and Bybit BTC/USDT only, zero configured adapters, both books unavailable, and PAPER-01 opted in but idle with zero submissions and no candidate or observation. The 90-second window and one-submission limit were present and the timer had no deadline. [Scoped status](../tmp/paper-03-bidirectional-79cf2f68cb644386a7223834087b75d9/preflight-monitor.json) · [Checks](../tmp/paper-03-bidirectional-79cf2f68cb644386a7223834087b75d9/preflight-verification.json) |
+| NOT OBSERVED | Runtime and execution | The launcher remains STOPPED and the trial is unused. Actual runtime sizes and funded routes require Start-time revalidation before any feed opens. Market economics, candidate recheck, guarded admission, fills, timed Stop, settlement and reopen were outside this preflight. |
+
+No application Start, public WebSockets, automation activation, trades, builds, test suites or typechecks ran. PAPER-03 execution acceptance and OPS-02 remain pending.

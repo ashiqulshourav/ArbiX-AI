@@ -305,3 +305,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Traced the previous `EPERM` to the completed bundle's directory rename after the old output moved aside. The new preparation publishes only a receipt after verifying the completed bundle. A failed publish keeps a reusable verified staging directory. The original Windows refusal could not be tied to a specific holder or ACL.
 - On the worktree based on `8799c73`, seven focused serial tests and engine typecheck passed. One necessary rebuild published successfully. The verify-only command and actual bidirectional and preview loaders accepted the artifact. No listener, feed, exchange request or trial ran. [Evidence](TESTING_AND_ACCEPTANCE.md#windows-paper-03-dashboard-receipt-publication)
+
+## 2026-12-22 | Final bidirectional BTC/USDT PAPER-03 preflight
+
+- On `ec0d815`, five sequential public REST reads and the existing sizing code confirmed three legal, funded candidate sizes at the captured references in both Binance–Bybit directions. A fresh isolated SQLite ledger matched the proposed seed at 39.5994352818 USDT marked, with allocations of 20 USDT per venue.
+- Verified and reused `build-OqESfF` without compilation. The local dashboard is STOPPED with automation idle, no adapters or exposure, and a configured 90-second window with one submission. No Start, trades, tests or typechecks ran. The trial awaits explicit operator confirmation. PAPER-03 execution acceptance and OPS-02 remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#final-bidirectional-btcusdt-paper-03-preflight)
