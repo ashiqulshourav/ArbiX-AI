@@ -1,5 +1,5 @@
 # Scope and safety
 
-This repository starts with public market data, research, backtesting and paper trading only. It does not contain private exchange credentials, withdrawal support, or live order placement. Do not add those features without first resolving applicable legal and compliance requirements.
+The active product is the Binance-only Trading Terminal. The current scope is a fixture demo, read-only market charts and an opt-in Spot paper profile. Backtesting, walk-forward validation, Futures execution and Production rollout are planned. Exchange credentials, access to real accounts, money movement and live orders require independent approval. [Project master](PROJECT_MASTER.md)
 
-Capital controls and master STOP behavior apply only to paper execution. `executionReady` remains `false`, and no live adapter or account-balance integration is enabled. Future read-only account access requires separate explicit user approval after paper-only tests pass.
+Capital controls, emergency Stop, durable reconciliation and recovery continue to protect paper execution under the USD 50 hard cap. Archived cross-exchange acceptance results retain their original scope. [Safety invariants](SAFETY_INVARIANTS.md)

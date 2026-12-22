@@ -1,6 +1,6 @@
 # Feature registry
 
-Stable IDs stay with their feature when status changes. MKT-01 covers public metadata refresh and expiry. OPS-02 extended public acceptance remains pending. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Roadmap](DEVELOPMENT_ROADMAP.md)
+The active registry covers the Binance-only Spot and USDⓈ-M terminal. Stable IDs, prior results and incomplete verdicts are retained for archived cross-exchange work. PAPER-03 and OPS-02 are superseded as product acceptance gates. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
 Use one delivery status and a separate evidence status.
 
@@ -16,7 +16,7 @@ Use one delivery status and a separate evidence status.
 
 `—` marks an evidence field with no recorded independent result. The **Last verified commit** column also records the worktree base when the implementation has yet to be committed. Companion tests are representative.
 
-## Implemented capabilities
+## Binance product capabilities
 
 | Binance trading terminal foundation | Implementation | Verification | Evidence |
 | --- | --- | --- | --- |
@@ -26,8 +26,16 @@ Use one delivery status and a separate evidence status.
 | Unified Binance terminal navigation | IMPLEMENTED | TESTED in the dashboard | Shared shell, Spot lifecycle controls, dark and light themes, and an isolated read-only fixture preview. Cross-exchange routes were retired from the product. [Verification](TESTING_AND_ACCEPTANCE.md#binance-terminal-activity-charts-and-product-cleanup) |
 | Persisted Spot daily activity and position detail | IMPLEMENTED | TESTED in isolated SQLite and dashboard fixtures | UTC close counts and fee-net realized sell slices. Open exposure and unrealized P&L use the shared valuation. [Verification](TESTING_AND_ACCEPTANCE.md#binance-terminal-activity-charts-and-product-cleanup) |
 | Binance on-demand OHLCV and Futures mark | IMPLEMENTED | TESTED with mocked public responses | Eight intervals, bounded cache, durable Spot markers, BTC and ETH Futures trade candles with a separate mark. Public connectivity and visual review remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#binance-terminal-activity-charts-and-product-cleanup) |
+| Consolidated Home and scalable Positions | IMPLEMENTED | OFFLINE-VERIFIED | Shared columns, direct page navigation past 1,200, stale snapshot labels and DEMO DATA separation. Operator visual and real-market verification remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#binance-terminal-ui-consolidation) |
+| Binance-wide eligible-instrument catalogue | PLANNED · NEXT | — | Read-only Spot and USDⓈ-M markets with product-qualified identity, rules, fees, quality, liquidity and resource eligibility. |
+| Research and analysis pipeline | PLANNED | — | Indicators, candlestick patterns, SMC, structure, volume, volatility, books, regimes, crypto news and relevant public social statements. Available chart and trend inputs are listed above. |
+| Strategy promotion | PLANNED | — | Extend the implemented registry with backtesting, walk-forward validation, live paper evaluation and evidence-based strategy selection. |
+| Futures position execution and combined portfolio risk | PLANNED | — | LONG/SHORT, separate accounting, adaptive NORMAL/MEDIUM/HIGH, funding, margin, mandatory durable stops and liquidation protection. Runtime integration is pending. |
+| Production release workflow | PLANNED | — | Separate Development and Production folders, versioned artifacts, state isolation, tested backup and rollback. Deployment approval is pending. |
 
-The cross-exchange entries below record retained research, recovery and historical verification. They are separate from the active terminal product.
+## Archived cross-exchange registry
+
+The entries below record retained research, recovery and historical verification. Their statuses describe that archived product, including original unsatisfied acceptance criteria.
 
 | ID | Feature and purpose | Delivery | Evidence | Source | Tests | Dependencies | Limits and remaining work | Last verified commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

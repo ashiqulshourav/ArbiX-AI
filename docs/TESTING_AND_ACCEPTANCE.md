@@ -1,6 +1,26 @@
 # Testing and acceptance
 
-## Last recorded verification
+## Binance terminal UI consolidation
+
+The current check used the uncommitted worktree based on clean `1413e7f`. UI tests use deterministic data. The loopback design preview serves DEMO DATA through Vite. Statement scope and evidence levels follow the [project master](PROJECT_MASTER.md#evidence-boundaries).
+
+| Check | Result |
+| --- | --- |
+| Terminal dashboard | **9 focused serial cases passed.** Covered persisted and demo activity, common position summary fields, direct navigation to rows 1,231–1,250 with a 12-row rendered window, chart intervals and overlays, current and stale Futures marks, one shared read cadence, the preserved Spot emergency action and the unified sidebar. |
+| Dashboard typecheck | **Passed.** |
+| Loopback fixture preview | **PASS.** Home, Positions and the updated terminal module returned HTTP 200. The preview returned 100 demo positions, a 24-candle monthly fixture chart and no persisted daily or open-position statistics. Runtime status was STOPPED with automation disabled and zero adapters. The mutation probe returned HTTP 405. |
+| Real-market and Production | **Pending.** This check ran no engine tests, build, exchange requests, feeds, automation, trades, SQLite writes or deployment. Operator visual review remains pending. |
+
+```powershell
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+Archived PAPER-03 and OPS-02 verdicts remain in these records. They are superseded as product acceptance gates. Binance-only acceptance requires separate coverage of eligible-instrument discovery and read-only market data, supervised Spot paper execution and recovery, walk-forward and live paper strategy evidence, Futures margin, funding, stops and liquidation safety, and versioned Production restore and rollback. Previously observed public data from the arbitrage engine only supports its historical scope. [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+
+## Archived OPS-02 development startup verification
 
 The OPS-02 development startup follow-up ran on Windows with Node 24.11.0 and pnpm 12.28.0 on the worktree based on `6797e3c`. Automated checks used temporary or in-memory databases. The recovered application store was opened only for normal development operation.
 
@@ -502,7 +522,7 @@ This window records no profitable BTC/USDT opportunity at the tested size and fe
 | `pnpm --filter @arbix/market-engine typecheck` | Passed. An initial typecheck exposed the need to type the new venue-local seed inventory explicitly. |
 | `git diff --check` | Passed. |
 
-The study integration used two short synthetic fixture slots with one isolated SQLite ledger. Three alternatives shared one directional episode and made one guarded attempt. Closing and reopening preserved the depleted buy-side cash, so the second fixture slot recorded an inventory rejection. An unrecorded slot produced no financial total. These are behavior checks. A real four-window capture, production CPU/RSS measurements, profiling, full suites and OPS-02 soaks were outside this batch. [Operator commands](../README.md#prof-02-multi-window-btcusdt-research)
+The study integration used two short synthetic fixture slots with one isolated SQLite ledger. Three alternatives shared one directional episode and made one guarded attempt. Closing and reopening preserved the depleted buy-side cash, so the second fixture slot recorded an inventory rejection. An unrecorded slot produced no financial total. These are behavior checks. A real four-window capture, production CPU/RSS measurements, profiling, full suites and OPS-02 soaks were outside this batch. [Operator commands](LEGACY_ARBITRAGE_REFERENCE.md#prof-02-multi-window-btcusdt-research)
 
 ## On-demand Windows local operation
 
@@ -518,7 +538,7 @@ Verified on the working tree based on `95f544c` with Node 24.11.0, pnpm 12.28.0 
 | Loopback fixture smoke with `node --input-type=module -` | Forked the actual local API entry, built and fetched the dashboard and bundle at `127.0.0.1:5173`, confirmed STOPPED with no market discovery, rejected a second launch and started only through the explicit POST. IPC disconnect used the shared shutdown path. The child exited 0 and the private SQLite writer marker and WAL/SHM files were gone. The first smoke harness waited on the wrong child event and was rerun using process exit. |
 | Forced-exit fixture smoke with `node --input-type=module -` | Explicitly armed a fixture API and terminated only its owned process. There was no clean-close announcement. The writer marker survived, the next API reported a stale absent owner and blocked Start, and the explicit recovery CLI removed the marker from that isolated store. Reopen reported the durable interrupted latch. Reset left the runtime STOPPED. |
 
-Both subprocess smoke checks used offline market fixtures and temporary stores. A full Windows shutdown or power loss, real market feeds, full suites, stress tests and OPS-02 soaks were outside this batch. OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending. [Operator workflow](../README.md#on-demand-local-operation-on-windows)
+Both subprocess smoke checks used offline market fixtures and temporary stores. A full Windows shutdown or power loss, real market feeds, full suites, stress tests and OPS-02 soaks were outside this batch. OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending. [Operator workflow](LEGACY_ARBITRAGE_REFERENCE.md#on-demand-local-operation-on-windows)
 
 ## On-demand opportunity history
 
@@ -534,7 +554,7 @@ Tested the working tree based on `da53e0f` with Node 24.11.0 and pnpm 12.28.0 on
 | `pnpm --filter @arbix/dashboard exec vitest run src/pages/ArbitrageScanner.test.tsx --testNamePattern 'shows persisted UTC history'` | One case passed after the final history layout edit. |
 | `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, and `git diff --check` | Passed after the final edits. |
 
-Fixtures covered the existing scan path, idle and stopped requests, ordered-route deduplication, a UTC hour rollover, sparse diagnostic counts, bounded retention, durable reload, and atomic failure and retry. Fixtures used temporary SQLite stores and synthetic observations. Public market capture, production resource measurements, stress tests, full suites and soaks were outside this batch. PROF-02 retains its separate research ledger and workflow. OPS-02 extended acceptance remains pending. [Operator guide](../README.md#opportunity-history)
+Fixtures covered the existing scan path, idle and stopped requests, ordered-route deduplication, a UTC hour rollover, sparse diagnostic counts, bounded retention, durable reload, and atomic failure and retry. Fixtures used temporary SQLite stores and synthetic observations. Public market capture, production resource measurements, stress tests, full suites and soaks were outside this batch. PROF-02 retains its separate research ledger and workflow. OPS-02 extended acceptance remains pending. [Operator guide](LEGACY_ARBITRAGE_REFERENCE.md#opportunity-history)
 
 ## Operator-session profitability research
 
@@ -548,7 +568,7 @@ Tested the worktree based on `952b04a` with Windows, Node 24.11.0 and pnpm 12.28
 | `pnpm --filter @arbix/market-engine typecheck` and `pnpm --filter @arbix/dashboard typecheck` | Both passed. Engine typecheck passed again after the final logic edits. |
 | `git diff --check` | Passed. |
 
-The isolated fixtures separated pre-session cycles, unresolved and reserved cycles, zero fills, paired wins and losses, and a recovery settled during simulated drain. They verified that gaps over 30 seconds and drain time contribute no sampled duration, and that the report retention limit survives a SQLite reopen. Independent operational acceptance and real market profitability evidence remain open. The PROF-02 workflow remains optional. OPS-02 extended acceptance remains pending. [Session research](../README.md#session-profitability-research)
+The isolated fixtures separated pre-session cycles, unresolved and reserved cycles, zero fills, paired wins and losses, and a recovery settled during simulated drain. They verified that gaps over 30 seconds and drain time contribute no sampled duration, and that the report retention limit survives a SQLite reopen. Independent operational acceptance and real market profitability evidence remain open. The PROF-02 workflow remains optional. OPS-02 extended acceptance remains pending. [Session research](LEGACY_ARBITRAGE_REFERENCE.md#session-profitability-research)
 
 ## PAPER-01 automated paper execution
 
@@ -563,7 +583,7 @@ Tested the worktree based on `6915a11` with Windows, Node 24.11.0 and pnpm 12.28
 | `pnpm --filter @arbix/dashboard exec vitest run src/components/shell.test.tsx src/pages/ArbitrageScanner.test.tsx --testNamePattern 'shows paper automation\|shows persisted UTC history'` | Both passed. The dashboard separates automation estimates from ledger-settled P&L. |
 | `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, and `git diff --check` | Passed. |
 
-The coordinator fixtures used synthetic book updates, fake clocks and isolated paper SQLite files. They covered default-off and memory-only operation, one guarded fill and durable release, repeated book updates and diagnostic reads, lost profitability, unchanged and stale evidence, disconnection, deadline expiry, and venue-local inventory and capital denials. Stop, Emergency stop and process exit canceled pending work. Partial and failed leg outcomes paused the coordinator and preserved the committed ACTIVE reservation through reopen. The existing executor regressions verified durable write failures and guarded recovery. Synthetic results establish behavior. Public operating acceptance, resource measurement and market-driven filled profitability are pending. No soak or stress test was run. OPS-02 remains pending. [Operator guide](../README.md#paper-01-automated-paper-execution)
+The coordinator fixtures used synthetic book updates, fake clocks and isolated paper SQLite files. They covered default-off and memory-only operation, one guarded fill and durable release, repeated book updates and diagnostic reads, lost profitability, unchanged and stale evidence, disconnection, deadline expiry, and venue-local inventory and capital denials. Stop, Emergency stop and process exit canceled pending work. Partial and failed leg outcomes paused the coordinator and preserved the committed ACTIVE reservation through reopen. The existing executor regressions verified durable write failures and guarded recovery. Synthetic results establish behavior. Public operating acceptance, resource measurement and market-driven filled profitability are pending. No soak or stress test was run. OPS-02 remains pending. [Operator guide](LEGACY_ARBITRAGE_REFERENCE.md#paper-01-automated-paper-execution)
 
 ## PAPER-02 independent Windows operating acceptance
 
@@ -588,7 +608,7 @@ The coordinator fixtures used synthetic book updates, fake clocks and isolated p
 | `pnpm --filter @arbix/dashboard exec vitest run src/components/shell.test.tsx src/pages/ArbitrageScanner.test.tsx --testNamePattern 'shows paper automation\|shows persisted UTC history' --pool=threads --maxWorkers=1 --no-file-parallelism` | Two passed. |
 | `git diff --check` | Passed for the documentation updates. |
 
-The opted-in fault session sampled about 114 MiB RSS and 1.327 CPU seconds accumulated from process launch at the sample. This is one short process sample. Sustained resource behavior, real public-feed candidate admission and market-driven profitability remain unverified. PAPER-01 stays disabled by default. OPS-02 extended acceptance remains pending. [Operator procedure](../README.md#paper-02-operator-check) · [Local Windows receipt](../tmp/paper-02-20261221/receipt-1797790201694.json) · [Local fault receipt](../tmp/paper-02-20261221/receipt-1797790332877.json)
+The opted-in fault session sampled about 114 MiB RSS and 1.327 CPU seconds accumulated from process launch at the sample. This is one short process sample. Sustained resource behavior, real public-feed candidate admission and market-driven profitability remain unverified. PAPER-01 stays disabled by default. OPS-02 extended acceptance remains pending. [Operator procedure](LEGACY_ARBITRAGE_REFERENCE.md#paper-02-operator-check) · [Local Windows receipt](../tmp/paper-02-20261221/receipt-1797790201694.json) · [Local fault receipt](../tmp/paper-02-20261221/receipt-1797790332877.json)
 
 ## Paper Execution Monitor
 
@@ -601,7 +621,7 @@ Tested the working tree based on `e5ae2a5` on Windows. Vitest commands used `--p
 | `pnpm --filter @arbix/dashboard exec vitest run src/pages/PaperExecutionMonitor.test.tsx src/components/shell.test.tsx src/api.test.ts --testNamePattern 'reads one scoped\|shows paper automation\|polls only statuses'` | Three passed in both focused runs. Verified that the monitor requests one scoped status URL even in the full dashboard profile, and the standard full refresh still uses eight reads. |
 | `pnpm --filter @arbix/market-engine typecheck`, `pnpm --filter @arbix/dashboard typecheck`, and `git diff --check` | Passed. |
 
-Fixtures checked that reading the monitor leaves the scanner idle, exposes a pending recheck and its repriced result, and shows partial and failed leg details with an ACTIVE hold. The successful fixture showed the 0.2799 USDT signal estimate, a 0.3798 USDT recheck estimate, estimated gross slippage of −0.1 USDT, and 0.3798 USDT independently reported by the finalized paper session. The dashboard fixture exercised separate signs for an estimate and a settled result, unavailable book coverage, fee data and residual exposure. Process resource fields are point-in-time telemetry. Fill slippage, public market results and extended OPS-02 acceptance remain outside this evidence. [Operator guide](../README.md#paper-execution-monitor)
+Fixtures checked that reading the monitor leaves the scanner idle, exposes a pending recheck and its repriced result, and shows partial and failed leg details with an ACTIVE hold. The successful fixture showed the 0.2799 USDT signal estimate, a 0.3798 USDT recheck estimate, estimated gross slippage of −0.1 USDT, and 0.3798 USDT independently reported by the finalized paper session. The dashboard fixture exercised separate signs for an estimate and a settled result, unavailable book coverage, fee data and residual exposure. Process resource fields are point-in-time telemetry. Fill slippage, public market results and extended OPS-02 acceptance remain outside this evidence. [Operator guide](LEGACY_ARBITRAGE_REFERENCE.md#paper-execution-monitor)
 
 ## PAPER-03 public-market trial preflight
 

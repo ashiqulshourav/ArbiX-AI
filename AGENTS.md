@@ -1,5 +1,9 @@
 # ArbiX-AI repository instructions
 
+## Product boundary
+
+ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under development. The current executable product is the unified terminal and opt-in Binance Spot paper profile. Futures charts and the standalone leverage policy have offline evidence. Broader eligible-instrument coverage, analysis, strategy validation, Futures positions and combined portfolio risk are roadmap work. Treat archived cross-exchange tools and PAPER-03 / OPS-02 results as historical research and recovery material. Preserve their ledgers, receipts, migrations and rollback references. [Project master](docs/PROJECT_MASTER.md) · [Product roadmap](docs/DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+
 ## Before changing the repository
 
 1. Read the project master, current handoff, safety invariants, and relevant roadmap sections. Use the feature registry and architecture to locate the affected code. [Project master](docs/PROJECT_MASTER.md) · [Current handoff](docs/CURRENT_HANDOFF.md) · [Safety invariants](docs/SAFETY_INVARIANTS.md) · [Roadmap](docs/DEVELOPMENT_ROADMAP.md)
@@ -11,9 +15,11 @@
 
 - Add focused coverage when the task or a regression requires it. Run the relevant checks with the documented commands. Diagnose failed tests and keep the safety checks intact. [Testing and acceptance](docs/TESTING_AND_ACCEPTANCE.md)
 - Record the commands actually run, their results, the commit or working state tested, and any omissions. Report assumptions, blockers, and unfinished work. Mark a phase complete only when its stated acceptance criteria have been met.
+- Label implemented, offline-verified, real-market-verified and planned work explicitly. Fixtures belong to DEMO DATA. A public market-data check establishes only what was observed, and a historical multi-venue result cannot certify a Binance-only flow.
 - After each meaningful implementation task, update the affected documents. Reconcile the registry, append a log entry, refresh the handoff, and update roadmap status when applicable. Completion requires implementation, verification, and the relevant documentation updates. [Feature registry](docs/FEATURE_REGISTRY.md) · [Development log](docs/DEVELOPMENT_LOG.md) · [Current handoff](docs/CURRENT_HANDOFF.md)
 
 ## Workspace and publication
 
 - Preserve unrelated working-tree changes and untracked audit files. Treat audit exports as leads until verified against source and tests.
 - Keep secrets, local databases and their sidecars, and temporary audit exports out of commits. Commit or push only with explicit user authorization.
+- Keep Development and Production separate. Deployment requires explicit approval, a versioned release, isolated configuration and state, and a verified backup, restore and rollback procedure.

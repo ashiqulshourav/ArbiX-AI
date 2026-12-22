@@ -1,6 +1,8 @@
-# Binance and Bybit spot fee configuration
+# Spot paper fee configuration
 
-The local API accepts explicit fee configuration for Binance and Bybit BTC/USDT and ETH/USDT. Choose a configuration before launching. PAPER-03 blocks Start before discovery if either venue is missing a row for the selected pair. Fee-dependent scans and guarded admission also reject missing rows. Invalid inputs fail launch before SQLite opens. PAPER-01 still defaults to OFF.
+The [current Binance Spot paper profile](../README.md#binance-spot-paper-profile) uses the Binance rows for BTC/USDT and ETH/USDT. Set `ARBIX_SPOT_FEES=standard-estimate` explicitly to use the published regular estimate, or provide configured rows for the symbols in scope. The Spot profile enrolls only symbols with a valid matching row. Invalid configuration fails startup. The estimate and fee asset are paper inputs. Futures fees, funding and margin have no financial integration at present.
+
+The shared parser still supports Binance and Bybit rows for the archived PAPER-03 workflow. The Bybit schedules and multi-venue settlement details below preserve that historical context. [Archived procedure](PAPER_03_OPERATOR_RUN.md)
 
 ## Published schedules and account evidence
 
@@ -17,7 +19,7 @@ ArbiX requires no credentials. A separately approved external verification could
 
 ## Configure a launch
 
-To select the published regular estimate explicitly, set this in the launcher terminal before using the [PAPER-03 runbook](PAPER_03_OPERATOR_RUN.md).
+To select the published regular estimate explicitly, set this in the launcher terminal before using the [Binance Spot paper profile](../README.md#binance-spot-paper-profile).
 
 ```powershell
 $env:ARBIX_SPOT_FEES = 'standard-estimate'

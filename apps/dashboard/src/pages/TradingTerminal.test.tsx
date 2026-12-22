@@ -32,6 +32,9 @@ it("shows read-only Spot paper positions, settled amounts and the selected termi
   vi.stubGlobal("fetch", fetcher);
   open("/terminal/positions");
   const row = within(await screen.findByRole("table")).getAllByRole("row")[1]!;
+  expect(within(row).getByRole("button", { name: /BTCUSDT.*Spot/ })).toBeTruthy();
+  expect(within(row).getByText("LONG")).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "Exposure" })).toBeTruthy();
   expect(within(row).getByText("Spot trend following")).toBeTruthy();
   expect(within(row).getByText("-0.12")).toBeTruthy();
   expect(within(row).getByText("0.02")).toBeTruthy();
@@ -171,6 +174,7 @@ it("virtualizes one positions page, selects the Futures instrument chart, and re
   expect(screen.getByText("Futures mark price")).toBeTruthy();
   expect(screen.getByText("Executable price")).toBeTruthy();
   expect(screen.getByText("Leverage")).toBeTruthy();
+  expect(screen.getByText(/Forming candle/)).toBeTruthy();
   for (const label of ["Entry", "Exit", "Stop-loss", "Take-profit"]) expect(screen.getAllByText(label).length).toBeGreaterThan(1);
   fireEvent.click(screen.getByRole("button", { name: "1M" }));
   expect(await screen.findByRole("img", { name: "Fixture candlestick chart for binance:usdm:BTCUSDT" })).toBeTruthy();
@@ -178,6 +182,31 @@ it("virtualizes one positions page, selects the Futures instrument chart, and re
     "/api/terminal?offset=0", "/api/terminal?offset=30", "/api/terminal?offset=60", "/api/terminal?offset=90",
     "/api/terminal?offset=90&chart=fixture-94&interval=1m", "/api/terminal?offset=90&chart=fixture-94&interval=1M",
   ]);
+});
+
+it("jumps directly past position 100 using the reported count and keeps the viewport bounded", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const fetcher = vi.fn(async (path: string) => {
+    const url = new URL(path, "http://localhost");
+    const offset = Number(url.searchParams.get("offset"));
+    const frame = terminalFixture(Date.UTC(2026, 0, 12), 0);
+    const total = 1_250;
+    return Response.json({ ...frame, positions: {
+      ...frame.positions, total, offset, nextOffset: offset + 30 < total ? offset + 30 : null,
+      rows: frame.positions!.rows.slice(0, Math.min(30, total - offset)),
+    } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open("/positions");
+  const page = await screen.findByRole("spinbutton", { name: "Page" });
+  fireEvent.change(page, { target: { value: "42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Go" }));
+  expect(await screen.findByText("1231–1250 of 1250")).toBeTruthy();
+  const table = screen.getByRole("table", { name: "Positions" });
+  expect(table.getAttribute("aria-rowcount")).toBe("1251");
+  expect(within(table).getAllByRole("row")).toHaveLength(13);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Next" }).disabled).toBe(true);
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal?offset=0", "/api/terminal?offset=1230"]);
 });
 
 it("displays persisted daily counts, partial-exit net P&L and open exposure", async () => {
@@ -216,4 +245,27 @@ it("shows Binance Futures traded candles beside a separately labeled market mark
   expect(screen.getByText("Last traded price 107.00")).toBeTruthy();
   expect(screen.getByText("Executable price unavailable")).toBeTruthy();
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("downgrades a retained Futures candle and mark snapshot when the shared refresh fails", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const now = Date.UTC(2026, 11, 22, 12);
+  const snapshot = { ...terminalFixture(now), source: "spot-paper", futures: null };
+  const fetcher = vi.fn()
+    .mockImplementationOnce(async () => Response.json(snapshot))
+    .mockImplementationOnce(async () => Response.json({ ...snapshot, chart: {
+      instrumentId: "binance:usdm:BTCUSDT", positionId: "usdm-BTCUSDT", source: "binance", interval: "1m",
+      observedAt: now, marketMark: { price: "106.75", time: now }, overlays: [],
+      candles: [{ time: now, closeTime: now + 59_999, open: "103", high: "108", low: "101", close: "107", volume: "5" }],
+    } }))
+    .mockRejectedValue(new Error("Network unavailable"));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { open("/futures"); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "BTCUSDT" })); });
+  expect(screen.getByText("Fresh candles")).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(screen.getByText("Stale candles")).toBeTruthy();
+  expect(screen.getByText(/Futures mark price 106.75 · Stale/)).toBeTruthy();
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal", "/api/terminal?chart=usdm-BTCUSDT&interval=1m", "/api/terminal"]);
 });

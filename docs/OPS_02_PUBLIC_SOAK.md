@@ -1,5 +1,7 @@
 # OPS-02 public spot soak
 
+**Historical operator procedure.** This soak applies to the archived cross-exchange build and its dashboard observer. Extended OPS-02 acceptance remained pending and is superseded as a gate for the current Binance-only product. Keep the measured results and rollback checkpoint. Reproduction requires separate approval and a version-compatible checkout, observer and isolated state. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+
 Run these Windows PowerShell commands from the repository root with the workspace dependencies installed. The existing runner uses real public Binance, Bybit and OKX USDT spot feeds, a fresh SQLite store, an empty wallet, a USD 30 paper startup ceiling and a loopback API. The scanner produces diagnostics with `executionReady: false`. Financial and restart acceptance uses the completed deterministic harness. [Recorded evidence](TESTING_AND_ACCEPTANCE.md#ops-02-regression-evidence)
 
 The background presets use Binance's market-data-only WebSocket at `data-stream.binance.vision:443`. The same adapter previously synchronized and advanced depth on this route during the saved diagnostic. Preflights and measured stages use that route with the adapter's public REST snapshots, subscriptions and reconnect logic. [Connectivity evidence](TESTING_AND_ACCEPTANCE.md#ops-02-binance-connectivity-diagnostic)

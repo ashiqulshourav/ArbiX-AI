@@ -13,6 +13,8 @@ const display = (value: string | null | undefined) => value == null ? "Unavailab
 const markLabel = { fresh: "Fresh", stale: "Stale", unavailable: "Unavailable" } as const;
 const productLabel = { spot: "Spot", usdm: "USDⓈ-M Futures" } as const;
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
+const intervalLabels = { "1m": "1m", "5m": "5m", "15m": "15m", "1h": "1H",
+  "4h": "4H", "1d": "1D", "1w": "1W", "1M": "1M" } satisfies Record<TerminalInterval, string>;
 
 export function useTerminalProjection(enabled: boolean, offset: number | undefined, chartId: string | undefined,
   interval: TerminalInterval = "1m", chartRevision = 0) {
@@ -87,7 +89,7 @@ function Portfolio({ projection, stale, product }: { projection: TerminalProject
             </>}
           </dl>
         </SectionCard> : <SectionCard key={title} title={title} action={<StatusBadge>Inactive</StatusBadge>}>
-          <p>Futures paper execution is unavailable in this phase.</p>
+          <dl className="terminal-account"><div><dt>Balance</dt><dd>Unavailable</dd></div></dl>
         </SectionCard>)}
     </div>
   </>;
@@ -105,6 +107,9 @@ function HomeActivity({ projection, stale }: { projection: TerminalProjection; s
       <div><dt>Losing trades</dt><dd>{daily?.losing ?? "Unavailable"}</dd></div>
       <div><dt>Realized net P&L · USDT</dt><dd>{display(daily?.realizedNetPnl)}</dd></div>
       <div><dt>Win rate</dt><dd>{daily?.winRate == null ? "Unavailable" : `${daily.winRate}%`}</dd></div>
+    </dl>
+    <h3 className="terminal-subheading">Active positions</h3>
+    <dl className="terminal-account">
       <div><dt>Open positions</dt><dd>{open?.count ?? "Unavailable"}</dd></div>
       <div><dt>Exits pending</dt><dd>{open?.exitPending ?? "Unavailable"}</dd></div>
       <div><dt>Open exposure · USDT</dt><dd>{display(open?.exposure)}
@@ -115,9 +120,9 @@ function HomeActivity({ projection, stale }: { projection: TerminalProjection; s
 
 const ROW_HEIGHT = 44;
 const WINDOW_ROWS = 12;
-const positionColumns = ["Instrument", "Side", "Entry", "Mark", "Quantity", "Exposure", "Unrealized", "Stop-loss", "Take-profit", "Liquidation", "Freshness"];
-const paperColumns = ["Instrument", "Entry", "Mark", "Quantity", "Cost basis", "Est. unrealized", "Settled P&L", "Fees (USDT)", "Stop-loss",
-  "Take-profit", "Strategy", "Status", "Entry time (UTC)", "Exit time (UTC)"];
+const positionColumns = ["Instrument", "Side", "Entry", "Current / mark", "Quantity", "Exposure", "Est. unrealized", "Stop-loss", "Take-profit"];
+const demoColumns = [...positionColumns, "Liquidation", "Freshness"];
+const paperColumns = [...positionColumns, "Cost basis", "Settled P&L", "Fees (USDT)", "Strategy", "Status", "Entry time (UTC)", "Exit time (UTC)"];
 const formatTime = (value: number | null) => value === null ? "—" : new Date(value).toISOString().slice(0, 19).replace("T", " ");
 
 function PositionTable({ rows, total, offset, chartId, select, paper }: {
@@ -129,24 +134,14 @@ function PositionTable({ rows, total, offset, chartId, select, paper }: {
     onScroll={(event) => setScroll(event.currentTarget.scrollTop)}>
     <div className={`terminal-table${paper ? " terminal-table--spot" : ""}`} role="table" aria-label="Positions" aria-rowcount={total + 1}>
       <div className="terminal-row terminal-row--heading" role="row" aria-rowindex={1}>
-        {(paper ? paperColumns : positionColumns).map((column) => <span key={column} role="columnheader">{column}</span>)}
+        {(paper ? paperColumns : demoColumns).map((column) => <span key={column} role="columnheader">{column}</span>)}
       </div>
       <div className="terminal-row-space" role="rowgroup" style={{ height: rows.length * ROW_HEIGHT }}>
         {rows.slice(start, start + WINDOW_ROWS).map((position, i) =>
           <div className="terminal-row terminal-row--position" key={position.id} role="row"
             aria-rowindex={offset + start + i + 2}
             style={{ top: (start + i) * ROW_HEIGHT, height: ROW_HEIGHT }}>
-            {position.paper ? <>
-              <div role="cell"><button type="button" className="terminal-instrument" aria-pressed={chartId === position.id}
-                onClick={() => select(position.id)}><strong>{position.symbol}</strong><small>{markLabel[position.freshness]}</small></button></div>
-              {[position.entry, position.mark, position.quantity, position.paper.costBasis, position.unrealizedPnl,
-                position.paper.realizedPnl, position.paper.fees, position.stopLoss, position.takeProfit].map((value, column) =>
-                <div role="cell" key={paperColumns[column + 1]}>{display(value)}</div>)}
-              <div role="cell">{position.paper.strategy}</div>
-              <div role="cell" title={position.paper.detail ?? undefined}>{position.paper.state}</div>
-              <div role="cell">{formatTime(position.paper.enteredAt)}</div>
-              <div role="cell">{formatTime(position.paper.exitedAt)}</div>
-            </> : <><div role="cell">
+            <div role="cell">
               <button type="button" className="terminal-instrument" aria-pressed={chartId === position.id}
                 onClick={() => select(position.id)}>
                 <strong>{position.symbol}</strong><small>{productLabel[position.product]}</small>
@@ -154,16 +149,27 @@ function PositionTable({ rows, total, offset, chartId, select, paper }: {
             </div>
             <div role="cell"><StatusBadge tone={position.side === "LONG" ? "positive" : "warning"}>{position.side}</StatusBadge></div>
             {[position.entry, position.mark, position.quantity, position.exposure, position.unrealizedPnl,
-              position.stopLoss, position.takeProfit, position.liquidationPrice].map((value, column) =>
-              <div role="cell" key={positionColumns[column + 2]}>{column === 7 && position.product === "spot" ? "—" : display(value)}</div>)}
-            <div role="cell">{markLabel[position.freshness]}</div></>}
+              position.stopLoss, position.takeProfit].map((value, column) =>
+              <div role="cell" key={positionColumns[column + 2]} title={column === 1 ? markLabel[position.freshness] : undefined}>{display(value)}</div>)}
+            {position.paper ? <>
+              <div role="cell">{display(position.paper.costBasis)}</div>
+              <div role="cell">{display(position.paper.realizedPnl)}</div>
+              <div role="cell">{display(position.paper.fees)}</div>
+              <div role="cell">{position.paper.strategy}</div>
+              <div role="cell" title={position.paper.detail ?? undefined}>{position.paper.state}</div>
+              <div role="cell">{formatTime(position.paper.enteredAt)}</div>
+              <div role="cell">{formatTime(position.paper.exitedAt)}</div>
+            </> : <>
+              <div role="cell">{position.product === "spot" ? "—" : display(position.liquidationPrice)}</div>
+              <div role="cell">{markLabel[position.freshness]}</div>
+            </>}
           </div>)}
       </div>
     </div>
   </div>;
 }
 
-function PositionDetails({ position }: { position: TerminalPosition }) {
+function PositionDetails({ position, stale }: { position: TerminalPosition; stale: boolean }) {
   const paper = position.paper;
   const details = position.details;
   return <SectionCard title={`${position.symbol} · ${productLabel[position.product]}`}
@@ -171,7 +177,7 @@ function PositionDetails({ position }: { position: TerminalPosition }) {
     <dl className="terminal-account">
       <div><dt>Entry price</dt><dd>{display(position.entry)}</dd></div>
       <div><dt>{position.product === "spot" ? "Current bid" : "Futures mark price"}</dt>
-        <dd>{display(position.mark)} · {markLabel[position.freshness]}</dd></div>
+        <dd>{display(position.mark)} · {markLabel[stale && position.mark !== null ? "stale" : position.freshness]}</dd></div>
       {position.product === "usdm" && <div><dt>Executable price</dt><dd>{display(details?.executablePrice)}</dd></div>}
       <div><dt>Quantity</dt><dd>{display(position.quantity)}</dd></div>
       <div><dt>Position size · USDT</dt><dd>{display(position.exposure)}</dd></div>
@@ -181,6 +187,10 @@ function PositionDetails({ position }: { position: TerminalPosition }) {
       <div><dt>Take-profit</dt><dd>{display(position.takeProfit)}</dd></div>
       <div><dt>Strategy</dt><dd>{paper?.strategy ?? details?.strategy ?? "Unavailable"}</dd></div>
       <div><dt>Entered (UTC)</dt><dd>{formatTime(paper?.enteredAt ?? details?.enteredAt ?? null)}</dd></div>
+      {paper && <>
+        <div><dt>Status</dt><dd>{paper.state}</dd></div>
+        <div><dt>Exited (UTC)</dt><dd>{formatTime(paper.exitedAt)}</dd></div>
+      </>}
       {position.product === "usdm" && <>
         <div><dt>Leverage</dt><dd>{details?.leverage ? `${details.leverage}×` : "Unavailable"}</dd></div>
         <div><dt>Margin · USDT</dt><dd>{display(details?.margin)}</dd></div>
@@ -190,13 +200,15 @@ function PositionDetails({ position }: { position: TerminalPosition }) {
   </SectionCard>;
 }
 
-function CandleChart({ chart, position, now }: { chart: TerminalChart; position?: TerminalPosition; now: number }) {
+function CandleChart({ chart, position, now, staleSnapshot }: {
+  chart: TerminalChart; position?: TerminalPosition; now: number; staleSnapshot: boolean;
+}) {
   const bars = chart.candles;
   const endTime = bars.at(-1)?.closeTime ?? 0;
   const last = bars.at(-1);
   const start = bars[0]?.time ?? 0;
   const overlays = chart.overlays.filter((event) => event.kind === "sl" || event.kind === "tp" || event.time >= start && event.time <= endTime);
-  const price = position?.product === "spot" && position.freshness === "fresh" ? position.mark : null;
+  const price = !staleSnapshot && position?.product === "spot" && position.freshness === "fresh" ? position.mark : null;
   const values = [...bars.flatMap((bar) => [Number(bar.low), Number(bar.high)]), ...overlays.map((line) => Number(line.price)),
     ...(price === null ? [] : [Number(price)])];
   const min = Math.min(...values);
@@ -204,7 +216,7 @@ function CandleChart({ chart, position, now }: { chart: TerminalChart; position?
   const end = bars.at(-1)?.time ?? 0;
   const y = (price: string) => 6 + 88 * (max - Number(price)) / (max - min || 1);
   const x = (index: number) => 3 + 92 * index / (bars.length - 1 || 1);
-  const stale = chart.observedAt === null || now - chart.observedAt >= TERMINAL_CHART_MAX_AGE ||
+  const stale = staleSnapshot || chart.observedAt === null || now - chart.observedAt >= TERMINAL_CHART_MAX_AGE ||
     !!last && now - last.closeTime >= TERMINAL_CHART_MAX_AGE;
   const forming = !!last && now <= last.closeTime;
   const maxVolume = Math.max(1, ...bars.map((bar) => Number(bar.volume)));
@@ -222,7 +234,7 @@ function CandleChart({ chart, position, now }: { chart: TerminalChart; position?
     </div>
     {chart.marketMark !== undefined && <div className="terminal-chart-key">
       <span>Futures mark price {display(chart.marketMark?.price)}
-        {chart.marketMark && (now - chart.marketMark.time >= TERMINAL_CHART_MAX_AGE ? " · Stale" : " · Fresh")}</span>
+        {chart.marketMark && (staleSnapshot || now - chart.marketMark.time >= TERMINAL_CHART_MAX_AGE ? " · Stale" : " · Fresh")}</span>
       {chart.marketMark && <span>{formatTime(chart.marketMark.time)} UTC</span>}
       <span>Last traded price {display(last.close)}</span><span>Executable price unavailable</span>
     </div>}
@@ -314,9 +326,11 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
   const demo = projection?.source === "fixture";
   const positions = section === "positions";
   const selected = pageReady ? page?.rows.find((row) => row.id === chartId) : undefined;
+  const pageCount = Math.ceil((page?.total ?? 0) / TERMINAL_PAGE_SIZE);
+  const pageNumber = Math.floor(offset / TERMINAL_PAGE_SIZE) + 1;
   const intervalControls = <div className="terminal-intervals" aria-label="Chart interval">
     {TERMINAL_INTERVALS.map((item) => <button key={item} type="button" className="refresh-button"
-      aria-pressed={interval === item} onClick={() => setInterval(item)}>{item}</button>)}
+      aria-pressed={interval === item} onClick={() => setInterval(item)}>{intervalLabels[item]}</button>)}
     <button type="button" className="refresh-button" onClick={refreshChart}>Refresh chart</button>
   </div>;
   return <div className="overview-page">
@@ -341,7 +355,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
               aria-pressed={chartId === `usdm-${symbol}`} onClick={() => selectChart(`usdm-${symbol}`)}>{symbol}</button>)}
           </div>
           {chartId && intervalControls}
-          {chart && chart.positionId === chartId && chart.interval === interval ? <CandleChart chart={chart} now={projection.asOf} />
+          {chart && chart.positionId === chartId && chart.interval === interval
+            ? <CandleChart chart={chart} now={projection.asOf} staleSnapshot={!!error} />
             : <p>{!chartId ? "Select a contract during a running Spot paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
         </SectionCard>}
       </>}
@@ -383,17 +398,28 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
             : <div className="terminal-scroll"><LoadingState label="Loading positions page" /></div>}
           <div className="terminal-pagination">
             <span>{pageReady && (page.rows.length ? `${offset + 1}–${offset + page.rows.length} of ${page.total}` : "No positions on this page")}</span>
+            {pageCount > 1 && <form className="terminal-page-jump" key={offset} onSubmit={(event) => {
+              event.preventDefault();
+              const next = Number(new FormData(event.currentTarget).get("page"));
+              if (pageReady && Number.isSafeInteger(next) && next >= 1 && next <= pageCount && next !== pageNumber) {
+                movePage((next - 1) * TERMINAL_PAGE_SIZE);
+              }
+            }}>
+              <label>Page <input type="number" name="page" min={1} max={pageCount} defaultValue={pageNumber} disabled={!pageReady} required /></label>
+              <span>of {pageCount}</span>
+              <button type="submit" className="refresh-button" disabled={!pageReady}>Go</button>
+            </form>}
             <button type="button" className="refresh-button" disabled={!pageReady || !offset}
               onClick={() => movePage(Math.max(0, offset - TERMINAL_PAGE_SIZE))}>Previous</button>
             <button type="button" className="refresh-button" disabled={!pageReady || page.nextOffset === null}
               onClick={() => page.nextOffset !== null && movePage(page.nextOffset)}>Next</button>
           </div>
         </SectionCard>
-        {selected && <PositionDetails position={selected} />}
+        {selected && <PositionDetails position={selected} stale={!!error} />}
         <SectionCard title="Instrument chart" subtitle={demo ? "DEMO DATA · Simulated OHLCV" : "Binance Spot OHLCV · On request"}>
           {selected && intervalControls}
           {selected && chart && chart.positionId === selected.id && chart.interval === interval
-            ? <CandleChart chart={chart} position={selected} now={projection.asOf} />
+            ? <CandleChart chart={chart} position={selected} now={projection.asOf} staleSnapshot={!!error} />
             : <p className="terminal-chart-hint">{!selected ? "Select a position to view its chart."
               : chart === null || error ? "Chart unavailable." : "Loading chart…"}</p>}
         </SectionCard>
