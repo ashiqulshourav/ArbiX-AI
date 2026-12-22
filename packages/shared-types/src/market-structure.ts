@@ -1,6 +1,7 @@
 import type { BinanceInstrumentId } from "./binance-catalogue.js";
 import type { MarketObservation } from "./market-intelligence.js";
 import type { TerminalInterval } from "./terminal.js";
+import type { SmcZoneSettings, SmcZones } from "./smc-zones.js";
 
 export const MARKET_STRUCTURE_VERSION = 1;
 export const STRUCTURE_WINDOW_LIMIT = 5;
@@ -12,7 +13,7 @@ export const SWEEP_MAX_PENETRATION_BPS = 10_000;
 export const SWEEP_MAX_VOLUME_RATIO = 100;
 
 export interface StructureSettings { swingLeft: number; swingRight: number; breakCloses: number }
-export interface StructureOptions extends StructureSettings { sweep?: SweepSettings }
+export interface StructureOptions extends StructureSettings { sweep?: SweepSettings; zones?: SmcZoneSettings }
 export interface SweepSettings { minPenetrationBps: string; minVolumeRatio: string | null }
 export type StructureDirection = typeof STRUCTURE_DIRECTIONS[number];
 
@@ -59,7 +60,7 @@ export interface LiquiditySweeps {
   candidates: readonly UnconfirmedLiquiditySweep[];
 }
 
-export interface MarketStructure extends MarketObservation {
+export interface MarketStructureFrame extends MarketObservation {
   version: typeof MARKET_STRUCTURE_VERSION;
   id: BinanceInstrumentId;
   interval: TerminalInterval;
@@ -71,4 +72,9 @@ export interface MarketStructure extends MarketObservation {
   events: readonly StructureEvent[];
   pending: readonly PendingStructureBreak[];
   sweeps?: LiquiditySweeps;
+  zones?: SmcZones;
+}
+
+export interface MarketStructure extends MarketStructureFrame {
+  context?: MarketStructureFrame;
 }

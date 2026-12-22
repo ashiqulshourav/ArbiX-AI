@@ -65,6 +65,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
       "packages/shared-types/src/technical-indicators.ts",
       "packages/shared-types/src/market-regime.ts",
       "packages/shared-types/src/market-structure.ts",
+      "packages/shared-types/src/smc-zones.ts",
       "apps/dashboard/node_modules/vite/package.json",
     ]) write(join(checkout, file), "{}");
     spawnBuild.mockReset();

@@ -12,8 +12,10 @@ import { DEFAULT_INDICATOR_PERIODS, INDICATOR_PERIOD_LIMIT, type IndicatorPeriod
 import { MARKET_REGIMES, MARKET_REGIME_VERSION, REGIME_ALIGNMENTS, REGIME_REASONS,
   type MarketRegime, type RegimeFrame, type RegimeOptions } from "../../../packages/shared-types/src/market-regime";
 import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STRUCTURE_WINDOW_LIMIT,
-  type ConfirmedLiquiditySweep, type LiquiditySweeps, type MarketStructure, type StructureEvent, type StructureOptions,
+  type ConfirmedLiquiditySweep, type LiquiditySweeps, type MarketStructure, type MarketStructureFrame, type StructureBreak, type StructureEvent, type StructureOptions,
   type StructureSettings, type StructureSwing, type UnconfirmedLiquiditySweep } from "../../../packages/shared-types/src/market-structure";
+import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
+  type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -237,6 +239,14 @@ function decodeBreak(row: Record<string, unknown>, observedAt: number) {
     price: requirePositiveNumericString(row.price, "breaking close"), closedCount: requireCount(row.closedCount, "break closes") };
 }
 
+function decodeConfirmedBreak(row: Record<string, unknown>, observedAt: number, breakCloses: number): StructureBreak {
+  const evidence = decodeBreak(row, observedAt);
+  const confirmedAt = requireTimestamp(row.confirmedAt, "break confirmation time");
+  if (row.status !== "confirmed" || confirmedAt <= evidence.eventTime || confirmedAt > observedAt ||
+      evidence.closedCount !== breakCloses) throw new Error("Unexpected confirmed break.");
+  return { ...evidence, status: "confirmed", confirmedAt };
+}
+
 function decodeSweep(row: Record<string, unknown>, observedAt: number) {
   const side = requireOneOf(row.side, ["upper", "lower"] as const, "sweep side");
   const eventTime = requireTimestamp(row.eventTime, "sweep candle time");
@@ -284,7 +294,80 @@ function decodeLiquiditySweeps(value: unknown, observedAt: number): LiquiditySwe
   }) };
 }
 
-function decodeMarketStructure(value: unknown, id: MarketStructure["id"], interval: TerminalInterval): MarketStructure {
+function decodeZone(value: unknown, observedAt: number, breakCloses: number): SmcZone {
+  const row = requireRecord(value, "SMC zone");
+  const eventTime = requireTimestamp(row.eventTime, "zone event time");
+  const confirmedAt = requireTimestamp(row.confirmedAt, "zone confirmation time");
+  const status = requireOneOf(row.status, SMC_ZONE_STATUSES, "zone status");
+  const mitigatedAt = allowNull(row.mitigatedAt, requireTimestamp, "zone mitigation time");
+  const endedAt = allowNull(row.endedAt, requireTimestamp, "zone terminal time");
+  if (eventTime >= confirmedAt || confirmedAt > observedAt ||
+      mitigatedAt !== null && (mitigatedAt <= confirmedAt || mitigatedAt > observedAt) ||
+      endedAt !== null && (endedAt <= (mitigatedAt ?? confirmedAt) || endedAt > observedAt) ||
+      (endedAt !== null) !== (status === "invalidated" || status === "expired") ||
+      status === "active" && mitigatedAt !== null || status === "mitigated" && mitigatedAt === null) {
+    throw new Error("Unexpected SMC zone timing.");
+  }
+  const base = { id: requireNonEmptyString(row.id, "zone ID"), eventTime, confirmedAt, status, mitigatedAt, endedAt,
+    lower: requirePositiveNumericString(row.lower, "zone lower bound"), upper: requirePositiveNumericString(row.upper, "zone upper bound") };
+  if (row.kind === "liquidity") {
+    const side = requireOneOf(row.side, ["upper", "lower"] as const, "liquidity side");
+    const firstSwing = decodeSwing(requireRecord(row.firstSwing, "first equal swing"), observedAt);
+    const secondSwing = decodeSwing(requireRecord(row.secondSwing, "second equal swing"), observedAt);
+    if (firstSwing.kind !== (side === "upper" ? "SWING_HIGH" : "SWING_LOW") || firstSwing.kind !== secondSwing.kind ||
+        firstSwing.confirmedAt >= secondSwing.confirmedAt || secondSwing.eventTime !== eventTime || secondSwing.confirmedAt !== confirmedAt) {
+      throw new Error("Unexpected equal swing evidence.");
+    }
+    return { ...base, kind: "liquidity", side, firstSwing, secondSwing,
+      differenceBps: requireNonNegativeNumericString(row.differenceBps, "swing difference") };
+  }
+  const side = requireOneOf(row.side, ["bullish", "bearish"] as const, "zone side");
+  if (row.kind === "order-block") {
+    const signal = decodeConfirmedBreak(requireRecord(row.break, "order block break"), observedAt, breakCloses);
+    if (signal.direction !== side || eventTime < signal.reference.confirmedAt || signal.eventTime <= eventTime ||
+        signal.confirmedAt !== confirmedAt) throw new Error("Unexpected order block evidence.");
+    return { ...base, kind: "order-block", side, break: signal };
+  }
+  if (row.kind !== "fair-value-gap") throw new Error("Unexpected SMC zone kind.");
+  const firstCandle = requireTimestamp(row.firstCandle, "first gap candle");
+  const middleCandle = requireTimestamp(row.middleCandle, "middle gap candle");
+  if (firstCandle >= middleCandle || middleCandle >= eventTime) throw new Error("Unexpected gap evidence.");
+  return { ...base, kind: "fair-value-gap", side, firstCandle, middleCandle, gapBps: requirePositiveNumericString(row.gapBps, "gap width") };
+}
+
+function decodeSmcZones(value: unknown, observedAt: number, breakCloses: number): SmcZones {
+  const row = requireRecord(value, "SMC zones");
+  if (!Array.isArray(row.zones) || row.zones.length > 4 * TERMINAL_CANDLE_LIMIT) throw new Error("Invalid SMC zones response.");
+  const input = requireRecord(row.settings, "SMC zone settings");
+  const settings = { ...DEFAULT_SMC_ZONE_SETTINGS };
+  for (const key of Object.keys(settings) as (keyof SmcZoneSettings)[]) {
+    const count = requireCount(input[key], key);
+    const [min, max] = SMC_ZONE_LIMITS[key];
+    if (count < min || count > max) throw new Error("Unexpected SMC zone settings.");
+    settings[key] = count;
+  }
+  const range = allowNull(row.range, requireRecord, "SMC dealing range");
+  if (range === null) return { settings, zones: row.zones.map((item) => decodeZone(item, observedAt, breakCloses)), range };
+  const lowerSwing = decodeSwing(requireRecord(range.lowerSwing, "range swing low"), observedAt);
+  const upperSwing = decodeSwing(requireRecord(range.upperSwing, "range swing high"), observedAt);
+  const eventTime = requireTimestamp(range.eventTime, "range event time");
+  const confirmedAt = requireTimestamp(range.confirmedAt, "range confirmation time");
+  const endedAt = allowNull(range.endedAt, requireTimestamp, "range terminal time");
+  const status = requireOneOf(range.status, ["active", "invalidated", "expired"] as const, "range status");
+  if (lowerSwing.kind !== "SWING_LOW" || upperSwing.kind !== "SWING_HIGH" ||
+      eventTime !== Math.max(lowerSwing.eventTime, upperSwing.eventTime) ||
+      confirmedAt !== Math.max(lowerSwing.confirmedAt, upperSwing.confirmedAt) ||
+      endedAt !== null && (endedAt < confirmedAt || endedAt > observedAt) ||
+      (endedAt === null) !== (status === "active")) throw new Error("Unexpected range evidence.");
+  return { settings, zones: row.zones.map((item) => decodeZone(item, observedAt, breakCloses)),
+    range: { lowerSwing, upperSwing, eventTime, confirmedAt, endedAt, status,
+      midpoint: requirePositiveNumericString(range.midpoint, "range midpoint"),
+      equilibriumLow: requirePositiveNumericString(range.equilibriumLow, "equilibrium lower bound"),
+      equilibriumHigh: requirePositiveNumericString(range.equilibriumHigh, "equilibrium upper bound"),
+      location: requireOneOf(range.location, SMC_RANGE_LOCATIONS, "range location") } };
+}
+
+function decodeStructureFrame(value: unknown, id: MarketStructure["id"], interval: TerminalInterval): MarketStructureFrame {
   const row = requireRecord(value, "market structure");
   if (row.version !== MARKET_STRUCTURE_VERSION || row.id !== id || row.interval !== interval ||
       !Array.isArray(row.events) || row.events.length > 3 * TERMINAL_CANDLE_LIMIT ||
@@ -305,14 +388,11 @@ function decodeMarketStructure(value: unknown, id: MarketStructure["id"], interv
     closedThrough: allowNull(row.closedThrough, requireTimestamp, "structure candle time"),
     expiresAt: allowNull(row.expiresAt, requireTimestamp, "structure expiry"),
     ...(row.sweeps === undefined ? {} : { sweeps: decodeLiquiditySweeps(row.sweeps, observedAt) }),
+    ...(row.zones === undefined ? {} : { zones: decodeSmcZones(row.zones, observedAt, breakCloses) }),
     events: row.events.map((item): StructureEvent => {
       const event = requireRecord(item, "structure event");
       if (event.kind === "SWING_HIGH" || event.kind === "SWING_LOW") return decodeSwing(event, observedAt);
-      const evidence = decodeBreak(event, observedAt);
-      const confirmedAt = requireTimestamp(event.confirmedAt, "break confirmation time");
-      if (event.status !== "confirmed" || confirmedAt <= evidence.eventTime || confirmedAt > observedAt ||
-          evidence.closedCount !== breakCloses) throw new Error("Unexpected confirmed break.");
-      return { ...evidence, status: "confirmed", confirmedAt };
+      return decodeConfirmedBreak(event, observedAt, breakCloses);
     }),
     pending: row.pending.map((item) => {
       const event = requireRecord(item, "pending structure event");
@@ -322,6 +402,15 @@ function decodeMarketStructure(value: unknown, id: MarketStructure["id"], interv
       return { ...evidence, status: "unconfirmed", confirmedAt: null };
     }),
   };
+}
+
+function decodeMarketStructure(value: unknown, id: MarketStructure["id"], interval: TerminalInterval): MarketStructure {
+  const frame = decodeStructureFrame(value, id, interval);
+  const context = requireRecord(value, "market structure").context;
+  if (context === undefined) return frame;
+  const higher = requireOneOf(requireRecord(context, "SMC context").interval, TERMINAL_INTERVALS, "SMC context timeframe");
+  if (TERMINAL_INTERVALS.indexOf(higher) <= TERMINAL_INTERVALS.indexOf(interval)) throw new Error("Unexpected SMC context timeframe.");
+  return { ...frame, context: decodeStructureFrame(context, id, higher) };
 }
 
 function decodeMarketBook(value: unknown): MarketBook {
@@ -344,12 +433,13 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
     for (const [key, value] of Object.entries(regimeOptions.thresholds)) params.set(key, value);
   }
   if (structureSettings) {
-    const { sweep, ...settings } = structureSettings;
+    const { sweep, zones, ...settings } = structureSettings;
     for (const [key, value] of Object.entries(settings)) params.set(key, String(value));
     if (sweep) {
       params.set("sweepMinBps", sweep.minPenetrationBps);
       if (sweep.minVolumeRatio !== null) params.set("sweepMinVolumeRatio", sweep.minVolumeRatio);
     }
+    if (zones) for (const [key, value] of Object.entries(zones)) params.set(key, String(value));
   }
   return getApiJson(`/terminal/intelligence?${params}`, (value): MarketIntelligence => {
     const row = requireRecord(value, "market intelligence");

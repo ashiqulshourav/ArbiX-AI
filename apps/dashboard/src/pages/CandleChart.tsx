@@ -3,14 +3,16 @@ import type { ConfirmedLiquiditySweep, StructureEvent } from "../../../../packag
 import { StatusBadge } from "../components/ui";
 import { IndicatorPanel } from "./IndicatorPanel";
 import { liquiditySweepLabel, structureEventLabel } from "./MarketStructurePanel";
+import type { SmcChartBand } from "./SmcZonePanel";
 import { display, formatTime } from "./terminal-format";
 
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
-export function CandleChart({ chart, position, now, staleSnapshot, structureEvents, sweeps }: {
+export function CandleChart({ chart, position, now, staleSnapshot, structureEvents, sweeps, bands }: {
   chart: TerminalChart; position?: TerminalPosition; now: number; staleSnapshot: boolean;
   structureEvents?: readonly StructureEvent[];
   sweeps?: readonly ConfirmedLiquiditySweep[];
+  bands?: readonly SmcChartBand[];
 }) {
   const bars = chart.candles;
   const endTime = bars.at(-1)?.closeTime ?? 0;
@@ -51,6 +53,16 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
       <span>Last traded price {display(last.close)}</span><span>Executable price unavailable</span>
     </div>}
     <div className="terminal-plot" role="img" aria-label={`${chart.source === "fixture" ? "Fixture" : `Binance ${market}`} candlestick chart for ${chart.instrumentId}`}>
+      {!staleSnapshot && bands?.map((band) => {
+        if (Number(band.lower) > max || Number(band.upper) < min) return null;
+        const first = bars.findIndex((bar) => bar.time >= band.from);
+        if (first < 0) return null;
+        const top = Math.max(6, y(band.upper));
+        const bottom = Math.min(94, y(band.lower));
+        return <div key={band.id} className={`terminal-smc-band terminal-smc-band--${band.tone}`}
+          title={`${band.label} · ${band.lower}–${band.upper} · Confirmed ${formatTime(band.from)} UTC`}
+          style={{ left: `${x(first)}%`, top: `${top}%`, height: `${Math.max(0, bottom - top)}%` }} />;
+      })}
       {bars.map((bar, index) => <div className={`terminal-candle ${Number(bar.close) >= Number(bar.open) ? "terminal-candle--up" : "terminal-candle--down"}`}
         key={bar.time} title={`O ${bar.open} H ${bar.high} L ${bar.low} C ${bar.close} V ${bar.volume}`}
         style={{ left: `${x(index)}%`, top: `${y(bar.high)}%`, height: `${y(bar.low) - y(bar.high)}%` }}>

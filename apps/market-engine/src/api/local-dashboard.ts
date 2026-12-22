@@ -29,6 +29,7 @@ const dashboardInputs = [
   "packages/shared-types/src/technical-indicators.ts",
   "packages/shared-types/src/market-regime.ts",
   "packages/shared-types/src/market-structure.ts",
+  "packages/shared-types/src/smc-zones.ts",
 ];
 
 function dashboardDirectory(root: string, create: boolean, ...parts: string[]): string {

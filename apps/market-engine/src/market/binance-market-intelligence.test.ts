@@ -136,7 +136,9 @@ it("serves product-qualified demo intelligence through the existing terminal rou
     const regime = await app.inject(endpoint + "&interval=1h&context=4h&highAtrBps=100&lowAtrBps=30");
     expect(regime.json()).toMatchObject({ regime: { thresholds: { highAtrBps: "100", lowAtrBps: "30" },
       primary: { interval: "1h", source: "demo", evidence: { emaSlopeBps: expect.any(String) } },
-      context: { interval: "4h", source: "demo" } } });
+      context: { interval: "4h", source: "demo" } },
+      structure: { interval: "1h", zones: { zones: expect.arrayContaining([expect.objectContaining({ kind: "fair-value-gap" })]) },
+        context: { id: "binance:usdm:SOLUSDT", interval: "4h", source: "demo", zones: { settings: { minGapBps: 0 } } } } });
     expect((await app.inject(endpoint + "&interval=1h&context=5m")).statusCode).toBe(400);
     expect((await app.inject(endpoint + "&interval=1h&context=4h&context=1d")).statusCode).toBe(400);
     expect((await app.inject(endpoint + "&lowAtrBps=150&highAtrBps=150")).statusCode).toBe(400);
@@ -149,6 +151,11 @@ it("serves product-qualified demo intelligence through the existing terminal rou
         candidates: expect.arrayContaining([expect.objectContaining({ status: "rejected", reason: "penetration-below-minimum" })]) } },
     });
     expect((await app.inject(endpoint + "&sweepMinVolumeRatio=0")).statusCode).toBe(400);
+    expect((await app.inject(endpoint + "&minGapBps=10&zoneExpiryBars=1&context=1d")).json()).toMatchObject({
+      structure: { zones: { settings: { minGapBps: 10, zoneExpiryBars: 1 } },
+        context: { interval: "1d", zones: { settings: { minGapBps: 10, zoneExpiryBars: 1 } } } },
+    });
+    expect((await app.inject(endpoint + "&blockLookback=0")).statusCode).toBe(400);
     expect((await app.inject("/terminal/intelligence?id=unknown")).statusCode).toBe(404);
     expect((await app.inject("/terminal/catalogue?q=SOL")).json().rows[0].market.source).toBe("demo");
   } finally { await app.close(); }
@@ -177,11 +184,12 @@ it("uses only same-product cached context, adds no retrieval and expires the ove
     expect(await service.detail(spotId, "1h", undefined, { context: "4h" })).toMatchObject({ regime: {
       primary: { id: spotId, evidence: { closedPrice: "100" } },
       context: { id: spotId, interval: "4h", evidence: { closedPrice: "100" } },
-    }, structure: { id: spotId, source: "cached" } });
+    }, structure: { id: spotId, source: "cached", context: { id: spotId, interval: "4h", source: "cached", freshness: "fresh" } } });
     expect(await service.detail(futuresId, "1h", undefined, { context: "4h" })).toMatchObject({ regime: {
       primary: { id: futuresId, evidence: { closedPrice: "90" } },
       context: { id: futuresId, interval: "4h", source: "unavailable", regime: "UNKNOWN" }, alignment: "unavailable",
-    }, structure: { id: futuresId, source: "cached" } });
+    }, structure: { id: futuresId, source: "cached", context: { id: futuresId, interval: "4h", source: "unavailable",
+      freshness: "missing", zones: { zones: [], range: null } } } });
     expect((await service.screen(catalogue(query, now), "all", false)).rows.map((row) => row.regime?.id)).toEqual([spotId, futuresId]);
     vi.setSystemTime(now + 30_000);
     expect((await service.screen(catalogue(query, now), "all", false)).rows.map((row) => row.regime?.reason))

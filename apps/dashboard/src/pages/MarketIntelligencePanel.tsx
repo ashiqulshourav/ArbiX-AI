@@ -6,11 +6,13 @@ import { DEFAULT_STRUCTURE_SETTINGS, DEFAULT_SWEEP_SETTINGS, STRUCTURE_WINDOW_LI
   type StructureOptions, type StructureSettings } from "../../../../packages/shared-types/src/market-structure";
 import { DEFAULT_INDICATOR_PERIODS, INDICATOR_PERIOD_LIMIT, type IndicatorPeriods } from "../../../../packages/shared-types/src/technical-indicators";
 import { TERMINAL_INTERVALS, type TerminalInterval } from "../../../../packages/shared-types/src/terminal";
+import { DEFAULT_SMC_ZONE_SETTINGS, SMC_ZONE_LIMITS, type SmcZoneSettings } from "../../../../packages/shared-types/src/smc-zones";
 import { loadMarketIntelligence } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { CandleChart } from "./CandleChart";
 import { MarketRegimePanel, useMarketEvidenceClock } from "./MarketRegimePanel";
 import { LiquiditySweepPanel, MarketStructurePanel } from "./MarketStructurePanel";
+import { marketSmcBands, smcLayerLabels, SmcZonePanel, type SmcLayers } from "./SmcZonePanel";
 import { display, formatTime, marketSourceLabel } from "./terminal-format";
 
 function label(value: MarketObservation) {
@@ -24,6 +26,14 @@ const thresholdLabels: Record<keyof RegimeThresholds, string> = {
 const thresholdNames = Object.keys(thresholdLabels) as (keyof RegimeThresholds)[];
 const structureLabels = { swingLeft: "Left candles", swingRight: "Right candles", breakCloses: "Consecutive break closes" } as const;
 const structureNames = Object.keys(structureLabels) as (keyof StructureSettings)[];
+const zoneLabels: Record<keyof SmcZoneSettings, string> = {
+  minGapBps: "Minimum gap (bps)", blockLookback: "Order block lookback (bars)", equalSwingBps: "Equal swing tolerance (bps)",
+  swingPairBars: "Swing-pair lookback (bars)", equilibriumBps: "Equilibrium half-width (bps of range)", zoneExpiryBars: "Zone lifetime (bars)",
+};
+const zoneKeys = Object.keys(zoneLabels) as (keyof SmcZoneSettings)[];
+const layersList = Object.keys(smcLayerLabels) as (keyof SmcLayers)[];
+const defaultLayers: SmcLayers = { structure: true, sweeps: true, "fair-value-gap": true, "order-block": true,
+  liquidity: true, range: true, higher: false };
 
 export function MarketIntelligencePanel({ instrument, onRegime }: {
   instrument: BinanceCatalogueInstrument;
@@ -35,6 +45,7 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
   const [context, setContext] = useState<TerminalInterval>();
   const [thresholds, setThresholds] = useState<RegimeThresholds>();
   const [structureSettings, setStructureSettings] = useState<StructureOptions>();
+  const [layers, setLayers] = useState<SmcLayers>(defaultLayers);
   const [thresholdError, setThresholdError] = useState<string>();
   const [result, setResult] = useState<{ key: string; value?: MarketIntelligence; error?: string; receivedAt?: number }>();
   const contextIntervals = TERMINAL_INTERVALS.slice(TERMINAL_INTERVALS.indexOf(interval) + 1);
@@ -57,8 +68,12 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
   const current = result?.key === key ? result : undefined;
   const value = current?.value;
   const structure = value?.structure;
-  const now = useMarketEvidenceClock([structure]);
+  const higherStructure = structure?.context;
+  const now = useMarketEvidenceClock([structure, higherStructure]);
   const structureExpired = typeof structure?.expiresAt === "number" && now >= structure.expiresAt;
+  const higherExpired = typeof higherStructure?.expiresAt === "number" && now >= higherStructure.expiresAt;
+  const bands = [...marketSmcBands(structureExpired ? undefined : structure, layers),
+    ...marketSmcBands(!layers.higher || higherExpired ? undefined : higherStructure, layers)];
   const pct = (amount: string | null) => amount === null ? "Unavailable" : `${display(amount)}%`;
   const unit = instrument.product === "spot" ? "Spot" : "USDⓈ-M Futures";
   return <SectionCard title={`${symbol} · ${unit} intelligence`}>
@@ -81,7 +96,7 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
       <button type="submit" className="refresh-button">Apply periods</button>
     </form>
     <div className="terminal-catalogue-filters">
-      <label>Regime context <select value={contextInterval ?? ""} disabled={!contextIntervals.length}
+      <label>Higher timeframe context <select value={contextInterval ?? ""} disabled={!contextIntervals.length}
         onChange={(event) => setContext((event.target.value || undefined) as TerminalInterval | undefined)}>
         <option value="">No higher timeframe</option>
         {contextIntervals.map((frame) => <option key={frame} value={frame}>{frame.endsWith("m") ? frame : frame.toUpperCase()}</option>)}
@@ -128,7 +143,7 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
             minPenetrationBps !== current.minPenetrationBps || minVolumeRatio !== current.minVolumeRatio) {
           const sweep = minPenetrationBps !== DEFAULT_SWEEP_SETTINGS.minPenetrationBps || minVolumeRatio !== null
             ? { minPenetrationBps, minVolumeRatio } : undefined;
-          setStructureSettings({ ...next, sweep });
+          setStructureSettings({ ...next, sweep, zones: structureSettings?.zones });
         }
       }}>
         {structureNames.map((name) => <label key={name}>{structureLabels[name]}
@@ -141,6 +156,29 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
           <input name="sweepMinVolumeRatio" type="number" min="0.000001" max={SWEEP_MAX_VOLUME_RATIO} step="0.000001" placeholder="Optional" />
         </label>
         <button type="submit" className="refresh-button">Apply structure settings</button>
+      </form>
+    </details>
+    <details>
+      <summary>SMC zone settings</summary>
+      <form className="terminal-catalogue-filters" onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        const zones = { ...DEFAULT_SMC_ZONE_SETTINGS };
+        for (const key of zoneKeys) {
+          const value = Number(fields.get(key));
+          const [min, max] = SMC_ZONE_LIMITS[key];
+          if (!Number.isInteger(value) || value < min || value > max) return;
+          zones[key] = value;
+        }
+        if (zoneKeys.some((key) => zones[key] !== (structureSettings?.zones ?? DEFAULT_SMC_ZONE_SETTINGS)[key])) {
+          setStructureSettings({ ...(structureSettings ?? DEFAULT_STRUCTURE_SETTINGS), zones });
+        }
+      }}>
+        {zoneKeys.map((key) => <label key={key}>{zoneLabels[key]}
+          <input name={key} type="number" min={SMC_ZONE_LIMITS[key][0]} max={SMC_ZONE_LIMITS[key][1]} required
+            defaultValue={DEFAULT_SMC_ZONE_SETTINGS[key]} />
+        </label>)}
+        <button type="submit" className="refresh-button">Apply zone settings</button>
       </form>
     </details>
     {!current && <LoadingState label="Loading market intelligence" />}
@@ -169,8 +207,17 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
       {value.regime ? <MarketRegimePanel value={value.regime} /> : <p>Market regime · UNKNOWN · Evidence unavailable</p>}
       {structure ? <MarketStructurePanel value={structure} expired={structureExpired} /> : <p>Market structure unavailable.</p>}
       {structure?.sweeps && <LiquiditySweepPanel value={structure} expired={structureExpired} />}
-      <CandleChart structureEvents={structureExpired ? undefined : structure?.events}
-        sweeps={structureExpired ? undefined : structure?.sweeps?.confirmed}
+      {structure?.zones && <SmcZonePanel value={structure} expired={structureExpired} />}
+      {higherStructure && <SmcZonePanel value={higherStructure} expired={higherExpired} higher />}
+      {structure && <fieldset className="terminal-smc-layers">
+        <legend>SMC chart layers</legend>
+        {layersList.map((key) => <label key={key}>
+          <input type="checkbox" checked={layers[key]} disabled={key === "higher" && !higherStructure}
+            onChange={(event) => setLayers({ ...layers, [key]: event.target.checked })} />{smcLayerLabels[key]}
+        </label>)}
+      </fieldset>}
+      <CandleChart structureEvents={layers.structure && !structureExpired ? structure?.events : undefined}
+        sweeps={layers.sweeps && !structureExpired ? structure?.sweeps?.confirmed : undefined} bands={bands}
         now={current.receivedAt ?? Date.now()} staleSnapshot={value.series.freshness !== "fresh"} chart={{
         instrumentId: id, positionId: id, interval, candles: value.series.candles, observedAt: value.series.observedAt, overlays: [],
         source: value.series.source === "demo" ? "fixture" : value.series.source === "unavailable" ? "unavailable" : "binance",

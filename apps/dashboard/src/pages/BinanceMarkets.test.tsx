@@ -89,7 +89,7 @@ it("shows a selected market regime, updates only that row, and requests context 
   expect(detail.getByText(/Observed .* UTC/)).toBeTruthy();
   expect(spot.queryByText("No evaluated candles")).toBeNull();
   expect(futures.getByText("No evaluated candles")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Regime context"), { target: { value: "4h" } });
+  fireEvent.change(screen.getByLabelText("Higher timeframe context"), { target: { value: "4h" } });
   expect(await screen.findByRole("heading", { name: /Higher timeframe .*4h/ })).toBeTruthy();
   fireEvent.click(screen.getByText("Regime thresholds"));
   fireEvent.change(screen.getByLabelText("High ATR (bps)"), { target: { value: "100" } });
@@ -215,6 +215,48 @@ it("labels provisional breaks and hides expired structure evidence", async () =>
   expect(screen.getByText(/Candle observation expired/)).toBeTruthy();
   expect(screen.queryByText(/Unconfirmed Bullish BOS/)).toBeNull();
   expect(screen.queryByRole("list", { name: "Recent confirmed structure events" })).toBeNull();
+  await demo.close();
+});
+
+it("shows zone evidence and separate higher context, and toggles chart layers without a request", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.UTC(2026, 11, 22, 12, 0, 1));
+  const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const fetcher = vi.fn(async (path: string) => {
+    const { pathname, searchParams } = new URL(path, "http://localhost");
+    if (!pathname.endsWith("/intelligence")) return Response.json(binanceCatalogueFixture(readBinanceCatalogueQuery(searchParams)!));
+    const interval = searchParams.get("interval") as TerminalInterval;
+    return Response.json(await demo.detail(searchParams.get("id")!, interval, undefined,
+      { context: readRegimeContext(searchParams, interval) ?? undefined }, readStructureSettings(searchParams)!));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<BinanceMarkets />);
+  fireEvent.click(await screen.findByRole("button", { name: "SOLUSDT Spot market details" }));
+  const primary = within(await screen.findByRole("region", { name: "SMC zones" }));
+  expect(primary.getByText("DEMO · fresh")).toBeTruthy();
+  expect(primary.getAllByText(/Event .* UTC · Confirmed .* UTC/).length).toBeGreaterThan(0);
+  expect(primary.getAllByText(/bps · First candle .* UTC/).length).toBeGreaterThan(0);
+  const chart = within(screen.getByRole("img", { name: "Fixture candlestick chart for binance:spot:SOLUSDT" }));
+  expect(chart.getAllByTitle(/fair value gap · 1h · .*Confirmed/).length).toBeGreaterThan(0);
+  const layers = within(screen.getByRole("group", { name: "SMC chart layers" }));
+  fireEvent.click(layers.getByRole("checkbox", { name: "Fair value gaps" }));
+  expect(chart.queryAllByTitle(/fair value gap ·/)).toHaveLength(0);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(layers.getByRole("checkbox", { name: "Fair value gaps" }));
+  fireEvent.change(screen.getByLabelText("Higher timeframe context"), { target: { value: "4h" } });
+  const higher = within(await screen.findByRole("region", { name: "Higher-timeframe SMC" }));
+  expect(higher.getByText("4h")).toBeTruthy();
+  expect(screen.queryAllByTitle(/fair value gap · 4h ·/)).toHaveLength(0);
+  fireEvent.click(screen.getByRole("checkbox", { name: "Higher-timeframe zones" }));
+  expect(screen.getAllByTitle(/fair value gap · 4h ·/).length).toBeGreaterThan(0);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByText("SMC zone settings"));
+  fireEvent.change(screen.getByLabelText("Minimum gap (bps)"), { target: { value: "10000" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply zone settings" }));
+  await screen.findByRole("region", { name: "Higher-timeframe SMC" });
+  expect(screen.queryAllByTitle(/fair value gap ·/)).toHaveLength(0);
+  expect(new URL(fetcher.mock.lastCall![0], "http://localhost").searchParams.get("minGapBps")).toBe("10000");
+  expect(fetcher).toHaveBeenCalledTimes(4);
   await demo.close();
 });
 

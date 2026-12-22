@@ -92,6 +92,13 @@
 .terminal-structure-marker--bearish { color: #f6465d; }
 .terminal-sweep-marker { color: var(--muted); }
 .terminal-sweep-marker span { border: 1px solid var(--line-strong); border-radius: 3px; }
+.terminal-smc-band { position: absolute; right: 3%; min-height: 2px; color: var(--muted);
+  border-block: 1px solid color-mix(in srgb, currentColor 44%, transparent);
+  background: color-mix(in srgb, currentColor 14%, transparent); }
+.terminal-smc-band--upper { color: #e17082; }
+.terminal-smc-band--lower { color: #2ebd85; }
+.terminal-smc-layers { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; }
+.terminal-smc-layers label { display: inline-flex; align-items: center; gap: 4px; }
 .terminal-structure-events { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 0; list-style: none; font-size: 12px; }
 .terminal-structure-events small { display: block; color: var(--muted); }
 .terminal-intervals { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }

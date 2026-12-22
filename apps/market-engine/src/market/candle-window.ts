@@ -24,6 +24,7 @@ export function marketCandleStart(time: number, interval: TerminalInterval, offs
 export interface ClosedCandle {
   time: number;
   closeTime: number;
+  open: Decimal;
   close: Decimal;
   high: Decimal;
   low: Decimal;
@@ -62,7 +63,7 @@ function parseWindow(candles: readonly TerminalCandle[], interval: TerminalInter
         if (![high, low, open, close, volume].every((number) => number.isFinite()) || low.lte(0) || high.lt(low) ||
             open.lt(low) || open.gt(high) || close.lt(low) || close.gt(high) || volume.lt(0)) return invalid;
         if (previous !== undefined) gaps += index - previous - 1;
-        closed.push({ time, closeTime, high, low, close, volume });
+        closed.push({ time, closeTime, open, high, low, close, volume });
       }
       previous = index;
     }

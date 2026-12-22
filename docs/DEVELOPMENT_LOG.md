@@ -379,3 +379,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added upper and lower sweeps against previously confirmed swings. Closed-candle evidence includes event and confirmation times, the swept level, penetration and pivot-bounded volume. Markets plots confirmed sweeps and keeps rejected and provisional candidates visible separately.
 - On base `dc4103c`, 22 engine and 18 dashboard tests passed serially, with all affected typechecks passing. No preview, feed or execution ran as part of verification. Browser review and real-market evidence remain pending. Phase 6C fair value gaps are next. [Verification](TESTING_AND_ACCEPTANCE.md#phase-6b-smc-liquidity-sweep-detection)
+
+## 2026-12-22 | Phase 6C Complete SMC Foundation
+
+- Finished the read-only SMC projection with order blocks, fair value gaps, equal-swing liquidity, dealing ranges, explicit zone lifecycle and optional same-product higher-timeframe context. Markets shows confirmation evidence and independently switchable chart layers.
+- On base `f17eb95`, 36 engine and 19 dashboard tests passed serially, with all affected typechecks passing. Browser review, real-market calibration and strategy acceptance remain open. The next task is causal strategy evidence replay. [Verification](TESTING_AND_ACCEPTANCE.md#phase-6c-complete-smc-foundation)

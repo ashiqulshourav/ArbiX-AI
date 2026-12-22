@@ -1,14 +1,13 @@
 import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { MARKET_INTELLIGENCE_VERSION, regimeFrameAt, type BinanceCatalogueInstrument, type BinanceCataloguePage,
-  type BinanceInstrumentId, type IndicatorPeriods, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
-  type StructureOptions, type TechnicalIndicators, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
+  type BinanceInstrumentId, type IndicatorPeriods, type MarketCandles, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
+  type StructureOptions, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
 import { OrderBook, type OrderBookSnapshot } from "../orderbook/order-book.js";
 import { BinanceChartData } from "./binance-chart-data.js";
 import { marketCandleIndex } from "./candle-window.js";
 import { classifyMarketRegime } from "./market-regime.js";
 import { summarizeMarketStructure } from "./market-structure.js";
-import { summarizeIndicators } from "./technical-indicators.js";
 import type { createBinanceCatalogue } from "./binance-catalogue.js";
 import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK_MAX_AGE_MS,
   SHARED_BOOK_MAX_AGE_MS, spreadMetrics, summarizeBook, summarizeCandles } from "./market-features.js";
@@ -138,7 +137,7 @@ export class BinanceMarketIntelligence {
     const context = regimeOptions?.context;
     if (this.catalogue.source === "fixture") {
       const demo = this.demo(row, interval, quantity, openPosition, now, periods);
-      const higher = context ? summarizeIndicators(this.demoCandles(row, context, now), context, now, now, "demo", periods) : undefined;
+      const higher = context ? summarizeCandles(this.demoCandles(row, context, now), context, now, now, "demo", periods) : undefined;
       return this.withAnalysis(demo, now, regimeOptions, higher, structureSettings);
     }
     const previous = this.charts.peek(row.symbol, interval, row.product);
@@ -167,21 +166,23 @@ export class BinanceMarketIntelligence {
       : summarizeBook(cachedDepth?.snapshot ?? null, cachedDepth?.observedAt ?? null, asOf,
         newDepth ? "live" : cachedDepth ? "cached" : "unavailable", quantity);
     const contextCandles = context && this.charts.peek(row.symbol, context, row.product);
-    const higher = context ? summarizeIndicators(contextCandles ? contextCandles.candles : [], context, asOf,
+    const higher = context ? summarizeCandles(contextCandles ? contextCandles.candles : [], context, asOf,
       contextCandles ? contextCandles.observedAt : null, contextCandles ? "cached" : "unavailable", periods) : undefined;
     return this.withAnalysis({ version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: this.ticker(row, asOf, false), book, openPosition,
       series: summarizeCandles(candles?.candles ?? [], interval, asOf, candles?.observedAt ?? null,
         !candles ? "unavailable" : candles.candles === previous?.candles ? "cached" : "live", periods) }, asOf, regimeOptions, higher, structureSettings);
   }
 
-  private withAnalysis(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: TechnicalIndicators,
+  private withAnalysis(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: MarketCandles,
     structureSettings?: StructureOptions): MarketIntelligence {
     const regime = classifyMarketRegime(result.id, result.series.interval, result.series.indicators, now, options?.thresholds,
-      options?.context ? { interval: options.context, indicators: higher } : undefined);
+      higher ? { interval: higher.interval, indicators: higher.indicators } : undefined);
     this.regimeOverview.delete(result.id);
     this.regimeOverview.set(result.id, regime.primary);
     if (this.regimeOverview.size > regimeOverviewLimit) this.regimeOverview.delete(this.regimeOverview.keys().next().value!);
-    return { ...result, regime, structure: summarizeMarketStructure(result.id, result.series, now, structureSettings) };
+    const structure = summarizeMarketStructure(result.id, result.series, now, structureSettings);
+    if (higher) structure.context = summarizeMarketStructure(result.id, higher, now, structureSettings);
+    return { ...result, regime, structure };
   }
 
   private ticker(row: BinanceCatalogueInstrument, now: number, updated: boolean): MarketTicker | null {

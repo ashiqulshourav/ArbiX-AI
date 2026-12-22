@@ -1,16 +1,17 @@
 import { Decimal } from "decimal.js";
-import { DEFAULT_INDICATOR_PERIODS, DEFAULT_STRUCTURE_SETTINGS, DEFAULT_SWEEP_SETTINGS, MARKET_STRUCTURE_VERSION,
+import { DEFAULT_INDICATOR_PERIODS, DEFAULT_SMC_ZONE_SETTINGS, DEFAULT_STRUCTURE_SETTINGS, DEFAULT_SWEEP_SETTINGS, MARKET_STRUCTURE_VERSION,
   STRUCTURE_WINDOW_LIMIT, SWEEP_MAX_PENETRATION_BPS, SWEEP_MAX_VOLUME_RATIO, type BinanceInstrumentId,
   type ConfirmedLiquiditySweep, type UnconfirmedLiquiditySweep, type LiquiditySweeps,
-  type MarketCandles, type MarketStructure, type PendingStructureBreak, type StructureDirection, type StructureEvent,
+  type MarketCandles, type MarketStructure, type PendingStructureBreak, type SmcZoneSettings, type SmcZones, type StructureDirection, type StructureEvent,
   type StructureOptions, type StructureSettings, type StructureSwing, type SweepSettings } from "@arbix/shared-types";
 import { inspectCandleWindow, type ClosedCandle } from "./candle-window.js";
+import { projectSmcZones, readSmcZoneSettings, sameSmcZoneSettings } from "./smc-zones.js";
 
 const swingLifetime = 24;
 const directionLifetime = 16;
 type Bias = Exclude<StructureDirection, "undetermined">;
 type Watch = { swing: StructureSwing; candle: ClosedCandle; pivot: number; index: number; attempt?: { first: ClosedCandle; count: number } };
-type Projection = Pick<MarketStructure, "status" | "direction" | "events" | "pending"> & { sweeps: LiquiditySweeps };
+type Projection = Pick<MarketStructure, "status" | "direction" | "events" | "pending"> & { sweeps: LiquiditySweeps; zones: SmcZones };
 const projections = new WeakMap<readonly ClosedCandle[], { settings: StructureSettings; sweep: SweepSettings; value: Projection }>();
 
 function readSweepLimit(params: URLSearchParams, key: string, max: number, allowZero: boolean): string | null | undefined {
@@ -32,10 +33,11 @@ export function readStructureSettings(params: URLSearchParams): StructureOptions
   }
   const minPenetrationBps = readSweepLimit(params, "sweepMinBps", SWEEP_MAX_PENETRATION_BPS, true);
   const minVolumeRatio = readSweepLimit(params, "sweepMinVolumeRatio", SWEEP_MAX_VOLUME_RATIO, false);
-  if (minPenetrationBps === null || minVolumeRatio === null) return null;
-  if (minPenetrationBps === undefined && minVolumeRatio === undefined) return settings;
-  return { ...settings, sweep: { minPenetrationBps: minPenetrationBps ?? DEFAULT_SWEEP_SETTINGS.minPenetrationBps,
-    minVolumeRatio: minVolumeRatio ?? null } };
+  const zones = readSmcZoneSettings(params);
+  if (minPenetrationBps === null || minVolumeRatio === null || zones === null) return null;
+  const sweep = minPenetrationBps !== undefined || minVolumeRatio !== undefined
+    ? { minPenetrationBps: minPenetrationBps ?? DEFAULT_SWEEP_SETTINGS.minPenetrationBps, minVolumeRatio: minVolumeRatio ?? null } : undefined;
+  return { ...settings, ...(sweep && { sweep }), ...(zones && { zones }) };
 }
 
 function beyond(watch: Watch, close: ClosedCandle["close"], side: Bias): boolean {
@@ -77,12 +79,12 @@ function evaluateSweep(watch: Watch, candles: readonly ClosedCandle[], index: nu
   return { ...evidence, status: "confirmed", confirmedAt: evaluatedAt };
 }
 
-function project(candles: readonly ClosedCandle[], settings: StructureSettings, sweep: SweepSettings): Projection {
+function project(candles: readonly ClosedCandle[], settings: StructureSettings, sweep: SweepSettings, zones: SmcZoneSettings): Projection {
   const { swingLeft, swingRight, breakCloses } = settings;
   const cached = projections.get(candles);
   if (cached?.settings.swingLeft === swingLeft && cached.settings.swingRight === swingRight &&
       cached.settings.breakCloses === breakCloses && cached.sweep.minPenetrationBps === sweep.minPenetrationBps &&
-      cached.sweep.minVolumeRatio === sweep.minVolumeRatio) return cached.value;
+      cached.sweep.minVolumeRatio === sweep.minVolumeRatio && sameSmcZoneSettings(cached.value.zones.settings, zones)) return cached.value;
   // Only publish break labels once all possible reference and direction history is present.
   const firstPublishable = swingLeft + swingRight + swingLifetime + directionLifetime;
   const sides = ["bullish", "bearish"] as const;
@@ -150,7 +152,8 @@ function project(candles: readonly ClosedCandle[], settings: StructureSettings, 
     if (watch?.attempt) pending.push({ ...breakEvidence(watch, directionAt(last), side), status: "unconfirmed", confirmedAt: null });
   }
   const value: Projection = { status: ready ? "ready" : "insufficient-history", direction: ready ? directionAt(last) : null,
-    events, pending, sweeps: { settings: { ...sweep }, confirmed, candidates } };
+    events, pending, sweeps: { settings: { ...sweep }, confirmed, candidates },
+    zones: projectSmcZones(candles, events, confirmed, zones, swingLeft + swingRight) };
   projections.set(candles, { settings: { ...settings }, sweep: value.sweeps.settings, value });
   return value;
 }
@@ -159,13 +162,14 @@ export function summarizeMarketStructure(id: BinanceInstrumentId, series: Pick<M
   "interval" | "candles" | "observedAt" | "source" | "freshness">, now: number,
   options: StructureOptions = DEFAULT_STRUCTURE_SETTINGS): MarketStructure {
   const { interval, candles, observedAt, source, freshness } = series;
-  const { sweep = DEFAULT_SWEEP_SETTINGS, ...settings } = options;
+  const { sweep = DEFAULT_SWEEP_SETTINGS, zones = DEFAULT_SMC_ZONE_SETTINGS, ...settings } = options;
   const base = { version: MARKET_STRUCTURE_VERSION, id, interval, settings, source, observedAt, closedThrough: null,
-    expiresAt: null, direction: null, events: [], pending: [], sweeps: { settings: sweep, confirmed: [], candidates: [] } } as const;
+    expiresAt: null, direction: null, events: [], pending: [], sweeps: { settings: sweep, confirmed: [], candidates: [] },
+    zones: { settings: zones, zones: [], range: null } } as const;
   if (freshness !== "fresh") return { ...base, freshness, status: freshness };
   if (observedAt === null || !candles.length) return { ...base, freshness: "missing", status: "missing" };
   const snapshot = inspectCandleWindow(candles, interval, now, observedAt);
   if (snapshot.freshness !== "fresh") return { ...base, freshness: snapshot.freshness, status: snapshot.freshness };
   return { ...base, freshness: "fresh", closedThrough: snapshot.latest?.closeTime ?? null, expiresAt: snapshot.expiresAt,
-    ...project(snapshot.window.closed, settings, sweep) };
+    ...project(snapshot.window.closed, settings, sweep, zones) };
 }

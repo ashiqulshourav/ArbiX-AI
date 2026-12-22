@@ -1,5 +1,36 @@
 # Testing and acceptance
 
+## Phase 6C complete SMC foundation
+
+**Implemented and offline-verified** on the uncommitted worktree based on clean `f17eb95`.
+
+| Check | Result |
+| --- | --- |
+| Market engine | **36 focused serial tests passed.** Verified bullish and bearish three-candle gaps in all eight intervals, third-close confirmation and strict boundaries, opposing-candle selection for BOS and CHOCH order blocks, equal-swing pool deduplication, confirmed sweep mitigation, dealing range bands, expiry and invalidation precedence, stable evidence across prefixes and rollover, stale and discontinuous input rejection, same-product cached context and dashboard artifact fingerprinting. |
+| Dashboard | **19 focused serial tests passed.** Verified zone source and evidence, confirmation timestamps, zone settings on the existing detail path, local chart toggles without fetching, independently rendered higher-timeframe context, and existing market and terminal charts. |
+| Typechecks | Shared types, market engine and dashboard passed sequentially. |
+| Operations | The canonical port 5173 was free at the final check. No launcher, dashboard build, exchange request, paper trade or preview port was used. |
+
+```powershell
+Push-Location apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/market/smc-zones.test.ts src/market/market-structure.test.ts src/market/binance-market-intelligence.test.ts src/api/local-dashboard.test.ts --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism
+Pop-Location
+Push-Location packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/market-engine
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+Push-Location apps/dashboard
+node ./node_modules/typescript/bin/tsc --noEmit
+Pop-Location
+```
+
+Operator visual review, parameter calibration on real-market data and strategy acceptance remain pending. Zones are reconstructed from the bounded candle window. The current dealing range can change when a newer swing confirms, and higher-timeframe evidence is unavailable when its same-product cache is missing or stale. [Detection and lifecycle rules](architecture.md#phase-6c-complete-smc-foundation) · [Preview procedure](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
 ## Phase 6B SMC liquidity sweep detection
 
 **Implemented and offline-verified** on the uncommitted worktree based on clean `dc4103c`.
