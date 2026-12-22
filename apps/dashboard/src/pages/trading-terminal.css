@@ -1,0 +1,94 @@
+.terminal-shell { min-height: 100vh; }
+
+.terminal-header {
+  min-height: 62px;
+  padding: 0 32px;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.terminal-brand { font-size: 20px; font-weight: 800; letter-spacing: -.035em; color: var(--text); }
+.terminal-brand span { margin-left: 3px; color: #f0b90b; }
+.terminal-header nav { flex: 1; display: flex; flex-wrap: wrap; gap: 24px; }
+.terminal-header nav a { padding: 21px 0 19px; color: var(--muted); border-bottom: 2px solid transparent; }
+.terminal-header nav a.active { border-color: #f0b90b; color: var(--text); }
+
+.terminal-title { display: flex; align-items: end; justify-content: space-between; gap: 16px; }
+.terminal-title h1 { margin: 5px 0 0; letter-spacing: -.035em; font-size: clamp(28px, 4vw, 44px); }
+.terminal-title p { margin: 0; color: #f0b90b; letter-spacing: .14em; font-weight: 700; font-size: 11px; }
+.terminal-title > span, .terminal-count, .terminal-pagination, .terminal-chart-hint { color: var(--muted); }
+.terminal-metrics, .terminal-accounts { display: grid; gap: 16px; }
+.terminal-metrics { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.terminal-accounts { grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); }
+.terminal-account { margin: 0; }
+.terminal-account div { display: flex; gap: 16px; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.terminal-account div:last-child { border-bottom: 0; }
+.terminal-account dt { color: var(--muted); }
+.terminal-account dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+.terminal-scroll {
+  height: 378px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  scrollbar-gutter: stable;
+}
+.terminal-table { min-width: 1120px; font-variant-numeric: tabular-nums; }
+.terminal-row {
+  display: grid;
+  grid-template-columns: 145px 74px repeat(8, minmax(86px, 1fr)) 100px;
+  align-items: center;
+  padding: 0 12px;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.terminal-row--heading { position: sticky; top: 0; z-index: 1; height: 32px; background: var(--surface-raised); color: var(--muted); }
+.terminal-row-space { position: relative; }
+.terminal-row--position { position: absolute; inset-inline: 0; }
+.terminal-row--position:hover { background: var(--surface-raised); }
+.terminal-instrument {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--text);
+  display: grid;
+  text-align: left;
+  cursor: pointer;
+}
+.terminal-instrument[aria-pressed="true"] { color: #f0b90b; }
+.terminal-instrument small { color: var(--muted); }
+.terminal-pagination { display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding-top: 12px; }
+.terminal-pagination span { margin-right: auto; }
+
+.terminal-plot {
+  height: clamp(195px, 28vh, 300px);
+  position: relative;
+  overflow: hidden;
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: repeating-linear-gradient(to bottom, transparent 0 calc(20% - 1px), var(--line) calc(20% - 1px) 20%);
+}
+.terminal-candle { position: absolute; width: 1px; background: currentColor; }
+.terminal-candle span { position: absolute; display: block; left: 50%; width: clamp(3px, 1.2vw, 9px); min-height: 2px; transform: translateX(-50%); background: currentColor; }
+.terminal-candle--up, .terminal-overlay--tp { color: #2ebd85; }
+.terminal-candle--down, .terminal-overlay--sl { color: #f6465d; }
+.terminal-overlay { position: absolute; right: 0; border-top: 1px dashed currentColor; display: flex; justify-content: flex-end; }
+.terminal-overlay--entry { color: #7da6ff; }
+.terminal-overlay--exit { color: #f0b90b; }
+.terminal-overlay span { background: var(--surface); padding: 1px 6px; font-size: 11px; white-space: nowrap; }
+.terminal-time-axis, .terminal-chart-key { font-size: 12px; color: var(--muted); display: flex; gap: 14px; }
+.terminal-time-axis { justify-content: space-between; }
+.terminal-chart-key { flex-wrap: wrap; margin-top: 12px; }
+.terminal-chart-key strong { color: var(--text); }
+
+@media (max-width: 660px) {
+  .terminal-header { padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
+  .terminal-header nav { gap: 12px; order: 2; flex-basis: 100%; }
+  .terminal-header nav a { padding: 5px 0; }
+  .terminal-title { align-items: start; flex-direction: column; }
+}

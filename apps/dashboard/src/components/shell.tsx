@@ -14,6 +14,7 @@ import { ExchangeStatus, StatusBadge } from "./ui";
 
 const navigation: Array<{ label: string; path: string; icon: IconName }> = [
   { label: "Overview", path: "/", icon: "overview" },
+  { label: "Trading Terminal", path: "/terminal", icon: "activity" },
   { label: "Markets", path: "/markets", icon: "markets" },
   { label: "Arbitrage Scanner", path: "/scanner", icon: "scanner" },
   { label: "Order Books", path: "/order-books", icon: "books" },

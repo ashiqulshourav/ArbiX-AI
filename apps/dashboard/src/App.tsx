@@ -8,11 +8,13 @@ import { PaperTrading } from "./pages/PaperTrading";
 import { PaperExecutionMonitor } from "./pages/PaperExecutionMonitor";
 import { RiskManagement } from "./pages/RiskManagement";
 import { SystemMonitor } from "./pages/SystemMonitor";
+import { TradingTerminal } from "./pages/TradingTerminal";
 
 export function App() {
   return (
     <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Routes>
+        <Route path="terminal/*" element={<TradingTerminal />} />
         <Route element={<DashboardShell />}>
           <Route index element={<Overview />} />
           <Route path="markets" element={<Markets />} />

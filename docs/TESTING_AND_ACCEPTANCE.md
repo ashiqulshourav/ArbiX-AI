@@ -1036,3 +1036,24 @@ pnpm --filter @arbix/dashboard typecheck
 ```
 
 The first typecheck exposed a fee parser type inference error. The first dashboard regression run exposed a missing accessible table name. Both checks passed after correction. No live exchange requests, public feeds, application restart, build, credentials, trades or trial ran. The previously prepared dashboard belongs to the earlier source inputs. Prepare and verify a fresh build only for a later approved launch. PAPER-03 execution acceptance and OPS-02 remain pending.
+
+## Phase 1 read-only trading terminal
+
+Offline verification on the worktree based on `e370f8c`. All portfolio, position, candle and risk decision values in this verification came from deterministic fixtures.
+
+| Check | Actual result |
+| --- | --- |
+| Engine and prebuilt-only dashboard verification | **13 serial tests passed.** The fixture API returned one bounded projection, reached all 100 rows across four pages, and distinguished Spot and Futures BTCUSDT and stale and unavailable marks. Checked malformed requests, chart overlays, and rejection of a terminal POST. Existing prebuilt verification accepted the current inputs and refused invalid artifacts in fixtures. |
+| Futures risk evaluator | Included in the 13 engine tests. Verified default NORMAL, lowest eligible leverage, MEDIUM evidence checks, scoped HIGH approval and expiry, missing stop protection, stale inputs, stressed funding and loss, liquidation buffer, lot limits, insufficient processing capacity, and the USD 50 ceiling. |
+| Terminal and legacy dashboard shell | **16 serial tests passed.** The terminal showed separate balances and consolidated P&L, reached the final fixture page with at most 12 rows mounted, and plotted a selected Futures instrument with four overlays. It used one request channel and paused hidden-tab refresh. Legacy shell regressions passed. |
+| Typechecks | Market engine, dashboard and shared types passed sequentially. |
+
+```powershell
+pnpm --filter @arbix/market-engine exec vitest run src/api/terminal-fixture.test.ts src/risk/futures-risk-and-leverage-manager.test.ts src/api/local-dashboard.test.ts --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/dashboard exec vitest run src/pages/TradingTerminal.test.tsx src/components/shell.test.tsx --pool=threads --maxWorkers=1 --no-file-parallelism
+pnpm --filter @arbix/market-engine typecheck
+pnpm --filter @arbix/dashboard typecheck
+pnpm --filter @arbix/shared-types typecheck
+```
+
+An initial dashboard test exposed pagination controls being remounted during page changes. The controls now remain mounted during loading. An initial engine typecheck exposed a fixture test inference error and passed after the annotation fix. No application or exchange connection was opened, and no build or financial write ran. Browser paint performance and live-feed scale were outside this verification. The leverage evaluator has no application admission hook or durable decision writer. Phase 2 requires separate approval. PAPER-03 execution acceptance and OPS-02 remain pending.

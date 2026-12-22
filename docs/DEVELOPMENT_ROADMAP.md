@@ -25,6 +25,8 @@ Published phase labels come from Git or the implementation handoff. The roadmap 
 
 ## Current gate and near-term sequence
 
+**Binance trading terminal Phase 1 is implemented for read-only fixtures.** The 100-position sample exercises pagination and virtualization without setting an admission limit. The standalone Futures policy evaluator exercises NORMAL, MEDIUM and HIGH against versioned evidence. Phase 2 requires separate approval for Spot paper positions, guarded persistence and recovery. Futures position, funding and margin integration remains a later milestone, with its own acceptance. [Architecture](ARCHITECTURE.md#binance-trading-terminal-foundation) · [Phase 1 verification](TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)
+
 **OPS-02 remains IMPLEMENTED / TESTED with extended acceptance pending.** The latest 30-minute BTC run passed all ten dashboard checkpoints and failed the RSS growth gate at 74.78 MiB against 64 MiB. The earlier runner pass lacks matching dashboard evidence. The proxy pooling fix has offline evidence. Follow the approved preflight and stage sequence. A single `btc30` run must pass the runner and dashboard gates before `btceth2h`, followed by `btcethsol24h` after the 2-hour stage passes. Each stage retains the runbook's freshness, outage, resource, drill, dashboard and teardown criteria. [Latest review](TESTING_AND_ACCEPTANCE.md#ops-02-observer-rss-follow-up) · [Operator runbook](OPS_02_PUBLIC_SOAK.md)
 
 ### What current evidence supports

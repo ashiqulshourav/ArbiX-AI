@@ -295,6 +295,12 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 
 [Monitor verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-monitor) · [Market Economics verification](docs/TESTING_AND_ACCEPTANCE.md#paper-execution-market-economics)
 
+### Trading Terminal fixture preview
+
+Open **Trading Terminal** from the legacy dashboard. The portfolio is at `/terminal` and the Positions page is at `/terminal/positions`. Both are labeled **DEMO DATA** and work with the engine STOPPED. Use the [read-only preview procedure](docs/PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off) for an isolated preview after preparing and verifying the current dashboard bundle.
+
+The portfolio shows separate Binance Spot and USDⓈ-M Futures balances and P&L, plus a consolidated valuation when marks are available. Positions are paginated and virtualized. The 100 rows are demonstration data. Select a position to view its fixture candlesticks with entry, exit, stop-loss and take-profit overlays. The terminal reads one bounded projection around once per second while visible. [Phase 1 verification](docs/TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)
+
 ### Read-only dashboard preview
 
 Use `ARBIX_READ_ONLY_PREVIEW=1` with the Windows launcher, a verified dashboard prebuild, and a fresh isolated SQLite ledger. The shared controls show **Read-only preview** and disable **Start**. The API rejects direct Start requests with HTTP 409 before discovery, and PAPER-01 stays disabled even if opted in by the shell. Stop and Emergency stop retain their existing protections. Open `/paper-execution` to inspect the unavailable Market Economics state without opening exchange connections. [Preview launch and shutdown](docs/PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off)

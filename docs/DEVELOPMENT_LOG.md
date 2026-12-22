@@ -315,3 +315,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added opt-in standard estimates and configurable BTC/USDT and ETH/USDT fee rows with separate buy and sell maker and taker rates. The interactive API requires fee evidence before PAPER-03 Start. The existing monitor shows fee provenance, and new execution contexts store the fees used for sizing, partial fills, settlement and recovery.
 - On the worktree based on `938fcaf`, 29 engine and five dashboard cases passed serially, and both packages typechecked. The published standard estimates were reviewed against official sources. No personal rates, feeds, trades, builds or trial launches were observed. The previous preflight stays archived. PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#explicit-binance-and-bybit-spot-fees)
+
+## 2026-12-22 | Binance trading terminal Phase 1
+
+- Added product-qualified instrument IDs, a fixture portfolio projection and a separate terminal. The Positions page uses 30-row API pages and a 12-row rendered window. The selected candle chart reads through the same one-second channel. The legacy runtime and ledger retain their existing entry points.
+- Added a standalone, read-only Futures risk policy evaluator for NORMAL, MEDIUM and scoped HIGH decisions. Durability and admission integration remain future work. On the worktree based on `e370f8c`, 13 engine and 16 dashboard cases passed serially. Phase 2, PAPER-03 execution acceptance and OPS-02 remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal)

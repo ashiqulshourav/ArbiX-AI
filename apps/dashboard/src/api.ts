@@ -1,3 +1,8 @@
+import {
+  terminalInstrumentId, TERMINAL_PAGE_SIZE,
+  type TerminalAccountProjection, type TerminalChart, type TerminalPosition, type TerminalProjection,
+} from "../../../packages/shared-types/src/terminal";
+
 export type ExchangeId = "binance" | "bybit" | "okx";
 export type MarketExchangeId = ExchangeId | "gate";
 
@@ -1275,6 +1280,85 @@ export async function getApiJson<T>(
     throw new Error(`${path}: ${body}`);
   }
   return decode(value);
+}
+
+const terminalFreshness = ["fresh", "stale", "unavailable"] as const;
+
+function decodeTerminalProjection(value: unknown): TerminalProjection {
+  const snapshot = requireRecord(value, "terminal projection");
+  const summary = (value: unknown) => {
+    const row = requireRecord(value, "terminal account");
+    return { equity: allowNull(row.equity, requireNumericString, "equity"), realizedPnl: requireNumericString(row.realizedPnl, "realized P&L"),
+      unrealizedPnl: allowNull(row.unrealizedPnl, requireNumericString, "unrealized P&L"),
+      freshness: requireOneOf(row.freshness, terminalFreshness, "valuation freshness") };
+  };
+  const account = (value: unknown): TerminalAccountProjection => {
+    const row = requireRecord(value, "terminal account");
+    return { ...summary(row), balance: requireNumericString(row.balance, "account balance"),
+      tradingFees: requireNonNegativeNumericString(row.tradingFees, "trading fees"),
+      fundingPnl: requireNumericString(row.fundingPnl, "funding P&L"),
+      availableMargin: allowNull(row.availableMargin, requireNumericString, "available margin") };
+  };
+  const page = allowNull(snapshot.positions, requireRecord, "terminal positions");
+  const rows: TerminalPosition[] = [];
+  if (page) {
+    if (!Array.isArray(page.rows) || page.rows.length > TERMINAL_PAGE_SIZE) throw new Error("Invalid terminal page.");
+    for (const value of page.rows) {
+      const row = requireRecord(value, "position");
+      const product = requireOneOf(row.product, ["spot", "usdm"] as const, "market type");
+      const symbol = requireString(row.symbol, "position symbol");
+      const instrumentId = terminalInstrumentId(product, symbol);
+      if (row.instrumentId !== instrumentId) throw new Error("Invalid position instrument.");
+      rows.push({
+        id: requireNonEmptyString(row.id, "position id"), instrumentId, product, symbol,
+        side: requireOneOf(row.side, ["LONG", "SHORT"] as const, "position side"),
+        entry: requirePositiveNumericString(row.entry, "entry price"), mark: allowNull(row.mark, requirePositiveNumericString, "mark"),
+        quantity: requirePositiveNumericString(row.quantity, "position quantity"), exposure: allowNull(row.exposure, requireNumericString, "exposure"),
+        unrealizedPnl: allowNull(row.unrealizedPnl, requireNumericString, "unrealized P&L"),
+        stopLoss: requirePositiveNumericString(row.stopLoss, "stop-loss"), takeProfit: requirePositiveNumericString(row.takeProfit, "take-profit"),
+        liquidationPrice: allowNull(row.liquidationPrice, requirePositiveNumericString, "liquidation price"),
+        freshness: requireOneOf(row.freshness, terminalFreshness, "mark freshness"),
+      });
+    }
+  }
+  const readChart = (value: unknown): TerminalChart => {
+    const chart = requireRecord(value, "terminal chart");
+    if (!Array.isArray(chart.candles) || chart.candles.length > 120 || !Array.isArray(chart.overlays) || chart.overlays.length > 4) {
+      throw new Error("Invalid chart size.");
+    }
+    const instrumentId = requireString(chart.instrumentId, "chart instrument");
+    const [, product, symbol] = instrumentId.split(":");
+    const key = terminalInstrumentId(requireOneOf(product, ["spot", "usdm"] as const, "chart product"), symbol ?? "");
+    if (instrumentId !== key) throw new Error("Invalid chart instrument.");
+    return {
+      positionId: requireString(chart.positionId, "chart position"), instrumentId: key,
+      candles: chart.candles.map((value: unknown) => {
+        const bar = requireRecord(value, "candle");
+        return { time: requireTimestamp(bar.time, "candle time"), open: requirePositiveNumericString(bar.open, "open"),
+          high: requirePositiveNumericString(bar.high, "high"), low: requirePositiveNumericString(bar.low, "low"),
+          close: requirePositiveNumericString(bar.close, "close") };
+      }),
+      overlays: chart.overlays.map((value: unknown) => {
+        const overlay = requireRecord(value, "chart overlay");
+        return { kind: requireOneOf(overlay.kind, ["entry", "exit", "sl", "tp"] as const, "overlay kind"),
+          price: requirePositiveNumericString(overlay.price, "overlay price"), time: requireTimestamp(overlay.time, "overlay time") };
+      }),
+    };
+  };
+  return {
+    source: requireOneOf(snapshot.source, ["fixture"] as const, "terminal source"), asOf: requireTimestamp(snapshot.asOf, "update time"),
+    spot: account(snapshot.spot), futures: account(snapshot.futures), total: summary(snapshot.total),
+    positions: page && { rows, offset: requireCount(page.offset, "page offset"), total: requireCount(page.total, "position count"),
+      nextOffset: allowNull(page.nextOffset, requireCount, "next page") },
+    ...(snapshot.chart === undefined ? {} : { chart: allowNull(snapshot.chart, readChart, "terminal chart") }),
+  };
+}
+
+export function loadTerminalProjection(offset: number | undefined, chartId: string | undefined, signal: AbortSignal) {
+  const query = new URLSearchParams();
+  if (offset !== undefined) query.set("offset", String(offset));
+  if (chartId !== undefined) query.set("chart", chartId);
+  return getApiJson(`/terminal${query.size ? `?${query}` : ""}`, decodeTerminalProjection, signal);
 }
 
 export type EngineControlAction = "start" | "stop" | "emergency-stop" | "reset-emergency-stop";

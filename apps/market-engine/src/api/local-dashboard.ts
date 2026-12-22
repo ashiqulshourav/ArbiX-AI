@@ -14,7 +14,7 @@ import { readOnlyPreviewEnabled } from "./server-config.js";
 export const LOCAL_DASHBOARD_PORT = 5173;
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
-const pages = ["/", "/markets", "/scanner", "/order-books", "/paper-trading", "/paper-execution", "/risk", "/system"];
+const pages = ["/", "/markets", "/scanner", "/order-books", "/paper-trading", "/paper-execution", "/risk", "/system", "/terminal", "/terminal/positions"];
 const assetTypes: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 const prebuiltDirectory = "arbix-paper-03-dashboard";
 const receiptFile = "build-receipt.json";
@@ -23,7 +23,7 @@ const preparationCommand = "pnpm --filter @arbix/market-engine exec node --impor
 const dashboardInputs = [
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json",
   "apps/dashboard/package.json", "apps/dashboard/index.html", "apps/dashboard/tsconfig.json",
-  "apps/dashboard/vite.config.ts", "apps/dashboard/src",
+  "apps/dashboard/vite.config.ts", "apps/dashboard/src", "packages/shared-types/src/terminal.ts",
 ];
 
 function dashboardDirectory(root: string, create: boolean, ...parts: string[]): string {

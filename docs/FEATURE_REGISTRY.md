@@ -18,6 +18,11 @@ Use one delivery status and a separate evidence status.
 
 ## Implemented capabilities
 
+| Binance trading terminal foundation | Implementation | Verification | Evidence |
+| --- | --- | --- | --- |
+| Read-only portfolio, positions and chart | IMPLEMENTED for fixtures | TESTED offline | [Phase 1 verification](TESTING_AND_ACCEPTANCE.md#phase-1-read-only-trading-terminal) |
+| Futures Risk and Leverage Manager | IMPLEMENTED as a standalone policy evaluator | TESTED with deterministic inputs | Runtime admission, durable stops and decisions, and account-specific margin validation remain pending. [Architecture](ARCHITECTURE.md#binance-trading-terminal-foundation) |
+
 | ID | Feature and purpose | Delivery | Evidence | Source | Tests | Dependencies | Limits and remaining work | Last verified commit |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | SDK-01 | Shared market and adapter contracts | IMPLEMENTED | — | [Types](../packages/shared-types/src/index.ts), [Interface](../packages/exchange-interface/src/index.ts) | Package typecheck | TypeScript | Runtime clients use engine-local contracts. Reuse requires explicit mapping. | — |

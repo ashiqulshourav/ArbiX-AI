@@ -55,7 +55,7 @@ describe("local PAPER-03 dashboard artifacts", () => {
     for (const file of [
       "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json",
       "apps/dashboard/package.json", "apps/dashboard/index.html", "apps/dashboard/tsconfig.json",
-      "apps/dashboard/vite.config.ts", "apps/dashboard/src/main.tsx",
+      "apps/dashboard/vite.config.ts", "apps/dashboard/src/main.tsx", "packages/shared-types/src/terminal.ts",
       "apps/dashboard/node_modules/vite/package.json",
     ]) write(join(checkout, file), "{}");
     spawnBuild.mockReset();

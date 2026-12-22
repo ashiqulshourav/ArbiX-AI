@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import type { MarketEngineRuntime } from "../runtime/market-engine-runtime.js";
 import { mountLocalDashboard } from "./local-dashboard.js";
+import { terminalFixture } from "./terminal-fixture.js";
 
 export function buildApiApp(
   runtime?: MarketEngineRuntime,
@@ -10,6 +11,15 @@ export function buildApiApp(
     logger: false,
   });
   const prefix = dashboardDirectory === undefined ? "" : "/api";
+
+  app.get<{ Querystring: { offset?: string; chart?: string } }>(`${prefix}/terminal`, (request, reply) => {
+    const { offset, chart } = request.query;
+    if ((offset !== undefined && (!/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
+        (chart !== undefined && !/^fixture-\d{1,12}$/.test(chart))) {
+      return reply.code(400).send({ error: "Invalid terminal page or chart." });
+    }
+    return reply.header("Cache-Control", "no-store").send(terminalFixture(Date.now(), offset === undefined ? undefined : Number(offset), chart));
+  });
 
   app.get(`${prefix}/health`, async () => ({
     status: "ok",
