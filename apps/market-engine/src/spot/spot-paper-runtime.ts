@@ -40,6 +40,7 @@ interface SpotOptions {
   resourceAvailable?: () => boolean;
   chartData?: BinanceChartData;
   entryGuard?: (exposure: string, loss: string, now: number) => string | null;
+  operatorGuard?: (input: Parameters<import("../portfolio/paper-operator-settings.js").PaperOperatorSettings["entryGate"]>[0]) => string | null;
   exitProtection?: (now: number) => boolean;
   onSample?: (now: number) => void;
   researchEntries?: ResearchWorkspace["approvedSpot"];
@@ -286,10 +287,12 @@ export class SpotPaperRuntime {
       }
       const account = this.ledger.account();
       let exposure = new Decimal(0);
+      let committed = new Decimal(0);
       for (const open of this.ledger.openPositions()) {
         const mark = this.states.get(open.symbol)?.bid;
         if (!mark || now - mark.time > bookAge || this.manager.getConnectionState("binance", open.symbol) !== "connected") return;
         exposure = exposure.plus(Decimal.max(open.costBasis, mark.value.mul(open.quantity)));
+        committed = committed.plus(open.costBasis);
       }
       const instrumentId = terminalInstrumentId("spot", symbol.replace("/", ""));
       const researchEntries = this.options.researchEntries?.(instrumentId, now) ?? [];
@@ -340,7 +343,11 @@ export class SpotPaperRuntime {
           }
         }
         const entryCost = fill.input.toFixed();
-        const gate = this.options.sessionEntry?.(now) ?? this.options.entryGuard?.(entryCost, fill.input.minus(proceeds(stressed)).toFixed(), now);
+        const loss = fill.input.minus(proceeds(stressed)).toFixed();
+        const gate = this.options.sessionEntry?.(now) ?? this.options.entryGuard?.(entryCost, loss, now) ?? this.options.operatorGuard?.({
+          product: "spot", id: instrumentId, strategy: strategy.id, now, observedAt: observed,
+          committed: committed.plus(entryCost).toFixed(), exposure: Decimal.max(entryCost, quantity.mul(bid)).toFixed(), loss,
+        });
         if (gate) {
           watch("BUY", conditional, strategy.name, evidence, gate, stop.toFixed(), target.toFixed(), signalExpiry);
           continue;
@@ -504,6 +511,10 @@ export class SpotPaperRuntime {
       },
     };
   }
+
+  availableCash() { return this.ledger.account().cash; }
+  performance(now: number) { return this.ledger.performance(now); }
+  fills(offset: number) { return this.ledger.fills(offset); }
 
   async chart(id: string, interval: TerminalInterval, periods?: IndicatorPeriods): Promise<TerminalChart | null> {
     const signal = !this.options.readOnly && (this.mode === "running" || this.mode === "recovering")

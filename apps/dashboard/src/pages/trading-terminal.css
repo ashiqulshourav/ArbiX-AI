@@ -153,3 +153,21 @@
 .trading-session-limits input {
   max-width: 5.5rem;
 }
+
+.portfolio-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 20px; margin: 0; }
+.portfolio-summary > div { padding-block: 7px; border-bottom: 1px solid var(--line); }
+.portfolio-summary dt { color: var(--muted); font-size: 12px; }
+.portfolio-summary dd { margin: 3px 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.portfolio-summary dd:first-letter { text-transform: uppercase; }
+.paper-equity-line { color: var(--accent, #2ebd85); animation: equity-reveal 220ms ease-out both; }
+@keyframes equity-reveal { from { opacity: .35; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .paper-equity-line { animation: none; } }
+.operator-policy { display: grid; gap: 12px; margin-top: 14px; }
+.operator-policy fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.operator-policy legend { padding-inline: 6px; font-weight: 600; }
+.operator-policy-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.operator-policy-fields label { display: grid; gap: 4px; color: var(--muted); }
+.operator-policy-fields :is(input, select, textarea) { width: 100%; min-height: 34px; padding: 6px 8px; border: 1px solid var(--line-strong);
+  border-radius: 6px; background: var(--surface-raised); color: var(--text); font: inherit; }
+.operator-policy-fields textarea { min-height: 50px; resize: vertical; }
+.operator-policy-flags { display: flex; flex-wrap: wrap; gap: 6px 18px; }

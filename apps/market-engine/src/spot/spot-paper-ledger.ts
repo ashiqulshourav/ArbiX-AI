@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
-import type { TerminalDailyActivity, TerminalInterval, TerminalPaperOverview } from "@arbix/shared-types";
+import { TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalInterval, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
+import { fillPage, paperPerformance, utcDayStart } from "../portfolio/paper-performance.js";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
@@ -111,7 +112,7 @@ export class SpotPaperLedger {
   private readonly active = new Map<string, SpotPosition>();
   private state: SpotState;
   private total: number;
-  private daily?: TerminalDailyActivity;
+  private daily?: ReturnType<typeof paperPerformance>;
   private dust = new Decimal(0);
   private closedCount = 0;
   private closedNet = new Decimal(0);
@@ -297,26 +298,21 @@ export class SpotPaperLedger {
   }
 
   dailyActivity(now: number): TerminalDailyActivity {
-    const dayMs = 86_400_000;
-    const start = Math.floor(now / dayMs) * dayMs;
-    const end = start + dayMs;
-    const utcDate = new Date(start).toISOString().slice(0, 10);
-    if (this.daily?.utcDate === utcDate) return this.daily;
+    return this.performance(now).days[0]!;
+  }
+
+  performance(now: number) {
+    if (this.daily?.today === utcDayStart(now)) return this.daily;
     const db = this.database.connection;
     const positions = db.prepare(`SELECT payload FROM spot_positions WHERE id IN (
       SELECT position_id FROM spot_fills WHERE side = 'sell' AND observed_at >= ? AND observed_at < ?)`);
     const receipts = db.prepare(`SELECT side, observed_at, quantity, notional, fee_asset, fee_amount, fee_quote
       FROM spot_fills WHERE position_id = ? AND observed_at < ? ORDER BY id`);
-    let total = 0;
-    let profitable = 0;
-    let losing = 0;
-    let net = new Decimal(0);
+    return this.daily = paperPerformance(now, (start, end, record) => {
     for (const { payload } of positions.iterate(start, end) as Iterable<{ payload: string }>) {
       const position = JSON.parse(payload) as SpotPosition;
       if (position.exitedAt !== null && position.exitedAt >= start && position.exitedAt < end) {
-        total++;
-        if (new Decimal(position.realized).gt(0)) profitable++;
-        if (new Decimal(position.realized).lt(0)) losing++;
+        record(position.exitedAt, "0", position.realized);
       }
       const base = position.symbol.split("/")[0]!;
       let inventory = new Decimal(0);
@@ -333,14 +329,23 @@ export class SpotPaperLedger {
         });
         inventory = remaining;
         basis = basis.minus(basisUsed);
-        if (fill.observed_at >= start) net = net.plus(proceeds).minus(basisUsed);
+        if (fill.observed_at >= start) record(fill.observed_at, proceeds.minus(basisUsed));
       }
       if (position.dust && position.exitedAt !== null && position.exitedAt >= start && position.exitedAt < end) {
-        net = net.minus(position.dust.costBasis);
+        record(position.exitedAt, new Decimal(position.dust.costBasis).neg());
       }
     }
-    return this.daily = { utcDate, total, profitable, losing, realizedNetPnl: net.toFixed(),
-      winRate: total ? new Decimal(profitable).div(total).mul(100).toFixed(2) : null };
+    });
+  }
+
+  fills(offset: number): TerminalPaperFillPage {
+    const rows = this.database.connection.prepare(`SELECT f.position_id,f.observed_at,f.side,f.quantity,f.notional,f.fee_asset,f.fee_amount,p.symbol
+      FROM spot_fills f JOIN spot_positions p ON p.id=f.position_id ORDER BY f.id DESC LIMIT ? OFFSET ?`)
+      .all(TERMINAL_PAGE_SIZE + 1, offset) as { position_id: number; observed_at: number; side: string; quantity: string;
+        notional: string; fee_asset: string; fee_amount: string; symbol: string }[];
+    return fillPage(offset, rows.map((row) => ({ positionId: `spot-${row.position_id}`, instrumentId: `binance:spot:${row.symbol.replace("/", "")}`,
+      at: row.observed_at, kind: row.side, quantity: row.quantity, price: new Decimal(row.notional).div(row.quantity).toFixed(),
+      fee: row.fee_amount, feeAsset: row.fee_asset, net: null })));
   }
 
   enter(position: Omit<SpotPosition, "id">, fill: SpotFill, exposure: Decimal): void {

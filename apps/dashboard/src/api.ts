@@ -1,7 +1,8 @@
 import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
   type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPaperControl, type TerminalPaperOverview,
-  TRADING_SESSION_STATES, type TerminalPosition, type TerminalProjection, type TradingSessionView,
+  TRADING_SESSION_STATES, type PaperOperatorPolicy, type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
+  type TerminalPosition, type TerminalProduct, type TerminalProjection, type TradingSessionView,
 } from "../../../packages/shared-types/src/terminal";
 import {
   BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_REASONS, binanceInstrumentId,
@@ -787,6 +788,7 @@ function decodeTradingSession(value: unknown): TradingSessionView {
   const session = requireRecord(value, "paper session");
   if (session.liveEnabled !== false) throw new Error("Unexpected live trading gate state.");
   const research = session.research === undefined ? undefined : requireRecord(session.research, "guarded research profile");
+  const limits = session.limits === undefined ? undefined : requireRecord(session.limits, "operator session limits");
   return { state: requireOneOf(session.state, TRADING_SESSION_STATES, "session state"),
     entries: requireCount(session.entries, "filled entries"), openPositions: requireCount(session.openPositions, "open positions"),
     startedAt: allowNull(session.startedAt, requireTimestamp, "session start"), endsAt: allowNull(session.endsAt, requireTimestamp, "session deadline"),
@@ -794,10 +796,20 @@ function decodeTradingSession(value: unknown): TradingSessionView {
     liveEnabled: false,
     marketReady: requireBoolean(session.marketReady, "market readiness"), canRecover: requireBoolean(session.canRecover, "can recover"),
     canReset: requireBoolean(session.canReset, "can reset"),
+    ...(limits && { limits: { maxMinutes: allowNull(limits.maxMinutes, requireCount, "maximum minutes"),
+      maxEntries: allowNull(limits.maxEntries, requireCount, "maximum entries") } }),
     ...(research && { research: { maxMinutes: requireCount(research.maxMinutes, "maximum research minutes"),
       maxEntries: requireCount(research.maxEntries, "maximum research entries"),
       closed: requireCount(research.closed, "closed research positions"), net: requireNumericString(research.net, "closed research net"),
       dustBtc: requireNonNegativeNumericString(research.dustBtc, "non-spendable BTC remainder") } }) };
+}
+
+function decodeDaily(input: unknown): TerminalDailyActivity {
+  const daily = requireRecord(input, "daily activity");
+  return { utcDate: requireNonEmptyString(daily.utcDate, "activity date"), total: requireCount(daily.total, "closed trades"),
+    profitable: requireCount(daily.profitable, "profitable trades"), losing: requireCount(daily.losing, "losing trades"),
+    realizedNetPnl: requireNumericString(daily.realizedNetPnl, "daily realized P&L"),
+    winRate: allowNull(daily.winRate, requireNonNegativeNumericString, "win rate") };
 }
 
 function decodeTerminalProjection(value: unknown): TerminalProjection {
@@ -865,13 +877,16 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   };
   const page = allowNull(snapshot.positions, requireRecord, "terminal positions");
   const rows = page ? list(page.rows, TERMINAL_PAGE_SIZE).map(readPosition) : [];
+  const product = page?.product === undefined ? undefined : requireOneOf(page.product, ["spot", "usdm"] as const, "positions product");
+  if (product && rows.some((row) => row.product !== product)) throw new Error("Position workspace contains another market product.");
+  const equity = (value: unknown) => list(value, 240).map((item) => {
+    const point = requireRecord(item, "equity sample");
+    return { at: requireTimestamp(point.at, "equity time"), value: requireNumericString(point.value, "observed equity") };
+  });
   const overview = (value: unknown): TerminalPaperOverview => {
     const row = requireRecord(value, "paper portfolio overview");
     const risk = allowNull(row.risk, requireRecord, "combined risk");
-    return { equity: list(row.equity, 240).map((item) => {
-      const point = requireRecord(item, "equity sample");
-      return { at: requireTimestamp(point.at, "equity time"), value: requireNumericString(point.value, "observed equity") };
-    }), open: list(row.open, 24).map(readPosition),
+    return { equity: equity(row.equity), open: list(row.open, 24).map(readPosition),
     recent: list(row.recent, 12).map((item) => {
       const fill = requireRecord(item, "paper receipt");
       const id = requireString(fill.instrumentId, "receipt instrument").split(":");
@@ -940,18 +955,17 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   const source = requireOneOf(snapshot.source, ["fixture", "spot-paper", "portfolio-paper"] as const, "terminal source");
   const daily = source !== "fixture" && snapshot.daily != null ? requireRecord(snapshot.daily, "daily activity") : null;
   const open = source !== "fixture" && snapshot.openSummary != null ? requireRecord(snapshot.openSummary, "open positions summary") : null;
+  const workspace = source !== "fixture" && snapshot.workspace != null ? requireRecord(snapshot.workspace, "product workspace") : null;
   return {
     source, asOf: requireTimestamp(snapshot.asOf, "update time"),
     ...(snapshot.research === undefined ? {} : { research: decodeResearchHome(snapshot.research) }),
     ...(snapshot.shadowPositions === undefined ? {} : { shadowPositions: researchList(snapshot.shadowPositions, 48).map(decodeShadowPosition) }),
     ...(source === "fixture" || snapshot.session === undefined ? {} : { session: decodeTradingSession(snapshot.session) }),
     spot: allowNull(snapshot.spot, account, "Spot"), futures: allowNull(snapshot.futures, account, "Futures"), total: summary(snapshot.total),
-    daily: daily && {
-      utcDate: requireNonEmptyString(daily.utcDate, "activity date"), total: requireCount(daily.total, "closed trades"),
-      profitable: requireCount(daily.profitable, "profitable trades"), losing: requireCount(daily.losing, "losing trades"),
-      realizedNetPnl: requireNumericString(daily.realizedNetPnl, "today's net P&L"),
-      winRate: allowNull(daily.winRate, requireNonNegativeNumericString, "win rate"),
-    },
+    daily: daily && decodeDaily(daily),
+    workspace: workspace && { product: requireOneOf(workspace.product, ["spot", "usdm"] as const, "workspace product"),
+      days: list(workspace.days, 31).map(decodeDaily), monthlyRealized: requireNumericString(workspace.monthlyRealized, "monthly realized net"),
+      equity: equity(workspace.equity) },
     openSummary: open && {
       count: requireCount(open.count, "open positions"), exitPending: requireCount(open.exitPending, "pending exits"),
       exposure: allowNull(open.exposure, requireNonNegativeNumericString, "open exposure"),
@@ -961,17 +975,70 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
     ...(source === "fixture" || snapshot.paperOverview === undefined ? {} : { paperOverview: overview(snapshot.paperOverview) }),
     ...(source !== "fixture" || snapshot.demoOverview === undefined ? {} : { demoOverview: overview(snapshot.demoOverview) }),
     positions: page && { rows, offset: requireCount(page.offset, "page offset"), total: requireCount(page.total, "position count"),
-      nextOffset: allowNull(page.nextOffset, requireCount, "next page") },
+      nextOffset: allowNull(page.nextOffset, requireCount, "next page"), ...(product && { product }) },
     ...(snapshot.chart === undefined ? {} : { chart: allowNull(snapshot.chart, readChart, "terminal chart") }),
   };
 }
 
-export function loadTerminalProjection(offset: number | undefined, chartId: string | undefined, signal: AbortSignal, interval?: TerminalInterval) {
+export function loadTerminalProjection(offset: number | undefined, chartId: string | undefined, signal: AbortSignal, interval?: TerminalInterval,
+  product?: TerminalProduct) {
   const query = new URLSearchParams();
   if (offset !== undefined) query.set("offset", String(offset));
   if (chartId !== undefined) query.set("chart", chartId);
   if (chartId !== undefined && interval !== undefined) query.set("interval", interval);
+  if (product !== undefined) query.set("product", product);
   return getApiJson(`/terminal${query.size ? `?${query}` : ""}`, decodeTerminalProjection, signal);
+}
+
+export function loadPaperFills(product: TerminalProduct, offset: number, signal: AbortSignal): Promise<TerminalPaperFillPage | null> {
+  return getApiJson(`/terminal/fills?product=${product}&offset=${offset}`, (value) => {
+    if (value === null) return null;
+    const page = requireRecord(value, "paper fill journal");
+    return { offset: requireCount(page.offset, "fill offset"), nextOffset: allowNull(page.nextOffset, requireCount, "next fills"),
+      rows: researchList(page.rows, TERMINAL_PAGE_SIZE).map((input) => {
+        const fill = requireRecord(input, "paper fill");
+        const instrumentId = researchInstrument(fill.instrumentId);
+        if (!instrumentId.startsWith(`binance:${product}:`)) throw new Error("Fill workspace contains another market product.");
+        return { instrumentId, positionId: requireNonEmptyString(fill.positionId, "position ID"), at: requireTimestamp(fill.at, "fill time"),
+          kind: requireNonEmptyString(fill.kind, "receipt type"), quantity: requirePositiveNumericString(fill.quantity, "fill quantity"),
+          price: requirePositiveNumericString(fill.price, "fill price"), fee: requireNonNegativeNumericString(fill.fee, "fee amount"),
+          feeAsset: requireNonEmptyString(fill.feeAsset, "fee asset"), net: allowNull(fill.net, requireNumericString, "realized net") };
+      }) };
+  }, signal);
+}
+
+function decodeOperatorSettings(value: unknown): PaperOperatorSettingsView | null {
+  if (value === null) return null;
+  const row = requireRecord(value, "operator policy"), policy = requireRecord(row.policy, "operator settings");
+  const balances = requireRecord(row.balances, "paper available balances");
+  const monthly = allowNull(row.monthly, requireRecord, "monthly loss");
+  const amount = (name: string) => allowNull(policy[name], requireNonNegativeNumericString, name);
+  const number = (name: string) => allowNull(policy[name], requireCount, name);
+  const flag = (name: string) => requireBoolean(policy[name], name);
+  const list = (name: string) => researchList(policy[name], 64).map((item) => requireNonEmptyString(item, name));
+  return { editable: requireBoolean(row.editable, "policy editable"), reason: allowNull(row.reason, requireString, "policy reason"),
+    revision: requireCount(row.revision, "policy revision"), ceiling: allowNull(row.ceiling, requirePositiveNumericString, "paper hard ceiling"),
+    balances: { spot: allowNull(balances.spot, requireNumericString, "Spot cash"), usdm: allowNull(balances.usdm, requireNumericString, "Futures available margin") },
+    monthly: monthly && { utcMonth: requireNonEmptyString(monthly.utcMonth, "UTC month"),
+      netLoss: allowNull(monthly.netLoss, requireNonNegativeNumericString, "monthly recognized loss"), tripped: requireBoolean(monthly.tripped, "monthly loss lock") },
+    policy: { spotBudget: amount("spotBudget"), futuresBudget: amount("futuresBudget"), spotEntries: flag("spotEntries"), futuresEntries: flag("futuresEntries"),
+      allowOnly: flag("allowOnly"), allow: list("allow"), block: list("block"), monthlyLoss: amount("monthlyLoss"), maxExposure: amount("maxExposure"),
+      maxPositionLoss: amount("maxPositionLoss"), maxMinutes: number("maxMinutes"), maxEntries: number("maxEntries"), maxLeverage: number("maxLeverage"),
+      maxTier: allowNull(policy.maxTier, (tier) => requireOneOf(tier, ["NORMAL", "MEDIUM", "HIGH"] as const, "Futures risk cap"), "Futures risk cap"),
+      disabledStrategies: list("disabledStrategies"), mutedNewsSources: list("mutedNewsSources"), maxBookAgeMs: number("maxBookAgeMs") },
+    sources: researchList(row.sources, 32).map((value) => {
+      const source = requireRecord(value, "configured news source");
+      return { id: requireNonEmptyString(source.id, "source ID"), publisher: requireNonEmptyString(source.publisher, "source name") };
+    }), audit: researchList(row.audit, 24).map((value) => {
+      const item = requireRecord(value, "policy audit event");
+      return { revision: requireCount(item.revision, "revision"), at: requireTimestamp(item.at, "change time"),
+        changed: researchList(item.changed, 18).map((field) => requireNonEmptyString(field, "changed field")) };
+    }) };
+}
+
+export function loadOperatorSettings(signal: AbortSignal, update?: { revision: number; policy: PaperOperatorPolicy }) {
+  return getApiJson("/terminal/settings", decodeOperatorSettings, signal, update === undefined ? undefined : (url, init) => fetch(url,
+    { ...init, method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(update) }));
 }
 
 export async function postSpotPaperControl(action: "start" | "stop" | "emergency-stop" | "recover" | "reset", product: "spot" | "usdm" = "spot"): Promise<void> {

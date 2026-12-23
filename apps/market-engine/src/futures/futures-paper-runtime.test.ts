@@ -334,6 +334,11 @@ it("exposes real ledger data and protected lifecycle through the existing API, i
     const projection = portfolio.projection(now, 0);
     expect(projection.paperOverview?.equity).toHaveLength(1);
     expect(projection.positions?.rows[0]).toMatchObject({ product: "usdm", side: "LONG", quantity: "0.12" });
+    expect(portfolio.projection(now, 0, "spot").positions?.total).toBe(0);
+    const scoped = (await app.inject("/terminal?offset=0&product=usdm")).json();
+    expect(scoped.workspace).toMatchObject({ product: "usdm", equity: [{ at: now }], monthlyRealized: scoped.futures.realizedPnl });
+    expect((await app.inject("/terminal/fills?product=usdm")).json().rows).toMatchObject([{ kind: "entry",
+      instrumentId: scoped.positions.rows[0].instrumentId, feeAsset: "USDT" }]);
     const stop = await app.inject({ method: "POST", url: "/terminal/control/emergency-stop?product=usdm", payload: {},
       headers: { host: "127.0.0.1:5173" } });
     expect(stop.json()).toMatchObject({ latched: true, openPositions: 1 });

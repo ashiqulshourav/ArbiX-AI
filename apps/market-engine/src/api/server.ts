@@ -115,6 +115,7 @@ try {
       sessionEntry: (now: number) => tradingSession?.blockEntry(now) ?? (tradingSession ? null : "No active paper session."),
       sessionFault: (reason: string) => tradingSession?.disconnected(reason),
       onEntry: () => tradingSession?.entryCommitted(),
+      operatorGuard: (input: Parameters<PaperTerminalPortfolio["guardOperator"]>[0]) => portfolio?.guardOperator(input) ?? null,
     };
     const spot = createSpotPaperSession(guarded?.environment ?? environment, {
       ...control,
@@ -138,7 +139,7 @@ try {
     if (productDatabase) {
       const limits = paperPortfolioLimits(environment);
       portfolio = new PaperTerminalPortfolio(spotRuntime, futuresSession?.runtime, productDatabase,
-        limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated);
+        limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && !packaged);
     }
     const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
     const catalogue = researchCatalogue?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath)
@@ -160,6 +161,9 @@ try {
     startup.signal.throwIfAborted();
     research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection,
       shadow, guardedSpot: Boolean(guarded),
+      instrumentAllowed: (id) => portfolio?.operator?.permits(id, catalogue.find(id)?.baseAsset) ?? true,
+      newsSourceAllowed: (id) => !portfolio?.operator?.policy.mutedNewsSources.includes(id),
+      strategyAllowed: (key) => portfolio?.operator?.strategyEnabled(key) ?? true,
       ...(guarded && { guardedSessionRunning: () => tradingSession?.snapshot().state === "RUNNING" }) });
     if (portfolio && interactive) {
       tradingSession = new PaperSession(spotRuntime, futuresSession?.runtime, (now) => {
@@ -169,11 +173,14 @@ try {
         if (futuresSession?.runtime.status.automation && !futuresSession.runtime.sessionInstruments(now).some((id) => research?.isEligible(id))) {
           return "Futures automation needs an unconsumed eligible reviewed strategy plan.";
         }
-        const blocker = portfolio!.sessionPreflight(now);
+        const blocker = portfolio!.sessionPreflight(now) ?? portfolio!.monthlyBlock(now);
         if (!blocker) research?.clearSessionFrames();
         return blocker;
       }, () => research!.screen(), Date.now, researchCatalogue && { ...guardedSpotScope, prepare: researchCatalogue.prepare,
-        evidenceTotals: () => spotRuntime!.researchEvidenceTotals() });
+        evidenceTotals: () => spotRuntime!.researchEvidenceTotals() }, portfolio.operator ? {
+        limits: () => ({ maxMinutes: portfolio!.operator!.policy.maxMinutes, maxEntries: portfolio!.operator!.policy.maxEntries }),
+        risk: (now) => portfolio!.monthlyBlock(now),
+      } : undefined);
     }
     app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession);
     await app.listen({ port, host });

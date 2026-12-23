@@ -34,6 +34,7 @@ interface Options {
   intervalMs?: number | null;
   onSample?: (now: number) => void;
   researchDecision?: ResearchWorkspace["paperDecision"];
+  operatorGuard?: (input: Parameters<import("../portfolio/paper-operator-settings.js").PaperOperatorSettings["entryGate"]>[0]) => string | null;
   sessionEntry?: (now: number) => string | null;
   sessionFault?: (reason: string) => void;
   onEntry?: () => void;
@@ -265,7 +266,10 @@ export class FuturesPaperRuntime {
       portfolio: { revision: `paper:${now}`, observedAt: now, availableMargin: available.toFixed(), correlatedExposure: gross.toFixed(),
         grossExposure: gross.toFixed(), remainingLossBudget: maximumLoss.toFixed(), drawdown: peer.drawdown, hasProcessingCapacity: true } });
     if (!decision.allowed) return deny(decision.reason);
-    const gate = this.options.sessionEntry?.(now);
+    const gate = this.options.sessionEntry?.(now) ?? this.options.operatorGuard?.({ product: "usdm", id: instrumentId,
+      strategy: plan.strategy, now, observedAt: market.observedAt, leverage: decision.leverage, tier: decision.tier,
+      committed: new Decimal(own.reserved).plus(decision.audit.initialMargin).plus(reserve).plus(fee).toFixed(),
+      exposure: Decimal.max(fill.notional, mark.mul(fill.quantity)).toFixed(), loss: decision.audit.stressedLoss });
     if (gate) return deny(gate);
     this.ledger.enter({ planId: plan.id, instrumentId, symbol: plan.symbol, side: plan.side, strategy: plan.strategy,
       quantity: fill.quantity.toFixed(), entry: fill.price.toFixed(), stop: plan.stop, takeProfit: plan.takeProfit,

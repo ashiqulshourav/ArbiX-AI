@@ -1,5 +1,15 @@
 # Testing and acceptance
 
+## Unified dashboard and operator paper policy
+
+Development base `e25b308` with local changes. Both app typechecks passed. Nine distinct focused engine cases covered paper policy validation, persistence, rejected preview writes, UTC close statistics, same-product account and receipt scope, monthly loss lock and normal drain, and existing safety paths. Nine dashboard cases covered the canonical shell, availability and demo labels, policy form revision, quote expiry, Futures marks and chart refresh, daily statistics and position virtualization. The initial Futures test fixtures assumed the old terminal query or wrong symbol. The scoped query and authoritative fixture instrument were corrected and the directly affected checks passed. [Development log](DEVELOPMENT_LOG.md)
+
+The previous read-only launcher closed cleanly. The canonical preparation command compiled once and verified `build-Gh3fTZ` against the checkout and asset receipt. Headless Chromium visited all 11 routes through the approved sidebar at `127.0.0.1:5173`. All routes used one shell. Chromium reported no page exceptions. The preview remained STOPPED, both paper profiles were disabled, and the restored shadow workspace remained idle with zero attempts or saves. Fixture values were tagged DEMO DATA. No paper ledger was opened by the preview, and no exchange account request, feed or trade ran. [Browser receipt](../tmp/operator-workspaces-verification/browser-receipt.json)
+
+[Home](../tmp/operator-workspaces-verification/home.png) · [Spot](../tmp/operator-workspaces-verification/spot.png) · [Futures](../tmp/operator-workspaces-verification/futures.png) · [Settings](../tmp/operator-workspaces-verification/settings.png)
+
+Verified policy mutations used temporary paper ledgers in offline tests. The read-only preview displayed unavailable authenticated balances and denied policy editing. Actual Binance account balances, authenticated allocation, external notifications, real-market policy behavior and historical unrealized series with no recorded marks remain unavailable or pending. No fixtures were added to paper performance history. [Operator procedure](TRADING_SESSION_RUNBOOK.md#development-operator-paper-policy)
+
 ## Unified trading intelligence and breakout comparison
 
 Development base `111b703` with existing local changes. The research projection was checked with confirmation-time, six-rule direction/ranking, market pagination, existing guarded expiry, read-only API, global attribution, conditional RSS, manual refresh opt-in, observed reaction, adverse-cost scenario and monotone protection cases. Fourteen distinct focused engine cases passed. Both package typechecks passed. Two dashboard cases verified expired context and decoding/display of authentic source attribution with a signed observed return. These used fixtures. The served `build-nHx3mi` was left on the earlier read-only preview. No Vite build, service restart, WebSocket session, new shadow run, paper order or account access ran in this batch.

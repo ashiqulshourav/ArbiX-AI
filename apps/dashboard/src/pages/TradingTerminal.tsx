@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import {
   TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS, TERMINAL_PAGE_SIZE,
-  type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalSection,
+  type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalSection, type TerminalProduct,
 } from "../../../../packages/shared-types/src/terminal";
 import { loadTerminalProjection, postSpotPaperControl } from "../api";
 import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "../components/ui";
@@ -13,6 +13,8 @@ import { NewsEvents, ResearchSection, StrategyDecisions } from "./StrategyResear
 import { ShadowPositions } from "./ShadowPositions";
 import { display, formatTime } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
+import { OperatorSettings } from "./OperatorSettings";
+import { ProductPerformance, PaperFillHistory } from "./ProductWorkspace";
 import "./trading-terminal.css";
 
 const markLabel = { fresh: "Fresh", stale: "Stale", unavailable: "Unavailable" } as const;
@@ -21,7 +23,7 @@ const intervalLabels = { "1m": "1m", "5m": "5m", "15m": "15m", "1h": "1H",
   "4h": "4H", "1d": "1D", "1w": "1W", "1M": "1M" } satisfies Record<TerminalInterval, string>;
 
 export function useTerminalProjection(enabled: boolean, offset: number | undefined, chartId: string | undefined,
-  interval: TerminalInterval = "1m", chartRevision = 0) {
+  interval: TerminalInterval = "1m", chartRevision = 0, product?: TerminalProduct) {
   const [state, setState] = useState<{
     projection: TerminalProjection | null; chart?: TerminalChart | null; error?: string;
   }>({ projection: null });
@@ -40,7 +42,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
       try {
         const signal = AbortSignal.any([session.signal, AbortSignal.timeout(5_000)]);
         const requestedChart = pendingChart;
-        const next = await loadTerminalProjection(offset, requestedChart, signal, interval);
+        const next = await loadTerminalProjection(offset, requestedChart, signal, interval, product);
         if (session.signal.aborted) return;
         if (next.chart !== undefined) pendingChart = undefined;
         if (chartId?.startsWith("shadow-")) {
@@ -68,7 +70,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [enabled, offset, chartId, interval, chartRevision]);
+  }, [enabled, offset, chartId, interval, chartRevision, product]);
 
   return state;
 }
@@ -111,7 +113,7 @@ function HomeActivity({ projection, stale }: { projection: TerminalProjection; s
   const open = projection.openSummary;
   return <SectionCard title="Today's paper activity"
     subtitle={daily ? `${daily.utcDate} UTC · One trade per closed position · Realized net includes partial exits` : "Persisted trading statistics unavailable"}
-    action={stale ? <StatusBadge tone="warning">Stale snapshot</StatusBadge> : undefined}>
+    action={<Link to="/performance">View performance{stale ? " · Stale snapshot" : ""}</Link>}>
     <dl className="terminal-account">
       <div><dt>Total trades</dt><dd>{daily?.total ?? "Unavailable"}</dd></div>
       <div><dt>Profitable trades</dt><dd>{daily?.profitable ?? "Unavailable"}</dd></div>
@@ -277,7 +279,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
   const [catalogueRevision, setCatalogueRevision] = useState(0);
   const { terminal: { projection, chart, error }, offset, chartId, selectChart, movePage, light, toggleTheme,
     interval, setInterval, refreshChart } = useOutletContext<TerminalOutlet>();
-  const page = projection?.positions;
+  const product = section === "spot" ? "spot" : section === "futures" ? "usdm" : undefined;
+  const page = projection?.positions?.product === product ? projection?.positions : undefined;
   const pageReady = page?.offset === offset;
   const isPaper = projection?.source === "spot-paper" || projection?.source === "portfolio-paper";
   const paper = projection?.paperOverview;
@@ -285,7 +288,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
     .map((item) => item.instrumentId.split(":")[2]!) ?? [];
   const demo = projection?.source === "fixture";
   const positions = section === "positions";
-  const selected = pageReady ? page?.rows.find((row) => row.id === chartId) : undefined;
+  const selected = (pageReady ? page?.rows.find((row) => row.id === chartId) : undefined) ??
+    (product ? paper?.open.find((row) => row.id === chartId && row.product === product) : undefined);
   const selectedShadow = projection?.shadowPositions?.find((row) => row.id === chartId);
   const pageCount = Math.ceil((page?.total ?? 0) / TERMINAL_PAGE_SIZE);
   const pageNumber = Math.floor(offset / TERMINAL_PAGE_SIZE) + 1;
@@ -301,7 +305,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
           demo ? "Demo" : "Paper ledger"} · {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
       </div>
       {projection?.session?.research && <p>BTC/USDT · Breakout v1 · Isolated 20 USDT simulated capital · {projection.session.research.closed} guarded research closes · Net <PaperPnl value={projection.session.research.net} /> USDT · Independent review required for approval credit</p>}
-      {projection?.shadowPositions && (section === "home" || positions) && <>
+      {projection?.shadowPositions && positions && <>
         <ShadowPositions rows={projection.shadowPositions} now={projection.asOf} selected={chartId}
           select={positions ? (id) => { setInterval("1m"); selectChart(id); } : undefined} />
         {positions && selectedShadow && <SectionCard title="Shadow position chart" subtitle="Binance Spot · Recorded 1m candles · Entry, stop-loss and take-profit">
@@ -317,13 +321,17 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
       {projection && section === "performance" && <Portfolio projection={projection} stale={!!error} />}
       {section === "home" && <>
-        {projection && <div className="terminal-metrics">
-          <MetricCard label="Portfolio equity · USDT" value={display(projection.total.equity)} note={demo ? "Demo valuation" : markLabel[projection.total.freshness]} icon="wallet" />
-          <MetricCard label="Realized P&L · USDT" value={<PaperPnl value={projection.total.realizedPnl} />} note={demo ? "Demo balance" : "Settled records"} icon="activity" />
-          <MetricCard label="Unrealized P&L · USDT" value={<PaperPnl value={projection.total.unrealizedPnl} />} note={error ? "Stale snapshot" : markLabel[projection.total.freshness]} icon="spark" />
-        </div>}
+        {projection && <SectionCard title="Portfolio summary" subtitle={`${demo ? "DEMO DATA" : error ? "Stale paper snapshot" : "Paper ledger"} · USDT`}
+          action={<Link to="/performance">View performance</Link>}>
+          <dl className="portfolio-summary">
+            <div><dt>Total equity</dt><dd>{display(projection.total.equity)}</dd><small>{error ? "Stale" : markLabel[projection.total.freshness]}</small></div>
+            <div><dt>Available balance</dt><dd>{display(paper?.risk?.available ?? (isPaper && !projection.futures ? projection.spot?.balance : null))}</dd></div>
+            <div><dt>Lifetime realized P&L</dt><dd><PaperPnl value={projection.total.realizedPnl} /></dd></div>
+            <div><dt>Current unrealized P&L</dt><dd><PaperPnl value={projection.total.unrealizedPnl} /></dd></div>
+          </dl>
+        </SectionCard>}
         <div className="terminal-home-lead">
-          <PaperEquity points={(demo ? projection.demoOverview : paper)?.equity} demo={demo} />
+          <PaperEquity points={(demo ? projection.demoOverview : paper)?.equity} demo={demo} to="/performance" />
           {projection && <HomeActivity projection={projection} stale={!!error} />}
         </div>
         <PaperWatchlist entries={(demo ? projection.demoOverview : paper)?.watchlist} demo={demo} />
@@ -353,26 +361,26 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         <SectionCard title="Current news context" action={<Link to="/news">News sources</Link>}>
           <NewsEvents events={projection?.research?.news} />
         </SectionCard>
+        {projection?.shadowPositions && <ShadowPositions rows={projection.shadowPositions} now={projection.asOf} />}
       </>}
-      {projection && section === "spot" && <Portfolio projection={projection} stale={!!error} product="spot" />}
+      {product && <ProductPerformance product={product} projection={projection} stale={!!error} select={selectChart} />}
       {section === "futures" && <>
         {projection?.futuresControl ? <SectionCard title="Futures paper execution">
           {projection.session ? <p>{projection.futuresControl.mode.toUpperCase()} · {projection.futuresControl.automation ? "Automation opted in" : "Automation off"} · {projection.futuresControl.openPositions} open</p>
             : <SpotEngineControl control={projection.futuresControl} product="usdm" shared={!!projection.spotControl} stale={!!error} />}
         </SectionCard> : <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
-          <p>USDⓈ-M execution and leverage controls are unavailable. Fixture balances illustrate the Futures layout.</p>
+          <p>USDⓈ-M paper execution is inactive in this profile.</p>
         </SectionCard>}
-        {projection && (demo || projection.futuresControl) && <Portfolio projection={projection} stale={!!error} product="usdm" />}
         {projection?.futuresControl && <PaperWatchlist entries={paper?.watchlist} futuresOnly />}
         {isPaper && <SectionCard title="Futures market chart" subtitle="Binance public OHLCV · On request">
           <div className="terminal-intervals" aria-label="Futures instrument">
             {(projection.futuresControl ? contracts : TERMINAL_FUTURES_CHART_SYMBOLS).map((symbol) => <button className="refresh-button" key={symbol} type="button"
               aria-pressed={chartId === `usdm-${symbol}`} onClick={() => selectChart(`usdm-${symbol}`)}>{symbol}</button>)}
           </div>
-          {chartId && intervalControls}
-          {chart && chart.positionId === chartId && chart.interval === interval
+          {chartId?.startsWith("usdm-") && intervalControls}
+          {chartId?.startsWith("usdm-") && chart && chart.positionId === chartId && chart.interval === interval
             ? <CandleChart chart={chart} now={projection.asOf} staleSnapshot={!!error} />
-            : <p>{!chartId ? "Select a contract during an active paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
+            : <p>{!chartId?.startsWith("usdm-") ? "Select a contract during an active paper session." : chart === null || error ? "Candles unavailable." : "Loading chart…"}</p>}
         </SectionCard>}
       </>}
       {section === "markets" && <><BinanceMarkets catalogueRevision={catalogueRevision} /><PaperWatchlist entries={paper?.watchlist} /></>}
@@ -390,9 +398,9 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       </SectionCard><SectionCard title="Operating profile">
         <p>{demo ? "Read-only demo" : "Paper trading"} · Live trading locked</p>
         <p>Spot automation {projection?.spotControl?.automation ? "opted in" : "off"} · Futures automation {projection?.futuresControl?.automation ? "opted in" : "off"}</p>
-      </SectionCard></>}
-      {positions && page && <>
-        <SectionCard title={projection?.source === "portfolio-paper" ? "Spot and Futures positions" : isPaper ? "Spot positions"
+      </SectionCard><OperatorSettings session={projection?.session} stale={!!error} /></>}
+      {(positions || product) && projection && page && <>
+        <SectionCard title={product ? `${productLabel[product]} positions` : projection?.source === "portfolio-paper" ? "Spot and Futures positions" : isPaper ? "Spot positions"
           : projection?.shadowPositions ? "DEMO fixture positions" : "Open positions"}
           action={<span className="terminal-count">{page.total} {isPaper ? "in paper ledger" : "in fixture"}</span>}>
           {pageReady ? <PositionTable key={offset} rows={page.rows} total={page.total} offset={offset} select={selectChart} chartId={chartId} paper={isPaper} />
@@ -425,5 +433,6 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
               : chart === null || error ? "Chart unavailable." : "Loading chart…"}</p>}
         </SectionCard>
       </>}
+      {product && !demo && (product === "spot" ? projection?.spot : projection?.futures) && <PaperFillHistory key={product} product={product} />}
   </div>;
 }

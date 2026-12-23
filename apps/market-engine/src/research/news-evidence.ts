@@ -158,7 +158,8 @@ export class NewsEvidence {
   private cursor = 0;
   private records: ResearchNewsEvent[] = [];
 
-  constructor(private readonly configured: readonly NewsSource[], private readonly request: typeof fetch = fetch) {
+  constructor(private readonly configured: readonly NewsSource[], private readonly request: typeof fetch = fetch,
+    private readonly enabled: (id: string) => boolean = () => true) {
     this.sources = configured.map(({ id, category, publisher }) => ({ id, status: "unavailable", reason: "Awaiting refresh.",
       ...(category && { category, publisher }) }));
   }
@@ -171,6 +172,7 @@ export class NewsEvidence {
       const index = (offset + i) % this.configured.length;
       const source = this.configured[index]!;
       signal.throwIfAborted();
+      if (!this.enabled(source.id)) continue;
       if (source.feed && allowRemote && now - (this.sources[index]!.checkedAt ?? -Infinity) < minimumRefreshMs) continue;
       checked++;
       this.cursor = (index + 1) % this.configured.length;
@@ -213,7 +215,10 @@ export class NewsEvidence {
     this.records = [...dedup.values()].slice(-maximumEvents);
   }
 
-  history(): readonly ResearchNewsEvent[] { return this.records; }
+  history(): readonly ResearchNewsEvent[] {
+    const muted = new Set(this.configured.filter(({ id }) => !this.enabled(id)).map(({ publisher }) => publisher));
+    return muted.size ? this.records.filter(({ source }) => !muted.has(source)) : this.records;
+  }
 
   observe(detail: Pick<MarketIntelligence, "id" | "series">, now: number) {
     if (detail.series.interval !== "1m" || detail.series.source === "demo" || detail.series.source === "unavailable") return;
@@ -232,7 +237,8 @@ export class NewsEvidence {
   }
 
   view(now: number): ResearchWorkspaceView["news"] {
-    return { sources: this.sources, events: this.records.filter((event) => event.availableAt <= now &&
+    return { sources: this.sources.map((item) => this.enabled(item.id) ? item : { ...item, status: "unavailable", reason: "Muted by operator policy." }),
+      events: this.history().filter((event) => event.availableAt <= now &&
       now - event.publishedAt <= newsLifetime).slice(-25).reverse().map((event) => event.provenance
         ? { ...event, reactions: [...(this.reactions.get(event.id)?.values() ?? [])] } : event) };
   }

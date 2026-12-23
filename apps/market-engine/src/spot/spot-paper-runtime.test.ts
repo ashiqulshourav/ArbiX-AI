@@ -16,6 +16,7 @@ import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
 import { SpotStrategyRegistry, createSpotStrategies, spotRegime, type SpotStrategy } from "./strategies.js";
 import { PaperSession } from "../sessions/paper-session.js";
+import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
 import { guardedSpotProfile } from "../research/guarded-spot-profile.js";
 
 const market: SpotMarket = { exchange: "binance", symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT", baseAsset: "BTC",
@@ -292,6 +293,30 @@ it("uses durable UTC sell receipts for daily net while counting each position on
   const todayOnly = new Decimal(after.total.realizedPnl).minus(reduced.total.realizedPnl).toFixed();
   expect(after.daily).toEqual({ utcDate: "2026-12-23", total: 1, profitable: 0, losing: 1, realizedNetPnl: todayOnly, winRate: "0.00" });
   expect(ledger.dailyActivity(Date.UTC(2026, 11, 22, 23))).toEqual(reduced.daily);
+  expect(ledger.performance(Date.now()).monthlyRealized).toBe(after.total.realizedPnl);
+  expect(ledger.fills(0).rows.map(({ kind }) => kind)).toEqual(["sell", "sell", "buy"]);
+});
+
+it("saves paper operator caps while flat and uses current Spot net marks for the durable monthly guard", async () => {
+  const spot = openRuntime();
+  const portfolio = new PaperTerminalPortfolio(spot, undefined, database, "50", "2", database, "50", true);
+  const session = new PaperSession(spot, undefined, () => null, async () => {});
+  const app = buildApiApp(undefined, spot, undefined, undefined, portfolio, undefined, session);
+  try {
+    const view = (await app.inject("/terminal/settings")).json();
+    expect(view).toMatchObject({ editable: true, balances: { spot: "50", usdm: null }, revision: 0 });
+    const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json" };
+    const write = { method: "PUT" as const, url: "/terminal/settings", headers, payload: { revision: 0, policy: { ...view.policy, monthlyLoss: "0.001" } } };
+    expect((await app.inject(write)).json()).toMatchObject({ revision: 1, policy: { monthlyLoss: "0.001" } });
+    await spot.start();
+    await rising();
+    const unrealized = current().spot.unrealizedPnl;
+    expect(new Decimal(unrealized!).lt(0)).toBe(true);
+    expect(portfolio.monthly(Date.now())).toMatchObject({ netLoss: new Decimal(unrealized!).neg().toFixed(), tripped: false });
+    expect(portfolio.monthlyBlock(Date.now())).toMatch(/loss limit was reached/);
+    expect(portfolio.monthly(Date.now())?.tripped).toBe(true);
+    expect((await app.inject({ ...write, payload: { ...write.payload, revision: 1 } })).statusCode).toBe(409);
+  } finally { await app.close(); }
 });
 
 it("keeps terminal-only routes separate and exposes persisted chart overlays while stopped", async () => {

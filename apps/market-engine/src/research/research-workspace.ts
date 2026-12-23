@@ -101,6 +101,9 @@ interface Settings {
   guardedSessionRunning?: () => boolean;
   allowRemoteNews?: boolean;
   refreshNewsOnScreen?: boolean;
+  instrumentAllowed?: (id: BinanceInstrumentId) => boolean;
+  newsSourceAllowed?: (id: string) => boolean;
+  strategyAllowed?: (key: string) => boolean;
   prioritized?: () => readonly BinanceInstrumentId[];
   clock?: () => number;
 }
@@ -128,7 +131,7 @@ export class ResearchWorkspace {
   private frameGeneration = 0;
 
   constructor(private readonly settings: Settings) {
-    this.news = new NewsEvidence(settings.news ?? []);
+    this.news = new NewsEvidence(settings.news ?? [], undefined, settings.newsSourceAllowed);
     this.clock = settings.clock ?? Date.now;
   }
 
@@ -139,6 +142,7 @@ export class ResearchWorkspace {
 
   observe(detail: MarketIntelligence, forScreen = false): ResearchSignal[] {
     const at = this.clock();
+    if (!this.instrumentAllowed(detail.id)) return [];
     this.news.observe(detail, at);
     const frame = strategyFrame(detail, at, this.news.history());
     const context = structureContext(detail, frame);
@@ -152,6 +156,9 @@ export class ResearchWorkspace {
       }
     }
     return RESEARCH_STRATEGIES.map((id) => {
+      if (this.settings.strategyAllowed?.(`${id}@1`) === false) {
+        return { ...evaluateStrategy(id, detail.id, detail.series.interval, at, null), reason: "Operator policy disables this strategy." };
+      }
       const result = [...this.results].reverse().find((row) => row.instrumentId === detail.id && row.interval === detail.series.interval &&
         row.strategyId === id && row.version === "1" && row.state === "completed" && row.source === "recorded" &&
         (row.folds.at(-1)?.through ?? Infinity) <= at && detail.series.source !== "demo");
@@ -212,8 +219,11 @@ export class ResearchWorkspace {
   }
 
   isEligible(id: BinanceInstrumentId): boolean {
-    return this.settings.catalogue.find(id)?.quoteAsset === "USDT" && this.settings.catalogue.isEligible(id, this.clock());
+    return this.instrumentAllowed(id) && this.settings.catalogue.find(id)?.quoteAsset === "USDT" && this.settings.catalogue.isEligible(id, this.clock());
   }
+
+  instrumentAllowed(id: BinanceInstrumentId): boolean { return this.settings.instrumentAllowed?.(id) ?? true; }
+  newsSources() { return (this.settings.news ?? []).map(({ id, publisher }) => ({ id, publisher })); }
 
   clearSessionFrames(): void {
     this.frameGeneration++;
@@ -282,7 +292,7 @@ export class ResearchWorkspace {
     this.shutdown.signal.throwIfAborted();
     if (generation !== this.frameGeneration) return;
     if (!this.queue.length && page.rows.length) {
-      this.queue = page.rows.slice().sort((a, b) =>
+      this.queue = page.rows.filter((row) => this.instrumentAllowed(row.id)).sort((a, b) =>
         Number(b.market?.freshness === "fresh" ? b.market.volume24hQuote : 0) -
         Number(a.market?.freshness === "fresh" ? a.market.volume24hQuote : 0) || a.id.localeCompare(b.id)).map((row) => row.id);
       this.checked += page.rows.length;
@@ -324,6 +334,9 @@ export class ResearchWorkspace {
     const dataset = this.settings.dataset?.find((item) => item.id === row.dataset);
     if (!dataset) throw new Error("No configured replay dataset matches.");
     const strategyId = strategy(row.strategy);
+    if (!this.instrumentAllowed(dataset.instrumentId) || this.settings.strategyAllowed?.(`${strategyId}@1`) === false) {
+      throw new Error("Operator policy blocks this instrument or strategy in the research workspace.");
+    }
     // A dataset declares its holdout before replay. UI requests cannot move the boundary.
     const train = dataset.trainPercent;
     const capital = new Decimal(amount(row.capital, 1, 50));

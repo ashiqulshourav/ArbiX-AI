@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
-import type { TerminalDailyActivity, TerminalPaperOverview } from "@arbix/shared-types";
+import { TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
+import { fillPage, paperPerformance, utcDayStart } from "../portfolio/paper-performance.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { closePnl, paperAmount, positionCollateral, sideSign, type FundingReceipt, type FuturesFill, type FuturesPosition } from "./futures-paper-model.js";
@@ -262,26 +263,30 @@ export class FuturesPaperLedger {
       .map(({ position_id, symbol, ...row }) => ({ ...row, positionId: `future-${position_id}`, instrumentId: `binance:usdm:${symbol}` }));
   }
 
-  private daily?: TerminalDailyActivity & { revision: number };
+  private daily?: ReturnType<typeof paperPerformance> & { revision: number };
 
   dailyActivity(now: number): TerminalDailyActivity {
-    const start = Math.floor(now / 86_400_000) * 86_400_000;
-    const utcDate = new Date(start).toISOString().slice(0, 10);
+    return this.performance(now).days[0]!;
+  }
+
+  performance(now: number) {
     const revision = (this.db.prepare("SELECT COALESCE(MAX(rowid),0) AS revision FROM futures_receipts").get() as { revision: number }).revision;
-    if (this.daily?.utcDate === utcDate && this.daily.revision === revision) return this.daily;
-    let total = 0, profitable = 0, losing = 0;
-    let net = new Decimal(0);
-    for (const row of this.db.prepare("SELECT net,closed_pnl FROM futures_receipts WHERE at>=? AND at<?")
-      .iterate(start, start + 86_400_000) as Iterable<{ net: string; closed_pnl: string | null }>) {
-      net = net.plus(row.net);
-      if (row.closed_pnl === null) continue;
-      total++;
-      const pnl = new Decimal(row.closed_pnl);
-      if (pnl.gt(0)) profitable++;
-      if (pnl.lt(0)) losing++;
-    }
-    this.daily = { revision, utcDate, total, profitable, losing, realizedNetPnl: net.toFixed(),
-      winRate: total ? new Decimal(profitable).mul(100).div(total).toFixed(2) : null };
-    return this.daily;
+    if (this.daily?.today === utcDayStart(now) && this.daily.revision === revision) return this.daily;
+    const query = this.db.prepare("SELECT at,net,closed_pnl FROM futures_receipts WHERE at>=? AND at<?");
+    const activity = paperPerformance(now, (start, end, record) => {
+      for (const row of query.iterate(start, end) as Iterable<{ at: number; net: string; closed_pnl: string | null }>) {
+        record(row.at, row.net, row.closed_pnl ?? undefined);
+      }
+    });
+    return this.daily = { revision, ...activity };
+  }
+
+  fills(offset: number): TerminalPaperFillPage {
+    const rows = this.db.prepare(`SELECT r.position_id,r.at,r.kind,r.quantity,r.net,r.fee,r.price,p.symbol
+      FROM futures_receipts r JOIN futures_positions p ON p.id=r.position_id ORDER BY r.at DESC,r.rowid DESC LIMIT ? OFFSET ?`)
+      .all(TERMINAL_PAGE_SIZE + 1, offset) as { position_id: number; symbol: string; at: number; kind: string;
+        quantity: string; net: string; fee: string; price: string }[];
+    return fillPage(offset, rows.map(({ position_id, symbol, ...row }) => ({ ...row, positionId: `future-${position_id}`,
+      instrumentId: `binance:usdm:${symbol}`, feeAsset: "USDT" })));
   }
 }

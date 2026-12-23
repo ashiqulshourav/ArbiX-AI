@@ -110,7 +110,7 @@ let currentFrame: ReturnType<typeof makeFrame> | undefined;
 let currentSecond: number | undefined;
 
 export function terminalFixture(now: number, offset?: number, chartId?: string, interval: TerminalInterval = "1m",
-  periods?: IndicatorPeriods): TerminalProjection & {
+  periods?: IndicatorPeriods, product?: "spot" | "usdm"): TerminalProjection & {
   spot: TerminalAccountProjection;
   futures: TerminalAccountProjection;
 } {
@@ -120,6 +120,7 @@ export function terminalFixture(now: number, offset?: number, chartId?: string, 
     currentSecond = second;
   }
   const { rows, spot, futures, total } = currentFrame;
+  const scopedRows = product ? rows.filter((row) => row.product === product) : rows;
   const next = offset === undefined ? 0 : offset + TERMINAL_PAGE_SIZE;
   return {
     source: "fixture", asOf: second * 1_000, spot, futures, total, daily: null, openSummary: null,
@@ -137,8 +138,8 @@ export function terminalFixture(now: number, offset?: number, chartId?: string, 
       risk: null,
     } }),
     positions: offset === undefined ? null : {
-      total: rows.length, offset, nextOffset: next < rows.length ? next : null,
-      rows: rows.slice(offset, next),
+      total: scopedRows.length, offset, ...(product && { product }), nextOffset: next < scopedRows.length ? next : null,
+      rows: scopedRows.slice(offset, next),
     },
     ...(chartId === undefined ? {} : { chart: fixtureChart(chartId, interval, now, periods) }),
   };

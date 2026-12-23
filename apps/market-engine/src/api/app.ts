@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
-import { TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS } from "@arbix/shared-types";
+import { binanceInstrumentId, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS } from "@arbix/shared-types";
 import { mountLocalDashboard } from "./local-dashboard.js";
 import { terminalFixture } from "./terminal-fixture.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
@@ -27,8 +27,9 @@ export function buildApiApp(
   });
   const prefix = dashboardDirectory === undefined ? "" : "/api";
 
-  app.get<{ Querystring: { offset?: string; chart?: string; interval?: string } }>(`${prefix}/terminal`, async (request, reply) => {
-    const { offset, chart, interval } = request.query;
+  app.get<{ Querystring: { offset?: string; chart?: string; interval?: string; product?: string } }>(`${prefix}/terminal`, async (request, reply) => {
+    const { offset, chart, interval, product } = request.query;
+    if (product !== undefined && product !== "spot" && product !== "usdm") return reply.code(400).send({ error: "Unknown paper workspace." });
     const frame = TERMINAL_INTERVALS.find((value) => value === (interval ?? "1m"));
     const shadowPositions = research.shadowPositions();
     const isShadowChart = shadowPositions !== undefined && typeof chart === "string" && /^shadow-[A-Z0-9]{6,19}-[a-z-]{3,24}$/.test(chart);
@@ -45,19 +46,52 @@ export function buildApiApp(
     if (periods === null) return reply.code(400).send({ error: "Invalid indicator periods." });
     const selected = chart && (paper || spot) ? await (paper ?? spot)!.chart(chart, frame, periods) : undefined;
     const now = Date.now();
-    const paperProjection = (paper ?? spot)?.projection(now, page);
+    const paperProjection = paper ? paper.projection(now, page, product) : spot?.projection(now, product === "usdm" ? undefined : page);
     const projection = paperProjection
       ? { ...paperProjection, ...(selected !== undefined && { chart: selected }),
         ...(paperProjection.positions && { positions: { ...paperProjection.positions,
           rows: paperProjection.positions.rows.map((row) => research.positionGuidance(row, now)) } }),
         ...(paperProjection.paperOverview && { paperOverview: { ...paperProjection.paperOverview,
           open: paperProjection.paperOverview.open.map((row) => research.positionGuidance(row, now)) } }) }
-      : terminalFixture(Date.now(), page, isShadowChart ? undefined : chart, frame, periods);
+      : terminalFixture(now, page, isShadowChart ? undefined : chart, frame, periods, product);
     return reply.header("Cache-Control", "no-store").send({ ...projection,
       ...(shadowPositions !== undefined && { shadowPositions }),
       ...(isShadowChart && chart && { chart: research.shadowChart(chart) }),
       ...(page === undefined && chart === undefined && { research: research.home() }),
       ...(tradingSession && { session: tradingSession.snapshot() }) });
+  });
+
+  app.get<{ Querystring: { product?: string; offset?: string } }>(`${prefix}/terminal/fills`, async (request, reply) => {
+    const { product, offset = "0" } = request.query;
+    const page = Number(offset);
+    if ((product !== "spot" && product !== "usdm") || !/^\d+$/.test(offset) || !Number.isSafeInteger(page)) {
+      return reply.code(400).send({ error: "Invalid paper fill history scope." });
+    }
+    const rows = paper?.fills(product, page) ?? (product === "spot" ? spot?.fills(page) : undefined);
+    return reply.header("Cache-Control", "no-store").send(rows ?? null);
+  });
+
+  const policyReason = () => !paper?.operator || !tradingSession ? "Operator policy editing requires an active Development paper profile."
+    : !tradingSession.canEditPolicy() ? "Stop the session and reconcile all positions before editing paper policy." : null;
+  const policyView = () => {
+    const now = Date.now();
+    return paper?.operator?.view(policyReason(), paper.paperBalances(now), research.newsSources(), paper.monthly(now)) ?? null;
+  };
+  app.get(`${prefix}/terminal/settings`, async (_request, reply) => reply.header("Cache-Control", "no-store").send(policyView()));
+  app.put(`${prefix}/terminal/settings`, async (request, reply) => {
+    const host = request.headers.host ?? "";
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) || request.headers.origin !== `http://${host}` ||
+        request.headers["content-type"] !== "application/json") return reply.code(403).send({ error: "Settings require a same-origin loopback request." });
+    const reason = policyReason();
+    if (reason || !paper?.operator) return reply.code(409).send({ error: reason ?? "Paper settings unavailable." });
+    try {
+      const now = Date.now();
+      paper.operator.save(request.body, now, paper.paperBalances(now), research.newsSources());
+      research.catalogueRefreshed();
+      return reply.header("Cache-Control", "no-store").send(policyView());
+    } catch (error) {
+      return reply.code(409).send({ error: error instanceof Error ? error.message : "Paper settings could not be saved." });
+    }
   });
 
   app.post<{ Params: { action: string }; Querystring: { product?: string } }>(`${prefix}/terminal/control/:action`, async (request, reply) => {
@@ -173,6 +207,12 @@ export function buildApiApp(
     if (!id || id.length > 80 || !interval || params.getAll("id").length > 1 || params.getAll("interval").length > 1) {
       return reply.code(400).send({ error: "Invalid instrument or timeframe." });
     }
+    const [, product, symbol] = id.split(":");
+    let key;
+    try { if (product === "spot" || product === "usdm") key = binanceInstrumentId(product, symbol ?? ""); }
+    catch { /* Invalid catalogue identity. */ }
+    if (!key || key !== id) return reply.code(400).send({ error: "Invalid instrument or timeframe." });
+    if (!research.instrumentAllowed(key)) return reply.code(403).send({ error: "Operator policy blocks this instrument from new analysis." });
     const periods = readIndicatorPeriods(params);
     if (!periods) return reply.code(400).send({ error: "Invalid indicator periods." });
     const context = readRegimeContext(params, interval);

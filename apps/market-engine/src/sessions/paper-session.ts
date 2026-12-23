@@ -47,7 +47,8 @@ export class PaperSession {
   private preparing?: AbortController;
 
   constructor(spot: Product | undefined, futures: Product | undefined, private readonly preflight: (at: number) => string | null,
-    private readonly screen: () => Promise<void>, private readonly clock = Date.now, private readonly research?: ResearchSessionOptions) {
+    private readonly screen: () => Promise<void>, private readonly clock = Date.now, private readonly research?: ResearchSessionOptions,
+    private readonly operator?: { limits: () => NonNullable<TradingSessionView["limits"]>; risk: (at: number) => string | null }) {
     this.products = [spot, futures].filter((product): product is Product => product !== undefined);
   }
 
@@ -59,10 +60,16 @@ export class PaperSession {
     return { state, openPositions, issue: this.issue ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
       startedAt: this.startedAt, endsAt: this.endsAt, maxTrades: this.maxTrades, entries: this.entries,
       liveEnabled: false, marketReady: this.marketReady,
+      ...(this.operator && { limits: this.operator.limits() }),
       ...(this.research && { research: { maxMinutes: this.research.maxMinutes, maxEntries: this.research.maxEntries,
         ...this.research.evidenceTotals() } }),
       canRecover: recovery && openPositions > 0 && this.products.every((product) => !product.status.openPositions || product.status.canRecover),
       canReset: recovery && openPositions === 0 && this.products.every((product) => product.status.canStart || product.status.canReset) };
+  }
+
+  canEditPolicy(): boolean {
+    return !this.startup && !this.stopping && !this.screening && ["STOPPED", "SAFE_TO_EXIT"].includes(this.snapshot().state) &&
+      this.products.every(({ status }) => status.canStart && status.openPositions === 0);
   }
 
   start(body: unknown): TradingSessionView {
@@ -73,8 +80,11 @@ export class PaperSession {
     if (typeof body !== "object" || !body || Array.isArray(body)) throw new Error("Supply a session configuration object.");
     const data = body as Record<string, unknown>;
     if (Object.keys(data).some((key) => key !== "durationMinutes" && key !== "maxTrades")) throw new Error("Unknown paper session option.");
-    const minutes = limit(data.durationMinutes, "session duration in minutes", this.research?.maxMinutes ?? 480);
-    const trades = limit(data.maxTrades, "maximum entry count", this.research?.maxEntries ?? 1000);
+    const limits = this.operator?.limits();
+    const minutes = limit(data.durationMinutes, "session duration in minutes", this.research?.maxMinutes ?? limits?.maxMinutes ?? 480)
+      ?? limits?.maxMinutes ?? null;
+    const trades = limit(data.maxTrades, "maximum entry count", this.research?.maxEntries ?? limits?.maxEntries ?? 1000)
+      ?? limits?.maxEntries ?? null;
     if (this.research && (minutes === null || trades === null)) throw new Error("Guarded research requires a duration and entry limit.");
     const now = this.clock();
     const blocker = this.preflight(now);
@@ -158,6 +168,8 @@ export class PaperSession {
       this.trip("Fresh session market data lost. Reconcile before starting again.");
       return "Session market data is unavailable.";
     }
+    const loss = this.operator?.risk(at);
+    if (loss) { this.drain(loss); return loss; }
     if (this.endsAt !== null && at >= this.endsAt) {
       this.drain("Session duration reached.");
       return "Session duration reached.";

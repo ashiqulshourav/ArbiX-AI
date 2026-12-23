@@ -25,14 +25,16 @@ export function DashboardShell() {
   const location = useLocation();
   const path = location.pathname.toLowerCase().replace(/\/+$/, "") || "/";
   const activePage = navigation.find((item) => TERMINAL_PAGE_PATHS[item.section] === path);
-  const [offset, setOffset] = useState(0);
-  const [chartId, setChartId] = useState<string>();
+  const [page, setPage] = useState({ path, offset: 0 });
+  const [chart, setChart] = useState<{ path: string; id: string }>();
   const [interval, setInterval] = useState<TerminalInterval>("1m");
   const [chartRevision, setChartRevision] = useState(0);
   const positions = activePage?.section === "positions";
   const futures = activePage?.section === "futures";
-  const selected = (positions && !chartId?.startsWith("usdm-") || futures && chartId?.startsWith("usdm-")) ? chartId : undefined;
-  const terminal = useTerminalProjection(true, positions ? offset : undefined, selected, interval, chartRevision);
+  const product = activePage?.section === "spot" ? "spot" : futures ? "usdm" : undefined;
+  const offset = page.path === path ? page.offset : 0;
+  const selected = chart?.path === path && (positions || product) ? chart.id : undefined;
+  const terminal = useTerminalProjection(true, positions || product ? offset : undefined, selected, interval, chartRevision, product);
   const projection = terminal.projection;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [light, setLight] = useState(() => localStorage.getItem("arbix-terminal-theme") === "light");
@@ -40,7 +42,7 @@ export function DashboardShell() {
     localStorage.setItem("arbix-terminal-theme", light ? "dark" : "light");
     setLight(!light);
   };
-  const movePage = (next: number) => { setOffset(next); setChartId(undefined); };
+  const movePage = (next: number) => { setPage({ path, offset: next }); setChart(undefined); };
   useEffect(() => { setMobileOpen(false); }, [location.pathname]);
   const navLink = (item: NavigationItem) => (
     <Link key={item.section} to={TERMINAL_PAGE_PATHS[item.section]}
@@ -128,7 +130,7 @@ export function DashboardShell() {
         </header>
 
         <main className="main-content">
-          <Outlet context={{ terminal, offset, chartId: selected, movePage, selectChart: setChartId,
+          <Outlet context={{ terminal, offset, chartId: selected, movePage, selectChart: (id) => setChart(id === undefined ? undefined : { path, id }),
             interval, setInterval, refreshChart: () => setChartRevision((value) => value + 1),
             light, toggleTheme } satisfies TerminalOutlet} />
         </main>

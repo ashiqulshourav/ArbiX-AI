@@ -91,6 +91,52 @@ export interface TerminalDailyActivity {
   winRate: string | null;
 }
 
+export interface TerminalProductWorkspace {
+  product: TerminalProduct;
+  monthlyRealized: string;
+  days: readonly TerminalDailyActivity[];
+  equity: TerminalPaperOverview["equity"];
+}
+
+export interface TerminalPaperFillPage {
+  offset: number;
+  nextOffset: number | null;
+  rows: readonly { positionId: string; instrumentId: TerminalInstrumentId; at: number; kind: string; quantity: string;
+    price: string; fee: string; feeAsset: string; net: string | null }[];
+}
+
+export interface PaperOperatorPolicy {
+  spotBudget: string | null;
+  futuresBudget: string | null;
+  spotEntries: boolean;
+  futuresEntries: boolean;
+  allowOnly: boolean;
+  allow: string[];
+  block: string[];
+  monthlyLoss: string | null;
+  maxExposure: string | null;
+  maxPositionLoss: string | null;
+  maxMinutes: number | null;
+  maxEntries: number | null;
+  maxLeverage: number | null;
+  maxTier: "NORMAL" | "MEDIUM" | "HIGH" | null;
+  disabledStrategies: string[];
+  mutedNewsSources: string[];
+  maxBookAgeMs: number | null;
+}
+
+export interface PaperOperatorSettingsView {
+  editable: boolean;
+  reason: string | null;
+  revision: number;
+  policy: PaperOperatorPolicy;
+  ceiling: string | null;
+  balances: { spot: string | null; usdm: string | null };
+  sources: readonly { id: string; publisher: string }[];
+  monthly: { utcMonth: string; netLoss: string | null; tripped: boolean } | null;
+  audit: readonly { revision: number; at: number; changed: readonly string[] }[];
+}
+
 export interface TerminalPaperControl {
   mode: "stopped" | "starting" | "running" | "recovering";
   readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;
@@ -111,6 +157,7 @@ export interface TradingSessionView {
   marketReady: boolean;
   canRecover: boolean;
   canReset: boolean;
+  limits?: { maxMinutes: number | null; maxEntries: number | null };
   research?: { maxMinutes: number; maxEntries: number; closed: number; net: string; dustBtc: string };
 }
 
@@ -144,6 +191,7 @@ export interface TerminalProjection {
   spot: TerminalAccountProjection | null;
   futures: TerminalAccountProjection | null;
   daily?: TerminalDailyActivity | null;
+  workspace?: TerminalProductWorkspace | null;
   openSummary?: { count: number; exitPending: number; exposure: string | null } | null;
   spotControl?: TerminalPaperControl;
   futuresControl?: TerminalPaperControl;
@@ -159,7 +207,7 @@ export interface TerminalProjection {
     freshness: TerminalFreshness;
   };
   positions: {
-    total: number; offset: number; nextOffset: number | null; rows: readonly TerminalPosition[];
+    total: number; offset: number; nextOffset: number | null; rows: readonly TerminalPosition[]; product?: TerminalProduct;
   } | null;
   chart?: TerminalChart | null;
 }

@@ -30,6 +30,8 @@ ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under
 
 ## Evidence boundaries
 
+The unified dashboard groups Home portfolio metrics and projects Spot and Futures in separate workspaces. Product views read persisted fills, daily and monthly realized P&L and product-level sampled equity. The Development operator policy adds stricter paper entry, instrument, strategy, freshness, session and risk limits with revision history. The settings path verifies the available simulated cash or margin before accepting a new paper budget cap. Live Binance balances and authenticated allocation remain unavailable. [Architecture](architecture.md#unified-dashboard-and-operator-paper-policy) · [Operator workflow](TRADING_SESSION_RUNBOOK.md#development-operator-paper-policy)
+
 The unified research projection now reports separate Spot BUY/SELL and USDⓈ-M LONG/SHORT dispositions, confirmation-time SMC and higher-timeframe context, and modeled target/stop economics. Global news uses attributed publisher feeds or reviewed original-source receipts. Observed returns use already captured closed candles. Strategy exits and durable protection retain independent paper safeguards. Experimental breakout v2 has one independent historical comparison and a separate previously recorded shadow diagnostic. Neither qualifies it for approval. [Architecture](architecture.md#unified-trading-intelligence) · [Verification](TESTING_AND_ACCEPTANCE.md#unified-trading-intelligence-and-breakout-comparison)
 
 - **Implemented** means the behavior exists in the current source.

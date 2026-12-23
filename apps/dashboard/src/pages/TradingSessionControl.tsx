@@ -42,10 +42,10 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         const max = fields.get("max");
         void send("start", { durationMinutes: duration ? Number(duration) : undefined, maxTrades: max ? Number(max) : undefined });
       }}>
-        <label>Session minutes <input name="duration" type="number" min={1} max={research?.maxMinutes ?? 480}
-          required={Boolean(research)} defaultValue={research ? 3 : undefined} placeholder={research ? undefined : "Optional"} /></label>
-        <label>Max entries <input name="max" type="number" min={1} max={research?.maxEntries ?? 1000}
-          required={Boolean(research)} defaultValue={research ? 1 : undefined} placeholder={research ? undefined : "Optional"} /></label>
+        <label>Session minutes <input name="duration" type="number" min={1} max={research?.maxMinutes ?? current.limits?.maxMinutes ?? 480}
+          required={Boolean(research)} defaultValue={research ? 3 : undefined} placeholder={research ? undefined : current.limits?.maxMinutes?.toString() ?? "Optional"} /></label>
+        <label>Max entries <input name="max" type="number" min={1} max={research?.maxEntries ?? current.limits?.maxEntries ?? 1000}
+          required={Boolean(research)} defaultValue={research ? 1 : undefined} placeholder={research ? undefined : current.limits?.maxEntries?.toString() ?? "Optional"} /></label>
         <button className="engine-control__button engine-control__button--start" type="submit" disabled={stale || pending}>{research ? "Start Research Session" : "Start Session"}</button>
       </form>}
       {canStop && <button type="button" className="engine-control__button engine-control__button--stop"

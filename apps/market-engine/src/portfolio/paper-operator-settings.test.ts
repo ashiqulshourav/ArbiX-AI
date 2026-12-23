@@ -1,0 +1,69 @@
+import { mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { buildApiApp } from "../api/app.js";
+import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
+import { PaperOperatorSettings } from "./paper-operator-settings.js";
+import { paperPerformance } from "./paper-performance.js";
+
+const at = Date.UTC(2026, 11, 23);
+const balances = { spot: "20", usdm: "18" };
+
+it("persists revisioned operator policy and month locks and validates available paper funds and deterministic scope", () => {
+  const folder = mkdtempSync(join(tmpdir(), "arbix-policy-"));
+  const path = join(folder, "policy.sqlite");
+  let database = openSpotPaperDatabase(path);
+  try {
+    const store = new PaperOperatorSettings(database.connection, "fixture", "50");
+    const initial = store.view(null, balances, [], null);
+    expect(() => store.save({ revision: 0, policy: { ...initial.policy, futuresBudget: "19" } }, at, balances, [])).toThrow(/margin/);
+    expect(() => store.save({ revision: 0, policy: { ...initial.policy, allowOnly: true } }, at, balances, [])).toThrow(/Allowlist/);
+    const policy = { ...initial.policy, allowOnly: true, allow: ["BTC", "ETH"], block: ["binance:usdm:BTCUSDT"],
+      disabledStrategies: ["smc"], spotBudget: "10", futuresBudget: "15", maxBookAgeMs: 500, maxMinutes: 20, maxTier: "NORMAL",
+      maxPositionLoss: "0.5", maxExposure: "25", maxLeverage: 2 };
+    store.save({ revision: 0, policy }, at, balances, []);
+    expect(() => store.save({ revision: 0, policy }, at, balances, [])).toThrow(/Reload/);
+    store.lockMonth("2026-12", at, "0.5");
+    database.close();
+    database = openSpotPaperDatabase(path);
+    const restored = new PaperOperatorSettings(database.connection, "fixture", "50");
+    expect(restored.view(null, balances, [], null)).toMatchObject({ revision: 1, audit: [{ revision: 1 }], policy: { spotBudget: "10" } });
+    expect(restored.permits("binance:spot:BTCUSDT")).toBe(true);
+    expect(restored.permits("binance:usdm:BTCUSDT")).toBe(false);
+    expect(restored.permits("binance:spot:SOLUSDT")).toBe(false);
+    expect(restored.monthLocked("2026-12")).toBe(true);
+    expect(restored.monthLocked("2027-01")).toBe(false);
+    const order = { product: "spot", id: "binance:spot:BTCUSDT", strategy: "research:breakout@1", now: at, observedAt: at,
+      committed: "10", exposure: "10", loss: "0.1" } as const;
+    expect(restored.entryGate(order)).toBeNull();
+    expect(restored.entryGate({ ...order, strategy: "research:smc@1" })).toMatch(/strategy/);
+    expect(restored.entryGate({ ...order, committed: "10.00001" })).toMatch(/budget/);
+    expect(restored.entryGate({ ...order, exposure: "25.01" })).toMatch(/exposure/);
+    expect(restored.entryGate({ ...order, loss: "0.6" })).toMatch(/Stressed/);
+    expect(restored.entryGate({ ...order, observedAt: at - 500 })).toMatch(/freshness/);
+    expect(restored.entryGate({ ...order, product: "usdm", id: "binance:usdm:ETHUSDT", leverage: 3 })).toMatch(/leverage/);
+  } finally { database.close(); unlinkSync(path); rmdirSync(folder); }
+});
+
+it("preserves UTC reporting across month rollover and preview denies paper policy edits and fake fills", async () => {
+  const now = Date.UTC(2027, 0, 1, 1);
+  const result = paperPerformance(now, (_start, _end, record) => {
+    record(Date.UTC(2026, 11, 31, 23), "-1.25");
+    record(now, "-0.25");
+    record(now, "-0.02", "-0.55");
+  });
+  expect(result.monthlyRealized).toBe("-0.27");
+  expect(result.days).toMatchObject([{ utcDate: "2027-01-01", realizedNetPnl: "-0.27", losing: 1 }, { utcDate: "2026-12-31", realizedNetPnl: "-1.25" }]);
+  const app = buildApiApp();
+  try {
+    const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json" };
+    expect((await app.inject({ method: "PUT", url: "/terminal/settings", headers, payload: {} })).statusCode).toBe(409);
+    expect((await app.inject({ method: "PUT", url: "/terminal/settings", headers: { ...headers, origin: "https://example.com" }, payload: {} })).statusCode).toBe(403);
+    expect((await app.inject("/terminal/fills?product=spot")).json()).toBeNull();
+    const spot = (await app.inject("/terminal?product=spot&offset=0")).json();
+    expect(spot.positions.rows.length).toBeGreaterThan(0);
+    expect(spot.positions.rows.every((row: { product: string }) => row.product === "spot")).toBe(true);
+    expect(spot.daily).toBeNull();
+  } finally { await app.close(); }
+});

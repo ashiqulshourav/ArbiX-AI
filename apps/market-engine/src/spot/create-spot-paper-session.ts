@@ -11,6 +11,7 @@ import { fetchBinanceMarkets } from "../market/market-discovery.js";
 
 export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   hooks: { entryGuard?: (exposure: string, loss: string, now: number) => string | null;
+    operatorGuard?: ConstructorParameters<typeof SpotPaperRuntime>[1]["operatorGuard"];
     exitProtection?: (now: number) => boolean; onSample?: (now: number) => void;
     researchEntries?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchEntries"];
     researchManaged?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchManaged"];

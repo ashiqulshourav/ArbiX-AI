@@ -98,6 +98,30 @@ it("locks both products on disconnect and requires explicit reduce-only recovery
   expect(session.snapshot().state).toBe("STOPPED");
 });
 
+it("applies saved session caps and drains without emergency when the operator monthly guard trips", async () => {
+  const a = product();
+  let risk: string | null = null;
+  const session = new PaperSession(a, undefined, () => null, async () => {}, Date.now, undefined,
+    { limits: () => ({ maxMinutes: 2, maxEntries: 3 }), risk: () => risk });
+  expect(session.canEditPolicy()).toBe(true);
+  expect(() => session.start({ durationMinutes: 3 })).toThrow(/duration/);
+  a.ready();
+  expect(session.start({}).maxTrades).toBe(3);
+  expect(session.canEditPolicy()).toBe(false);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot().endsAt! - session.snapshot().startedAt!).toBe(120_000);
+  a.open(1);
+  risk = "UTC monthly boundary reached.";
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot()).toMatchObject({ state: "DRAINING", openPositions: 1, issue: risk });
+  expect(a.sessionDrain).toHaveBeenCalledOnce();
+  expect(a.stop).not.toHaveBeenCalled();
+  a.open(0);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+  expect(a.stop).toHaveBeenCalledWith(false);
+});
+
 it("keeps emergency and hung drain fail-closed", async () => {
   const a = product(), b = product();
   const session = new PaperSession(a, b, () => null, async () => {});

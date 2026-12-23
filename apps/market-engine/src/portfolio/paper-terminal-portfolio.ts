@@ -1,11 +1,12 @@
 import { Decimal } from "decimal.js";
 import { TERMINAL_FILL_MARKER_LIMIT, TERMINAL_PAGE_SIZE, type IndicatorPeriods, type TerminalChart, type TerminalInterval,
-  type TerminalPaperOverview, type TerminalProjection } from "@arbix/shared-types";
+  type PaperOperatorSettingsView, type TerminalPaperOverview, type TerminalProduct, type TerminalProjection } from "@arbix/shared-types";
 import type { FuturesPaperRuntime, PaperPeerRisk } from "../futures/futures-paper-runtime.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
 import { summarizeIndicators } from "../market/technical-indicators.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
+import { PaperOperatorSettings } from "./paper-operator-settings.js";
 
 const idle: PaperPeerRisk = { gross: "0", loss: "0", equity: "0", blocked: false, realized: "0" };
 const historyLimit = 240;
@@ -19,10 +20,12 @@ export class PaperTerminalPortfolio {
   private historyIssue: string | null = null;
   private readonly charts: BinanceChartData;
   private readonly profile: string;
+  private readonly productHistory: Record<TerminalProduct, Point[]> = { spot: [], usdm: [] };
+  readonly operator?: PaperOperatorSettings;
 
   constructor(readonly spot: SpotPaperRuntime | undefined, readonly futures: FuturesPaperRuntime | undefined,
     private readonly storage: EngineDatabase, private readonly ceiling: string, private readonly maxLoss: string,
-    spotDatabase: EngineDatabase | undefined, private readonly correlatedLimit = ceiling) {
+    spotDatabase: EngineDatabase | undefined, private readonly correlatedLimit = ceiling, operatorEnabled = false) {
     this.budget = new Decimal(spot?.journal(Date.now()).budget ?? 0).plus(futures?.ledger.account().budget ?? 0).toFixed();
     if (new Decimal(this.budget).gt(ceiling)) throw new Error("Paper product budgets exceed the combined capital ceiling.");
     this.peak = new Decimal(this.budget);
@@ -47,7 +50,56 @@ export class PaperTerminalPortfolio {
         .all(this.profile, historyLimit) as Point[]).reverse();
       const saved = storage.connection.prepare("SELECT equity FROM paper_terminal_peak WHERE profile=?").get(this.profile) as { equity: string } | undefined;
       if (saved) this.peak = Decimal.max(this.peak, saved.equity);
+      for (const product of ["spot", "usdm"] as const) {
+        this.productHistory[product] = (storage.connection.prepare("SELECT at,equity AS value FROM paper_terminal_equity WHERE profile=? ORDER BY at DESC LIMIT ?")
+          .all(this.historyKey(product), historyLimit) as Point[]).reverse();
+      }
     }
+    if (operatorEnabled && !spot?.status.readOnly) this.operator = new PaperOperatorSettings(storage.connection, this.profile, ceiling);
+  }
+
+  private historyKey(product: TerminalProduct) { return `product:${product}:${this.profile}`; }
+
+  paperBalances(now: number): PaperOperatorSettingsView["balances"] {
+    return { spot: this.spot?.availableCash() ?? null, usdm: this.futures?.account(now).availableMargin ?? null };
+  }
+
+  monthly(now: number): PaperOperatorSettingsView["monthly"] {
+    if (!this.operator) return null;
+    const utcMonth = new Date(now).toISOString().slice(0, 7);
+    if (this.operator.policy.monthlyLoss === null && !this.operator.monthLocked(utcMonth)) return null;
+    const { spot, futures } = this.sides(now);
+    const spotUnrealized = this.spot ? this.spot.projection(now).spot.unrealizedPnl : "0";
+    const unrealized = spotUnrealized === null || spot.equity === null || futures.equity === null ? null :
+      new Decimal(spotUnrealized).plus(new Decimal(futures.equity).minus(this.futures?.ledger.account().wallet ?? 0));
+    const realized = new Decimal(this.spot?.performance(now).monthlyRealized ?? 0).plus(this.futures?.ledger.performance(now).monthlyRealized ?? 0);
+    const netLoss = unrealized === null ? null : Decimal.max(0, realized.plus(Decimal.min(0, unrealized)).neg()).toFixed();
+    return { utcMonth, netLoss, tripped: this.operator.monthLocked(utcMonth) };
+  }
+
+  monthlyBlock(now: number): string | null {
+    if (!this.operator) return null;
+    const monthly = this.monthly(now);
+    if (!monthly) return null;
+    if (monthly.tripped) return "The UTC monthly paper loss lock is active.";
+    if (monthly.netLoss === null) return "Fresh portfolio evidence for the monthly loss limit is unavailable.";
+    if (this.operator.policy.monthlyLoss !== null && new Decimal(monthly.netLoss).gte(this.operator.policy.monthlyLoss)) {
+      this.operator.lockMonth(monthly.utcMonth, now, monthly.netLoss);
+      return "The UTC monthly paper loss limit was reached. New entries are closed.";
+    }
+    return null;
+  }
+
+  guardOperator(input: Parameters<PaperOperatorSettings["entryGate"]>[0]): string | null {
+    if (!this.operator) return null;
+    const { spot, futures } = this.sides(input.now);
+    if (spot.gross === null || futures.gross === null) return "Combined risk evidence is unavailable.";
+    const exposure = new Decimal(spot.gross).plus(futures.gross).plus(input.exposure).toFixed();
+    return this.operator.entryGate({ ...input, exposure });
+  }
+
+  fills(product: TerminalProduct, offset: number) {
+    return product === "spot" ? this.spot?.fills(offset) : this.futures?.ledger.fills(offset);
   }
 
   private sides(now: number) {
@@ -120,21 +172,29 @@ export class PaperTerminalPortfolio {
         if (peak.gt(this.peak)) db.prepare(`INSERT INTO paper_terminal_peak VALUES(?,?)
           ON CONFLICT(profile) DO UPDATE SET equity=excluded.equity`).run(this.profile, peak.toFixed());
         if (sample) {
-          db.prepare("INSERT INTO paper_terminal_equity VALUES(?,?,?)").run(this.profile, now, value.toFixed());
-          db.prepare(`DELETE FROM paper_terminal_equity WHERE profile=? AND at IN
-            (SELECT at FROM paper_terminal_equity WHERE profile=? ORDER BY at DESC LIMIT -1 OFFSET ?)`)
-            .run(this.profile, this.profile, historyLimit);
+          const insert = db.prepare("INSERT INTO paper_terminal_equity VALUES(?,?,?)");
+          const trim = db.prepare(`DELETE FROM paper_terminal_equity WHERE profile=? AND at IN
+            (SELECT at FROM paper_terminal_equity WHERE profile=? ORDER BY at DESC LIMIT -1 OFFSET ?)`);
+          const save = (key: string, equity: string) => { insert.run(key, now, equity); trim.run(key, key, historyLimit); };
+          save(this.profile, value.toFixed());
+          if (this.spot) save(this.historyKey("spot"), spot.equity!);
+          if (this.futures) save(this.historyKey("usdm"), futures.equity!);
         }
       }).immediate();
       this.peak = peak;
-      if (sample) this.history = [...this.history.slice(-(historyLimit - 1)), { at: now, value: value.toFixed() }];
+      if (sample) {
+        const updated = (points: Point[], value: string) => [...points.slice(-(historyLimit - 1)), { at: now, value }];
+        this.history = updated(this.history, value.toFixed());
+        if (this.spot) this.productHistory.spot = updated(this.productHistory.spot, spot.equity);
+        if (this.futures) this.productHistory.usdm = updated(this.productHistory.usdm, futures.equity);
+      }
     } catch {
       this.historyIssue = "Portfolio equity journal failed. New paper entries are blocked.";
     }
   }
 
-  projection(now: number, offset?: number): TerminalProjection {
-    const spot = this.spot?.projection(now, offset);
+  projection(now: number, offset?: number, product?: TerminalProduct): TerminalProjection {
+    const spot = this.spot?.projection(now, product === "usdm" ? undefined : offset);
     const { risk, futuresAccount: futures } = this.snapshotRisk(now);
     const a = spot?.spot;
     const combine = (one: string | null | undefined, two: string | null | undefined) =>
@@ -148,11 +208,15 @@ export class PaperTerminalPortfolio {
     const daily = combined ?? spot?.daily ?? null;
     const total = (spot?.daily?.total ?? 0) + (combined?.total ?? 0);
     const profitable = (spot?.daily?.profitable ?? 0) + (combined?.profitable ?? 0);
-    const count = (spotJournal?.count ?? 0) + (this.futures?.ledger.count ?? 0);
+    const spotCount = product === "usdm" ? 0 : (spotJournal?.count ?? 0);
+    const count = spotCount + (product === "spot" ? 0 : (this.futures?.ledger.count ?? 0));
     const rows = spot?.positions?.rows ?? [];
+    const activity = product === "spot" ? this.spot?.performance(now) : product === "usdm" ? this.futures?.ledger.performance(now) : undefined;
     return { source: futures ? "portfolio-paper" : "spot-paper", asOf: now, spot: a ?? null, futures: futures ?? null,
       spotControl: spot?.spotControl, futuresControl: this.futures?.status,
       total: { equity, realizedPnl, unrealizedPnl, freshness: equity === null ? "unavailable" : a?.freshness === "stale" ? "stale" : "fresh" },
+      ...(product && { workspace: activity ? { product, days: activity.days, monthlyRealized: activity.monthlyRealized,
+        equity: this.productHistory[product] } : null }),
       daily: daily && { utcDate: daily.utcDate, total, profitable, losing: (spot?.daily?.losing ?? 0) + (combined?.losing ?? 0),
         realizedNetPnl: combine(spot?.daily?.realizedNetPnl, combined?.realizedNetPnl)!, winRate: total ? new Decimal(profitable).mul(100).div(total).toFixed(2) : null },
       openSummary: { count: (spot?.openSummary?.count ?? 0) + futuresRows.length,
@@ -161,9 +225,9 @@ export class PaperTerminalPortfolio {
         open: [...(spotJournal?.open ?? []), ...futuresRows.slice(0, 12).map((row) => this.futures!.value(row, now))].slice(0, 24),
         recent: [...(spotJournal?.recent ?? []), ...(this.futures?.ledger.recent() ?? [])].sort((a, b) => b.at - a.at).slice(0, 12),
         watchlist: [...(spotJournal?.watchlist ?? []), ...(this.futures?.watchlist() ?? [])] },
-      positions: offset === undefined ? null : { total: count, offset, nextOffset: offset + TERMINAL_PAGE_SIZE < count ? offset + TERMINAL_PAGE_SIZE : null,
-        rows: [...rows, ...(rows.length === TERMINAL_PAGE_SIZE || !this.futures ? [] :
-          this.futures.ledger.page(Math.max(0, offset - (spotJournal?.count ?? 0)), TERMINAL_PAGE_SIZE - rows.length)
+      positions: offset === undefined ? null : { total: count, offset, ...(product && { product }), nextOffset: offset + TERMINAL_PAGE_SIZE < count ? offset + TERMINAL_PAGE_SIZE : null,
+        rows: [...rows, ...(rows.length === TERMINAL_PAGE_SIZE || !this.futures || product === "spot" ? [] :
+          this.futures.ledger.page(Math.max(0, offset - spotCount), TERMINAL_PAGE_SIZE - rows.length)
             .map((row) => this.futures!.value(row, now)))] } };
   }
 

@@ -10,6 +10,7 @@ ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under dev
 2. Inspect the actual source, callers, tests, and current Git state before relying on a documentation or audit claim. Distinguish source observations, reported test results, and independent acceptance.
 3. Preserve the architecture and financial safety invariants. Keep implementation batches focused and avoid unrelated refactoring. Use isolated temporary SQLite fixtures for persistence work.
 4. Keep current work paper-only. Exchange account access, credentials, live orders, money movement, or an increase to the hard capital ceiling require their own explicit user approval and applicable safety review. Handle secrets through an approved secret-management design.
+5. Keep dashboard operator policy subordinate to the existing paper admission and recovery controls. Distinguish live account availability, paper ledger balances and configured caps. Apply local edits only with a stopped, flat, healthy Development profile and preserve audit revisions and monthly loss locks.
 
 ## Implementation and verification
 
