@@ -14,7 +14,10 @@ const spot = { accountType: "SPOT", uid: 123456, canTrade: true, canWithdraw: tr
   balances: [{ asset: "USDT", free: "12.0001", locked: "1.1234" }, { asset: "BTC", free: "0", locked: "0.01" },
     { asset: "币安人生", free: "0.25", locked: "0.75" }] };
 const future = { totalWalletBalance: "190", availableBalance: "110", totalMarginBalance: "197", totalInitialMargin: "30", totalMaintMargin: "12",
-  totalOpenOrderInitialMargin: "1", totalUnrealizedProfit: "7", assets: [{ asset: "USDT", availableBalance: "40" }],
+  totalOpenOrderInitialMargin: "1", totalUnrealizedProfit: "7", assets: [
+    { asset: "USDT", availableBalance: "40", walletBalance: "190", initialMargin: "30" },
+    { asset: "BTC", availableBalance: "0.000000000000000000000001", walletBalance: "0.000000000000000000000002", initialMargin: "0" },
+  ],
   positions: [{ symbol: "ETHUSDT", positionSide: "SHORT", positionAmt: "-0.2", notional: "-40", initialMargin: "20", maintMargin: "5",
     isolatedWallet: "21", unrealizedProfit: "7" }] };
 
@@ -53,6 +56,33 @@ it("uses signed GETs only, erases inherited credentials and projects fresh then 
   expect(account.availableUsdt("spot")).toBeNull();
   expect(account.view("usdm").state).toBe("unavailable");
   await account.close();
+});
+
+it("keeps exact Spot dust and separates missing fee evidence from authoritative balances", async () => {
+  const dispatch = vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/apiRestrictions")) return Response.json(restrictions);
+    return Response.json({ accountType: "SPOT", balances: [
+      { asset: "USDT", free: "0.000000000000000000000001", locked: "0.000000000000000000000002" },
+      { asset: "BTC", free: "0", locked: "0.000000000000000000000001" },
+      { asset: "BNB", free: "123456789123456789123456.123456789123456789123456", locked: "0.000000000000000000000001" },
+    ] });
+  });
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch);
+  try {
+    expect(await account.refresh("spot")).toMatchObject({ state: "fresh", snapshot: {
+      availableUsdt: "0.000000000000000000000001",
+      assets: [
+        { asset: "USDT", available: "0.000000000000000000000001", locked: "0.000000000000000000000002", total: "0.000000000000000000000003" },
+        { asset: "BTC", available: "0", locked: "0.000000000000000000000001", total: "0.000000000000000000000001" },
+        { asset: "BNB", total: "123456789123456789123456.123456789123456789123457" },
+      ],
+      commission: null,
+      notes: ["Binance omitted Spot account-default commission rates."],
+    } });
+    expect(account.availableUsdt("spot")).toBe("0.000000000000000000000001");
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  } finally { await account.close(); }
 });
 
 it.each([
@@ -167,6 +197,8 @@ it("separates USDⓈ-M wallet, available USDT, positions, fees and bracket evide
   const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time);
   expect(await account.refresh("usdm", "ETHUSDT")).toMatchObject({ executionEligible: false, state: "fresh", snapshot: { product: "usdm",
     walletBalance: "190", availableMargin: "110", availableUsdt: "40", marginMode: "single-asset",
+    assets: [{ asset: "USDT", total: "190", available: "40", initialMargin: "30" },
+      { asset: "BTC", total: "0.000000000000000000000002", available: "0.000000000000000000000001", initialMargin: "0" }],
     positions: [{ symbol: "ETHUSDT", positionSide: "SHORT", positionAmount: "-0.2", initialMargin: "20" }],
     commission: { standard: { taker: "0.0004" } }, bracket: { notionalCoefficient: "1.5", tiers: [{ maxInitialLeverage: 20 }] } } });
   expect(dispatch).toHaveBeenCalledTimes(5);

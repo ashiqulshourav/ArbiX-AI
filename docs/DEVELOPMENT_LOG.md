@@ -124,3 +124,9 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - On Development base `d2b80c6`, inspected only cached local account status. Confirmed fresh USDⓈ-M wallet evidence and the prior generic Spot product error. The historical Spot upstream cause could not be determined. Fixed the confirmed non-ASCII Spot asset normalization gap and added bounded, sanitized diagnostics and exchange backoff.
 - The Futures account panel now prefills `BTCUSDT` for scoped commission and leverage bracket reads. Fourteen focused engine tests, two filtered dashboard tests and both app typechecks passed. The running app was left in place. No authenticated refresh or dashboard build ran, so Spot recovery and real Futures contract data remain pending. [Checks and commands](TESTING_AND_ACCEPTANCE.md#spot-diagnostics-and-futures-contract-reads)
+
+## 2026-12-23 | Account precision and commission audit
+
+- On Development base `9a9f00d`, verified cached Spot default fee shape and BTCUSDT Futures commission and brackets. Both snapshots had expired. Signed account requests and account values were outside the audit logs.
+- Updated the account views to render exact decimal strings, make nonzero holdings visible with optional zero rows, and open reported fee and bracket details by default. Added the normalized Futures asset view from the existing account response.
+- Twelve account cases, two allocation cases and two dashboard cases passed serially. Shared types and both apps passed `tsc --noEmit`. The first shared-types command resolved the wrong compiler path and was rerun with the existing engine compiler. No build, restart, authenticated request or write to the running app ran. [Checks and commands](TESTING_AND_ACCEPTANCE.md#account-precision-and-commission-audit)

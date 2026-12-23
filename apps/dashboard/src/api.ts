@@ -1080,7 +1080,13 @@ function decodeBinanceAccount(value: unknown, product: TerminalProduct): Binance
             maintenanceRatio: requireNonNegativeNumericString(tier.maintenanceRatio, "maintenance rate"),
             cumulative: requireNonNegativeNumericString(tier.cumulative, "cumulative maintenance amount") };
         }) };
-      snapshot = { ...common, product, bracket,
+      const assets = row.assets == null ? null : researchList(row.assets, 2000).map((value) => {
+        const asset = requireRecord(value, "Futures asset");
+        return { asset: requireNonEmptyString(asset.asset, "Futures asset symbol"), available: requireNumericString(asset.available, "Futures asset available"),
+          total: requireNumericString(asset.total, "Futures asset wallet balance"),
+          initialMargin: requireNonNegativeNumericString(asset.initialMargin, "Futures asset initial margin") };
+      });
+      snapshot = { ...common, product, bracket, assets,
         marginMode: requireOneOf(row.marginMode, ["single-asset", "multi-asset", "unknown"] as const, "Futures margin mode"),
         walletBalance: requireNumericString(row.walletBalance, "Futures wallet balance"), availableMargin: requireNumericString(row.availableMargin, "Futures available margin"),
         marginBalance: requireNumericString(row.marginBalance, "Futures margin balance"), initialMargin: requireNonNegativeNumericString(row.initialMargin, "Futures initial margin"),

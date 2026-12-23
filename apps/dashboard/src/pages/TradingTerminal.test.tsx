@@ -247,7 +247,11 @@ it("shows manual Binance balance refresh and expires account availability withou
   const unavailable = { ...accountUnavailable(), refreshEnabled: true };
   const fetcher = vi.fn(async (_path: string, init?: RequestInit) => Response.json(init?.method === "POST" ? { ...unavailable,
     state: "fresh", reason: null, observedAt: now, expiresAt: now + 60_000,
-    snapshot: { product: "spot", availableUsdt: "12.01", assets: [{ asset: "USDT", available: "12.01", locked: "3", total: "15.01" }],
+    snapshot: { product: "spot", availableUsdt: "0.000000000000000000000001", assets: [
+      { asset: "USDT", available: "0.000000000000000000000001", locked: "3", total: "3.000000000000000000000001" },
+      { asset: "BTC", available: "0", locked: "0.000000000000000000000001", total: "0.000000000000000000000001" },
+      { asset: "BNB", available: "0", locked: "0", total: "0" },
+    ],
       commission: null, notes: [] } } : unavailable));
   vi.stubGlobal("fetch", fetcher);
   try {
@@ -257,7 +261,14 @@ it("shows manual Binance balance refresh and expires account availability withou
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Binance account" })); });
     expect(fetcher.mock.calls[1]).toMatchObject(["/api/terminal/binance-account/spot/refresh", { method: "POST", body: '{"symbol":"ETHUSDT"}' }]);
     expect(screen.getByText("fresh")).toBeTruthy();
-    expect(screen.getByText("15.01")).toBeTruthy();
+    expect(screen.getByText("Verified available USDT for allocation").parentElement?.textContent).toContain("0.000000000000000000000001");
+    const lockedOnly = screen.getByRole("row", { name: /^BTC / });
+    expect(within(lockedOnly).getAllByText("0.000000000000000000000001")).toHaveLength(2);
+    expect(screen.getByText("3.000000000000000000000001")).toBeTruthy();
+    expect(screen.getByText("Account commission unavailable.")).toBeTruthy();
+    expect(screen.queryByRole("row", { name: /^BNB / })).toBeNull();
+    fireEvent.click(screen.getByLabelText("Show zero-balance assets"));
+    expect(screen.getByRole("row", { name: /^BNB / })).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(screen.getByText("stale")).toBeTruthy();
     expect(screen.getByText("Verified available USDT for allocation").parentElement?.textContent).toContain("Unavailable");
@@ -274,8 +285,13 @@ it("looks up Binance Futures commission and brackets for the selected contract w
       return Response.json({ error: "Local account cooldown. Wait 15 seconds before refreshing either product." }, { status: 409 });
     }
     return Response.json({ ...unavailable, state: "fresh", reason: null, observedAt: now, expiresAt: now + 60_000,
-      snapshot: { product: "usdm", walletBalance: "0", availableMargin: "0", marginBalance: "0", initialMargin: "0",
-        maintenanceMargin: "0", openOrderInitialMargin: "0", unrealizedPnl: "0", marginMode: "single-asset", availableUsdt: "0",
+      snapshot: { product: "usdm", walletBalance: "0.000000001", availableMargin: "0.0000000001", marginBalance: "0.000000001",
+        initialMargin: "0", maintenanceMargin: "0", openOrderInitialMargin: "0", unrealizedPnl: "-0.00000000001",
+        marginMode: "single-asset", availableUsdt: "0.0000000001",
+        assets: [
+          { asset: "BTC", available: "0", total: "0.000000000000000000000002", initialMargin: "0" },
+          { asset: "USDC", available: "0", total: "0", initialMargin: "0" },
+        ],
         positions: [], notes: [], commission: { symbol: "BTCUSDT", standard: { maker: "0.0002", taker: "0.0004", buyer: null, seller: null },
           special: null, tax: null, discount: null }, bracket: { symbol: "BTCUSDT", notionalCoefficient: null,
           tiers: [{ bracket: 1, maxInitialLeverage: 20, floor: "0", cap: "1000", maintenanceRatio: "0.005", cumulative: "0" }] } } });
@@ -287,8 +303,14 @@ it("looks up Binance Futures commission and brackets for the selected contract w
   expect(input.value).toBe("BTCUSDT");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Binance account" })); });
   expect(fetcher.mock.calls[1]).toMatchObject(["/api/terminal/binance-account/usdm/refresh", { method: "POST", body: '{"symbol":"BTCUSDT"}' }]);
-  expect(screen.getByText("Account commission · BTCUSDT")).toBeTruthy();
-  expect(screen.getByText("Account leverage brackets · BTCUSDT")).toBeTruthy();
+  expect(screen.getByText("Account commission · BTCUSDT").closest("details")?.open).toBe(true);
+  expect(screen.getByText("Account leverage brackets · BTCUSDT").closest("details")?.open).toBe(true);
+  expect(screen.getByText("0.0004")).toBeTruthy();
+  expect(screen.getByText("0.005")).toBeTruthy();
+  expect(screen.getByText("Available margin · USDT").parentElement?.textContent).toContain("0.0000000001");
+  expect(screen.getByText("-0.00000000001").classList.contains("paper-pnl--loss")).toBe(true);
+  expect(within(screen.getByRole("row", { name: /^BTC / })).getByText("0.000000000000000000000002")).toBeTruthy();
+  expect(screen.queryByRole("row", { name: /^USDC / })).toBeNull();
   fireEvent.change(input, { target: { value: "ETHUSDT" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Binance account" })); });
   expect(fetcher.mock.calls[2]).toMatchObject(["/api/terminal/binance-account/usdm/refresh", { method: "POST", body: '{"symbol":"ETHUSDT"}' }]);

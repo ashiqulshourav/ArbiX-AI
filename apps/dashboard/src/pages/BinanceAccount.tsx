@@ -1,38 +1,73 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TERMINAL_FUTURES_CHART_SYMBOLS, type BinanceAccountSnapshot, type BinanceReadOnlyAccountView,
   type TerminalProduct } from "../../../../packages/shared-types/src/terminal";
 import { loadBinanceAccount } from "../api";
 import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
-import { PaperPnl } from "./PaperEvidence";
-import { display, formatTime } from "./terminal-format";
+import { formatTime } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 
 const pageSize = 24;
+const hasNonzeroDigits = (value: string) => /^[+-]?[0.]*[1-9]/.test(value);
 
-function AccountRows({ snapshot }: { snapshot: BinanceAccountSnapshot }) {
+function AccountPnl({ value }: { value: string }) {
+  const tone = value.startsWith("-") ? "loss" : "gain";
+  return <span className={hasNonzeroDigits(value) ? `paper-pnl paper-pnl--${tone}` : undefined}>{value}</span>;
+}
+
+function pageOffset(page: number, records: number) {
+  return Math.min(page, Math.max(0, Math.ceil(records / pageSize) - 1)) * pageSize;
+}
+
+function AccountPagination({ offset, records, setPage }: { offset: number; records: number; setPage: (page: number) => void }) {
+  if (records <= pageSize) return null;
+  return <div className="terminal-pagination">
+    <span>{offset + 1}–{Math.min(offset + pageSize, records)} of {records}</span>
+    <button type="button" className="refresh-button" disabled={!offset} onClick={() => setPage(offset / pageSize - 1)}>Previous</button>
+    <button type="button" className="refresh-button" disabled={offset + pageSize >= records} onClick={() => setPage(offset / pageSize + 1)}>Next</button>
+  </div>;
+}
+
+function AccountAssets({ snapshot }: { snapshot: BinanceAccountSnapshot }) {
   const [page, setPage] = useState(0);
+  const [includeZero, setIncludeZero] = useState(false);
+  const { assets } = snapshot;
   const spot = snapshot.product === "spot";
-  const records = spot ? snapshot.assets.length : snapshot.positions.length;
-  const offset = Math.min(page * pageSize, Math.max(0, Math.ceil(records / pageSize) - 1) * pageSize);
-  if (!records) return <p>{spot ? "Binance returned no Spot asset rows." : "Binance reported no open USDⓈ-M positions."}</p>;
+  const holdings = useMemo(() => assets?.filter((row) => hasNonzeroDigits(row.total) ||
+    ("initialMargin" in row && hasNonzeroDigits(row.initialMargin))) ?? [], [assets]);
+  if (!assets?.length) return <p>{assets ? "Binance returned no asset rows." : "Futures asset balances unavailable."}</p>;
+  const visible = includeZero ? assets : holdings;
+  const offset = pageOffset(page, visible.length);
+  return <>
+    <label><input type="checkbox" checked={includeZero} onChange={(event) => { setIncludeZero(event.target.checked); setPage(0); }} />
+      {spot ? " Show zero-balance assets" : " Show assets with zero wallet balance and zero initial margin"}</label>
+    {!visible.length ? <p>{spot ? "No nonzero Spot asset balances." : "No nonzero Futures wallet balances or initial margin."}</p> :
+      <div className="table-scroll"><table className="data-table" aria-label={spot ? "Spot asset balances" : "Futures asset balances"}>
+        <thead><tr><th>Asset</th><th>Available</th><th>{spot ? "Locked" : "Initial margin"}</th>
+          <th>{spot ? "Total" : "Wallet total"}</th></tr></thead>
+        <tbody>{visible.slice(offset, offset + pageSize).map((row) => <tr key={row.asset}>
+          <td>{row.asset}</td><td>{row.available}</td><td>{"locked" in row ? row.locked : row.initialMargin}</td><td>{row.total}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    <AccountPagination offset={offset} records={visible.length} setPage={setPage} />
+  </>;
+}
+
+function FuturesPositionRows({ snapshot }: { snapshot: Extract<BinanceAccountSnapshot, { product: "usdm" }> }) {
+  const [page, setPage] = useState(0);
+  const records = snapshot.positions.length;
+  const offset = pageOffset(page, records);
+  if (!records) return <p>Binance reported no open USDⓈ-M positions.</p>;
   return <>
     <div className="table-scroll"><table className="data-table">
-      <thead>{spot ? <tr><th>Asset</th><th>Available</th><th>Locked</th><th>Total</th></tr> :
-        <tr><th>Contract</th><th>Position side</th><th>Position amount</th><th>Notional</th><th>Initial margin</th>
-          <th>Maintenance margin</th><th>Isolated wallet</th><th>Unrealized P&L</th></tr>}</thead>
-      <tbody>{spot ? snapshot.assets.slice(offset, offset + pageSize).map((row) => <tr key={row.asset}>
-        <td>{row.asset}</td><td>{row.available}</td><td>{row.locked}</td><td>{row.total}</td>
-      </tr>) : snapshot.positions.slice(offset, offset + pageSize).map((row) => <tr key={`${row.symbol}:${row.positionSide}`}>
+      <thead><tr><th>Contract</th><th>Position side</th><th>Position amount</th><th>Notional</th><th>Initial margin</th>
+        <th>Maintenance margin</th><th>Isolated wallet</th><th>Unrealized P&L</th></tr></thead>
+      <tbody>{snapshot.positions.slice(offset, offset + pageSize).map((row) => <tr key={`${row.symbol}:${row.positionSide}`}>
         <td>{row.symbol}</td><td>{row.positionSide === "BOTH" ? row.positionAmount.startsWith("-") ? "Short · one-way" : "Long · one-way" : row.positionSide}</td>
         <td>{row.positionAmount}</td><td>{row.notional}</td><td>{row.initialMargin}</td><td>{row.maintenanceMargin}</td>
-        <td>{row.isolatedWallet}</td><td><PaperPnl value={row.unrealizedPnl} /></td>
+        <td>{row.isolatedWallet}</td><td><AccountPnl value={row.unrealizedPnl} /></td>
       </tr>)}</tbody>
     </table></div>
-    {records > pageSize && <div className="terminal-pagination">
-      <span>{offset + 1}–{Math.min(offset + pageSize, records)} of {records}</span>
-      <button type="button" className="refresh-button" disabled={!offset} onClick={() => setPage(offset / pageSize - 1)}>Previous</button>
-      <button type="button" className="refresh-button" disabled={offset + pageSize >= records} onClick={() => setPage(offset / pageSize + 1)}>Next</button>
-    </div>}
+    <AccountPagination offset={offset} records={records} setPage={setPage} />
   </>;
 }
 
@@ -65,6 +100,7 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
   const now = useEvidenceTime(view?.expiresAt == null ? undefined : [{ expiresAt: view.expiresAt }]);
   const state = view?.state === "fresh" && view.expiresAt !== null && view.expiresAt <= now ? "stale" : view?.state ?? "unavailable";
   const snapshot = view?.snapshot;
+  const availableUsdt = state === "fresh" ? snapshot?.availableUsdt : null;
   const futures = snapshot?.product === "usdm" ? snapshot : null;
   const commission = snapshot?.commission;
   const title = product === "spot" ? "Binance Spot account" : "Binance USDⓈ-M account";
@@ -87,19 +123,20 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
     {state !== "fresh" && <p>{view?.reason ?? (state === "stale" ? "Snapshot expired. Refresh for current balances." : "Binance account snapshot unavailable.")}</p>}
     {view?.observedAt != null && <p>Observed {formatTime(view.observedAt)} UTC{state === "stale" ? " · Stale snapshot" : ""}</p>}
     <dl className="portfolio-summary">
-      <div><dt>Verified available USDT for allocation</dt><dd>{display(state === "fresh" ? snapshot?.availableUsdt : null)}</dd></div>
+      <div><dt>Verified available USDT for allocation</dt><dd>{availableUsdt ?? "Unavailable"}</dd></div>
       {!slim && futures && <>
-        <div><dt>Wallet balance · {marginUnit}</dt><dd>{display(futures.walletBalance)}</dd></div>
-        <div><dt>Available margin · {marginUnit}</dt><dd>{display(futures.availableMargin)}</dd></div>
-        <div><dt>Margin balance · {marginUnit}</dt><dd>{display(futures.marginBalance)}</dd></div>
-        <div><dt>Initial and maintenance margin</dt><dd>{display(futures.initialMargin)} / {display(futures.maintenanceMargin)}</dd></div>
-        <div><dt>Open order initial margin</dt><dd>{display(futures.openOrderInitialMargin)}</dd></div>
-        <div><dt>Unrealized P&L</dt><dd><PaperPnl value={futures.unrealizedPnl} /></dd></div>
+        <div><dt>Wallet balance · {marginUnit}</dt><dd>{futures.walletBalance}</dd></div>
+        <div><dt>Available margin · {marginUnit}</dt><dd>{futures.availableMargin}</dd></div>
+        <div><dt>Margin balance · {marginUnit}</dt><dd>{futures.marginBalance}</dd></div>
+        <div><dt>Initial and maintenance margin</dt><dd>{futures.initialMargin} / {futures.maintenanceMargin}</dd></div>
+        <div><dt>Open order initial margin</dt><dd>{futures.openOrderInitialMargin}</dd></div>
+        <div><dt>Unrealized P&L</dt><dd><AccountPnl value={futures.unrealizedPnl} /></dd></div>
       </>}
     </dl>
     {!slim && snapshot && <>
-      <AccountRows key={snapshot.product} snapshot={snapshot} />
-      {commission ? <details><summary>Account commission{commission.symbol ? ` · ${commission.symbol}` : " · account defaults"}</summary>
+      <AccountAssets key={snapshot.product} snapshot={snapshot} />
+      {futures && <FuturesPositionRows snapshot={futures} />}
+      {commission ? <details open><summary>Account commission{commission.symbol ? ` · ${commission.symbol}` : " · account defaults"}</summary>
         <div className="table-scroll"><table className="data-table"><thead><tr><th>Rate fraction</th><th>Maker</th><th>Taker</th><th>Buyer</th><th>Seller</th></tr></thead>
           <tbody>{([ ["Standard", commission.standard], ["Special", commission.special], ["Tax", commission.tax] ] as const)
             .filter(([, fee]) => fee !== null).map(([name, fee]) => <tr key={name}><td>{name}</td><td>{fee?.maker}</td><td>{fee?.taker}</td>
@@ -107,7 +144,7 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
         {commission.discount && <p>{commission.discount.asset} discount fraction {commission.discount.rate} · Account {commission.discount.enabledForAccount ? "enabled" : "off"}
           {" · "}Symbol {commission.discount.enabledForSymbol ? "enabled" : "off"}</p>}
       </details> : <p>Account commission unavailable.</p>}
-      {futures && (futures.bracket ? <details><summary>Account leverage brackets · {futures.bracket.symbol}</summary>
+      {futures && (futures.bracket ? <details open><summary>Account leverage brackets · {futures.bracket.symbol}</summary>
         {futures.bracket.notionalCoefficient && <p>Binance account coefficient {futures.bracket.notionalCoefficient}</p>}
         <div className="table-scroll"><table className="data-table"><thead><tr><th>Tier</th><th>Notional floor</th><th>Notional cap</th>
           <th>Maximum initial leverage</th><th>Maintenance rate fraction</th><th>Cumulative amount</th></tr></thead>

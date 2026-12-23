@@ -144,6 +144,7 @@ export interface BinanceAccountBracket {
 export type BinanceAccountSnapshot = ({ product: "spot"; assets: readonly { asset: string; available: string; locked: string; total: string }[] }
   | { product: "usdm"; marginMode: "single-asset" | "multi-asset" | "unknown"; walletBalance: string; availableMargin: string;
     marginBalance: string; initialMargin: string; maintenanceMargin: string; openOrderInitialMargin: string; unrealizedPnl: string;
+    assets?: readonly { asset: string; available: string; total: string; initialMargin: string }[] | null;
     positions: readonly { symbol: string; positionSide: "BOTH" | "LONG" | "SHORT"; positionAmount: string; notional: string;
       initialMargin: string; maintenanceMargin: string; isolatedWallet: string; unrealizedPnl: string }[];
     bracket: BinanceAccountBracket | null }) & { availableUsdt: string | null; commission: BinanceAccountCommission | null; notes: readonly string[] };

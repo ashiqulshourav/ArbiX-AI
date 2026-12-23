@@ -43,6 +43,21 @@ Fixed the confirmed normalization gap for Binance-listed non-ASCII Spot assets. 
 
 The running app was left in place. No authenticated refresh, build, trading session or account permission change was made in this task. Spot recovery and real account-specific Futures commission and leverage brackets were **not observed** on the updated source. [Operator checks](BINANCE_READ_ONLY_ACCOUNT.md#diagnose-a-failed-refresh)
 
+### Account precision and commission audit
+
+Development base `9a9f00d` with local changes. The operator reported fresh Spot and USDⓈ-M refreshes. Same-origin cached account GETs then returned HTTP 200 for both products. Both snapshots showed normal expiry at inspection and contained no fee or bracket rejection diagnostic. Verified that the cached Spot account-default maker and taker fields were decimal strings and that the cached USDⓈ-M commission and nonempty leverage tier schedule were both scoped to BTCUSDT. No actual balance, rate, leverage tier values, credentials, signed URLs or raw responses were logged. No new authenticated refresh was sent.
+
+The served source used collapsed-by-default detail panels for the reported tables. Cached evidence rules out missing data for those returned scopes, while the precise state of the operator's earlier browser was not recorded. Updated source opens reported tables by default, keeps missing data explicit, distinguishes omitted or invalid Spot defaults, and renders account decimals without floating-point formatting. Fixtures covered an exact 24-decimal Spot amount and sum, a locked-only dust row, Futures asset and margin precision, zero-asset filtering, and current and stale dashboard availability. Futures asset rows use the existing account response. Settings verification confirmed that new or changed planning allocations require fresh same-product Binance availability. Spot uses free USDT, and single-asset Futures uses the lower of the USDT asset availability and account available margin. Simulated balances cannot authorize a Binance planning allocation.
+
+| Working directory | Focused serial check | Result |
+| --- | --- | --- |
+| `apps/market-engine` | `node ./node_modules/vitest/vitest.mjs run src/sessions/binance-read-only-account.test.ts --maxWorkers=1 --no-file-parallelism` | 12 passed |
+| `apps/market-engine` | `node ./node_modules/vitest/vitest.mjs run src/spot/spot-paper-runtime.test.ts src/portfolio/paper-operator-settings.test.ts --maxWorkers=1 --no-file-parallelism -t 'server-owned Binance\|requires verified available Binance'` | 2 passed, 22 filtered |
+| `apps/dashboard` | `node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism -t 'manual Binance balance refresh\|looks up Binance Futures'` | 2 passed, 14 filtered |
+| Both apps and `packages/shared-types` | `tsc --noEmit` through the existing local TypeScript compiler, sequentially | All passed |
+
+No build or application restart ran. The updated rendering has offline evidence. A browser review of the updated bundle and Spot symbol-specific commission were not observed. No Session Start, policy write to the running app, order or permission change occurred. [Operator guide](BINANCE_READ_ONLY_ACCOUNT.md)
+
 ## Unified dashboard and operator paper policy
 
 Development base `e25b308` with local changes. Both app typechecks passed. Nine distinct focused engine cases covered paper policy validation, persistence, rejected preview writes, UTC close statistics, same-product account and receipt scope, monthly loss lock and normal drain, and existing safety paths. Nine dashboard cases covered the canonical shell, availability and demo labels, policy form revision, quote expiry, Futures marks and chart refresh, daily statistics and position virtualization. The initial Futures test fixtures assumed the old terminal query or wrong symbol. The scoped query and authoritative fixture instrument were corrected and the directly affected checks passed. [Development log](DEVELOPMENT_LOG.md)

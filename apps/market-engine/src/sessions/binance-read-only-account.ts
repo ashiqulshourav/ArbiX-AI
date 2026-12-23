@@ -123,12 +123,24 @@ function spotSnapshot(input: unknown): Extract<BinanceAccountSnapshot, { product
   const assets = walletRows(row, "spot", spotAsset).map(({ asset, available, total }, index) => ({ asset, available, total,
     locked: quantity(source[index]!.locked).toFixed() }));
   const standard = optional(() => commissionRow(row.commissionRates));
+  const notes = standard ? [] : [row.commissionRates === undefined ?
+    "Binance omitted Spot account-default commission rates." : "Spot account-default commission fields failed validation."];
   return { product: "spot", assets, availableUsdt: assets.find(({ asset }) => asset === "USDT")?.available ?? null,
-    commission: standard && { symbol: null, standard, special: null, tax: null, discount: null }, notes: [] };
+    commission: standard && { symbol: null, standard, special: null, tax: null, discount: null }, notes };
 }
 
 function futuresSnapshot(input: unknown): Extract<BinanceAccountSnapshot, { product: "usdm" }> {
   const row = record(input);
+  const assets = optional(() => {
+    const seen = new Set<string>();
+    return rows(row.assets).map((balance) => {
+      const asset = label(balance.asset);
+      if (seen.has(asset)) throw new Error("Duplicate Binance Futures asset.");
+      seen.add(asset);
+      return { asset, available: quantity(balance.availableBalance, true).toFixed(), total: quantity(balance.walletBalance, true).toFixed(),
+        initialMargin: quantity(balance.initialMargin).toFixed() };
+    });
+  });
   const seen = new Set<string>();
   type Position = Extract<BinanceAccountSnapshot, { product: "usdm" }>["positions"][number];
   const positions = rows(row.positions).flatMap<Position>((position) => {
@@ -151,7 +163,7 @@ function futuresSnapshot(input: unknown): Extract<BinanceAccountSnapshot, { prod
     availableMargin: quantity(row.availableBalance, true).toFixed(), marginBalance: quantity(row.totalMarginBalance, true).toFixed(),
     initialMargin: quantity(row.totalInitialMargin).toFixed(), maintenanceMargin: quantity(row.totalMaintMargin).toFixed(),
     openOrderInitialMargin: quantity(row.totalOpenOrderInitialMargin).toFixed(), unrealizedPnl: quantity(row.totalUnrealizedProfit, true).toFixed(),
-    positions, bracket: null, availableUsdt: null, commission: null, notes: [] };
+    assets, positions, bracket: null, availableUsdt: null, commission: null, notes: [] };
 }
 
 export class BinanceReadOnlyAccount {
@@ -229,6 +241,7 @@ export class BinanceReadOnlyAccount {
       const raw = await this.read!(product, product === "spot" ? "/api/v3/account" : "/fapi/v3/account", signal);
       const at = this.now();
       const snapshot = product === "spot" ? spotSnapshot(raw) : futuresSnapshot(raw);
+      notes.push(...snapshot.notes);
       if (snapshot.product === "spot" && symbol) {
         const fees = await attempt(async () => spotCommission(await this.read!("spot", "/api/v3/account/commission", signal, symbol), symbol),
           "Symbol commission unavailable. Account rates are shown only if Binance supplied them.");
