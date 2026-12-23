@@ -98,12 +98,12 @@ try {
   }
   const dashboardDirectory = shutdownTask ? undefined : await loadLocalDashboard(environment);
   const interactive = !readOnlyPreviewEnabled(environment);
-  const shadowDirectory = interactive ? environment.ARBIX_RESEARCH_SHADOW_DIR : undefined;
+  const shadowDirectory = interactive ? environment.ARBIX_RESEARCH_SHADOW_DIR : environment.ARBIX_RESEARCH_SHADOW_PREVIEW_DIR;
   if (shadowDirectory !== undefined && (!isAbsolute(shadowDirectory) || environment.ARBIX_PRODUCTION_STATE !== undefined ||
       packaged ||
       [environment.ARBIX_SPOT_PAPER, environment.ARBIX_FUTURES_PAPER, environment.ARBIX_SPOT_PAPER_AUTOMATION,
         environment.ARBIX_FUTURES_PAPER_AUTOMATION].some((value) => value !== undefined && value !== "0"))) {
-    throw new Error("Shadow capture requires an absolute Development directory with both paper profiles and automation disabled.");
+    throw new Error("Shadow research requires an absolute Development directory with both paper profiles and automation disabled.");
   }
   const configuration = shutdownTask ? undefined : await researchConfiguration(environment.ARBIX_RESEARCH_CONFIG, interactive);
   const validation = shutdownTask ? undefined : await loadValidation(environment.ARBIX_RESEARCH_VALIDATION_PATH, startup.signal);
@@ -147,7 +147,7 @@ try {
       ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
     const intelligence = new BinanceMarketIntelligence(catalogue, {
       publicReads: (Boolean(guarded) || !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1") && interactive,
-      shadowReads: Boolean(shadowDirectory),
+      shadowReads: interactive && Boolean(shadowDirectory),
       charts: spotRuntime?.marketChartCache(),
       sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`)
         : futuresSession?.runtime.marketBook(row.symbol),
@@ -156,7 +156,7 @@ try {
     const prioritized = () => [...new Set([...openPositions(), ...(spotRuntime?.sessionInstruments() ?? []),
       ...(futuresSession?.runtime.sessionInstruments(Date.now()) ?? [])])];
     const shadow = shadowDirectory ? new ShadowResearchSession(shadowDirectory, intelligence) : undefined;
-    await shadow?.restore(startup.signal);
+    await shadow?.restore(startup.signal, { createDirectory: interactive });
     startup.signal.throwIfAborted();
     research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection,
       shadow, guardedSpot: Boolean(guarded),
@@ -181,7 +181,8 @@ try {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);
       if (guarded) console.info("Guarded BTC breakout v1 research is STOPPED. Only explicit Dashboard Start opens public feeds.");
       else if (portfolio) console.info("Paper engines are stopped.");
-      else if (shadow) console.info("Development shadow research is idle. No paper ledger is open.");
+      else if (shadow) console.info(interactive ? "Development shadow research is idle. No paper ledger is open."
+        : "Read-only preview of saved shadow research. No paper ledger is open.");
       else console.info("Read-only demo. Paper automation and exchange feeds are disabled.");
       if (process.stdin.isTTY) {
         console.info("Press Enter in this terminal to close the local session.");

@@ -1,9 +1,13 @@
-import type { BinanceInstrumentId, ResearchNewsEvent, ResearchWorkspaceView } from "@arbix/shared-types";
+import { GLOBAL_NEWS_CATEGORIES, type BinanceInstrumentId, type GlobalNewsCategory, type MarketIntelligence,
+  type ResearchNewsEvent, type ResearchNewsReaction, type ResearchWorkspaceView } from "@arbix/shared-types";
 import { instrument, integer, limited, object, readResearchFile, text } from "./research-input.js";
+import { observeNewsReaction } from "./news-reaction.js";
 
 const maximumBytes = 384 * 1024;
 const maximumEvents = 1000;
 const newsLifetime = 24 * 60 * 60 * 1000;
+const refreshBudget = 4;
+const minimumRefreshMs = 5 * 60_000;
 const kinds = ["announcement", "news", "statement"] as const;
 const sentiments = ["positive", "negative", "neutral", "mixed"] as const;
 const uncertainty = ["low", "medium", "high", "unknown"] as const;
@@ -18,6 +22,9 @@ export interface NewsSource {
   file?: string;
   feed?: string;
   topics?: { phrase: string; instruments: BinanceInstrumentId[] }[];
+  category?: GlobalNewsCategory;
+  publicationPath?: string;
+  maximumFeedBytes?: number;
 }
 
 function https(input: unknown): URL {
@@ -29,7 +36,7 @@ function https(input: unknown): URL {
 
 export function parseNewsSources(input: unknown): NewsSource[] {
   const seen = new Set<string>();
-  return limited(input, 12, (item) => {
+  return limited(input, 32, (item) => {
     const row = object(item);
     const id = text(row.id, 40);
     const origin = https(row.origin).origin;
@@ -52,7 +59,13 @@ export function parseNewsSources(input: unknown): NewsSource[] {
     if (topics && (!topics.length || !feed || new URL(feed).origin !== origin || kind === "statement")) {
       throw new Error("RSS attribution requires a first-party publisher feed and explicit instrument topics.");
     }
-    return { id, publisher: text(row.publisher, 100), origin, kind, speaker, accountPath, file, feed, topics };
+    const category = GLOBAL_NEWS_CATEGORIES.find((value) => value === row.category);
+    const publicationPath = row.publicationPath === undefined ? undefined : text(row.publicationPath, 160);
+    if (row.category !== undefined && !category || publicationPath && !/^\/[^?#]*\/$/.test(publicationPath) ||
+        category && feed && (!topics || new URL(feed).origin !== origin)) throw new Error("Global sources require scoped first-party feeds or reviewed local receipts.");
+    const maximumFeedBytes = row.maximumFeedBytes === undefined ? undefined : integer(row.maximumFeedBytes, 1024, 576 * 1024);
+    if (maximumFeedBytes !== undefined && !feed) throw new Error("Feed byte limits require a publisher endpoint.");
+    return { id, publisher: text(row.publisher, 100), origin, kind, speaker, accountPath, file, feed, topics, category, publicationPath, maximumFeedBytes };
   });
 }
 
@@ -60,8 +73,9 @@ function parseEvent(item: unknown, source: NewsSource, checkedAt: number): Resea
   const row = object(item);
   const url = https(row.url);
   if (url.origin !== source.origin || source.accountPath && !url.pathname.startsWith(source.accountPath) ||
+      source.publicationPath && !url.pathname.startsWith(source.publicationPath) ||
       row.verified !== true || !row.verificationRef) throw new Error("Missing review or publisher provenance.");
-  text(row.verificationRef, 240);
+  const reference = text(row.verificationRef, 240);
   const publishedAt = integer(row.publishedAt, 1, checkedAt);
   const observedAt = integer(row.observedAt, publishedAt, checkedAt);
   const verifiedAt = integer(row.verifiedAt, observedAt, checkedAt);
@@ -69,16 +83,27 @@ function parseEvent(item: unknown, source: NewsSource, checkedAt: number): Resea
   const instruments = [...new Set(limited(row.instruments, 32, instrument))];
   if (!relevance || relevance === "direct" && !instruments.length) throw new Error("Missing scoped news relevance.");
   const sentiment = sentiments.find((value) => value === row.sentiment) ?? null;
-  const confidence = sentiment === null ? "unknown" : uncertainty.find((value) => value === row.uncertainty) ?? "unknown";
+  const confidence = sentiment === null && !row.likelyImpact ? "unknown" : uncertainty.find((value) => value === row.uncertainty) ?? "unknown";
   url.search = "";
   url.hash = "";
   return { id: url.href, url: url.href, title: text(row.title, 240), source: source.publisher, kind: source.kind,
     speaker: source.speaker ?? null, publishedAt, availableAt: source.feed ? checkedAt : verifiedAt,
-    instruments, relevance, sentiment, uncertainty: confidence };
+    instruments, relevance, sentiment, uncertainty: confidence,
+    ...(source.category && { provenance: { category: source.category,
+      authenticity: source.category === "journalism" ? "publisher-report" : source.feed ? "first-party" : "reviewed-receipt",
+      confidence: source.feed ? "source-attributed" : "manually-reviewed", reference,
+      likelyImpact: !source.feed && row.likelyImpact != null ? text(row.likelyImpact, 240) : null },
+    reactions: [] }) };
 }
 
-async function readFeed(url: string, request: typeof fetch, signal: AbortSignal): Promise<string> {
-  const response = await request(url, { redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+interface FeedValidators { etag: string | null; modified: string | null }
+
+async function readFeed(url: string, request: typeof fetch, signal: AbortSignal, validators?: FeedValidators, byteLimit = maximumBytes) {
+  const headers = new Headers({ Accept: "application/rss+xml, application/atom+xml, application/json, application/xml, text/xml" });
+  if (validators?.etag) headers.set("If-None-Match", validators.etag);
+  if (validators?.modified) headers.set("If-Modified-Since", validators.modified);
+  const response = await request(url, { redirect: "error", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+  if (response.status === 304 && validators) return null;
   if (!response.ok || !response.body) throw new Error("Publisher receipt feed is unavailable.");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -89,29 +114,38 @@ async function readFeed(url: string, request: typeof fetch, signal: AbortSignal)
       const piece = await reader.read();
       if (piece.done) break;
       length += piece.value.byteLength;
-      if (length > maximumBytes) throw new Error("Publisher receipt feed exceeded its byte budget.");
+      if (length > byteLimit) throw new Error("Publisher receipt feed exceeded its byte budget.");
       body += decoder.decode(piece.value, { stream: true });
     }
-    return body + decoder.decode();
+    return { body: body + decoder.decode(), validators: { etag: response.headers.get("etag"),
+      modified: response.headers.get("last-modified") } };
   } finally { await reader.cancel(); }
 }
 
-function firstPartyRss(body: string, source: NewsSource, observedAt: number): unknown[] {
-  if (!/<rss(?:\s|>)/i.test(body) || /<!DOCTYPE|<!ENTITY/i.test(body)) throw new Error("Unsupported publisher RSS format.");
+function firstPartyFeed(body: string, source: NewsSource, observedAt: number): unknown[] {
+  const atom = /<feed(?:\s|>)/i.test(body);
+  if (!atom && !/<rss(?:\s|>)/i.test(body) || /<!DOCTYPE|<!ENTITY/i.test(body)) throw new Error("Unsupported publisher feed format.");
   const pick = (item: string, tag: string): string | undefined => {
     const raw = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "i").exec(item)?.[1];
     return raw?.replace(/^\s*<!\[CDATA\[|\]\]>\s*$/g, "").replace(/&amp;/g, "&").replace(/<[^>]*>/g, "").trim();
   };
   const events: unknown[] = [];
-  for (const { 1: item } of body.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)) {
+  const topics = source.topics!.map((topic) => ({ instruments: topic.instruments,
+    words: new RegExp(`(?:^|[^a-z0-9])${topic.phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9])`, "i") }));
+  for (const { 1: item } of body.matchAll(atom ? /<entry(?:\s[^>]*)?>([\s\S]*?)<\/entry>/gi : /<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)) {
     const title = pick(item!, "title");
-    const url = pick(item!, "link");
-    const publishedAt = Date.parse(pick(item!, "pubDate") ?? "");
-    if (!title || !url || !Number.isSafeInteger(publishedAt) || publishedAt > observedAt) continue;
-    const instruments = [...new Set(source.topics!.filter((topic) => title.toLowerCase().includes(topic.phrase))
+    if (!title) continue;
+    const instruments = [...new Set(topics.filter((topic) => topic.words.test(title))
       .flatMap((topic) => topic.instruments))].slice(0, 32);
-    if (instruments.length) events.push({ title, url, publishedAt, observedAt, verifiedAt: observedAt, verified: true,
-      verificationRef: "First-party HTTPS RSS item", instruments, relevance: "direct" });
+    if (!instruments.length) continue;
+    const links = [...item!.matchAll(/<link\s+([^>]+)>/gi)].map(([, attrs]) => ({
+      rel: /\brel=["']([^"']+)["']/i.exec(attrs!)?.[1], href: /\bhref=["']([^"']+)["']/i.exec(attrs!)?.[1],
+    }));
+    const url = atom ? links.find((link) => !link.rel || link.rel === "alternate")?.href?.replace(/&amp;/g, "&") : pick(item!, "link");
+    const publishedAt = Date.parse(pick(item!, atom ? "published" : "pubDate") ?? "");
+    if (!url || !Number.isSafeInteger(publishedAt) || publishedAt > observedAt) continue;
+    events.push({ title, url, publishedAt, observedAt, verifiedAt: observedAt, verified: true,
+      verificationRef: atom ? "HTTPS Atom publication" : "First-party HTTPS RSS item", instruments, relevance: "direct" });
     if (events.length >= maximumEvents) break;
   }
   return events;
@@ -119,22 +153,38 @@ function firstPartyRss(body: string, source: NewsSource, observedAt: number): un
 
 export class NewsEvidence {
   private readonly sources: ResearchWorkspaceView["news"]["sources"];
+  private readonly validators = new Map<string, FeedValidators>();
+  private readonly reactions = new Map<string, Map<BinanceInstrumentId, ResearchNewsReaction>>();
+  private cursor = 0;
   private records: ResearchNewsEvent[] = [];
 
   constructor(private readonly configured: readonly NewsSource[], private readonly request: typeof fetch = fetch) {
-    this.sources = configured.map(({ id }) => ({ id, status: "unavailable", reason: "Awaiting refresh." }));
+    this.sources = configured.map(({ id, category, publisher }) => ({ id, status: "unavailable", reason: "Awaiting refresh.",
+      ...(category && { category, publisher }) }));
   }
 
   async refresh(signal: AbortSignal, allowRemote: boolean, now = Date.now()): Promise<void> {
     const accepted = new Map<string, ResearchNewsEvent>(this.records.map((event) => [event.id, event]));
-    for (const [index, source] of this.configured.entries()) {
+    let checked = 0;
+    const offset = this.cursor;
+    for (let i = 0; i < this.configured.length && checked < refreshBudget; i++) {
+      const index = (offset + i) % this.configured.length;
+      const source = this.configured[index]!;
       signal.throwIfAborted();
+      if (source.feed && allowRemote && now - (this.sources[index]!.checkedAt ?? -Infinity) < minimumRefreshMs) continue;
+      checked++;
+      this.cursor = (index + 1) % this.configured.length;
       try {
         if (source.feed && !allowRemote) throw new Error("Remote research reads are disabled.");
-        const value = source.file ? await readResearchFile(source.file, maximumBytes) : await readFeed(source.feed!, this.request, signal);
+        const fetched = source.feed ? await readFeed(source.feed, this.request, signal, this.validators.get(source.id), source.maximumFeedBytes) : undefined;
+        const value = source.file ? await readResearchFile(source.file, maximumBytes) : fetched?.body;
         signal.throwIfAborted();
         const checkedAt = source.feed ? Math.max(now, Date.now()) : now;
-        const data = source.topics ? { version: 1, events: firstPartyRss(String(value), source, checkedAt) }
+        if (fetched === null) {
+          this.sources[index] = { ...this.sources[index]!, status: "available", checkedAt, reason: null };
+          continue;
+        }
+        const data = source.topics ? { version: 1, events: firstPartyFeed(String(value), source, checkedAt) }
           : object(typeof value === "string" ? JSON.parse(value) as unknown : value);
         if (data.version !== 1 || !Array.isArray(data.events) || data.events.length > maximumEvents) throw new Error("Invalid receipt feed.");
         let dropped = 0;
@@ -144,16 +194,20 @@ export class NewsEvidence {
             if (!accepted.has(event.id)) accepted.set(event.id, event);
           } catch { dropped++; }
         }
-        this.sources[index] = { id: source.id, status: "available", reason: dropped ? `${dropped} invalid or unverified receipts ignored.` : null };
+        if (fetched) this.validators.set(source.id, fetched.validators);
+        this.sources[index] = { ...this.sources[index]!, status: "available", checkedAt,
+          reason: dropped ? `${dropped} invalid or unverified receipts ignored.` : null };
       } catch {
         signal.throwIfAborted();
-        this.sources[index] = { id: source.id, status: "unavailable", reason: source.feed && !allowRemote
+        this.sources[index] = { ...this.sources[index]!, status: "unavailable", reason: source.feed && !allowRemote
           ? "Remote research reads are disabled." : "Receipt source unavailable or malformed." };
+        if (allowRemote && source.feed) this.sources[index]!.checkedAt = Math.max(now, Date.now());
       }
     }
     const dedup = new Map<string, ResearchNewsEvent>();
     for (const event of [...accepted.values()].sort((a, b) => a.availableAt - b.availableAt || a.id.localeCompare(b.id))) {
-      const key = `${event.title.toLowerCase().replace(/\W/g, "")}:${Math.floor(event.publishedAt / 86_400_000)}`;
+      const title = event.title.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+      const key = `${title || event.id}:${Math.floor(event.publishedAt / 86_400_000)}:${[...event.instruments].sort().join(",")}`;
       if (!dedup.has(key)) dedup.set(key, event);
     }
     this.records = [...dedup.values()].slice(-maximumEvents);
@@ -161,8 +215,25 @@ export class NewsEvidence {
 
   history(): readonly ResearchNewsEvent[] { return this.records; }
 
+  observe(detail: Pick<MarketIntelligence, "id" | "series">, now: number) {
+    if (detail.series.interval !== "1m" || detail.series.source === "demo" || detail.series.source === "unavailable") return;
+    for (let i = this.records.length - 1, inspected = 0; i >= 0 && inspected < 25; i--, inspected++) {
+      const event = this.records[i]!;
+      if (!event.provenance || !event.instruments.includes(detail.id) || now - event.publishedAt > newsLifetime) continue;
+      const stored = this.reactions.get(event.id);
+      if (stored?.has(detail.id) || (stored?.size ?? 0) >= 8) continue;
+      const result = observeNewsReaction(event, detail, now);
+      if (!result) continue;
+      if (!stored && this.reactions.size >= 64) this.reactions.delete(this.reactions.keys().next().value!);
+      const reactions = stored ?? new Map<BinanceInstrumentId, ResearchNewsReaction>();
+      reactions.set(detail.id, result);
+      this.reactions.set(event.id, reactions);
+    }
+  }
+
   view(now: number): ResearchWorkspaceView["news"] {
     return { sources: this.sources, events: this.records.filter((event) => event.availableAt <= now &&
-      now - event.publishedAt <= newsLifetime).slice(-25).reverse() };
+      now - event.publishedAt <= newsLifetime).slice(-25).reverse().map((event) => event.provenance
+        ? { ...event, reactions: [...(this.reactions.get(event.id)?.values() ?? [])] } : event) };
   }
 }

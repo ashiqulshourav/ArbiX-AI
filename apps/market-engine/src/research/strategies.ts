@@ -53,11 +53,21 @@ export const researchStrategies: ResearchStrategy[] = RESEARCH_STRATEGIES.map((i
   const { entry, hold, ...definition } = rules[id];
   return definition;
 });
-export const strategyDefinition = (id: ResearchStrategyId) => rules[id];
+export type StrategyVersion = "1" | "2";
+const breakoutV2: Rule = { ...rules.breakout, version: "2", label: "Breakout with ATR confirmation",
+  entryRule: "Confirmed range break by more than a quarter ATR, directional EMA slope and at least 1× relative volume.",
+  entry: (frame) => {
+    const cushion = frame.price.mul(frame.atrBps).div(40_000);
+    return adequateVolume(frame) ? signal(frame.slope.gt(0) && frame.price.minus(frame.rangeHigh).gt(cushion),
+      frame.slope.lt(0) && frame.rangeLow.minus(frame.price).gt(cushion)) : null;
+  } };
+export const strategyDefinition = (id: ResearchStrategyId, version: StrategyVersion = "1") =>
+  id === "breakout" && version === "2" ? breakoutV2 : rules[id];
 
 export function evaluateStrategy(id: ResearchStrategyId, instrumentId: BinanceInstrumentId, interval: TerminalInterval,
-  at: number, frame: StrategyFrame | null, verified?: { long: DirectionalResearchMetrics; short: DirectionalResearchMetrics }): ResearchSignal {
-  const rule = rules[id];
+  at: number, frame: StrategyFrame | null, verified?: { long: DirectionalResearchMetrics; short: DirectionalResearchMetrics },
+  version: StrategyVersion = "1"): ResearchSignal {
+  const rule = strategyDefinition(id, version);
   const base: ResearchSignal = { instrumentId, interval, strategyId: id, version: rule.version, at, confirmedAt: null,
     side: null, entry: null, stop: null, target: null, expectedNet: null, rank: null, decision: "abstain",
     reason: "Closed candles or executable book evidence unavailable.", context: [] };
@@ -95,7 +105,8 @@ export function evaluateStrategy(id: ResearchStrategyId, instrumentId: BinanceIn
     expectedNet: distinct ? measured!.expectancy : null, rank };
 }
 
-export function continueStrategy(id: ResearchStrategyId, frame: StrategyFrame | null, direction: Direction): "hold" | "exit" | "unavailable" {
+export function continueStrategy(id: ResearchStrategyId, frame: StrategyFrame | null, direction: Direction,
+  version: StrategyVersion = "1"): "hold" | "exit" | "unavailable" {
   if (!frame) return "unavailable";
-  return rules[id].hold(frame, direction) && !invalidatesNews(frame, direction) ? "hold" : "exit";
+  return strategyDefinition(id, version).hold(frame, direction) && !invalidatesNews(frame, direction) ? "hold" : "exit";
 }

@@ -26,7 +26,7 @@ Press **Enter** in the original terminal to close the session. Wait for `ArbiX A
 
 ## Workspace manifest and news
 
-The version 1 workspace JSON accepts `datasetFile`, `newsSources`, `allowRemoteNews` and `spotApprovals`. The manifest limit is 256 KiB. Remote news defaults to off. Omit fields for inputs you do not have. An offline manifest can start with the following shape.
+The version 1 workspace JSON accepts `datasetFile`, `newsSources`, `globalNews`, `allowRemoteNews`, `refreshNewsOnScreen` and `spotApprovals`. The manifest limit is 256 KiB. Remote news and screener-triggered refresh default to off. Omit fields for inputs you do not have. An offline manifest can start with the following shape.
 
 ```json
 {
@@ -43,7 +43,42 @@ For a first-party publication RSS feed declare `rssTopics` as a list of `{ "phra
 
 A normalized receipt file has `version: 1` and an `events` array. Each event includes `title`, original `url`, `publishedAt`, `observedAt`, `verifiedAt`, `verified: true`, an auditable `verificationRef`, scoped `instruments` and `relevance` (`direct` or `market-wide`). Millisecond UTC timestamps must be ordered. Optional `sentiment` is `positive`, `negative`, `neutral` or `mixed`, with `uncertainty` of `low`, `medium`, `high` or `unknown`. Preserve unavailable sentiment where a source or reviewer cannot support it. First-party remote entries become visible to replay at retrieval time. Reviewed local receipts become visible at their recorded verification time. Strategy context requires publication within 24 hours of the decision. Individual stale, future or unverified receipts do not authorize a decision.
 
-The app reads at most 12 configured sources sequentially, at most 384 KiB per source and at most once per minute on explicit request. It retains a shared bounded history of 1,000 deduplicated receipts with up to 25 current dashboard rows. Source failures appear as unavailable. Verified adverse evidence with low or medium uncertainty can suppress or invalidate a qualifying rule. Positive or unclassified items cannot create an entry.
+The app accepts at most 32 configured sources and rotates through up to four per refresh. A remote source has a five-minute cooldown, conditional requests where validators are available, and a five-second timeout. The normal response or receipt limit is 384 KiB. NVIDIA has a measured feed size above that limit and a fixed 576 KiB budget. The app retains 1,000 deduplicated receipts with up to 25 current dashboard rows. Source failures appear as unavailable. The pre-existing reviewed adverse rule remains limited to legacy configured evidence. Global intelligence is advisory.
+
+### Global Crypto & Technology Intelligence
+
+Add a `globalNews` block to the reviewed Development manifest. Select only useful sources. The [source registry](../apps/market-engine/src/research/global-news-registry.ts) lists all 30 IDs, recognized origins and optional author or publication paths. It includes technology and semiconductor newsrooms, exchanges, protocol releases, institutions and payment companies, central banks and regulators, security research, a reputable publisher and named public accounts.
+
+```json
+{
+  "version": 1,
+  "allowRemoteNews": true,
+  "globalNews": {
+    "sources": ["federal-reserve", "aws", "nvidia", "binance", "ethereum", "vitalik"],
+    "receiptDirectory": "D:/Development/arbix-data/news-inbox"
+  }
+}
+```
+
+Open **News → Refresh sources** to request one batch. For news context during an operator-requested market scan, set `refreshNewsOnScreen` to `true`. The same bounded news batch runs before each eligible manual screener request, subject to the existing shared one-minute refresh throttle and the per-publisher cooldown. There is no news polling thread or feed enrollment. A covered feed reaching HTTP 200 can have zero in-scope current events.
+
+For Binance, protocol teams, public accounts and other reviewed sources, create `<source-id>.json` in the absolute `receiptDirectory` using the receipt schema above. Record the original URL and an auditable verification reference. For a reviewed impact estimate, include `likelyImpact` and its uncertainty. Omit unknown estimates. Validate authorship and relevance before marking a receipt verified. Preserve the distinction between a claim from an attributed publisher and corroborated fact. Binance's documented announcement WebSocket requires account credentials, so this profile uses reviewed announcement URLs. [Binance announcements documentation](https://developers.binance.com/zh-CN/docs/products/announcements/general-info)
+
+The News view reports observed raw returns only when the existing market reader has contiguous recorded 1m candles from the last pre-publication close through the five-minute post-publication measurement. It shows the affected asset, measurement times and the signed change in basis points. The calculation makes no directional or causal claim. [Event-study methodology](https://www.bu.edu/econ/files/2011/01/MacKinlay-1996-Event-Studies-in-Economics-and-Finance.pdf)
+
+### Compare experimental breakout with the baseline
+
+Declare the instrument, independent UTC window, rule version and cost assumptions before replay. Do not change the component parameters after seeing held-out results. Breakout v2 adds directional EMA alignment and a quarter-ATR range break with the same v1 exit logic and volume gate. Record an unavailable archive as missing. Keep results separate from the approval index. Review held-out trades and fold counts before considering a distinct forward trial. Existing shadow tapes may be replayed for a diagnostic comparison and keep their original provenance. [Freqtrade look-ahead guidance](https://www.freqtrade.io/en/stable/lookahead-analysis/) · [Backtest-overfitting research](https://escholarship.org/uc/item/4w1110bb)
+
+From `apps/market-engine`, use a new output folder containing its original `archive-inputs` receipt and a separately obtained matching depth archive. Omit the optional environment variable to skip the read-only saved shadow diagnostic. The comparison emits a separate report and leaves the original tapes and index intact.
+
+```powershell
+$env:ARBIX_BREAKOUT_COMPARISON_SHADOW_FOLDER = '../../tmp/operator-shadow'
+node --import tsx src/research/shadow-paper-cli.ts compare-breakout ../../tmp/unified-intelligence-20261223 BTCUSDT 2026-08-01 ../../tmp/unified-intelligence-20261223/BTCUSDT-book5-2026-08-01.csv.gz
+Remove-Item Env:ARBIX_BREAKOUT_COMPARISON_SHADOW_FOLDER
+```
+
+The saved comparison already exists for this example. Use the saved report when reviewing this run. The CLI refuses to replace it.
 
 ## Recorded replay inputs
 

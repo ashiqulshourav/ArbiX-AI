@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { buildApiApp } from "../api/app.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
-import { buildValidation, loadValidation } from "./validation-progress.js";
+import { bookedMetrics, buildValidation, loadValidation } from "./validation-progress.js";
 import { readApprovalProjection, ResearchWorkspace } from "./research-workspace.js";
 import { researchStrategies } from "./strategies.js";
 
@@ -15,6 +15,20 @@ const historical = (day: string, fingerprint: string, net: string) => ({
   version: 1, instrumentId, interval: "1m", evidenceClass: "historical-depth-replay",
   from: `${day}T00:00:00.000Z`, through: `${day}T02:59:59.999Z`, datasetFingerprint: fingerprint.repeat(64),
   results: researchStrategies.map(({ id, version }) => ({ strategy: id, version, heldOut: id === "smc" ? metric(5, net) : metric(0, "0") })),
+});
+
+it("preserves exact closed net after a fresh entry when rounded fill deltas differ", () => {
+  const settled = metric(1, "0.406077034513");
+  const unresolved = metric(1, "0.386077034513", true);
+  const fills = [
+    { action: "BUY", realizedDelta: "-0.02", remaining: "1" },
+    { action: "SELL", realizedDelta: "0.426077034514", remaining: "0" },
+    { action: "BUY", realizedDelta: "-0.02", remaining: "1" },
+  ];
+  expect(bookedMetrics(unresolved, fills).net.toFixed()).toBe("0.406077034514");
+  const closedNet = bookedMetrics(settled, fills.slice(0, 2)).net.toFixed();
+  expect(bookedMetrics(unresolved, fills, closedNet).net.toFixed()).toBe("0.406077034513");
+  expect(() => bookedMetrics(unresolved, fills, "0.43")).toThrow(/does not reconcile/);
 });
 
 it("aggregates nonoverlapping v1 reports, excludes open costs from closed expectancy, and keeps review separate", async () => {

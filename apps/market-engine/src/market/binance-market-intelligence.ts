@@ -9,6 +9,7 @@ import { marketCandleIndex } from "./candle-window.js";
 import { classifyMarketRegime } from "./market-regime.js";
 import { summarizeMarketStructure } from "./market-structure.js";
 import { createBinanceCatalogue } from "./binance-catalogue.js";
+import { sharedQuantityGrid } from "./quantity-grid.js";
 import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK_MAX_AGE_MS,
   SHARED_BOOK_MAX_AGE_MS, spreadMetrics, summarizeBook, summarizeCandles } from "./market-features.js";
 
@@ -31,6 +32,7 @@ const demoMoves = [0, 1, 3, 1, 0, -2, 0, 3, 4, 5, 4, 2, 0, -3, -4, -5, -3, 0, 6,
 const demoEpoch = Date.UTC(2026, 11, 22, 12);
 const maxTickerRows = 10_000;
 const maximumResponseBytes = 4 * 1024 * 1024;
+const derivativesMaxAge = 60_000;
 const decimal = /^\d{1,30}(\.\d{1,30})?$/;
 const signedDecimal = /^-?\d{1,30}(\.\d{1,30})?$/;
 
@@ -66,6 +68,22 @@ function demoTicker(row: BinanceCatalogueInstrument, now: number): MarketTicker 
 }
 
 type Depth = { snapshot: OrderBookSnapshot | null; observedAt: number };
+
+function executableSample(row: BinanceCatalogueInstrument, snapshot: OrderBookSnapshot | null): string | null {
+  const { rules, fee } = row;
+  const bid = snapshot?.bids[0]?.price, ask = snapshot?.asks[0]?.price;
+  if (!bid || !ask || row.quoteAsset !== "USDT" || !fee || !rules.marketMinNotional) return null;
+  const grid = sharedQuantityGrid([{ quantityStepSize: rules.quantityStep ?? undefined,
+    marketQuantityStepSize: rules.marketQuantityStep ?? undefined, minQuantity: rules.minQuantity ?? undefined,
+    marketMinQuantity: rules.marketMinQuantity ?? undefined, maxQuantity: rules.maxQuantity ?? undefined,
+    marketMaxQuantity: rules.marketMaxQuantity ?? undefined }]);
+  if (!grid) return null;
+  const cost = new Decimal(ask).mul("1.0003").mul(new Decimal(1).plus(fee.buyTaker));
+  const quantity = new Decimal(20).div(cost).div(grid.step).floor().mul(grid.step);
+  return quantity.gte(grid.minimum) && (!grid.maximum || quantity.lte(grid.maximum)) &&
+    quantity.mul(bid).gte(rules.marketMinNotional) &&
+    (!rules.marketMaxNotional || quantity.mul(ask).lte(rules.marketMaxNotional)) ? quantity.toFixed() : null;
+}
 export interface ShadowMarketSample {
   candles: TerminalCandle[];
   book: OrderBookSnapshot & { observedAt: number };
@@ -82,6 +100,8 @@ export class BinanceMarketIntelligence {
   private readonly tickers = new Map<TerminalProduct, ReadonlyMap<string, MarketTicker>>();
   private readonly attemptedTicker = new Map<TerminalProduct, number>();
   private readonly depth = new Map<BinanceInstrumentId, Depth>();
+  private readonly derivatives = new Map<BinanceInstrumentId, NonNullable<MarketIntelligence["derivatives"]>>();
+  private derivativesAllowedAt = 0;
   private readonly regimeOverview = new Map<BinanceInstrumentId, RegimeFrame>();
   private readonly request;
   private readonly charts;
@@ -226,20 +246,30 @@ export class BinanceMarketIntelligence {
         this.storeDepth(row.id, depth);
         newDepth = depth;
       }
-      if (this.canRead()) await this.charts.get(row.symbol, interval, Date.now(), this.shutdown.signal, row.product, false);
+      if (this.canRead()) {
+        await this.charts.get(row.symbol, interval, Date.now(), this.shutdown.signal, row.product, false);
+        if (context && context !== interval && this.canRead()) {
+          await this.charts.get(row.symbol, context, Date.now(), this.shutdown.signal, row.product, false);
+        }
+        if (this.canRead()) await this.refreshDerivatives(row, Date.now());
+      }
     });
     const asOf = Date.now();
     const candles = this.charts.peek(row.symbol, interval, row.product);
     const shared = this.options.sharedBook?.(row);
     const cachedDepth = this.depth.get(row.id);
-    const book = shared ? summarizeBook(shared.getSnapshot(MARKET_DEPTH_LEVELS), shared.getLastUpdatedAt() || asOf, asOf,
-      "live", quantity, SHARED_BOOK_MAX_AGE_MS)
+    const snapshot = shared?.getSnapshot(MARKET_DEPTH_LEVELS) ?? cachedDepth?.snapshot ?? null;
+    const sample = quantity ?? executableSample(row, snapshot);
+    const book = shared ? summarizeBook(snapshot, shared.getLastUpdatedAt() || asOf, asOf,
+      "live", sample, SHARED_BOOK_MAX_AGE_MS)
       : summarizeBook(cachedDepth?.snapshot ?? null, cachedDepth?.observedAt ?? null, asOf,
-        newDepth ? "live" : cachedDepth ? "cached" : "unavailable", quantity);
+        newDepth ? "live" : cachedDepth ? "cached" : "unavailable", sample);
     const contextCandles = context && this.charts.peek(row.symbol, context, row.product);
     const higher = context ? summarizeCandles(contextCandles ? contextCandles.candles : [], context, asOf,
       contextCandles ? contextCandles.observedAt : null, contextCandles ? "cached" : "unavailable", periods) : undefined;
+    const derivatives = this.derivatives.get(row.id);
     return this.withAnalysis({ version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: this.ticker(row, asOf, false), book, openPosition,
+      ...(derivatives && asOf - derivatives.observedAt < derivativesMaxAge && { derivatives }),
       series: summarizeCandles(candles?.candles ?? [], interval, asOf, candles?.observedAt ?? null,
         !candles ? "unavailable" : candles.candles === previous?.candles ? "cached" : "live", periods) }, asOf, regimeOptions, higher, structureSettings);
   }
@@ -330,6 +360,28 @@ export class BinanceMarketIntelligence {
     const book = new OrderBook();
     book.loadSnapshot({ updateId, bids, asks }, now);
     return { observedAt: now, snapshot: book.getSnapshot(MARKET_DEPTH_LEVELS) };
+  }
+
+  private async refreshDerivatives(row: BinanceCatalogueInstrument, at: number) {
+    if (row.product !== "usdm" || row.quoteAsset !== "USDT" || at < this.derivativesAllowedAt ||
+        at - (this.derivatives.get(row.id)?.observedAt ?? -Infinity) < derivativesMaxAge) return;
+    this.derivativesAllowedAt = at + 10_000;
+    const query = new URLSearchParams({ symbol: row.symbol });
+    const mark = data(await this.json(`${host("usdm")}/premiumIndex?${query}`));
+    if (!mark || mark.symbol !== row.symbol || !positive(mark.markPrice) || typeof mark.lastFundingRate !== "string" ||
+        !signedDecimal.test(mark.lastFundingRate) || new Decimal(mark.lastFundingRate).abs().gte(1) ||
+        typeof mark.time !== "number" || !Number.isSafeInteger(mark.time) || mark.time <= 0 ||
+        typeof mark.nextFundingTime !== "number" || !Number.isSafeInteger(mark.nextFundingTime) ||
+        mark.nextFundingTime <= at || this.shutdown.signal.aborted) return;
+    const interest = data(await this.json(`${host("usdm")}/openInterest?${query}`));
+    const now = Date.now();
+    if (!interest || interest.symbol !== row.symbol || !positive(interest.openInterest) || typeof interest.time !== "number" ||
+        !Number.isSafeInteger(interest.time) || interest.time <= 0 || mark.time > now || interest.time > now || mark.nextFundingTime <= now) return;
+    const observedAt = Math.min(mark.time, interest.time);
+    if (now - observedAt >= derivativesMaxAge) return;
+    if (!this.derivatives.has(row.id) && this.derivatives.size >= depthCacheLimit) this.derivatives.delete(this.derivatives.keys().next().value!);
+    this.derivatives.set(row.id, { markPrice: mark.markPrice, fundingRate: mark.lastFundingRate,
+      nextFundingAt: mark.nextFundingTime, openInterest: interest.openInterest, observedAt });
   }
 
   private demoCandles(row: BinanceCatalogueInstrument, interval: TerminalInterval, now: number) {

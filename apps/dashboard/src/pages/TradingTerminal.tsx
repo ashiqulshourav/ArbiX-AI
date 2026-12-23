@@ -12,6 +12,7 @@ import { PaperActivity, PaperEquity, PaperPnl, PaperRisk, PaperWatchlist } from 
 import { NewsEvents, ResearchSection, StrategyDecisions } from "./StrategyResearch";
 import { ShadowPositions } from "./ShadowPositions";
 import { display, formatTime } from "./terminal-format";
+import { useEvidenceTime } from "./useEvidenceTime";
 import "./trading-terminal.css";
 
 const markLabel = { fresh: "Fresh", stale: "Stale", unavailable: "Unavailable" } as const;
@@ -181,6 +182,8 @@ function PositionTable({ rows, total, offset, chartId, select, paper }: {
 function PositionDetails({ position, stale }: { position: TerminalPosition; stale: boolean }) {
   const paper = position.paper;
   const details = position.details;
+  const guidance = position.researchGuidance;
+  const now = useEvidenceTime(guidance ? [guidance] : undefined);
   return <SectionCard title={`${position.symbol} · ${productLabel[position.product]}`}
     action={<StatusBadge tone={position.side === "LONG" ? "positive" : "warning"}>{position.side}</StatusBadge>}>
     <dl className="terminal-account">
@@ -196,6 +199,10 @@ function PositionDetails({ position, stale }: { position: TerminalPosition; stal
       <div><dt>Take-profit</dt><dd>{display(position.takeProfit)}</dd></div>
       {paper && paper.state !== "closed" && <div><dt>Protection</dt><dd>{paper.state === "exit pending" ? paper.detail ?? "Guarded exit pending" :
         position.stopLoss && position.takeProfit ? "Paper SL/TP recorded" : "Protection unavailable"}</dd></div>}
+      {paper?.state === "open" && <div><dt>Research protection review</dt><dd>{!stale && guidance && guidance.expiresAt > now ? <>
+        {guidance.decision}{guidance.stop !== null && <><br />Proposed stop {display(guidance.stop)}</>}
+        {guidance.target !== null && <><br />Proposed target {display(guidance.target)}</>}
+      </> : "Current evidence unavailable"}</dd></div>}
       <div><dt>Strategy</dt><dd>{paper?.strategy ?? details?.strategy ?? "Unavailable"}</dd></div>
       <div><dt>Entered (UTC)</dt><dd>{formatTime(paper?.enteredAt ?? details?.enteredAt ?? null)}</dd></div>
       {paper && <>
@@ -303,7 +310,9 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
             : <p>{error ? "Shadow chart unavailable." : "Loading recorded chart…"}</p>}
         </SectionCard>}
       </>}
-      {demo && <div className="terminal-demo-notice"><StatusBadge tone="warning">DEMO DATA</StatusBadge> Fixture prices, positions, and balances are simulated.</div>}
+      {demo && <div className="terminal-demo-notice"><StatusBadge tone="warning">DEMO DATA</StatusBadge>
+        {projection?.shadowPositions ? " Portfolio equity and fixture positions shown below are separate from shadow research."
+          : " Fixture prices, positions, and balances are simulated."}</div>}
       {error && <ErrorState title={projection ? "Terminal snapshot is stale" : "Terminal data unavailable"} message={error} />}
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
       {projection && section === "performance" && <Portfolio projection={projection} stale={!!error} />}
@@ -383,7 +392,9 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         <p>Spot automation {projection?.spotControl?.automation ? "opted in" : "off"} · Futures automation {projection?.futuresControl?.automation ? "opted in" : "off"}</p>
       </SectionCard></>}
       {positions && page && <>
-        <SectionCard title={projection?.source === "portfolio-paper" ? "Spot and Futures positions" : isPaper ? "Spot positions" : "Open positions"} action={<span className="terminal-count">{page.total} {isPaper ? "in paper ledger" : "in fixture"}</span>}>
+        <SectionCard title={projection?.source === "portfolio-paper" ? "Spot and Futures positions" : isPaper ? "Spot positions"
+          : projection?.shadowPositions ? "DEMO fixture positions" : "Open positions"}
+          action={<span className="terminal-count">{page.total} {isPaper ? "in paper ledger" : "in fixture"}</span>}>
           {pageReady ? <PositionTable key={offset} rows={page.rows} total={page.total} offset={offset} select={selectChart} chartId={chartId} paper={isPaper} />
             : <div className="terminal-scroll"><LoadingState label="Loading positions page" /></div>}
           <div className="terminal-pagination">

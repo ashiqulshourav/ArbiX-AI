@@ -6,13 +6,13 @@ import { closePnl, futuresFill } from "../futures/futures-paper-model.js";
 import { marketCandleStart } from "../market/candle-window.js";
 import { summarizeBook } from "../market/market-features.js";
 import type { RecordedStep, ReplayDataset } from "./replay-input.js";
-import { continueStrategy, evaluateStrategy, strategyDefinition } from "./strategies.js";
+import { continueStrategy, evaluateStrategy, strategyDefinition, type StrategyVersion } from "./strategies.js";
 import { replayDetail, researchBookAge, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
 
 interface Frame { step: RecordedStep; evidence: StrategyFrame | null }
 interface Holding {
   direction: 1 | -1; quantity: Decimal; entry: Decimal; margin: Decimal; funding: Decimal;
-  net: Decimal; stop: Decimal; target: Decimal; index: number; due: number | null;
+  net: Decimal; feesPaid: Decimal; stop: Decimal; target: Decimal; index: number; due: number | null;
   entryReason: string; remainingEntryFee: Decimal;
 }
 interface Intent { at: number; nextBar: number; direction: 1 | -1; limit: string; stop: string; target: string; reason: string }
@@ -25,10 +25,10 @@ export interface ShadowFill {
 const money = (value: Decimal) => value.toDecimalPlaces(12, Decimal.ROUND_HALF_UP).toFixed();
 
 function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: readonly Frame[], start: number, end: number,
-  capital: Decimal, collect: boolean, shadow?: ShadowSpotBounds, monitor = false) {
+  capital: Decimal, collect: boolean, shadow?: ShadowSpotBounds, monitor = false, version: StrategyVersion = "1") {
   const futures = dataset.instrumentId.startsWith("binance:usdm:");
   const fundingByTime = new Map(dataset.funding.map((item) => [item.at, item]));
-  const rules = strategyDefinition(strategy);
+  const rules = strategyDefinition(strategy, version);
   const stepSize = new Decimal(dataset.step);
   const slippage = new Decimal(dataset.slippageBps).div(10_000);
   const fees = { buy: new Decimal(dataset.fees.buy), sell: new Decimal(dataset.fees.sell) };
@@ -69,7 +69,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     const now = step.availableAt;
     if (step.newSession || step.entriesBlocked) pending = undefined;
     if (monitor) {
-      latest = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence);
+      latest = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence, undefined, version);
       decision = step.entriesBlocked ? "Tape is in exit-only mode." : latest.reason;
     }
     const freshBook = step.book && now - step.book.observedAt < researchBookAge && new Decimal(step.book.asks[0]!.price).gt(step.book.bids[0]!.price);
@@ -102,9 +102,9 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
       const targetReached = !!mark && mark.minus(position.target).mul(position.direction).gte(0);
       const protective = stopReached || targetReached;
       const heldBars = shadow ? (step.candle.time - frames[position.index]!.step.candle.time) / 60_000 : i - position.index;
-      const continuation = continueStrategy(strategy, evidence, position.direction);
+      const continuation = continueStrategy(strategy, evidence, position.direction, version);
       const follow = heldBars >= rules.maxBars || continuation === "exit" ||
-        (!futures && evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence).side === "SELL");
+        (!futures && evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence, undefined, version).side === "SELL");
       const continuingExit = exitAfter !== undefined;
       if (follow) exitAfter ??= now;
       const bookTime = step.book?.observedAt ?? 0;
@@ -126,6 +126,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
           realized = realized.plus(delta);
           tradingFees = tradingFees.plus(appliedFee);
           position.net = position.net.plus(delta);
+          position.feesPaid = position.feesPaid.plus(appliedFee);
           position.quantity = position.quantity.minus(fill.quantity);
           position.remainingEntryFee = position.remainingEntryFee.mul(new Decimal(1).minus(fraction));
           position.margin = position.margin.mul(new Decimal(1).minus(fraction));
@@ -171,7 +172,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
         const stopLoss = fill.price.minus(stopPrice).abs().mul(fill.quantity).plus(fill.fee).plus(closeReserve);
         if ((!futures || margin.minus(stopLoss).gt(fill.notional.mul(dataset.maintenanceRate))) &&
             margin.plus(fill.fee).plus(closeReserve).lte(available)) {
-          position = { direction, entry: fill.price, quantity: fill.quantity, margin, net: fill.fee.neg(), funding: new Decimal(0),
+          position = { direction, entry: fill.price, quantity: fill.quantity, margin, net: fill.fee.neg(), feesPaid: fill.fee, funding: new Decimal(0),
             stop: new Decimal(pending.stop), target: new Decimal(pending.target), index: i,
             entryReason: pending.reason, remainingEntryFee: fill.fee,
             due: schedule ? schedule.anchor + (Math.floor((now - schedule.anchor) / schedule.intervalMs) + 1) * schedule.intervalMs : null };
@@ -189,7 +190,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     }
     if (pending && step.candle.time >= pending.nextBar) pending = undefined;
     if (!step.entriesBlocked && !heldAtStart && !position && !pending && i < end - 1) {
-      const candidate = latest ?? evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence);
+      const candidate = latest ?? evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence, undefined, version);
       if (candidate.entry && candidate.stop && candidate.target && candidate.side !== "SELL") pending = {
         at: now, nextBar: marketCandleStart(step.candle.time, dataset.interval, 1),
         direction: candidate.side === "SHORT" ? -1 : 1, limit: candidate.entry, stop: candidate.stop, target: candidate.target,
@@ -230,9 +231,10 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
       unrealized: estimate && estimate.quantity.eq(position.quantity) ? money(estimate.notional.minus(estimate.fee)
         .minus(position.entry.mul(position.quantity)).minus(position.remainingEntryFee)) : null,
       stopDistance: mark ? money(mark.minus(position.stop)) : null, targetDistance: mark ? money(position.target.minus(mark)) : null,
-      fees: money(tradingFees), drawdown: money(drawdown), decision };
+      fees: money(position.feesPaid), drawdown: money(drawdown), decision };
   }
-  return { metrics, curve, directions: { long: directional("long"), short: directional("short") }, fills, openShadow, openMonitor, latest, decision };
+  return { metrics, curve, directions: { long: directional("long"), short: directional("short") },
+    closedNetPnl: money(totals.long.net.plus(totals.short.net)), fills, openShadow, openMonitor, latest, decision };
 }
 
 async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void) {
@@ -273,11 +275,11 @@ async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNews
 }
 
 async function evaluateReplay(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: readonly Frame[], capital: Decimal,
-  trainPercent: number, signal: AbortSignal, bounds?: ShadowSpotBounds) {
+  trainPercent: number, signal: AbortSignal, bounds?: ShadowSpotBounds, version: StrategyVersion = "1") {
   const tape = dataset.depth;
   const pivot = Math.floor(tape.length * trainPercent / 100);
-  const inSample = simulate(dataset, strategy, frames, 0, pivot, capital, false, bounds).metrics;
-  const heldOut = simulate(dataset, strategy, frames, pivot, tape.length, capital, true, bounds);
+  const inSample = simulate(dataset, strategy, frames, 0, pivot, capital, false, bounds, false, version).metrics;
+  const heldOut = simulate(dataset, strategy, frames, pivot, tape.length, capital, true, bounds, false, version);
   const folds: ResearchRun["folds"] = [];
   for (let i = 0; i < 3; i++) {
     await setImmediate(undefined, { signal });
@@ -285,8 +287,8 @@ async function evaluateReplay(dataset: ReplayDataset, strategy: ResearchStrategy
     const through = pivot + Math.floor((tape.length - pivot) * (i + 1) / 3);
     const trainFrom = Math.max(0, testFrom - pivot);
     folds.push({ trainFrom: tape[trainFrom]!.availableAt, testFrom: tape[testFrom]!.availableAt, through: tape[through - 1]!.availableAt,
-      training: simulate(dataset, strategy, frames, trainFrom, testFrom, capital, false, bounds).metrics,
-      test: simulate(dataset, strategy, frames, testFrom, through, capital, false, bounds).metrics });
+      training: simulate(dataset, strategy, frames, trainFrom, testFrom, capital, false, bounds, false, version).metrics,
+      test: simulate(dataset, strategy, frames, testFrom, through, capital, false, bounds, false, version).metrics });
   }
   return { inSample, outOfSample: heldOut.metrics, directions: heldOut.directions, curve: heldOut.curve, folds,
     ...(bounds && { heldOutFills: heldOut.fills, openHeldOutPosition: heldOut.openShadow }) };
@@ -303,7 +305,7 @@ export async function backtest(dataset: ReplayDataset, strategy: ResearchStrateg
 
 /** Standalone research uses one shared evidence projection for the six fixed rules. */
 export async function spotResearchReplay(dataset: ReplayDataset, signal: AbortSignal, bounds?: ShadowSpotBounds,
-  heldOutDepth = false, monitor = false) {
+  heldOutDepth = false, monitor = false, compareBreakout = false) {
   if (!dataset.instrumentId.startsWith("binance:spot:") || !dataset.instrumentId.endsWith("USDT") ||
       dataset.interval !== "1m" || dataset.source !== "recorded") {
     throw new Error("The supervised research tape must be recorded Binance Spot USDT 1m.");
@@ -317,22 +319,25 @@ export async function spotResearchReplay(dataset: ReplayDataset, signal: AbortSi
     : frames.findIndex(({ step }) => step.book !== null);
   const capital = new Decimal(20);
   const results = [];
-  for (const strategy of RESEARCH_STRATEGIES) {
+  const selected = RESEARCH_STRATEGIES.map((strategy): [ResearchStrategyId, StrategyVersion] => [strategy, "1"]);
+  if (compareBreakout) selected.push(["breakout", "2"]);
+  for (const [strategy, version] of selected) {
     signal.throwIfAborted();
     const decisions: Record<string, number> = {};
     for (let i = from < 0 ? frames.length : from; i < frames.length; i++) {
       const { step, evidence } = frames[i]!;
-      const decision = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, step.availableAt, evidence);
+      const decision = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, step.availableAt, evidence, undefined, version);
       const key = decision.side ?? decision.reason;
       decisions[key] = (decisions[key] ?? 0) + 1;
     }
-    const replay = !shadow ? await evaluateReplay(dataset, strategy, frames, capital, dataset.trainPercent, signal, bounds) : null;
-    const forward = shadow && from >= 0 ? simulate(dataset, strategy, frames, from, frames.length, capital, false, shadow, monitor) : null;
+    const replay = !shadow ? await evaluateReplay(dataset, strategy, frames, capital, dataset.trainPercent, signal, bounds, version) : null;
+    const forward = shadow && from >= 0 ? simulate(dataset, strategy, frames, from, frames.length, capital, false, shadow, monitor, version) : null;
     results.push({
-      strategy, version: strategyDefinition(strategy).version, decisions, inSample: replay?.inSample ?? null,
+      strategy, version, decisions, inSample: replay?.inSample ?? null,
       heldOut: replay?.outOfSample ?? null, folds: replay?.folds ?? [],
       ...(replay?.heldOutFills && { heldOutFills: replay.heldOutFills, openHeldOutPosition: replay.openHeldOutPosition }),
-      shadow: forward ? { metrics: forward.metrics, fills: forward.fills, openPosition: forward.openShadow } : null,
+      shadow: forward ? { metrics: forward.metrics, closedNetPnl: forward.closedNetPnl,
+        fills: forward.fills, openPosition: forward.openShadow } : null,
       ...(monitor && forward && { monitoring: { position: forward.openMonitor, latest: forward.latest, decision: forward.decision } }),
     });
   }

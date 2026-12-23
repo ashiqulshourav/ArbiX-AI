@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -118,6 +118,41 @@ it("cancels in-flight preflight and settles Stop without saving fabricated obser
     expect(market.sampleShadow).not.toHaveBeenCalled();
   } finally {
     await preview.close();
+    await app.close();
+    await rm(folder, { recursive: true });
+  }
+});
+
+it("restores saved shadow scopes in read-only preview and rejects Start without capture or writes", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "arbix-shadow-preview-"));
+  const market = { shadowScope: vi.fn(), sampleShadow: vi.fn() };
+  const preview = new ShadowResearchSession(folder, market);
+  const signal = new AbortController().signal;
+  const missing = new ShadowResearchSession(join(folder, "absent"), market);
+  const catalogue = createBinanceCatalogue();
+  const intelligence = new BinanceMarketIntelligence(catalogue);
+  const research = new ResearchWorkspace({ interactive: false, catalogue, market: intelligence, shadow: preview });
+  const app = buildApiApp(undefined, undefined, catalogue, intelligence, undefined, research);
+  try {
+    await expect(missing.restore(signal, { createDirectory: false })).rejects.toMatchObject({ code: "ENOENT" });
+    const observation = { ...candlesAt(boundary).at(-1), availableAt: boundary + 1000, metadataAt: boundary,
+      sessionStartedAt: boundary, sessionEndsAt: boundary + minute, newSession: true,
+      book: { observedAt: boundary + 999, availableAt: boundary + 1000, updateId: 20, bids: [["99.99", "5"]], asks: [["100.01", "5"]] } };
+    const tape = JSON.stringify({ version: 1, symbol, rules: { step: "0.0001", minimum: "0.0001", maximum: "100", minNotional: "5",
+      rules: { marketMaxNotional: null } }, bars: [observation] });
+    const file = join(folder, "BTCUSDT.shadow.json");
+    await writeFile(file, tape);
+    await preview.restore(signal, { createDirectory: false });
+    const result = (await app.inject("/terminal/research")).json();
+    expect(result).toMatchObject({ interactive: false, shadow: { state: "idle", saved: 0 } });
+    expect(result.shadow.results).toHaveLength(6);
+    expect((await app.inject({ method: "POST", url: "/terminal/research/shadow-start",
+      payload: { symbols: [symbol], minutes: 1 } })).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: "/terminal/session/start", payload: {} })).statusCode).toBe(409);
+    expect(market.shadowScope).not.toHaveBeenCalled();
+    expect(market.sampleShadow).not.toHaveBeenCalled();
+    expect(await readFile(file, "utf8")).toBe(tape);
+  } finally {
     await app.close();
     await rm(folder, { recursive: true });
   }

@@ -32,6 +32,30 @@ export interface ResearchSignal {
   context: string[];
   expectedNet: string | null;
   rank: string | null;
+  analysis?: ResearchDecisionAnalysis;
+}
+
+export interface ResearchDecisionAnalysis {
+  source: "demo" | "recorded" | "unavailable";
+  support: string | null;
+  resistance: string | null;
+  higherTimeframe: string;
+  structure: readonly string[];
+  scenarios: { side: ResearchSide; state: "conditional" | "wait" | "inventory-only"; reason: string }[];
+  economics: { quantity: string; targetNet: string; stopRisk: string;
+    rewardToRisk: string | null; feeSource: string; adverseFunding: string } | null;
+}
+
+export const GLOBAL_NEWS_CATEGORIES = ["technology", "exchange", "protocol", "ai-cloud", "institution-payment",
+  "regulatory-macro", "public-statement", "security", "journalism"] as const;
+export type GlobalNewsCategory = typeof GLOBAL_NEWS_CATEGORIES[number];
+
+export interface ResearchNewsReaction {
+  instrumentId: BinanceInstrumentId;
+  beforeAt: number;
+  throughAt: number;
+  sampledAt: number;
+  returnBps: string;
 }
 
 export interface ResearchNewsEvent {
@@ -47,6 +71,14 @@ export interface ResearchNewsEvent {
   relevance: "direct" | "market-wide";
   sentiment: "positive" | "negative" | "neutral" | "mixed" | null;
   uncertainty: "low" | "medium" | "high" | "unknown";
+  provenance?: {
+    category: GlobalNewsCategory;
+    authenticity: "first-party" | "publisher-report" | "reviewed-receipt";
+    confidence: "source-attributed" | "manually-reviewed";
+    reference: string;
+    likelyImpact: string | null;
+  };
+  reactions?: ResearchNewsReaction[];
 }
 
 export interface ResearchMetrics {
@@ -184,7 +216,8 @@ export interface ShadowResearchView {
 export interface ResearchWorkspaceView {
   interactive: boolean;
   strategies: ResearchStrategy[];
-  news: { sources: { id: string; status: "available" | "unavailable"; reason: string | null }[]; events: ResearchNewsEvent[] };
+  news: { sources: { id: string; status: "available" | "unavailable"; reason: string | null;
+    category?: GlobalNewsCategory; publisher?: string; checkedAt?: number }[]; events: ResearchNewsEvent[] };
   screen: { eligible: number; checked: number; detailed: number; signals: ResearchSignal[]; asOf: number } | null;
   datasets: { id: string; instrumentId: BinanceInstrumentId; interval: TerminalInterval; bars: number;
     source: ResearchRun["source"]; trainPercent: number }[];

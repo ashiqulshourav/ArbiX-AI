@@ -44,8 +44,14 @@ export function buildApiApp(
     const periods = chart === undefined ? undefined : readIndicatorPeriods(new URL(request.url, "http://localhost").searchParams);
     if (periods === null) return reply.code(400).send({ error: "Invalid indicator periods." });
     const selected = chart && (paper || spot) ? await (paper ?? spot)!.chart(chart, frame, periods) : undefined;
-    const projection = paper || spot
-      ? { ...(paper ?? spot)!.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
+    const now = Date.now();
+    const paperProjection = (paper ?? spot)?.projection(now, page);
+    const projection = paperProjection
+      ? { ...paperProjection, ...(selected !== undefined && { chart: selected }),
+        ...(paperProjection.positions && { positions: { ...paperProjection.positions,
+          rows: paperProjection.positions.rows.map((row) => research.positionGuidance(row, now)) } }),
+        ...(paperProjection.paperOverview && { paperOverview: { ...paperProjection.paperOverview,
+          open: paperProjection.paperOverview.open.map((row) => research.positionGuidance(row, now)) } }) }
       : terminalFixture(Date.now(), page, isShadowChart ? undefined : chart, frame, periods);
     return reply.header("Cache-Control", "no-store").send({ ...projection,
       ...(shadowPositions !== undefined && { shadowPositions }),
@@ -139,7 +145,7 @@ export function buildApiApp(
           await catalogue.refresh(catalogueRefresh.signal);
           research.catalogueRefreshed();
           break;
-        case "screen": await research.screen(); break;
+        case "screen": await research.screenFromDashboard(); break;
         case "news": await research.refreshNews(); break;
         case "replay": research.start(request.body); break;
         case "cancel": research.cancel(); break;

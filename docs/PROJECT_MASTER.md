@@ -30,9 +30,11 @@ ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under
 
 ## Evidence boundaries
 
+The unified research projection now reports separate Spot BUY/SELL and USDⓈ-M LONG/SHORT dispositions, confirmation-time SMC and higher-timeframe context, and modeled target/stop economics. Global news uses attributed publisher feeds or reviewed original-source receipts. Observed returns use already captured closed candles. Strategy exits and durable protection retain independent paper safeguards. Experimental breakout v2 has one independent historical comparison and a separate previously recorded shadow diagnostic. Neither qualifies it for approval. [Architecture](architecture.md#unified-trading-intelligence) · [Verification](TESTING_AND_ACCEPTANCE.md#unified-trading-intelligence-and-breakout-comparison)
+
 - **Implemented** means the behavior exists in the current source.
 - **Offline-verified** means the recorded fixtures or local checks passed for the named behavior and revision. A green suite is separate from an independent acceptance decision.
-- **Real-market-verified** requires scoped and reproducible Binance public-market evidence from the current feature, with observed results and relevant limits. Simulated fills remain paper fills. This work records no new real-market Binance terminal evidence.
+- **Real-market-verified** requires scoped and reproducible Binance public-market evidence from the current feature, with observed results and relevant limits. Simulated fills remain paper fills. The breakout comparison uses recorded historical public data and a saved shadow tape. It provides no new live terminal execution or account evidence.
 - **Planned** means the deliverable or its active integration is pending.
 
 The separately authorized Development BTC breakout v1 pilot collects guarded Spot paper evidence on an isolated 20 USDT ledger. Its individual cases are eligible for independent inspection. The approved strategy thresholds, approved ledger and live gate stay separate. [Research operator procedure](TRADING_SESSION_RUNBOOK.md#supervised-btc-guarded-paper-research)

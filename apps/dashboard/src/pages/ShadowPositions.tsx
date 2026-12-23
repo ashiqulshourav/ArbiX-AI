@@ -17,7 +17,7 @@ export function ShadowPositions({ rows, now, select, selected }: {
   return <SectionCard title="Shadow positions" subtitle="Simulated positions marked from recorded Binance Spot depth"
     action={<StatusBadge tone="teal">SHADOW</StatusBadge>}>
     {rows.length ? <div className="table-scroll"><table className="data-table">
-      <thead><tr><th>Instrument</th><th>Entry / last bid</th><th>Quantity</th><th>Est. unrealized / closed net</th>
+      <thead><tr><th>Instrument</th><th>Entry / last bid</th><th>Quantity</th><th>Est. unrealized / strategy closed net</th>
         <th>Stop-loss / take-profit</th><th>Last continuation or exit decision</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.id}>
         <td>{select ? <button className="terminal-instrument" type="button" aria-pressed={selected === row.id}
@@ -27,7 +27,7 @@ export function ShadowPositions({ rows, now, select, selected }: {
           <small><br />{row.markAt === null ? "Bid unavailable" : `${now - row.markAt >= 15_000 ? "Last sampled" : "Sampled"} ${formatTime(row.markAt)} UTC`}</small></td>
         <td>{display(row.quantity)}</td>
         <td><PaperPnl value={row.unrealized} /> / <PaperPnl value={row.closedNet} /> USDT
-          <small><br />Fees {display(row.fees)} · Drawdown {display(row.drawdown)} USDT</small></td>
+          <small><br />Position fees {display(row.fees)} · Strategy drawdown {display(row.drawdown)} USDT</small></td>
         <td>{display(row.stop)} / {display(row.target)}
           <small><br />Distances {display(row.stopDistance)} / {display(row.targetDistance)} USDT</small></td>
         <td>{row.decision}<small><br />Entered {formatTime(row.enteredAt)} UTC · Held {age(row.enteredAt, now)}

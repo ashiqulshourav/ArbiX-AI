@@ -100,17 +100,19 @@ async function optionalReport(path: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 }
 
-export function bookedMetrics(input: unknown, fills: unknown) {
+export function bookedMetrics(input: unknown, fills: unknown, closedNetPnl?: unknown) {
   const row = object(input);
   const closed = count(row.trades);
   if (typeof row.unresolved !== "boolean") throw new Error("Missing position reconciliation.");
   let net = new Decimal(0);
+  let roundingTolerance = new Decimal(0);
   if (closed) {
     if (!row.unresolved) net = new Decimal(decimal(row.netPnl));
     else {
       let accumulated = new Decimal(0);
       let completed = 0;
-      for (const fill of limited(fills, 360, object)) {
+      const rows = limited(fills, 360, object);
+      for (const fill of rows) {
         accumulated = accumulated.plus(decimal(fill.realizedDelta));
         if (fill.action === "SELL" && new Decimal(amount(fill.remaining, 0)).isZero()) {
           net = accumulated;
@@ -118,7 +120,14 @@ export function bookedMetrics(input: unknown, fills: unknown) {
         }
       }
       if (closed !== completed) throw new Error("Closed trade count cannot be reconciled from fills.");
+      // Older receipts only carry rounded per-fill deltas. A new replay also supplies the rounded sum of the exact complete trades.
+      roundingTolerance = new Decimal("0.0000000000005").mul(rows.length + 1);
     }
+  }
+  if (closedNetPnl !== undefined) {
+    const reconciled = new Decimal(decimal(closedNetPnl));
+    if (reconciled.minus(net).abs().gt(roundingTolerance)) throw new Error("Closed net does not reconcile to the recorded fills.");
+    net = reconciled;
   }
   return { closed, net, unresolved: Number(row.unresolved), drawdown: new Decimal(amount(row.drawdown, 0)) };
 }
@@ -183,7 +192,7 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
       const id = strategy(result.strategy);
       if (results.has(id) || result.version !== "1") throw new Error("Duplicate or unsupported strategy version.");
       const simulated = kind === "shadow" ? object(result.shadow) : undefined;
-      results.set(id, bookedMetrics(simulated?.metrics ?? result.heldOut, simulated?.fills ?? result.heldOutFills));
+      results.set(id, bookedMetrics(simulated?.metrics ?? result.heldOut, simulated?.fills ?? result.heldOutFills, simulated?.closedNetPnl));
     }
     if (results.size !== RESEARCH_STRATEGIES.length) throw new Error("Validation report is missing strategy results.");
     for (const row of rows.filter((item) => item.instrumentId === instrumentId)) {

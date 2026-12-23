@@ -71,7 +71,9 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
   const structure = value?.structure;
   const higherStructure = structure?.context;
   const strategyExpiry = value?.book.observedAt == null ? null : value.book.observedAt + 15_000;
-  const now = useMarketEvidenceClock([structure, higherStructure, { expiresAt: strategyExpiry }]);
+  const derivativesExpiry = value?.derivatives ? Math.min(value.derivatives.observedAt + 60_000, value.derivatives.nextFundingAt) : null;
+  const now = useMarketEvidenceClock([structure, higherStructure, { expiresAt: strategyExpiry }, { expiresAt: derivativesExpiry }]);
+  const derivatives = derivativesExpiry !== null && now < derivativesExpiry ? value?.derivatives : undefined;
   const structureExpired = typeof structure?.expiresAt === "number" && now >= structure.expiresAt;
   const higherExpired = typeof higherStructure?.expiresAt === "number" && now >= higherStructure.expiresAt;
   const bands = [...marketSmcBands(structureExpired ? undefined : structure, layers),
@@ -206,6 +208,13 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
           <div><dt>Est. buy / sell slippage · bps</dt><dd>{display(value.book.buySlippageBps)} / {display(value.book.sellSlippageBps)}</dd></div>
         </dl>
       </div>
+      {instrument.product === "usdm" && <dl className="terminal-account" aria-label="Public Futures context">
+        <div><dt>Binance mark price</dt><dd>{display(derivatives?.markPrice)}</dd></div>
+        <div><dt>Indicative funding rate</dt><dd>{derivatives ? `${display(derivatives.fundingRate)} decimal rate` : "Unavailable"}</dd></div>
+        <div><dt>Next funding</dt><dd>{derivatives ? `${formatTime(derivatives.nextFundingAt)} UTC` : "Unavailable"}</dd></div>
+        <div><dt>Open interest</dt><dd>{derivatives ? `${display(derivatives.openInterest)} ${instrument.baseAsset}` : "Unavailable"}</dd></div>
+        <div><dt>Public Futures observation</dt><dd>{derivatives ? `${formatTime(derivatives.observedAt)} UTC` : "Unavailable or expired"}</dd></div>
+      </dl>}
       {value.regime ? <MarketRegimePanel value={value.regime} /> : <p>Market regime · UNKNOWN · Evidence unavailable</p>}
       {structure ? <MarketStructurePanel value={structure} expired={structureExpired} /> : <p>Market structure unavailable.</p>}
       {structure?.sweeps && <LiquiditySweepPanel value={structure} expired={structureExpired} />}

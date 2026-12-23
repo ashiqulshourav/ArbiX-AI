@@ -7,6 +7,7 @@ import { readResearchFile } from "./research-input.js";
 import { defaultResearchSymbol, feeAssumptions, historyLimit, makeHistoricalDepthDataset, makeSpotResearchDataset,
   readHistory, readShadow, shadowLimit } from "./shadow-paper.js";
 import { archiveMinutes, readSpotDepthArchive } from "./spot-depth-archive.js";
+import { dataset as savedTapeDataset, readOperatorShadowTape } from "./shadow-session.js";
 import { buildValidation } from "./validation-progress.js";
 
 const publicOrigin = "https://data-api.binance.vision";
@@ -68,8 +69,8 @@ async function run() {
     return;
   }
   if (!directory || extra.length || !/^[A-Z0-9]{2,15}USDT$/.test(symbol) ||
-      !["capture-history", "capture-shadow", "historical", "shadow", "archive-inputs", "archive"].includes(mode ?? "") ||
-      (mode === "archive-inputs" || mode === "archive" ? !day || mode === "archive" && !file : day !== undefined)) {
+      !["capture-history", "capture-shadow", "historical", "shadow", "archive-inputs", "archive", "compare-breakout"].includes(mode ?? "") ||
+      (mode === "archive-inputs" || mode === "archive" || mode === "compare-breakout" ? !day || mode !== "archive-inputs" && !file : day !== undefined)) {
     throw new Error("Usage: shadow-paper-cli.ts <mode> <isolated-research-folder> [BINANCE_USDT_SYMBOL] [archive UTC day] [archive gzip file]");
   }
   const folder = resolve(directory);
@@ -89,14 +90,23 @@ async function run() {
     const { rules: ruleInput, candles: candleInput } = await readResearchFile(`${prefix}-archive-inputs.json`, byteLimit) as { rules: unknown; candles: unknown };
     const { books, ...archive } = await readSpotDepthArchive(resolve(file), symbol, start, controller.signal);
     const { dataset, rules } = makeHistoricalDepthDataset(candleInput, ruleInput, symbol, end, books);
-    const result = await spotResearchReplay(dataset, controller.signal, { maximum: rules.maximum, maximumNotional: rules.rules.marketMaxNotional }, true);
-    await save(`${prefix}-archive-report.json`, {
+    const compare = mode === "compare-breakout";
+    const result = await spotResearchReplay(dataset, controller.signal, { maximum: rules.maximum, maximumNotional: rules.rules.marketMaxNotional }, true, false, compare);
+    const shadowFolder = compare ? process.env.ARBIX_BREAKOUT_COMPARISON_SHADOW_FOLDER : undefined;
+    const tape = shadowFolder ? await readOperatorShadowTape(resolve(shadowFolder), symbol) : undefined;
+    const diagnostic = tape ? await spotResearchReplay(savedTapeDataset(tape), controller.signal,
+      { maximum: tape.rules.maximum, maximumNotional: tape.rules.rules.marketMaxNotional }, false, false, true) : null;
+    await save(`${prefix}-${compare ? "breakout-comparison" : "archive-report"}.json`, {
       version: 1, evidenceClass: "historical-depth-replay", instrumentId: dataset.instrumentId, interval: dataset.interval,
       from: utc(start), through: utc(end - 1), trainingPercent: dataset.trainPercent, modeledCapitalUsdt: "20",
       archive: { file: basename(file), provider: "Tardis public Binance book_snapshot_5 sample", ...archive },
       provenance: "Use a verified provider file. Candle availability is modeled at close + 2 ms. Depth availability uses recorder receipt time. Current rules are retrospective assumptions.",
       modeledFees: feeAssumptions, modeledAdverseSlippageBps: dataset.slippageBps, ruleSnapshot: rules,
       datasetFingerprint: dataset.fingerprint, operatorApproval: null, ...result,
+      ...(compare && { experimentalVersions: ["breakout:v2"], savedForwardDiagnostic: diagnostic && tape && {
+        evidenceClass: "replayed previously recorded shadow tape; not an independent forward trial",
+        tapeFingerprint: digest(tape), ...diagnostic,
+        results: diagnostic.results.filter(({ strategy }) => strategy === "breakout") } }),
     });
     return;
   }

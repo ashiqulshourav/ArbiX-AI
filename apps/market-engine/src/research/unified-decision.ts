@@ -1,0 +1,125 @@
+import { Decimal } from "decimal.js";
+import type { BinanceCatalogueInstrument, MarketIntelligence, ResearchDecisionAnalysis, ResearchSignal, TerminalPosition } from "@arbix/shared-types";
+import { sharedQuantityGrid } from "../market/quantity-grid.js";
+import { marketCandleStart } from "../market/candle-window.js";
+import { strategyDefinition } from "./strategies.js";
+import type { StrategyFrame } from "./strategy-evidence.js";
+
+const price = (amount: Decimal) => amount.toDecimalPlaces(12).toFixed();
+
+export function structureContext(detail: MarketIntelligence, frame: StrategyFrame | null): string[] {
+  if (!frame) return [];
+  const context = [frame.structure, frame.smcEvidence, frame.dealingLocation].filter((item): item is NonNullable<typeof item> => item !== null);
+  const structure = detail.structure;
+  if (!structure || structure.id !== frame.id || structure.interval !== frame.interval || structure.freshness !== "fresh" ||
+      structure.closedThrough !== frame.confirmedAt - 1 || structure.expiresAt === null || structure.expiresAt <= frame.at) return context;
+  const range = structure.zones?.range;
+  if (range?.status === "active" && range.confirmedAt <= frame.at) {
+    context.push(`Dealing range ${range.lowerSwing.price}–${range.upperSwing.price} · ${range.location}`);
+  }
+  const zones = structure.zones?.zones ?? [];
+  for (const kind of ["fair-value-gap", "order-block", "liquidity"] as const) {
+    const zone = zones.find((item) => item.kind === kind && item.status === "active" && item.confirmedAt <= frame.at);
+    if (zone) context.push(`${zone.side} ${zone.kind.replaceAll("-", " ")} ${zone.lower}–${zone.upper}`);
+  }
+  const sweep = structure.sweeps?.confirmed.find((item) => item.confirmedAt === frame.confirmedAt);
+  if (sweep) context.push(`${sweep.side} liquidity sweep at ${sweep.reference.price}`);
+  return context;
+}
+
+export function explainSetup(signal: ResearchSignal, frame: StrategyFrame | null, detail: MarketIntelligence,
+  instrument: BinanceCatalogueInstrument | undefined, structure = structureContext(detail, frame)): ResearchDecisionAnalysis {
+  const spot = signal.instrumentId.startsWith("binance:spot:");
+  const sides = spot ? ["BUY", "SELL"] as const : ["LONG", "SHORT"] as const;
+  const unmet = signal.reason === "Technical entry conditions were not met." ? strategyDefinition(signal.strategyId).entryRule : signal.reason;
+  return { source: detail.series.source === "demo" ? "demo" : frame ? "recorded" : "unavailable", support: frame?.rangeLow.toFixed() ?? null,
+    resistance: frame?.rangeHigh.toFixed() ?? null, higherTimeframe: frame?.higher ?? "unavailable", structure,
+    scenarios: sides.map((side) => {
+      const selected = signal.decision === "conditional" && signal.side === side;
+      return { side, state: selected ? side === "SELL" ? "inventory-only" : "conditional" : "wait",
+        reason: selected || signal.decision === "abstain" ? unmet : "Current rule evidence does not support this direction." };
+    }), economics: scenarioEconomics(signal, detail, instrument) };
+}
+
+function scenarioEconomics(signal: ResearchSignal, detail: MarketIntelligence,
+  instrument: BinanceCatalogueInstrument | undefined): ResearchDecisionAnalysis["economics"] {
+  if (detail.series.source === "demo" || !instrument?.fee || signal.decision !== "conditional" || !signal.entry ||
+      !signal.stop || !signal.target || !signal.side || signal.side === "SELL" || detail.book.freshness !== "fresh") return null;
+  const { book, derivatives } = detail;
+  if (!book.sampleQuantity || book.buySlippageBps === null || book.sellSlippageBps === null) return null;
+  const { rules, fee } = instrument;
+  const grid = sharedQuantityGrid([{ quantityStepSize: rules.quantityStep ?? undefined,
+    marketQuantityStepSize: rules.marketQuantityStep ?? undefined, minQuantity: rules.minQuantity ?? undefined,
+    marketMinQuantity: rules.marketMinQuantity ?? undefined, maxQuantity: rules.maxQuantity ?? undefined,
+    marketMaxQuantity: rules.marketMaxQuantity ?? undefined }]);
+  const quantity = new Decimal(book.sampleQuantity);
+  if (!grid || !quantity.mod(grid.step).isZero() || quantity.lt(grid.minimum) ||
+      grid.maximum && quantity.gt(grid.maximum) || !rules.marketMinNotional) return null;
+  const rule = strategyDefinition(signal.strategyId);
+  // These public inputs provide only the next funding event. Later funding requires reviewed interval and rate evidence.
+  const through = marketCandleStart(signal.at, signal.interval, rule.maxBars + 1);
+  if (instrument.product === "usdm" && (!derivatives || derivatives.observedAt > signal.at ||
+      signal.at - derivatives.observedAt >= 60_000 || derivatives.nextFundingAt <= through)) return null;
+  const direction = signal.side === "SHORT" ? -1 : 1;
+  const adverse = (observed: string) => Decimal.max(new Decimal(observed), 3).div(10_000);
+  const buy = new Decimal(fee.buyTaker), sell = new Decimal(fee.sellTaker);
+  const priceIn = new Decimal(signal.entry).mul(new Decimal(1).plus(adverse(direction === 1 ? book.buySlippageBps : book.sellSlippageBps).mul(direction)));
+  const entry = priceIn.mul(quantity);
+  const entryFee = entry.mul(direction === 1 ? buy : sell);
+  if (entry.plus(entryFee).gt(20) || entry.lt(rules.marketMinNotional)) return null;
+  function exit(level: string) {
+    const out = new Decimal(level).mul(new Decimal(1).minus(adverse(direction === 1 ? book.sellSlippageBps! : book.buySlippageBps!).mul(direction)))
+      .mul(quantity);
+    if (out.lt(rules.marketMinNotional!) || rules.marketMaxNotional &&
+        Decimal.max(entry, out).gt(rules.marketMaxNotional)) return null;
+    return out.minus(entry).mul(direction).minus(entryFee).minus(out.mul(direction === 1 ? sell : buy));
+  }
+  const target = exit(signal.target), stop = exit(signal.stop);
+  return target === null || stop === null || !stop.lt(0) ? null : {
+    quantity: quantity.toFixed(), targetNet: price(target), stopRisk: price(stop.neg()),
+    rewardToRisk: target.gt(0) ? price(target.div(stop.neg())) : null, feeSource: fee.source, adverseFunding: "0",
+  };
+}
+
+export function reviewProtection(position: TerminalPosition, frame: StrategyFrame | null, tick: string | null,
+  now: number): TerminalPosition["researchGuidance"] {
+  if (!position.paper || position.paper.state !== "open" || position.freshness !== "fresh" || !frame ||
+      frame.id !== position.instrumentId || frame.at > now || frame.validUntil <= now ||
+      !tick || !position.stopLoss || !position.takeProfit || !position.mark) return undefined;
+  const sign = position.side === "SHORT" ? -1 : 1;
+  const entry = new Decimal(position.entry), stop = new Decimal(position.stopLoss), target = new Decimal(position.takeProfit);
+  const mark = new Decimal(position.mark), executable = sign === 1 ? frame.book.bid : frame.book.ask;
+  const buffer = frame.price.mul(frame.atrBps).div(20_000);
+  const initialRisk = entry.minus(stop).mul(sign);
+  const sameDirection = sign === 1 ? frame.slope.gt(0) : frame.slope.lt(0);
+  const result = { stop: null, target: null, expiresAt: frame.validUntil };
+  if (mark.minus(stop).mul(sign).lte(0) || executable.minus(stop).mul(sign).lte(0) || target.minus(mark).mul(sign).lte(0)) {
+    return { ...result, decision: "An existing protective level needs review. Keep the durable exit controls." };
+  }
+  if (frame.structure === (sign === 1 ? "bearish" : "bullish") || frame.smcSide === (sign === 1 ? "bearish" : "bullish")) {
+    return { ...result, decision: "Opposing confirmed structure. Review continuation under the existing exit rules." };
+  }
+  if (!initialRisk.gt(0) || !buffer.gt(0) || !sameDirection || executable.minus(entry).mul(sign).lt(initialRisk)) {
+    return { ...result, decision: "Keep current protection until directional evidence and the favorable move are sufficient." };
+  }
+  if (position.product === "usdm" && (!position.liquidationPrice ||
+      stop.minus(position.liquidationPrice).mul(sign).lte(buffer.mul(2)))) {
+    return { ...result, decision: "No adjustment. The current Futures liquidation buffer is unavailable or too small." };
+  }
+  const raw = sign === 1 ? frame.rangeLow.minus(buffer) : frame.rangeHigh.plus(buffer);
+  const units = raw.div(tick);
+  const candidate = (sign === 1 ? units.floor() : units.ceil()).mul(tick);
+  const stopProposal = candidate.gt(0) && candidate.minus(stop).mul(sign).gt(0) &&
+    Decimal.min(executable.minus(candidate).mul(sign), mark.minus(candidate).mul(sign)).gte(buffer) ? candidate.toFixed() : null;
+  const barrier = sign === 1 ? frame.rangeHigh : frame.rangeLow;
+  const unitsToTarget = barrier.minus(buffer.mul(sign)).div(tick);
+  const closer = (sign === 1 ? unitsToTarget.floor() : unitsToTarget.ceil()).mul(tick);
+  const targetProposal = closer.gt(0) && target.minus(closer).mul(sign).gt(0) &&
+    closer.minus(entry).mul(sign).gte(initialRisk) &&
+    Decimal.min(closer.minus(executable).mul(sign), closer.minus(mark).mul(sign)).gte(buffer) ? closer.toFixed() : null;
+  if (!stopProposal && !targetProposal) {
+    return { ...result, decision: "Keep current protection. The confirmed range does not support a tighter stop." };
+  }
+  return { ...result, decision: "Review protection against the confirmed price range. Existing protection remains active.",
+    stop: stopProposal, target: targetProposal };
+}

@@ -48,7 +48,7 @@ async function project(tape: Tape, signal: AbortSignal): Promise<ShadowStrategyR
     maximumNotional: tape.rules.rules.marketMaxNotional }, false, true);
   return results.map(({ strategy, shadow, monitoring }) => {
     if (!shadow) throw new Error("Missing shadow result for recorded observations.");
-    const totals = bookedMetrics(shadow.metrics, shadow.fills);
+    const totals = bookedMetrics(shadow.metrics, shadow.fills, shadow.closedNetPnl);
     return { instrumentId: series.instrumentId, strategyId: strategy, samples: tape.bars.length, closed: totals.closed,
       net: totals.net.toFixed(), drawdown: totals.drawdown.toFixed(), open: shadow.metrics.unresolved, fees: shadow.metrics.fees,
       latest: monitoring?.latest, decision: monitoring?.decision,
@@ -96,8 +96,8 @@ export class ShadowResearchSession {
   constructor(private readonly folder: string, private readonly market: Market,
     private readonly clock = Date.now, private readonly wait = timer) {}
 
-  async restore(signal: AbortSignal): Promise<void> {
-    await mkdir(this.folder, { recursive: true });
+  async restore(signal: AbortSignal, { createDirectory = true } = {}): Promise<void> {
+    if (createDirectory) await mkdir(this.folder, { recursive: true });
     const names = (await readdir(this.folder)).filter((name) => spotSymbol.test(name.slice(0, -".shadow.json".length)) &&
       name.endsWith(".shadow.json"));
     if (names.length > symbolLimit) throw new Error("The shadow workspace exceeds its instrument limit.");

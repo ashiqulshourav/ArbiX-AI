@@ -25,6 +25,7 @@ export const TERMINAL_CHART_MAX_AGE = 30_000;
 export const TERMINAL_FUTURES_CHART_SYMBOLS = ["BTCUSDT", "ETHUSDT"] as const;
 
 export interface TerminalPosition {
+  researchGuidance?: { decision: string; stop: string | null; target: string | null; expiresAt: number };
   id: string;
   instrumentId: TerminalInstrumentId;
   product: TerminalProduct;

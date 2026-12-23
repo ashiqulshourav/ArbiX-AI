@@ -455,3 +455,29 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Reconciled the original isolated ledger after the three-minute operator session. Verified SAFE_TO_EXIT, exit code 0, port and writer release, 20 USDT, zero fills or fees and no positions or outstanding reserves.
 - Traced the diagnostic BUY label on Home and changed source presentation to suppress missing, stopped and expired levels. Three focused serial tests and both package typechecks passed. No build or session was opened. Fill evidence and approval remain pending. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#guarded-research-stage-1-reconciliation)
+
+## 2026-12-23 | Canonical dashboard expiry browser verification
+
+- Compiled and verified `build-U7VsVt` once. Chromium confirmed expired BUY and SELL rows lost their direction and levels, stale research rendered **Abstain**, and all eleven routes rendered with intercepted read-only fixtures. Development stayed closed and the original ledger digest matched. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#canonical-dashboard-expiry-browser-verification)
+
+## 2026-12-23 | Extended Spot shadow research preflight
+
+- Reused `build-U7VsVt` and the original BTC, SOL and XRP tapes. Verified the idle read-only responses display all three retained positions, six strategy families and the independent validation index. No new capture, fill or build ran. [Preflight evidence](TESTING_AND_ACCEPTANCE.md#extended-spot-shadow-research-preflight)
+
+## 2026-12-23 | Shadow research reconciliation
+
+- Reconciled 42 saved observations in the final 15-minute run, 11 total simulated closes and three open positions across the original tapes. Independent fill and mark arithmetic matched the corrected projection. Identified the prior 93 observations as a separate run.
+- Corrected cumulative fees shown as position fees and fractional rounding drift in previously closed net. Labeled current, archived and DEMO scopes in the dashboard. Eight focused tests and both typechecks passed. No rebuild, feed or new session ran. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#shadow-research-reconciliation-audit)
+
+## 2026-12-23 | Read-only shadow preview browser verification
+
+- Enabled optional saved-tape display in the canonical read-only preview while capture and paper control stay disabled. One serial regression and the engine typecheck passed.
+- Prepared and verified `build-nHx3mi` once. Chromium confirmed identical saved positions and corrected accounting on Strategies, Home and Positions. The original file digests matched and the preview remains idle. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#read-only-shadow-preview-browser-verification)
+
+## 2026-12-23 | Unified trading intelligence and independent breakout comparison
+
+- Development base `111b703` plus the existing local changes. Added `unified-decision.ts`, `global-news-registry.ts` and `news-reaction.ts`. Wired the analysis through the existing market intelligence, research workspace, terminal API, shared contracts and dashboard. Global sources use a manual News refresh or an explicit screener opt-in. Protection reviews are advisory. No financial credentials or execution changes were introduced.
+- The targeted search found no local Freqtrade or other trading-bot checkout under `D:/Dream`, the repository parent or the `inspection` folder. Reviewed Freqtrade's informative timeframe, strategy and look-ahead documentation and the project license. Reused the architectural concepts with the existing ArbiX rules and data types. No reference code was imported. [Freqtrade strategy documentation](https://www.freqtrade.io/en/stable/strategy-customization/) · [Look-ahead guidance](https://www.freqtrade.io/en/stable/lookahead-analysis/) · [Freqtrade license](https://github.com/freqtrade/freqtrade/blob/develop/LICENSE)
+- From `apps/market-engine`, ran `node --import tsx src/research/shadow-paper-cli.ts archive-inputs ../../tmp/unified-intelligence-20261223 BTCUSDT 2026-08-01` and `compare-breakout` as documented in the research guide. Received a bounded public depth archive and ran the predeclared chronological comparison. Each breakout version lost 0.050176253534 USDT on one held-out close. The saved BTC shadow diagnostic had two closes and +0.406077034513 USDT for both. Neither version gained approval credit. The original three tape digests matched. [Replay commands](RESEARCH_WORKSPACE.md#compare-experimental-breakout-with-the-baseline)
+- Ran `node ./node_modules/typescript/bin/tsc --noEmit` from each affected app. Both passed after correcting incomplete fixture types. Ran `node ./node_modules/vitest/vitest.mjs run src/research/research.test.ts src/market/binance-market-intelligence.test.ts --maxWorkers=1 --no-file-parallelism -t 'experimental breakout|monotone|Global Crypto|publisher RSS|reviewer scope|held-out expectancy|traverses every|guarded decision|coalesces|uses two independent|bounded public USDT|causal fill|read-only research API'` in the engine, with 13 passing. Follow-up filters checked only affected market and news paths, including the new manual screen opt-in. Ran `node ./node_modules/vitest/vitest.mjs run src/pages/StrategyResearch.test.tsx --maxWorkers=1 --no-file-parallelism -t 'blank Spot|source authenticity'` in the dashboard, with two passing. In total, 14 distinct engine cases and two dashboard cases passed. No full suite or build ran.
+- The public publisher check accepted the Federal Reserve, AWS and NVIDIA. SEC remained unavailable and no current scoped reaction was observed. Keep Stage 2 blocked and seek genuinely independent forward evidence. Refresh the dashboard bundle separately for the next browser review. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#unified-trading-intelligence-and-breakout-comparison)

@@ -64,7 +64,7 @@ export async function reconcileOperatorTape(tape: Tape, signal: AbortSignal) {
     sessionSamples: [...samples].map(([startedAt, saved]) => ({ startedAt, saved })),
     cases, ...result,
     closedSummary: result.results.map((row) => ({
-      strategy: row.strategy, ...bookedMetrics(row.shadow?.metrics, row.shadow?.fills),
+      strategy: row.strategy, ...bookedMetrics(row.shadow?.metrics, row.shadow?.fills, row.shadow?.closedNetPnl),
     })) };
 }
 

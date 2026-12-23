@@ -1,5 +1,24 @@
 # Testing and acceptance
 
+## Unified trading intelligence and breakout comparison
+
+Development base `111b703` with existing local changes. The research projection was checked with confirmation-time, six-rule direction/ranking, market pagination, existing guarded expiry, read-only API, global attribution, conditional RSS, manual refresh opt-in, observed reaction, adverse-cost scenario and monotone protection cases. Fourteen distinct focused engine cases passed. Both package typechecks passed. Two dashboard cases verified expired context and decoding/display of authentic source attribution with a signed observed return. These used fixtures. The served `build-nHx3mi` was left on the earlier read-only preview. No Vite build, service restart, WebSocket session, new shadow run, paper order or account access ran in this batch.
+
+The bounded independent historical replay used 180 Binance Spot BTCUSDT one-minute bars on 2026-08-01 from 00:00 to 03:00 UTC. Binance public candle and rule receipts were held with a 7,423,094-byte Tardis public book-five archive, SHA-256 `81b1ab15e3f48bd20507593696119e4e8c3d5e0d04502e48c2eeb62d448bca55`. The reader examined 51,122 rows and accepted 180 fresh sampled books. A predeclared 70/30 split gave 54 held-out bars. The costs are 0.10% estimated taker fee per leg, 3 bps adverse slippage and 20 USDT modeled capital. Current venue rules are retrospective assumptions. [Predeclaration](../tmp/unified-intelligence-20261223/predeclared.md) · [Comparison report](../tmp/unified-intelligence-20261223/BTCUSDT-2026-08-01-breakout-comparison.json)
+
+| Independent scope | Held-out closes | Net USDT | Drawdown USDT |
+| --- | ---: | ---: | ---: |
+| BTC breakout v1 | 1 | −0.050176253534 | 0.050176253534 |
+| BTC breakout v2 experimental | 1 | −0.050176253534 | 0.050176253534 |
+| BTC SMC v1 | 1 | −0.050176253534 | 0.050176253534 |
+| BTC trend, mean reversion, momentum, volatility v1 | 0 each | 0 each | 0 each |
+
+Both breakout versions signaled four BUY and one SELL in the held-out period. Forty-nine rows missed technical entry conditions. SMC signaled ten BUY and three SELL with one close. The four remaining rules abstained on all 54 held-out bars. The seven independent simulations can overlap in market time and their P&L does not represent a combined portfolio. Across 56 previously recorded BTC forward observations, v1 and v2 each closed two trades with +0.406077034513 USDT closed net and 0.0761124 USDT sampled drawdown. v2 filtered the third v1 entry in the diagnostic. The actual saved BTC breakout v1 position remains open with the original shadow tape. The three original tape SHA-256 digests matched the previous evidence. The report retains the legacy index and confers zero qualifying reviewed paper closes. New independent Futures performance or funding-parity evidence was not observed.
+
+At 08:28 UTC the bounded publisher check accepted Federal Reserve and AWS RSS. SEC did not return a usable feed. NVIDIA returned HTTP 200 and exceeded the default byte budget. A bounded range check measured 540,796 bytes, and at 08:32 UTC a single rerun accepted the feed with its 576 KiB source limit. No current scoped event or observed market reaction appeared in the publisher pass. Fixture coverage verifies those fields and the unavailable path. [Publisher check](../tmp/unified-intelligence-20261223/publisher-check.json) · [NVIDIA verification](../tmp/unified-intelligence-20261223/publisher-nvidia-after-budget.json)
+
+The guarded research ledger matched its prior SHA-256 `020784a06ff019dbff1629ce3fbeeb2bcc09c10eaa353132ca6df02bc56feeb7` without opening SQLite. The pre-existing read-only preview remained the only listener on port `5173` in the final check. Focused commands and the offline replay are recorded in the development log and research guide. Experimental v2 has no approval or demonstrated edge. Supervised paper fills, reviewed forward evidence, automatic protective-order adjustment and public Futures parity remain pending. [Operator procedure](RESEARCH_WORKSPACE.md#compare-experimental-breakout-with-the-baseline)
+
 ## Supervised Binance paper acceptance
 
 ### Stage 1 preparation on 2026-12-23
@@ -186,6 +205,74 @@ Development base `dff3832` with the previously prepared guarded research changes
 Read the existing `/api/terminal` and `/api/terminal/research` endpoints before sending Enter. Checked listener and writer release with the local Windows tools, and read the original SQLite account and fill/position counts from the verified copy. No additional build, session, market request or trade was started during reconciliation. [Operator procedure](TRADING_SESSION_RUNBOOK.md#supervised-btc-guarded-paper-research)
 
 From each affected package ran `node ./node_modules/typescript/bin/tsc --noEmit`. From the engine ran `node ./node_modules/vitest/vitest.mjs run src/research/research.test.ts src/spot/spot-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism -t 'earlier market evidence expiry|clears Spot watchlist'`. The first run exposed two fixture assumptions about catalogue scope and the fallback strategy. After correcting the fixtures, both tests passed. From the dashboard ran `node ./node_modules/vitest/vitest.mjs run src/pages/StrategyResearch.test.tsx --maxWorkers=1 --no-file-parallelism -t 'independently expires'`. One test passed.
+
+### Canonical dashboard expiry browser verification
+
+Development commit `111b703`. The prior dashboard receipt reported changed inputs. One Vite compilation published `tmp/arbix-paper-03-dashboard/build-U7VsVt` and checkout verification passed.
+
+| Result | Browser evidence |
+| --- | --- |
+| PASS | Chromium rendered a current BUY, a current SELL, and an already-expired opportunity. The expired row showed **No active setup** with unavailable entry, SL and TP. The two current rows changed to that state at the fixture deadline without a new signal revision. |
+| PASS | The three expired research decisions showed **Abstain** on Home and Strategies. |
+| PASS | Home, Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management and Settings rendered. Positions loaded chart entry, exit, SL and TP overlays. No unhandled browser errors were observed. |
+| PASS | Chrome intercepted 27 requests at the canonical URL, serving the verified JS and CSS and deterministic fixture responses. ArbiX and its API were never launched. Port 5173 remained free, the browser closed, and the reconciled ledger SHA-256 matched Stage 1. No exchange connection, order or automation was involved. |
+
+From `apps/market-engine`, ran `node --import tsx src/api/prepare-paper03-dashboard.ts --verify`, `node --import tsx src/api/prepare-paper03-dashboard.ts` once, then `--verify` again. Ran `node --import tsx ../../tmp/dashboard-expiry-browser.mts build-U7VsVt`. An initial browser harness check queried a table before fixture rendering finished. The corrected harness reused the same bundle. No unit tests or typechecks were repeated. [Browser results](../tmp/dashboard-expiry-build-U7VsVt.json) · [Read-only preview instructions](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
+### Extended Spot shadow research preflight
+
+Development base `111b703` plus documentation updates. Prepared a 15-minute operator-controlled session on BTCUSDT, SOLUSDT and XRPUSDT using verified `build-U7VsVt`, the original `tmp/operator-shadow` tapes and `tmp/guarded-spot-holdout-20261223/validation-index.json`.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | The existing bundle passed verify-only. The canonical listener opened idle with zero attempts, zero saves and no Start timestamp. The two paper profiles and public Markets reads were off. No paper or Futures controls, paper ledger, trade or exchange connection were opened. |
+| PASS | Read-only terminal and research responses restored SOL breakout, SOL SMC and XRP SMC, with 90 recorded candles and entry, SL and TP overlays per position. Last bids and unrealized estimates reflect the saved book. All three original tape digests and the guarded BTC paper ledger digest matched prior evidence. |
+| PASS | The dashboard exposes 18 strategy scopes across the three instruments, 13 independent held-out windows and eight archived shadow reports. Baseline operator tapes show four breakout closes at +0.421433140213 USDT and three SMC closes at −0.211082841878 USDT, as historical simulated net. All reviewed-paper counts are zero and all scopes remain unapproved. |
+| PASS | Initial launch gates stopped on a low RAM reading. Independent Windows and Node measurements agreed on 6.503 and 6.476 GiB available respectively at the successful idle launch, above the existing 1.5 GiB threshold. The operator retains the CPU and lag Stop controls for the later session. |
+| NOT OBSERVED | Manual 15-minute Start, new public observations, new closes or changed P&L. No historic or forward outcomes were added, and no tests or builds were repeated. |
+
+Ran `node --import tsx src/api/prepare-paper03-dashboard.ts --verify` from `apps/market-engine`, the canonical launcher in shadow-only mode, read-only local `/api/terminal` and `/api/terminal/research` reads, plus recorded chart reads. The existing sampler uses closed one-minute candles, fresh depth, current trading rules, the 0.10% per-leg public fee estimate and 3 bps slippage. It skips duplicate evidence and infers no fills across gaps. A later run contributes forward shadow only. Use the existing 15-minute control and retain every outcome rather than replacing quiet sessions. [Operator procedure](RESEARCH_WORKSPACE.md#run-and-resume-shadow-research-from-the-dashboard)
+
+### Shadow research reconciliation audit
+
+Development base `111b703` plus the projection correction. The existing listener on `build-U7VsVt` showed a stopped session from 2026-12-23 04:35:10.725 through 04:50:10.725 UTC, with 42 saves from 48 attempts. The tapes independently confirm 14 new observations per pair and 56 total per pair. The 93 saves belong to the earlier 30-minute run.
+
+| Scope v1 | Closed count | Closed net USDT | Strategy fees USDT | Sampled drawdown USDT | Open |
+| --- | ---: | ---: | ---: | ---: | --- |
+| BTC breakout | 2 | +0.406077034513 | 0.099038813688 | 0.0761124 | Yes |
+| BTC SMC | 2 | −0.135590100795 | 0.098605232994 | 0.176714950587 | Yes |
+| SOL breakout | 2 | −0.335918925810 | 0.079399189810 | 0.484997301882 | Flat |
+| SOL SMC | 2 | −0.535476309810 | 0.079058729810 | 0.535476309810 | Flat |
+| XRP breakout | 1 | +0.000258975600 | 0.039800784400 | 0.080498342080 | Flat |
+| XRP SMC | 2 | −0.247080929212 | 0.098939204524 | 0.288238332934 | Yes |
+
+The remaining twelve instrument/strategy scopes are flat with zero fills, fees, closed net and drawdown. The new BTC SMC close and the closes of the three previously open SOL breakout, SOL SMC and XRP SMC positions totaled −1.058080553849 USDT. All eleven closed simulations sum to −0.847730255514 USDT across independent strategy experiments. This sum is not account equity or paper-execution evidence.
+
+| Open scope v1 | Quantity at entry price USDT | Last bid USDT | Est. unrealized USDT | Fees paid on this position USDT |
+| --- | --- | ---: | ---: | ---: |
+| BTC breakout | 0.00042 at 47344.209003 | 47375.35 | −0.032666320847 | 0.019884567781 |
+| BTC SMC | 0.00041 at 47368.666338 | 47375.35 | −0.041926086161 | 0.019421153199 |
+| XRP SMC | 25.6 at 0.76863052 | 0.7687 | −0.043474685696 | 0.019676941312 |
+
+- **PASS.** The live Strategies summary, Shadow Positions selector, Home and paginated Positions exposed the same three open IDs and payloads. The default breakout selection shows one of those three. The separate DEMO portfolio displays fixture equity and the fixture Positions table has 100 rows. The saved validation table keeps archive results separate. An independently opened Strategies view can show an older snapshot until refreshed. The audit could not reproduce a disagreement between current API responses.
+- **PASS.** Independent Decimal checks reconstructed each buy debit, sell credit, fee, cost basis, full-depth liquidation estimate and sampled per-strategy drawdown. The drawdown uses recorded bid marks and cash after fees already charged. It does not include a hypothetical exit fee on an open position. The latest BTC breakout book was sampled before its hold-limit exit intent became available. The simulator needs a later eligible book for that exit and did not infer a fill during the gap.
+- **PASS.** The retained 42-observation prefixes replayed the same fills after appending the latest session. Two listener-free restores of the full tapes matched. Each instrument/strategy used each consumed book update once, kept at most one open simulation, and contributed each completed round trip once. The archived overlapping shadow reports added zero duplicate closes. Tape digests were unchanged. The 13 held-out windows and zero reviewed forward-paper counts remain separate.
+- **CORRECTED IN SOURCE.** The served dashboard attributed scope-wide cumulative fees to each open position and rounded closed BTC breakout P&L by an extra 0.000000000001 USDT after a new entry. The corrected source uses fees paid by that position and rounds the exact completed-trade net once. It labels the selected strategy, archive and DEMO fixture scopes explicitly. The existing served bundle was left untouched.
+
+Ran `node --import tsx ../../tmp/shadow-reconciliation-audit-20261223.mts` from `apps/market-engine`, comparing read-only loopback selectors with a listener-free restore. Both package typechecks passed. Four targeted engine tests covered exact closed net, overlap, resume and depth-backed fills. Four targeted dashboard tests covered all-strategy versus selected results, position fees and fixture views. No build, new session, feed or trade ran. [Local audit results](../tmp/shadow-reconciliation-audit-20261223.json)
+
+### Read-only shadow preview browser verification
+
+Development base `111b703` with the reconciliation changes and explicit preview-only tape loading. The previous launcher had released port 5173 before preparation. Exactly one Vite compilation published `build-nHx3mi` and the canonical verifier passed checkout identity, input fingerprint, asset fingerprint and referenced-file integrity. The version 2 receipt records artifact digest `3a435c57b9e41df5da2501bedd578e66010646a846df3089a66de4191d2ad053`.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Chromium loaded the actual served preview on Strategies, Home and Positions. Each page rendered the same three positions and displayed corrected fees and strategy completed net with SHADOW and DEMO labels. Strategies displayed **Archived forward shadow** and a disabled **Start shadow** control. Positions displayed **DEMO fixture positions** separately. |
+| PASS | BTC breakout fees and completed net were 0.019884567781 and +0.406077034513 USDT. BTC SMC was 0.019421153199 and −0.135590100795 USDT. XRP SMC was 0.019676941312 and −0.247080929212 USDT. All 18 scope summaries matched the independent reconciliation, with 11 completed simulations and eight separate archived reports. |
+| PASS | The saved-tape preview reported idle, zero attempts and zero saves. The served API exposed no paper session or product controls. The launcher opened no paper ledger. The focused fixture test rejected both research and paper Start requests without invoking capture or writing the saved tape. |
+| PASS | All three original tape SHA-256 digests matched the reconciliation baseline. The guarded paper ledger digest also matched. No feeds, trade executions, research session or automation started. |
+
+From `apps/market-engine`, ran `node ./node_modules/typescript/bin/tsc --noEmit`, then `node ./node_modules/vitest/vitest.mjs run src/research/shadow-session.test.ts --maxWorkers=1 --no-file-parallelism -t 'restores saved shadow scopes'` for one passing test. Ran `node --import tsx src/api/prepare-paper03-dashboard.ts` once and `node --import tsx src/api/prepare-paper03-dashboard.ts --verify`. Launched the canonical read-only preview with the existing tape and index paths and ran `node ./tmp/shadow-preview-browser-check.mjs build-nHx3mi`. The browser check read the archive heading from the DOM to account for its CSS capitalization. No second compilation was needed. [Browser results](../tmp/shadow-preview-build-nHx3mi.json) · [Preview commands](CENTRAL_APPLICATION_RUNBOOK.md#preview-saved-shadow-research)
 
 ## Consolidated Task 4 release candidate
 

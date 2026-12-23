@@ -7,13 +7,17 @@ import { expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
+import { summarizeCandles } from "../market/market-features.js";
 import { backtest } from "./backtest.js";
 import { NewsEvidence, parseNewsSources } from "./news-evidence.js";
 import { parseReplayDatasets } from "./replay-input.js";
 import { ResearchWorkspace } from "./research-workspace.js";
 import { relevantNews, type StrategyFrame } from "./strategy-evidence.js";
+import { globalNewsSources } from "./global-news-registry.js";
+import { observeNewsReaction } from "./news-reaction.js";
+import { explainSetup, reviewProtection } from "./unified-decision.js";
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
-import type { BinanceCataloguePage, ResearchNewsEvent } from "@arbix/shared-types";
+import type { BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalPosition } from "@arbix/shared-types";
 
 const start = Date.UTC(2026, 0, 1, 12);
 const id = "binance:spot:BTCUSDT";
@@ -62,6 +66,95 @@ it("ranks using held-out expectancy and downside while verified news can only bl
   const old = Array.from({ length: 8 }, (_, i) => ({ ...news[0]!, id: String(i), availableAt: start - 900 + i, sentiment: null }));
   expect(relevantNews([...old, news[0]!, { ...news[0]!, id: "future", availableAt: start + 1 }], id, start)
     .map((event) => event.id)).toEqual(["news", "7", "6", "5", "4", "3", "2", "1"]);
+});
+
+it("evaluates the experimental breakout version independently and leaves the operational registry fixed", () => {
+  const narrow = { ...frame, rangeHigh: number("99.9") };
+  expect(evaluateStrategy("breakout", id, "1m", start, narrow)).toMatchObject({ version: "1", side: "BUY" });
+  expect(evaluateStrategy("breakout", id, "1m", start, narrow, undefined, "2")).toMatchObject({ version: "2", decision: "abstain" });
+  expect(evaluateStrategy("breakout", id, "1m", start, frame, undefined, "2")).toMatchObject({ version: "2", side: "BUY" });
+  expect(researchStrategies.find(({ id }) => id === "breakout")?.version).toBe("1");
+});
+
+it("explains modeled net economics and gives monotone paper protection advice from fresh same-product evidence", () => {
+  const first = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 }).rows[0]!;
+  const instrument = { ...first, fee: { buyTaker: "0.001", sellTaker: "0.001", source: "test estimate" }, rules: { ...first.rules,
+    quantityStep: "0.01", marketQuantityStep: "0.01", minQuantity: "0.01", marketMinQuantity: "0.01", marketMinNotional: "10" } };
+  const detail = { series: { source: "live" }, book: { freshness: "fresh", sampleQuantity: "0.19",
+    buySlippageBps: "1", sellSlippageBps: "1" } } as unknown as MarketIntelligence;
+  const signal = evaluateStrategy("breakout", id, "1m", start, frame);
+  const analysis = explainSetup(signal, frame, detail, instrument);
+  expect(analysis.scenarios.map(({ side, state }) => [side, state])).toEqual([["BUY", "conditional"], ["SELL", "wait"]]);
+  expect(analysis.economics).toMatchObject({ quantity: "0.19", targetNet: "0.4060073368", stopRisk: "0.2771036684" });
+  const derivatives = { markPrice: "100", openInterest: "50", fundingRate: "0.0001", observedAt: start, nextFundingAt: start + 60_000 };
+  expect(explainSetup({ ...signal, side: "LONG", instrumentId: future }, { ...frame, id: future }, { ...detail, derivatives },
+    { ...instrument, product: "usdm" }).economics).toBeNull();
+  const position: TerminalPosition = { id: "paper-test", instrumentId: id, product: "spot", symbol: "BTCUSDT", side: "LONG",
+    entry: "100", mark: "105", quantity: "0.19", exposure: "19.95", unrealizedPnl: "0.95", stopLoss: "98", takeProfit: "110",
+    liquidationPrice: null, freshness: "fresh", paper: { costBasis: "19", realizedPnl: "0", fees: "0.019", strategy: "breakout",
+      state: "open", enteredAt: start - 60_000, exitedAt: null, detail: null } };
+  const holding = { ...frame, rangeLow: number(102), rangeHigh: number(108), book: { ...frame.book, bid: number(105) } };
+  expect(reviewProtection(position, holding, "0.01", start)).toMatchObject({ stop: "101.25", target: "107.25", expiresAt: frame.validUntil });
+  expect(reviewProtection(position, { ...holding, structure: "bearish" }, "0.01", start)).toMatchObject({ stop: null, target: null });
+  expect(reviewProtection(position, { ...holding, id: future }, "0.01", start)).toBeUndefined();
+  expect(reviewProtection(position, holding, "0.01", frame.validUntil)).toBeUndefined();
+});
+
+it("bounds Global Crypto & Technology news acquisition and measures contiguous observed reactions without assigning cause", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(start);
+  try {
+    expect(() => globalNewsSources({ sources: ["vitalik"] })).toThrow(/absolute/);
+    const [source] = parseNewsSources(globalNewsSources({ sources: ["sec"] }));
+    const publishedAt = start - 8 * 60_000;
+    const makeItem = (title: string, url: string) => `<item><title>${title}</title><link>${url}</link><pubDate>${new Date(publishedAt).toUTCString()}</pubDate></item>`;
+    const body = `<rss><channel>${makeItem("Bitcoin policy update", "https://www.sec.gov/news/a?tracking=x")}
+      ${makeItem("Bitcoin policy update", "https://www.sec.gov/news/b")}${makeItem("Bitcoiner press release", "https://www.sec.gov/news/c")}
+      ${makeItem("Bitcoin elsewhere", "https://evil.example/news/a")}</channel></rss>`;
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(body, { headers: { etag: '"revision-1"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }));
+    const news = new NewsEvidence([source!], fetcher);
+    const cancel = new AbortController().signal;
+    await news.refresh(cancel, false);
+    expect(fetcher).not.toHaveBeenCalled();
+    await news.refresh(cancel, true);
+    await news.refresh(cancel, true, start + 1000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const events = news.view(start).events;
+    expect(events).toMatchObject([{ url: "https://www.sec.gov/news/a", sentiment: null, provenance: { authenticity: "first-party", likelyImpact: null } }]);
+    expect(news.view(start).sources[0]?.reason).toMatch(/invalid/);
+    const bars = Array.from({ length: 6 }, (_, step) => ({ time: publishedAt + (step - 1) * 60_000,
+      closeTime: publishedAt + step * 60_000 - 1, open: "100", high: "101", low: "100", close: step === 5 ? "101" : "100", volume: "1" }));
+    const detail = { id, series: summarizeCandles(bars, "1m", start, start, "cached") } satisfies Pick<MarketIntelligence, "id" | "series">;
+    news.observe(detail, start);
+    news.observe(detail, start);
+    expect(news.view(start).events[0]?.reactions).toMatchObject([{ instrumentId: id, returnBps: "100", sampledAt: start }]);
+    expect(observeNewsReaction(events[0]!, { ...detail, series: { ...detail.series, source: "demo" } }, start)).toBeNull();
+    expect(observeNewsReaction(events[0]!, { ...detail, series: { ...detail.series, candles: bars.slice(1) } }, start)).toBeNull();
+    expect(observeNewsReaction(events[0]!, detail, start - 1)).toBeNull();
+    await news.refresh(cancel, true, start + 300_000);
+    expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get("If-None-Match")).toBe('"revision-1"');
+  } finally { vi.useRealTimers(); }
+});
+
+it("piggybacks the bounded news refresh only on an opted-in manual dashboard screen", async () => {
+  const market = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const base = { interactive: true, catalogue: binanceCatalogueFixture, market };
+  const research = new ResearchWorkspace({ ...base, refreshNewsOnScreen: true });
+  const defaults = new ResearchWorkspace(base);
+  const refresh = vi.spyOn(research, "refreshNews").mockResolvedValue(undefined);
+  const defaultRefresh = vi.spyOn(defaults, "refreshNews").mockResolvedValue(undefined);
+  const screen = vi.spyOn(research, "screen").mockResolvedValue(undefined);
+  vi.spyOn(defaults, "screen").mockResolvedValue(undefined);
+  try {
+    await research.screen();
+    expect(refresh).not.toHaveBeenCalled();
+    await research.screenFromDashboard();
+    await defaults.screenFromDashboard();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(screen).toHaveBeenCalledTimes(2);
+    expect(defaultRefresh).not.toHaveBeenCalled();
+  } finally { await research.close(); await defaults.close(); await market.close(); }
 });
 
 it("traverses every eligible catalogue row with bounded detail and preserves open-position priority", async () => {

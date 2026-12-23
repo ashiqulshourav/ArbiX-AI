@@ -17,7 +17,7 @@ import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STR
   type StructureSettings, type StructureSwing, type UnconfirmedLiquiditySweep } from "../../../packages/shared-types/src/market-structure";
 import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
   type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
-import { RESEARCH_STRATEGIES, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
+import { GLOBAL_NEWS_CATEGORIES, RESEARCH_STRATEGIES, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
   type ResearchSignal, type ResearchWorkspaceView, type ShadowPosition, type ShadowResearchView, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
@@ -441,6 +441,8 @@ function researchInstrument(value: unknown) {
 function decodeResearchSignal(value: unknown): ResearchSignal {
   const row = requireRecord(value, "strategy signal");
   const number = (key: string) => allowNull(row[key], requireNumericString, key);
+  const analysis = row.analysis === undefined ? null : requireRecord(row.analysis, "decision analysis");
+  const economics = analysis ? allowNull(analysis.economics, requireRecord, "scenario economics") : null;
   return { instrumentId: researchInstrument(row.instrumentId), interval: requireOneOf(row.interval, TERMINAL_INTERVALS, "signal timeframe"),
     strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"), version: requireNonEmptyString(row.version, "version"),
     at: requireTimestamp(row.at, "evaluation time"), confirmedAt: allowNull(row.confirmedAt, requireTimestamp, "confirmation time"),
@@ -448,6 +450,26 @@ function decodeResearchSignal(value: unknown): ResearchSignal {
     entry: number("entry"), stop: number("stop"), target: number("target"), expectedNet: number("expectedNet"), rank: number("rank"),
     decision: requireOneOf(row.decision, ["conditional", "abstain"] as const, "decision"), reason: requireString(row.reason, "reason"),
     ...(row.expiresAt !== undefined && { expiresAt: requireTimestamp(row.expiresAt, "signal expiry") }),
+    ...(analysis && { analysis: {
+      source: requireOneOf(analysis.source, ["demo", "recorded", "unavailable"] as const, "scenario provenance"),
+      support: allowNull(analysis.support, requirePositiveNumericString, "support"),
+      resistance: allowNull(analysis.resistance, requirePositiveNumericString, "resistance"),
+      higherTimeframe: requireString(analysis.higherTimeframe, "higher-timeframe evidence"),
+      structure: researchList(analysis.structure, 8).map((item) => requireString(item, "market structure evidence")),
+      scenarios: researchList(analysis.scenarios, 2).map((item) => {
+        const scenario = requireRecord(item, "directional scenario");
+        return { side: requireOneOf(scenario.side, ["BUY", "SELL", "LONG", "SHORT"] as const, "direction"),
+          state: requireOneOf(scenario.state, ["conditional", "wait", "inventory-only"] as const, "directional state"),
+          reason: requireString(scenario.reason, "directional reason") };
+      }), economics: economics && {
+        quantity: requirePositiveNumericString(economics.quantity, "modeled quantity"),
+        targetNet: requireNumericString(economics.targetNet, "modeled target net"),
+        stopRisk: requireNonNegativeNumericString(economics.stopRisk, "modeled stop loss"),
+        rewardToRisk: allowNull(economics.rewardToRisk, requireNumericString, "reward to risk"),
+        feeSource: requireNonEmptyString(economics.feeSource, "fee source"),
+        adverseFunding: requireNonNegativeNumericString(economics.adverseFunding, "adverse funding"),
+      },
+    } }),
     context: researchList(row.context, 10).map((item) => requireString(item, "supporting evidence")) };
 }
 
@@ -455,6 +477,7 @@ function decodeNewsEvent(value: unknown): ResearchNewsEvent {
   const row = requireRecord(value, "attributed news event");
   const url = new URL(requireString(row.url, "publisher URL"));
   if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid publisher URL.");
+  const provenance = row.provenance === undefined ? null : requireRecord(row.provenance, "news provenance");
   return { id: requireNonEmptyString(row.id, "news identity"), title: requireNonEmptyString(row.title, "news headline"),
     url: url.href, source: requireNonEmptyString(row.source, "news source"),
     kind: requireOneOf(row.kind, ["announcement", "news", "statement"] as const, "news kind"),
@@ -463,7 +486,20 @@ function decodeNewsEvent(value: unknown): ResearchNewsEvent {
     instruments: researchList(row.instruments, 32).map(researchInstrument),
     relevance: requireOneOf(row.relevance, ["direct", "market-wide"] as const, "news relevance"),
     sentiment: allowNull(row.sentiment, (item, label) => requireOneOf(item, ["positive", "negative", "neutral", "mixed"] as const, label), "sentiment"),
-    uncertainty: requireOneOf(row.uncertainty, ["low", "medium", "high", "unknown"] as const, "uncertainty") };
+    uncertainty: requireOneOf(row.uncertainty, ["low", "medium", "high", "unknown"] as const, "uncertainty"),
+    ...(provenance && { provenance: {
+      category: requireOneOf(provenance.category, GLOBAL_NEWS_CATEGORIES, "source category"),
+      authenticity: requireOneOf(provenance.authenticity, ["first-party", "publisher-report", "reviewed-receipt"] as const, "source authenticity"),
+      confidence: requireOneOf(provenance.confidence, ["source-attributed", "manually-reviewed"] as const, "attribution confidence"),
+      reference: requireNonEmptyString(provenance.reference, "source reference"),
+      likelyImpact: allowNull(provenance.likelyImpact, requireString, "likely impact"),
+    } }),
+    ...(row.reactions !== undefined && { reactions: researchList(row.reactions, 8).map((item) => {
+      const sample = requireRecord(item, "observed market reaction");
+      return { instrumentId: researchInstrument(sample.instrumentId), beforeAt: requireTimestamp(sample.beforeAt, "before time"),
+        throughAt: requireTimestamp(sample.throughAt, "through time"), sampledAt: requireTimestamp(sample.sampledAt, "observed time"),
+        returnBps: requireNumericString(sample.returnBps, "observed market return") };
+    }) }) };
 }
 
 function decodeMetrics(value: unknown): ResearchMetrics {
@@ -553,10 +589,13 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
         continuationRule: requireString(candidate.continuationRule, "continuation rule"), stopBps: requireCount(candidate.stopBps, "stop distance"),
         targetBps: requireCount(candidate.targetBps, "target distance"), maxBars: requireCount(candidate.maxBars, "holding limit") };
     }),
-    news: { sources: researchList(news.sources, 12).map((item) => {
+    news: { sources: researchList(news.sources, 32).map((item) => {
       const source = requireRecord(item, "news source");
       return { id: requireNonEmptyString(source.id, "publisher"), status: requireOneOf(source.status, ["available", "unavailable"] as const, "source status"),
-        reason: allowNull(source.reason, requireString, "source status reason") };
+        reason: allowNull(source.reason, requireString, "source status reason"),
+        ...(source.category !== undefined && { category: requireOneOf(source.category, GLOBAL_NEWS_CATEGORIES, "source category") }),
+        ...(source.publisher !== undefined && { publisher: requireNonEmptyString(source.publisher, "publisher name") }),
+        ...(source.checkedAt !== undefined && { checkedAt: requireTimestamp(source.checkedAt, "source check time") }) };
     }), events: researchList(news.events, 25).map(decodeNewsEvent) },
     screen: screen && { eligible: requireCount(screen.eligible, "eligible instruments"), checked: requireCount(screen.checked, "checked instruments"),
       detailed: requireCount(screen.detailed, "detailed instruments"), asOf: requireTimestamp(screen.asOf, "screen time"),
@@ -670,6 +709,7 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
     const row = requireRecord(value, "market intelligence");
     const series = requireRecord(row.series, "market candles");
     const frame = requireOneOf(series.interval, TERMINAL_INTERVALS, "market timeframe");
+    const derivatives = row.derivatives === undefined ? null : requireRecord(row.derivatives, "Binance Futures context");
     if (row.version !== MARKET_INTELLIGENCE_VERSION || row.id !== id || frame !== interval ||
         !Array.isArray(series.candles) || series.candles.length > TERMINAL_CANDLE_LIMIT) throw new Error("Invalid market intelligence response.");
     return { version: MARKET_INTELLIGENCE_VERSION, id, openPosition: requireBoolean(row.openPosition, "position watch"),
@@ -682,6 +722,11 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
         ...(series.indicators === undefined ? {} : { indicators: decodeTechnicalIndicators(series.indicators) }) },
       ...(row.regime === undefined ? {} : { regime: decodeMarketRegime(row.regime, id, interval) }),
       ...(row.structure === undefined ? {} : { structure: decodeMarketStructure(row.structure, id, interval) }),
+      ...(derivatives && { derivatives: { markPrice: requirePositiveNumericString(derivatives.markPrice, "Futures mark"),
+        fundingRate: requireNumericString(derivatives.fundingRate, "indicative Futures funding rate"),
+        nextFundingAt: requireTimestamp(derivatives.nextFundingAt, "next funding time"),
+        openInterest: requireNonNegativeNumericString(derivatives.openInterest, "open interest"),
+        observedAt: requireTimestamp(derivatives.observedAt, "Futures observation time") } }),
       ...(row.strategySignals === undefined ? {} : { strategySignals: researchList(row.strategySignals, 6).map(decodeResearchSignal) }),
     };
   }, signal);
@@ -778,6 +823,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       const instrumentId = terminalInstrumentId(product, symbol);
       const paper = row.paper === undefined ? null : requireRecord(row.paper, "paper position accounting");
       const details = row.details === undefined ? null : requireRecord(row.details, "position details");
+      const guidance = row.researchGuidance === undefined ? null : requireRecord(row.researchGuidance, "position research guidance");
       if (row.instrumentId !== instrumentId) throw new Error("Invalid position instrument.");
       return {
         id: requireNonEmptyString(row.id, "position id"), instrumentId, product, symbol,
@@ -788,6 +834,10 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
         stopLoss: requirePositiveNumericString(row.stopLoss, "stop-loss"), takeProfit: requirePositiveNumericString(row.takeProfit, "take-profit"),
         liquidationPrice: allowNull(row.liquidationPrice, requirePositiveNumericString, "liquidation price"),
         freshness: requireOneOf(row.freshness, terminalFreshness, "mark freshness"),
+        ...(guidance && { researchGuidance: { decision: requireNonEmptyString(guidance.decision, "position review"),
+          stop: allowNull(guidance.stop, requirePositiveNumericString, "proposed stop"),
+          target: allowNull(guidance.target, requirePositiveNumericString, "proposed target"),
+          expiresAt: requireTimestamp(guidance.expiresAt, "position review expiry") } }),
         ...(details && { details: {
           strategy: requireNonEmptyString(details.strategy, "strategy"), enteredAt: requireTimestamp(details.enteredAt, "entry time"),
           ...(details.leverage === undefined ? {} : { leverage: requirePositiveNumericString(details.leverage, "leverage") }),

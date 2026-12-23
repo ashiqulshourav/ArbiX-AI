@@ -31,3 +31,15 @@ If verification reports a missing or stale bundle, run the same preparation comm
 Open [Home](http://127.0.0.1:5173/) and [Markets](http://127.0.0.1:5173/markets). Confirm **DEMO DATA** and **Read-only · STOPPED**. In Markets, search **SOL** to see both products. The preview cannot start a feed even if the launcher shell contains Spot opt-in settings. Press **Enter** in the launch terminal and wait for `ArbiX API closed. No paper ledger was opened.`
 
 For an approved paper session, close the preview and follow the unified session runbook using the same launcher without `-Preview`. Home and Positions use `/` and `/positions`. The `/api/terminal` API remains the active terminal data path. [Trading session procedure](TRADING_SESSION_RUNBOOK.md)
+
+## Preview saved shadow research
+
+From a clean Development PowerShell at the checkout root, select an existing tape folder and the saved validation index. The preview reads those files without capture or writes. Keep this mode open only while viewing the saved evidence. The original launcher closes on **Enter**.
+
+```powershell
+$env:ARBIX_RESEARCH_SHADOW_PREVIEW_DIR = (Resolve-Path 'tmp\operator-shadow').Path
+$env:ARBIX_RESEARCH_VALIDATION_PATH = (Resolve-Path 'tmp\guarded-spot-holdout-20261223\validation-index.json').Path
+.\scripts\Start-Arbix.ps1 -Preview
+```
+
+Open [Strategies](http://127.0.0.1:5173/strategies), [Home](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positions). **SHADOW** shows positions from the saved tapes, **Archived forward shadow** shows the separate saved validation batch, and **DEMO DATA** identifies the fixture portfolio. Research Start and other mutations stay disabled. [Verification](TESTING_AND_ACCEPTANCE.md#read-only-shadow-preview-browser-verification)

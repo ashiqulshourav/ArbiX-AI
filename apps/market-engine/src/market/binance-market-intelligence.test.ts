@@ -120,6 +120,37 @@ it("coalesces concurrent REST refreshes and suppresses public work on limited ho
   await demo.close();
 });
 
+it("projects bounded public USDT Futures context and omits stale, malformed and Spot derivative fields", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const symbol = { ...base, symbol: "LTCUSDT", quoteAsset: "USDT" };
+  const scoped = createBinanceCatalogue({ source: "cached", snapshot: {
+    spot: { observedAt: now, exchangeInfo: { symbols: [symbol] } }, usdm: { observedAt: now, exchangeInfo: { symbols: [symbol] } },
+  } });
+  const fetcher = vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/premiumIndex")) return Response.json({ symbol: symbol.symbol, markPrice: "99", lastFundingRate: "-0.0001",
+      nextFundingTime: now + 3_600_000, time: now });
+    if (path.endsWith("/openInterest")) return Response.json({ symbol: symbol.symbol, openInterest: "50", time: now });
+    if (path.endsWith("/depth")) return Response.json({ lastUpdateId: 2, bids: rawBids, asks: rawAsks });
+    return Response.json([]);
+  });
+  const service = new BinanceMarketIntelligence(scoped, { publicReads: true, request: fetcher, hasCapacity: () => true });
+  try {
+    const future = "binance:usdm:LTCUSDT";
+    expect((await service.detail(future, "1h"))?.derivatives).toEqual({ markPrice: "99", fundingRate: "-0.0001",
+      nextFundingAt: now + 3_600_000, openInterest: "50", observedAt: now });
+    expect((await service.detail(future, "1h"))?.derivatives?.observedAt).toBe(now);
+    vi.setSystemTime(now + 2000);
+    expect((await service.detail("binance:spot:LTCUSDT", "1h"))?.derivatives).toBeUndefined();
+    const count = () => fetcher.mock.calls.filter(([input]) => /premiumIndex|openInterest/.test(String(input))).length;
+    expect(count()).toBe(2);
+    vi.setSystemTime(now + 60_100);
+    expect((await service.detail(future, "1h"))?.derivatives).toBeUndefined();
+    expect(count()).toBe(4);
+  } finally { await service.close(); }
+});
+
 it("serves product-qualified demo intelligence through the existing terminal router", async () => {
   const app = buildApiApp();
   try {

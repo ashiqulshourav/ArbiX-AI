@@ -104,5 +104,6 @@ export function replayDetail(id: BinanceInstrumentId, interval: TerminalInterval
 
 export function invalidatesNews(frame: StrategyFrame, direction: 1 | -1): boolean {
   const adverse = direction === 1 ? "negative" : "positive";
-  return frame.news.some((event) => event.sentiment === adverse && event.uncertainty !== "high" && event.uncertainty !== "unknown");
+  return frame.news.some((event) => !event.provenance && event.sentiment === adverse &&
+    event.uncertainty !== "high" && event.uncertainty !== "unknown");
 }

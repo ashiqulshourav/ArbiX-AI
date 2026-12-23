@@ -24,6 +24,7 @@ export function StrategyDecisions({ entries }: { entries?: readonly ResearchSign
     <tbody>{entries.map((row) => {
       const expired = row.expiresAt !== undefined && now >= row.expiresAt;
       const conditional = !expired && row.decision === "conditional" && row.side !== null && row.entry !== null;
+      const analysis = expired ? undefined : row.analysis;
       return <tr key={`${row.instrumentId}:${row.interval}:${row.strategyId}`}>
         <td>{instrumentLabel(row.instrumentId)} · {row.interval}</td>
         <td>{strategyLabel(row.strategyId)} <small>v{row.version}</small></td>
@@ -31,7 +32,19 @@ export function StrategyDecisions({ entries }: { entries?: readonly ResearchSign
           {row.stop && <small><br />SL {display(row.stop)} · TP {display(row.target)}</small>}</> : "Abstain"}</td>
         <td>{expired || row.expectedNet === null ? "Unavailable" : <><PaperPnl value={row.expectedNet} /> USDT</>}</td>
         <td>{expired ? "Detailed evidence expired." : row.reason}<small><br />{row.context.join(" · ")}
-          {row.confirmedAt !== null && <><br />Confirmed {formatTime(row.confirmedAt)} UTC</>}</small></td>
+          {row.confirmedAt !== null && <><br />Confirmed {formatTime(row.confirmedAt)} UTC</>}</small>
+          {analysis && <details><summary>Decision context</summary>
+            <small>{analysis.source === "demo" ? "DEMO DATA" : analysis.source === "recorded" ? "Recorded market evidence" : "Unavailable"}
+              {" · "}{analysis.higherTimeframe}<br />Support {display(analysis.support)} · Resistance {display(analysis.resistance)}
+              {analysis.structure.length > 0 && <><br />{analysis.structure.join(" · ")}</>}
+              {analysis.scenarios.map((scenario) => <span key={scenario.side}><br />{scenario.side} · {scenario.state} · {scenario.reason}</span>)}
+              {analysis.economics ? <><br />Modeled target net <PaperPnl value={analysis.economics.targetNet} /> USDT
+                {" · "}Stop loss estimate {display(analysis.economics.stopRisk)} USDT · Reward/risk {display(analysis.economics.rewardToRisk)}
+                <br />Quantity {display(analysis.economics.quantity)} · Fee source {analysis.economics.feeSource}
+                {row.side !== "BUY" && <> · Funding cost {display(analysis.economics.adverseFunding)} USDT</>}</> : <><br />Modeled net and risk unavailable</>}
+            </small>
+          </details>}
+        </td>
       </tr>;
     })}</tbody>
   </table></div>;
@@ -44,8 +57,15 @@ export function NewsEvents({ events }: { events?: readonly ResearchNewsEvent[] }
       <a href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
       <small>{event.source}{event.speaker ? ` · ${event.speaker}` : ""} · Published {formatTime(event.publishedAt)} UTC
         {" · "}Available {formatTime(event.availableAt)} UTC</small>
-      <small>{event.relevance === "market-wide" ? "Market-wide" : event.instruments.map(instrumentLabel).join(", ")}
+      <small>{event.relevance === "market-wide" ? "Market-wide" : "Direct relevance"}
+        {event.instruments.length ? ` · ${event.instruments.map(instrumentLabel).join(", ")}` : " · Asset attribution unavailable"}
         {" · "}{event.sentiment ?? "Sentiment unavailable"} · Uncertainty {event.uncertainty}</small>
+      {event.provenance && <small>{event.provenance.category.replaceAll("-", " ")} · {event.provenance.authenticity}
+        {" · "}{event.provenance.confidence} · {event.provenance.likelyImpact ?? "Likely impact unavailable"}</small>}
+      {event.reactions?.length ? event.reactions.map((reaction) => <small key={reaction.instrumentId}>
+        {instrumentLabel(reaction.instrumentId)} · Observed return {display(reaction.returnBps)} bps
+        {" · "}{formatTime(reaction.beforeAt)}–{formatTime(reaction.throughAt)} UTC · Attribution undetermined
+      </small>) : <small>Observed market reaction unavailable.</small>}
     </li>)}
   </ul>;
 }
@@ -89,7 +109,7 @@ export function SavedValidation({ value }: { value: ResearchWorkspaceView["valid
     <p>Held-out windows {value.windows.complete}/{value.windows.planned} · Shadow sessions {value.shadowSessions.complete}/{value.shadowSessions.planned}
       {" · Saved "}{formatTime(value.asOf)} UTC</p>
     <div className="table-scroll"><table className="data-table">
-      <thead><tr><th>Strategy</th><th>Held-out (10 required)</th><th>Forward shadow</th><th>Reviewed paper (5 required)</th><th>Research priority</th><th>Spot approval</th></tr></thead>
+      <thead><tr><th>Strategy</th><th>Held-out (10 required)</th><th>Archived forward shadow</th><th>Reviewed paper (5 required)</th><th>Research priority</th><th>Spot approval</th></tr></thead>
       <tbody>{value.rows.filter((row) => row.instrumentId === selected).map((row) => <tr key={row.strategyId}>
         <td>{strategyLabel(row.strategyId)} v1</td><td><ValidationSample value={row.heldOut} /></td>
         <td><ValidationSample value={row.shadow} /></td>
@@ -116,7 +136,7 @@ export function ForwardShadow({ value, disabled, start, stop }: {
   const active = shadowActive(value);
   const duration = shadow.endsAt !== null && shadow.startedAt !== null ? shadow.endsAt - shadow.startedAt : 0;
   const rows = shadow.results.filter((row) => row.strategyId === strategy);
-  const open = shadow.results.filter((row) => row.open);
+  const open = shadow.results.flatMap((row) => row.position ? [row.position] : []);
   return <SectionCard title="Forward shadow research" subtitle="Recorded Binance Spot data · Simulated positions"
     action={<StatusBadge tone={shadow.state === "failed" ? "negative" : "teal"}>{shadow.state}</StatusBadge>}>
     <form className="terminal-catalogue-filters" onSubmit={(event) => {
@@ -132,7 +152,7 @@ export function ForwardShadow({ value, disabled, start, stop }: {
     {active && duration > 0 && <p><progress aria-label="Shadow window progress" max={duration}
       value={Math.min(duration, Math.max(0, Date.now() - shadow.startedAt!))} /> Ends {formatTime(shadow.endsAt)} UTC</p>}
     <p>{shadow.saved} observations saved · {shadow.attempts} capture attempts{shadow.message && ` · ${shadow.message}`}</p>
-    {open.length > 0 && <p>Open simulations · {open.map((row) => `${instrumentLabel(row.instrumentId)} ${strategyLabel(row.strategyId)}`).join(", ")}</p>}
+    {open.length > 0 && <p>Open simulations across all strategies · {open.map((row) => `${instrumentLabel(row.instrumentId)} ${strategyLabel(row.strategyId)}`).join(", ")}</p>}
     {shadow.instruments.some((item) => item.reason !== null) && <ul>
       {shadow.instruments.flatMap((item) => item.reason ? [<li key={item.symbol}>{item.symbol} · {item.reason}</li>] : [])}
     </ul>}
@@ -141,11 +161,11 @@ export function ForwardShadow({ value, disabled, start, stop }: {
     </select></label>
     {rows.length ? <div className="table-scroll"><table className="data-table">
       <thead><tr><th>Instrument</th><th>Saved observations</th><th>Closed trades</th><th>Closed net / fees</th><th>Sampled drawdown</th>
-        <th>Position and latest decision</th><th>Validation progress</th></tr></thead>
+        <th>Selected strategy position and decision</th><th>Validation progress</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.instrumentId}>
         <td>{instrumentLabel(row.instrumentId)}</td><td>{row.samples}</td><td>{row.closed}</td>
         <td>{row.closed ? <><PaperPnl value={row.net} /> USDT</> : "No closes"}<small><br />Fees {display(row.fees)} USDT</small></td>
-        <td>{display(row.drawdown)} USDT</td><td>{row.open ? "Open simulation" : "Flat"}<small><br />{row.decision}</small></td>
+        <td>{display(row.drawdown)} USDT</td><td>{row.position ? "Open simulation" : "Flat"}<small><br />{row.decision}</small></td>
         <td>{row.progress && <>
           <span>Held-out {row.progress.historicClosed}/10 · <PaperPnl value={row.progress.historicNet} /></span><br />
           <span>Reviewed paper {row.progress.reviewedClosed}/5 · <PaperPnl value={row.progress.reviewedNet} /></span><br />
@@ -303,10 +323,11 @@ export function ResearchSection({ page, onCatalogueReload }: {
       </SectionCard>
       <SectionCard title="Latest strategy decisions"><StrategyDecisions entries={value?.screen?.signals} /></SectionCard>
     </>}
-    {page === "news" && <SectionCard title="Verified news and announcements" action={<button type="button" className="refresh-button"
+    {page === "news" && <SectionCard title="Global Crypto & Technology Intelligence" action={<button type="button" className="refresh-button"
       disabled={disabled} onClick={() => void act("news")}>Refresh sources</button>}>
       {value?.news.sources.length ? <ul className="terminal-research-events">{value.news.sources.map((source) => <li key={source.id}>
-        {source.id} · {source.status}{source.reason && ` · ${source.reason}`}
+        {source.publisher ?? source.id} · {source.status}{source.reason && ` · ${source.reason}`}
+        {source.checkedAt !== undefined && <small>Checked {formatTime(source.checkedAt)} UTC</small>}
       </li>)}</ul> : <p>No news sources are configured.</p>}
       <NewsEvents events={value?.news.events} />
     </SectionCard>}

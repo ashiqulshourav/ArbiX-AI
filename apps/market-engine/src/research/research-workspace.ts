@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Decimal } from "decimal.js";
 import { RESEARCH_STRATEGIES, TERMINAL_INTERVALS, type BinanceInstrumentId, type MarketIntelligence,
-  type ResearchRun, type ResearchSignal, type ResearchStrategyId, type ResearchWorkspaceView, type TerminalInterval } from "@arbix/shared-types";
+  type ResearchRun, type ResearchSignal, type ResearchStrategyId, type ResearchWorkspaceView, type TerminalInterval, type TerminalPosition } from "@arbix/shared-types";
 import type { createBinanceCatalogue } from "../market/binance-catalogue.js";
 import type { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
 import { backtest } from "./backtest.js";
@@ -13,6 +13,8 @@ import { continueStrategy, evaluateStrategy, researchStrategies } from "./strate
 import type { loadValidation } from "./validation-progress.js";
 import type { ShadowResearchSession } from "./shadow-session.js";
 import { guardedSpotScope } from "./guarded-spot-profile.js";
+import { globalNewsSources } from "./global-news-registry.js";
+import { explainSetup, reviewProtection, structureContext } from "./unified-decision.js";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail">;
@@ -67,10 +69,12 @@ export async function researchConfiguration(path: string | undefined, enabled: b
   if (!path || !enabled) return undefined;
   const row = object(await readResearchFile(path, 256 * 1024));
   if (row.version !== 1) throw new Error("Unknown research workspace configuration version.");
-  const news = parseNewsSources(row.newsSources ?? []);
+  const suppliedNews = limited(row.newsSources ?? [], 32, object);
+  const news = parseNewsSources([...globalNewsSources(row.globalNews), ...suppliedNews]);
   const dataset = row.datasetFile === undefined ? [] : parseReplayDatasets(await readResearchFile(text(row.datasetFile, 1000), 12 * 1024 * 1024));
   return { news, dataset, approvals: limited(row.spotApprovals ?? [], 24, parseApproval),
-    paperReviews: parsePaperReviews(row.spotPaperReviews ?? []), allowRemoteNews: row.allowRemoteNews === true };
+    paperReviews: parsePaperReviews(row.spotPaperReviews ?? []), allowRemoteNews: row.allowRemoteNews === true,
+    refreshNewsOnScreen: row.refreshNewsOnScreen === true && news.length > 0 };
 }
 
 export async function readApprovalProjection(path: string | undefined): Promise<Approval[] | null> {
@@ -96,6 +100,7 @@ interface Settings {
   guardedSpot?: boolean;
   guardedSessionRunning?: () => boolean;
   allowRemoteNews?: boolean;
+  refreshNewsOnScreen?: boolean;
   prioritized?: () => readonly BinanceInstrumentId[];
   clock?: () => number;
 }
@@ -134,7 +139,10 @@ export class ResearchWorkspace {
 
   observe(detail: MarketIntelligence, forScreen = false): ResearchSignal[] {
     const at = this.clock();
+    this.news.observe(detail, at);
     const frame = strategyFrame(detail, at, this.news.history());
+    const context = structureContext(detail, frame);
+    const instrument = this.settings.catalogue.find(detail.id);
     const key = `${detail.id}/${detail.series.interval}`;
     if (forScreen) {
       this.frames.delete(key);
@@ -149,7 +157,8 @@ export class ResearchWorkspace {
         (row.folds.at(-1)?.through ?? Infinity) <= at && detail.series.source !== "demo");
       const decision = evaluateStrategy(id, detail.id, detail.series.interval, at, frame,
         result?.outOfSample?.unresolved ? undefined : result?.directions ?? undefined);
-      return decision.decision === "conditional" && frame ? { ...decision, expiresAt: frame.validUntil } : decision;
+      return { ...decision, ...(frame && { expiresAt: frame.validUntil }),
+        analysis: explainSetup(decision, frame, detail, instrument, context) };
     });
   }
 
@@ -158,6 +167,14 @@ export class ResearchWorkspace {
     const frame = readings.find((item) => item.id === id && (interval === undefined || item.interval === interval) &&
       item.validUntil > at && item.at <= at);
     return frame ? { ...frame, news: relevantNews(this.news.history(), id, at) } : null;
+  }
+
+  positionGuidance(position: TerminalPosition, at: number): TerminalPosition {
+    const { instrumentId } = position;
+    const frame = this.frames.get(`${instrumentId}/1m`) ?? null;
+    if (!frame || frame.validUntil <= at) return position;
+    const guidance = reviewProtection(position, frame, this.settings.catalogue.find(instrumentId)?.rules.priceTick ?? null, at);
+    return guidance ? { ...position, researchGuidance: guidance } : position;
   }
 
   approvedSpot(id: BinanceInstrumentId, at: number) {
@@ -239,6 +256,11 @@ export class ResearchWorkspace {
     if (this.clock() - this.lastScreen < 1_000) return Promise.resolve();
     this.lastScreen = this.clock();
     return this.screenWork = this.screenOnce().finally(() => { this.screenWork = undefined; });
+  }
+
+  async screenFromDashboard(): Promise<void> {
+    if (this.settings.refreshNewsOnScreen && !this.settings.guardedSpot) await this.refreshNews();
+    await this.screen();
   }
 
   private async screenOnce() {
@@ -352,7 +374,7 @@ export class ResearchWorkspace {
       const expired = now >= (entry.expiresAt ?? entry.at + 15_000);
       const inactive = entry.decision === "conditional" && this.settings.guardedSessionRunning?.() === false;
       if (!expired && !inactive) return entry;
-      return { ...entry, side: null, entry: null, stop: null, target: null, rank: null, expectedNet: null,
+      return { ...entry, side: null, entry: null, stop: null, target: null, rank: null, expectedNet: null, analysis: undefined,
         decision: "abstain" as const, reason: expired ? "Detailed evidence expired." : "Guarded research session is closed to entries." };
     }).sort((a, b) => b.rank !== null && a.rank !== null ? new Decimal(b.rank).cmp(a.rank) :
       Number(b.rank !== null) - Number(a.rank !== null) || Number(b.decision === "conditional") - Number(a.decision === "conditional"));
