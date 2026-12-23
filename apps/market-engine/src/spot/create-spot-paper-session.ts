@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { freemem } from "node:os";
 import { performance } from "node:perf_hooks";
-import { readOnlyPreviewEnabled, resolveMarketSymbols } from "../api/server-config.js";
+import { assertTerminalProductEnvironment, readOnlyPreviewEnabled, resolveMarketSymbols } from "../api/server-config.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
@@ -20,9 +20,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
-  if (Object.keys(environment).some((key) => key.startsWith("ARBIX_PAPER_03_")) || environment.ARBIX_ENABLE_PAPER_AUTOMATION === "1" ||
-      environment.ARBIX_DATABASE_PATH !== undefined || environment.ARBIX_CAPITAL_ALLOCATIONS !== undefined ||
-      environment.ARBIX_PAPER_WALLET_BASELINE !== undefined) throw new Error("Launch Spot paper in a separate session from legacy arbitrage.");
+  assertTerminalProductEnvironment(environment);
   const readOnly = readOnlyPreviewEnabled(environment);
   const path = environment.ARBIX_SPOT_PAPER_DB;
   if (!path || readOnly && !existsSync(path)) throw new Error("Specify an isolated Spot paper ledger. Preview requires an existing ledger.");

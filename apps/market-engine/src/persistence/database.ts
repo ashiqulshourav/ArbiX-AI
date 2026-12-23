@@ -14,22 +14,14 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { hostname } from "node:os";
-import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 
-export const DATABASE_PATH_ENV = "ARBIX_DATABASE_PATH";
 export const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 
-const DEFAULT_DATABASE_PATH = fileURLToPath(
-  new URL("../../data/arbix.sqlite", import.meta.url),
-);
-const SCHEMA_VERSION = 1;
-const SQLITE_APPLICATION_ID = 1_095_918_168;
-
 export interface EngineDatabaseOptions {
-  readonly path?: string;
+  readonly path: string;
   readonly busyTimeoutMs?: number;
-  readonly schema?: { readonly applicationId: number; readonly migrations: readonly SchemaMigration[] };
+  readonly schema: { readonly applicationId: number; readonly migrations: readonly SchemaMigration[] };
 }
 
 export interface SchemaMigration {
@@ -38,244 +30,9 @@ export interface SchemaMigration {
   readonly up: (database: Database.Database) => void;
 }
 
-const initialSchemaMigration: SchemaMigration = {
-  version: SCHEMA_VERSION,
-  name: "initial_paper_state_schema",
-  up(database) {
-    database.pragma(`application_id = ${SQLITE_APPLICATION_ID}`);
-    database.exec(`
-      CREATE TABLE runtime_state (
-        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-        master_state TEXT NOT NULL CHECK (master_state IN ('STOPPED', 'STARTING', 'RUNNING', 'STOPPING', 'ERROR')),
-        shutdown_reason TEXT,
-        shutdown_confirmed INTEGER NOT NULL CHECK (shutdown_confirmed IN (0, 1)),
-        mode TEXT NOT NULL CHECK (mode = 'paper-only'),
-        execution_ready INTEGER NOT NULL CHECK (execution_ready = 0),
-        updated_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE TABLE execution_cycles (
-        id TEXT PRIMARY KEY,
-        symbol TEXT NOT NULL,
-        expected_quantity TEXT NOT NULL,
-        started_at INTEGER NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('active', 'resolved', 'unresolved')),
-        resolution TEXT CHECK (resolution IS NULL OR resolution IN ('paired-fill', 'zero-fill', 'recovered')),
-        reason TEXT
-      ) STRICT;
-
-      CREATE TABLE execution_legs (
-        cycle_id TEXT NOT NULL REFERENCES execution_cycles(id),
-        leg TEXT NOT NULL CHECK (leg IN ('buy', 'sell')),
-        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
-        status TEXT NOT NULL CHECK (status IN ('pending', 'partial', 'zero', 'filled', 'failed', 'unknown')),
-        filled_amount TEXT NOT NULL,
-        residual_exposure TEXT NOT NULL,
-        filled_quote_amount TEXT NOT NULL,
-        fee_asset TEXT,
-        fee_amount TEXT NOT NULL,
-        fee_quote_value TEXT NOT NULL,
-        reason TEXT,
-        PRIMARY KEY (cycle_id, leg)
-      ) STRICT;
-
-      CREATE TABLE execution_context (
-        cycle_id TEXT PRIMARY KEY REFERENCES execution_cycles(id),
-        opportunity_key TEXT NOT NULL,
-        context_json TEXT NOT NULL,
-        risk_failure_recorded INTEGER NOT NULL CHECK (risk_failure_recorded IN (0, 1)),
-        realized_pnl_recorded TEXT NOT NULL,
-        recovery_realized_pnl TEXT NOT NULL,
-        wallet_changes_committed INTEGER NOT NULL CHECK (wallet_changes_committed IN (0, 1)),
-        reservation_released INTEGER NOT NULL CHECK (reservation_released IN (0, 1)),
-        updated_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE TABLE wallet_balances (
-        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
-        asset TEXT NOT NULL,
-        balance TEXT NOT NULL,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (exchange, asset)
-      ) STRICT;
-
-      CREATE TABLE wallet_transactions (
-        id TEXT PRIMARY KEY,
-        batch_id TEXT NOT NULL,
-        batch_index INTEGER NOT NULL CHECK (batch_index >= 0),
-        -- Exactly one transaction row per batch carries its unique batch key.
-        batch_idempotency_key TEXT UNIQUE CHECK (batch_idempotency_key IS NULL OR batch_index = 0),
-        idempotency_key TEXT NOT NULL UNIQUE,
-        execution_id TEXT REFERENCES execution_cycles(id),
-        recovery_id TEXT REFERENCES paper_recoveries(recovery_id),
-        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
-        asset TEXT NOT NULL,
-        type TEXT NOT NULL CHECK (type IN ('deposit', 'withdrawal')),
-        amount TEXT NOT NULL,
-        balance_after TEXT NOT NULL,
-        timestamp INTEGER NOT NULL,
-        UNIQUE (batch_id, batch_index)
-      ) STRICT;
-
-      CREATE TABLE capital_reservations (
-        id TEXT PRIMARY KEY,
-        execution_id TEXT UNIQUE REFERENCES execution_cycles(id),
-        buy_exchange TEXT NOT NULL CHECK (buy_exchange IN ('binance', 'bybit', 'okx')),
-        sell_exchange TEXT NOT NULL CHECK (sell_exchange IN ('binance', 'bybit', 'okx')),
-        amount TEXT NOT NULL,
-        quote_asset TEXT NOT NULL,
-        quantity_asset TEXT NOT NULL,
-        quantity TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'RELEASED')),
-        created_at INTEGER NOT NULL,
-        released_at INTEGER
-      ) STRICT;
-
-      CREATE TABLE paper_recoveries (
-        recovery_id TEXT PRIMARY KEY,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        cycle_id TEXT NOT NULL REFERENCES execution_cycles(id),
-        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
-        side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
-        base_asset TEXT NOT NULL,
-        quote_asset TEXT NOT NULL,
-        quantity TEXT NOT NULL,
-        price TEXT NOT NULL,
-        quote_amount TEXT NOT NULL,
-        fee_asset TEXT NOT NULL,
-        fee_amount TEXT NOT NULL,
-        fee_quote_value TEXT NOT NULL,
-        residual_base_exposure TEXT NOT NULL,
-        wallet_balances_before_json TEXT NOT NULL,
-        wallet_balances_after_json TEXT NOT NULL,
-        committed INTEGER NOT NULL CHECK (committed IN (0, 1)),
-        reason TEXT,
-        timestamp INTEGER NOT NULL,
-        UNIQUE (cycle_id, recovery_id)
-      ) STRICT;
-
-      CREATE TABLE paper_trades (
-        id TEXT PRIMARY KEY,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        cycle_id TEXT NOT NULL UNIQUE REFERENCES execution_cycles(id),
-        symbol TEXT NOT NULL,
-        base_asset TEXT NOT NULL,
-        quote_asset TEXT NOT NULL,
-        buy_exchange TEXT NOT NULL CHECK (buy_exchange IN ('binance', 'bybit', 'okx')),
-        sell_exchange TEXT NOT NULL CHECK (sell_exchange IN ('binance', 'bybit', 'okx')),
-        quantity TEXT NOT NULL,
-        buy_price TEXT NOT NULL,
-        sell_price TEXT NOT NULL,
-        buy_cost TEXT NOT NULL,
-        sell_revenue TEXT NOT NULL,
-        buy_fee TEXT NOT NULL,
-        sell_fee TEXT NOT NULL,
-        buy_fee_asset TEXT NOT NULL,
-        buy_fee_amount TEXT NOT NULL,
-        sell_fee_asset TEXT NOT NULL,
-        sell_fee_amount TEXT NOT NULL,
-        total_fees TEXT NOT NULL,
-        net_profit TEXT NOT NULL,
-        fee_verification TEXT NOT NULL CHECK (fee_verification IN ('estimated', 'verified')),
-        executed_at INTEGER NOT NULL,
-        execution_ready INTEGER NOT NULL CHECK (execution_ready = 0)
-      ) STRICT;
-
-      CREATE TABLE risk_daily_state (
-        date TEXT PRIMARY KEY,
-        daily_net_profit TEXT NOT NULL,
-        daily_trade_count INTEGER NOT NULL CHECK (daily_trade_count >= 0),
-        consecutive_failed_trades INTEGER NOT NULL CHECK (consecutive_failed_trades >= 0),
-        cooldown_until INTEGER,
-        updated_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE TABLE risk_accounting_events (
-        id TEXT PRIMARY KEY,
-        idempotency_key TEXT NOT NULL UNIQUE,
-        execution_id TEXT REFERENCES execution_cycles(id),
-        recovery_id TEXT REFERENCES paper_recoveries(recovery_id),
-        event_type TEXT NOT NULL CHECK (event_type IN ('trade_success', 'execution_failure', 'realized_pnl')),
-        amount TEXT,
-        timestamp INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE TABLE capital_configuration (
-        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-        maximum_safety_capital_limit TEXT NOT NULL,
-        active_global_capital_limit TEXT NOT NULL,
-        binance_allocation TEXT,
-        bybit_allocation TEXT,
-        okx_allocation TEXT,
-        updated_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE INDEX execution_cycles_status_idx ON execution_cycles(status);
-      CREATE INDEX capital_reservations_status_idx ON capital_reservations(status);
-      CREATE INDEX wallet_transactions_execution_idx ON wallet_transactions(execution_id);
-      CREATE INDEX wallet_transactions_recovery_idx ON wallet_transactions(recovery_id);
-      CREATE INDEX risk_accounting_execution_idx ON risk_accounting_events(execution_id);
-    `);
-  },
-};
-
-const walletInitialBaselineMigration: SchemaMigration = {
-  version: 2,
-  name: "wallet_initial_baseline",
-  up(database) {
-    database.exec(`
-      CREATE TABLE wallet_initial_baseline (
-        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-        recorded_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE TABLE wallet_initial_baseline_balances (
-        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
-        asset TEXT NOT NULL CHECK (length(asset) > 0 AND asset = upper(asset)),
-        balance TEXT NOT NULL CHECK (length(balance) > 0),
-        PRIMARY KEY (exchange, asset)
-      ) STRICT;
-    `);
-  },
-};
-
-export const ENGINE_DATABASE_MIGRATIONS: readonly SchemaMigration[] = [
-  initialSchemaMigration,
-  walletInitialBaselineMigration,
-  {
-    version: 3,
-    name: "scanner_hourly_statistics",
-    up(database) {
-      database.exec(`
-        CREATE TABLE scanner_hourly_statistics (
-          hour_start INTEGER PRIMARY KEY CHECK (hour_start % 3600000 = 0),
-          statistics_json TEXT NOT NULL CHECK (json_type(statistics_json) = 'object')
-        ) STRICT;
-      `);
-    },
-  },
-  {
-    version: 4,
-    name: "scanner_session_statistics",
-    up(database) {
-      database.exec(`
-        CREATE TABLE scanner_session_statistics (
-          id TEXT PRIMARY KEY,
-          statistics_json TEXT NOT NULL CHECK (json_type(statistics_json) = 'object')
-        ) STRICT;
-      `);
-    },
-  },
-];
-
-export function resolveDatabasePath(path?: string): string {
-  const configuredPath = path ?? process.env[DATABASE_PATH_ENV];
-  if (configuredPath !== undefined && !configuredPath.trim()) {
-    throw new Error(`${DATABASE_PATH_ENV} must not be empty.`);
-  }
-  const selectedPath = configuredPath ?? DEFAULT_DATABASE_PATH;
-  if (selectedPath === ":memory:") return selectedPath;
-  return isAbsolute(selectedPath) ? selectedPath : resolve(selectedPath);
+function resolveDatabasePath(path: string): string {
+  if (!path?.trim()) throw new Error("An explicit database path is required.");
+  return path === ":memory:" || isAbsolute(path) ? path : resolve(path);
 }
 
 function tableExists(database: Database.Database, name: string): boolean {
@@ -286,7 +43,7 @@ function tableExists(database: Database.Database, name: string): boolean {
 
 export function runMigrations(
   database: Database.Database,
-  migrations: readonly SchemaMigration[] = ENGINE_DATABASE_MIGRATIONS,
+  migrations: readonly SchemaMigration[],
   initializeEmptyDatabase = true,
 ): void {
   const hasMigrationTable = tableExists(database, "schema_migrations");
@@ -492,44 +249,6 @@ export function recoverStaleWriterLock(path: string): number | null {
   }
 }
 
-export function withOfflineEngineDatabase<T>(path: string, work: (databasePath: string) => T): T {
-  if (!path.trim() || path === ":memory:") throw new Error("Specify an existing database file for onboarding.");
-  const requestedPath = resolveDatabasePath(path);
-  if (!existsSync(requestedPath)) throw new Error("The onboarding database file does not exist.");
-  const databasePath = canonicalDatabasePath(requestedPath);
-  const metadata = statSync(databasePath);
-  if (!metadata.isFile() || metadata.nlink !== 1) {
-    throw new Error("Onboarding requires a regular database file with a single filesystem link.");
-  }
-  const lock = acquireWriterLock(databasePath);
-  try {
-    if (requestedPath !== databasePath && existsSync(`${requestedPath}.writer.lock`) &&
-        realpathSync(`${requestedPath}.writer.lock`) !== realpathSync(`${databasePath}.writer.lock`)) {
-      throw new Error("The database is in use through the supplied path's writer lock.");
-    }
-    if (["-wal", "-shm", "-journal"].some((suffix) => lstatSync(`${databasePath}${suffix}`, { throwIfNoEntry: false }))) {
-      throw new Error("Onboarding requires a cleanly closed database without SQLite journal sidecars.");
-    }
-    return work(databasePath);
-  } finally {
-    releaseWriterLock(lock);
-  }
-}
-
-export function readOnboardingSchemaVersion(database: Database.Database): number {
-  if (database.pragma("application_id", { simple: true }) !== SQLITE_APPLICATION_ID ||
-      !tableExists(database, "schema_migrations")) {
-    throw new Error("The onboarding database does not have a recognized ArbiX schema.");
-  }
-  const migrations = database.prepare("SELECT version, name FROM schema_migrations ORDER BY version")
-    .all() as Array<{ version: number; name: string }>;
-  if (migrations.length === 0 || migrations.some(({ version, name }, index) =>
-    version !== index + 1 || ENGINE_DATABASE_MIGRATIONS[index]?.name !== name)) {
-    throw new Error("The onboarding database has unsupported or incomplete migration history.");
-  }
-  return migrations.length;
-}
-
 function removeNewDatabaseFiles(path: string): void {
   for (const suffix of ["", "-wal", "-shm"]) {
     rmSync(`${path}${suffix}`, { force: true });
@@ -553,9 +272,9 @@ export class EngineDatabase {
   private readonly writerLock: WriterLock | null;
   private closed = false;
 
-  constructor(options: EngineDatabaseOptions = {}) {
+  constructor(options: EngineDatabaseOptions) {
     const path = resolveDatabasePath(options.path);
-    const applicationId = options.schema?.applicationId ?? SQLITE_APPLICATION_ID;
+    const { applicationId, migrations } = options.schema;
     const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS;
     if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
       throw new Error("Database busy timeout must be a non-negative integer.");
@@ -596,7 +315,7 @@ export class EngineDatabase {
         throw new Error("SQLite foreign-key enforcement could not be enabled.");
       }
 
-      runMigrations(database, options.schema?.migrations ?? ENGINE_DATABASE_MIGRATIONS, !existedBeforeOpen);
+      runMigrations(database, migrations, !existedBeforeOpen);
       verifyDatabaseIntegrity(database);
     } catch (error) {
       let closedCleanly = database === null;
@@ -629,8 +348,4 @@ export class EngineDatabase {
     releaseWriterLock(this.writerLock);
     this.closed = true;
   }
-}
-
-export function openEngineDatabase(options: EngineDatabaseOptions = {}): EngineDatabase {
-  return new EngineDatabase(options);
 }

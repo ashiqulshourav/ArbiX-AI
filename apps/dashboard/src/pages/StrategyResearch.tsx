@@ -215,6 +215,11 @@ function ReplayResult({ run }: { run: ResearchRun }) {
         <dt>Training split</dt><dd>{run.trainPercent}%</dd>
         <dt>Dataset fingerprint</dt><dd><code>{run.fingerprint}</code></dd>
         <dt>News evidence fingerprint</dt><dd><code>{run.newsFingerprint}</code></dd>
+        {run.futuresFee && <>
+          <dt>Futures fee assumption</dt><dd>{run.futuresFee.kind === "account-verified" ? "Binance account rate" :
+            run.futuresFee.kind === "standard-estimate" ? "Binance standard estimate" : "Operator estimate"}
+            {" · "}{run.futuresFee.version} · Taker fraction {run.futuresFee.taker} on both legs · {run.futuresFee.source}</dd>
+        </>}
       </dl>
     </details>
     {run.inSample && run.outOfSample && <>

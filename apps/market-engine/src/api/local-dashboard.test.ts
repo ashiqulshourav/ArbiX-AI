@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
 import { buildApiApp } from "./app.js";
-import { loadLocalDashboard, LOCAL_DASHBOARD_PORT, preparePaper03Dashboard, verifyPaper03Dashboard } from "./local-dashboard.js";
+import { loadLocalDashboard, LOCAL_DASHBOARD_PORT, prepareDashboard, verifyDashboard } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { terminalLaunchEnvironment } from "./server-config.js";
 
@@ -18,7 +18,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 const spawnBuild = vi.mocked(spawn);
 const preview = { ARBIX_READ_ONLY_PREVIEW: "1" };
-const cachePath = join("tmp", "arbix-paper-03-dashboard");
+const cachePath = join("tmp", "arbix-dashboard");
 const bundlePath = join("assets", "index-fixture.js");
 const dashboardInput = join("apps", "dashboard", "src", "main.tsx");
 const rename = vi.mocked(renameSync);
@@ -74,20 +74,20 @@ describe("local dashboard artifacts", () => {
 
   it("builds only during preparation and reuses the verified output on launch and reopen", async () => {
     mockBuild();
-    const output = await preparePaper03Dashboard(checkout);
+    const output = await prepareDashboard(checkout);
     expect(spawnBuild).toHaveBeenCalledExactlyOnceWith(process.execPath, expect.arrayContaining(["build"]),
       expect.objectContaining({ env: expect.objectContaining({ NODE_ENV: "production", VITE_API_BASE_URL: "/api", VITE_LIGHTWEIGHT_POLLING: "1" }) }));
     expect(dirname(output)).toBe(join(checkout, cachePath));
 
     await expect(loadLocalDashboard({}, checkout)).resolves.toBe(output);
     await expect(loadLocalDashboard(preview, checkout)).resolves.toBe(output);
-    expect(verifyPaper03Dashboard(checkout)).toBe(output);
-    await expect(preparePaper03Dashboard(checkout)).resolves.toBe(output);
+    expect(verifyDashboard(checkout)).toBe(output);
+    await expect(prepareDashboard(checkout)).resolves.toBe(output);
     expect(spawnBuild).toHaveBeenCalledOnce();
 
     write(join(checkout, dashboardInput), "// changed dashboard input");
     mockBuild(1);
-    await expect(preparePaper03Dashboard(checkout)).rejects.toThrow("exit code 1");
+    await expect(prepareDashboard(checkout)).rejects.toThrow("exit code 1");
     await expect(loadLocalDashboard({}, checkout)).rejects.toThrow("build inputs changed");
     write(join(checkout, dashboardInput), "{}");
     await expect(loadLocalDashboard({}, checkout)).resolves.toBe(output);
@@ -96,20 +96,20 @@ describe("local dashboard artifacts", () => {
 
   it("preserves the active receipt on EPERM and publishes the complete staged build without recompiling", async () => {
     mockBuild();
-    const first = await preparePaper03Dashboard(checkout);
+    const first = await prepareDashboard(checkout);
     const receiptPath = join(checkout, cachePath, "build-receipt.json");
     const originalReceipt = readFileSync(receiptPath, "utf8");
     write(join(checkout, dashboardInput), "// changed dashboard input");
 
     mockBuild();
     refusePublication();
-    await expect(preparePaper03Dashboard(checkout)).rejects.toThrow("Verified build retained");
+    await expect(prepareDashboard(checkout)).rejects.toThrow("Verified build retained");
     expect(readFileSync(receiptPath, "utf8")).toBe(originalReceipt);
     expect(readFileSync(join(first, bundlePath), "utf8")).toBe("// fixture dashboard bundle");
     await expect(loadLocalDashboard({}, checkout)).rejects.toThrow("build inputs changed");
     expect(spawnBuild).toHaveBeenCalledTimes(2);
 
-    const published = await preparePaper03Dashboard(checkout);
+    const published = await prepareDashboard(checkout);
     expect(published).not.toBe(first);
     await expect(loadLocalDashboard({}, checkout)).resolves.toBe(published);
     expect(rename.mock.calls.every(([from, to]) =>
@@ -120,7 +120,7 @@ describe("local dashboard artifacts", () => {
   it("rejects a corrupt staged build without exposing it to prebuilt-only launch", async () => {
     mockBuild();
     refusePublication();
-    await expect(preparePaper03Dashboard(checkout)).rejects.toThrow("Verified build retained");
+    await expect(prepareDashboard(checkout)).rejects.toThrow("Verified build retained");
     const cache = join(checkout, cachePath);
     const [staged] = readdirSync(cache);
     write(join(cache, staged!, bundlePath), "// modified after preparation");
@@ -128,15 +128,15 @@ describe("local dashboard artifacts", () => {
     expect(spawnBuild).toHaveBeenCalledOnce();
 
     mockBuild();
-    const published = await preparePaper03Dashboard(checkout);
+    const published = await prepareDashboard(checkout);
     expect(published).not.toBe(join(cache, staged!));
-    expect(verifyPaper03Dashboard(checkout)).toBe(published);
+    expect(verifyDashboard(checkout)).toBe(published);
     expect(spawnBuild).toHaveBeenCalledTimes(2);
   });
 
   it("continues to verify legacy receipts tied to this checkout", async () => {
     mockBuild();
-    const current = await preparePaper03Dashboard(checkout);
+    const current = await prepareDashboard(checkout);
     const cache = join(checkout, cachePath);
     const receiptPath = join(cache, "build-receipt.json");
     const { checkout: owner, inputs, artifacts } = JSON.parse(readFileSync(receiptPath, "utf8"));
@@ -149,14 +149,14 @@ describe("local dashboard artifacts", () => {
 
   it("refuses a missing prebuild and reports the separate preparation command", async () => {
     await expect(loadLocalDashboard({}, checkout)).rejects.toThrow("ArbiX requires a verified prebuilt dashboard");
-    await expect(loadLocalDashboard({}, checkout)).rejects.toThrow("src/api/prepare-paper03-dashboard.ts");
+    await expect(loadLocalDashboard({}, checkout)).rejects.toThrow("src/api/prepare-dashboard.ts");
     await expect(loadLocalDashboard(preview, checkout)).rejects.toThrow("Read-only preview requires a verified prebuilt dashboard");
     expect(spawnBuild).not.toHaveBeenCalled();
   });
 
   it("refuses stale, mismatched and incomplete builds without rebuilding", async () => {
     mockBuild();
-    const output = await preparePaper03Dashboard(checkout);
+    const output = await prepareDashboard(checkout);
     spawnBuild.mockClear();
 
     const otherCheckout = join(temp, "other-checkout");
@@ -182,7 +182,7 @@ describe("local dashboard artifacts", () => {
 
   it("mounts all canonical UI routes, the Markets catalogue and protected demo controls on one app", async () => {
     mockBuild();
-    const prepared = await preparePaper03Dashboard(checkout);
+    const prepared = await prepareDashboard(checkout);
     const environment = terminalLaunchEnvironment({ ARBIX_SPOT_PAPER: "1", ARBIX_SPOT_PAPER_AUTOMATION: "1",
       ARBIX_SPOT_PAPER_DB: "must-not-open.sqlite", ARBIX_BINANCE_CATALOGUE_PATH: "must-not-read.json" }, true);
     expect(environment).toMatchObject({ ARBIX_READ_ONLY_PREVIEW: "1", ARBIX_SPOT_PAPER: "0", ARBIX_SPOT_PAPER_AUTOMATION: "0",

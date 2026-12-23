@@ -1,6 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { Decimal } from "decimal.js";
-import { RESEARCH_STRATEGIES, TERMINAL_CANDLE_LIMIT, type DirectionalResearchMetrics, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
+import { RESEARCH_STRATEGIES, TERMINAL_CANDLE_LIMIT, type BinanceFuturesFee, type DirectionalResearchMetrics, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
   type ResearchSignal, type ResearchStrategyId, type ShadowPosition } from "@arbix/shared-types";
 import { closePnl, futuresFill } from "../futures/futures-paper-model.js";
 import { marketCandleStart } from "../market/candle-window.js";
@@ -8,6 +8,7 @@ import { summarizeBook } from "../market/market-features.js";
 import type { RecordedStep, ReplayDataset } from "./replay-input.js";
 import { continueStrategy, evaluateStrategy, strategyDefinition, type StrategyVersion } from "./strategies.js";
 import { replayDetail, researchBookAge, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
+import { futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
 
 interface Frame { step: RecordedStep; evidence: StrategyFrame | null }
 interface Holding {
@@ -25,13 +26,15 @@ export interface ShadowFill {
 const money = (value: Decimal) => value.toDecimalPlaces(12, Decimal.ROUND_HALF_UP).toFixed();
 
 function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: readonly Frame[], start: number, end: number,
-  capital: Decimal, collect: boolean, shadow?: ShadowSpotBounds, monitor = false, version: StrategyVersion = "1") {
+  capital: Decimal, collect: boolean, shadow?: ShadowSpotBounds, monitor = false, version: StrategyVersion = "1", futuresFee?: BinanceFuturesFee) {
   const futures = dataset.instrumentId.startsWith("binance:usdm:");
   const fundingByTime = new Map(dataset.funding.map((item) => [item.at, item]));
   const rules = strategyDefinition(strategy, version);
   const stepSize = new Decimal(dataset.step);
   const slippage = new Decimal(dataset.slippageBps).div(10_000);
-  const fees = { buy: new Decimal(dataset.fees.buy), sell: new Decimal(dataset.fees.sell) };
+  const configured = futuresFee ? { buy: futuresFee.taker, sell: futuresFee.taker } : dataset.fees;
+  if (!configured) throw new Error("Replay fee evidence is unavailable.");
+  const fees = { buy: new Decimal(configured.buy), sell: new Decimal(configured.sell) };
   let cash = capital;
   let realized = new Decimal(0), tradingFees = new Decimal(0), fundingNet = new Decimal(0);
   let maxEquity = capital, drawdown = new Decimal(0), grossWins = new Decimal(0), grossLosses = new Decimal(0);
@@ -61,7 +64,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     if (bounds && (notional.lt(execution?.minNotional ?? dataset.minNotional) ||
       bounds.maximumNotional !== null && notional.gt(bounds.maximumNotional) ||
       limit !== undefined && (side === "buy" ? price.gt(limit) : price.lt(limit)))) return null;
-    return { ...fill, price, notional, fee: notional.mul(fees[side]), update: book.updateId };
+    return { ...fill, price, notional, fee: futures ? futuresTakerFee(notional, fees[side]) : notional.mul(fees[side]), update: book.updateId };
   }
   for (let i = start; i < end; i++) {
     const current = frames[i]!;
@@ -168,7 +171,9 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
         const schedule = dataset.fundingSchedule;
         const margin = fill.notional.div(dataset.leverage);
         const stopPrice = new Decimal(pending.stop).mul(new Decimal(1).minus(slippage.mul(direction)));
-        const closeReserve = stopPrice.mul(fill.quantity).mul(direction === 1 ? fees.sell : fees.buy);
+        const exitRate = direction === 1 ? fees.sell : fees.buy;
+        const closeReserve = futures ? futuresTakerFee(Decimal.max(stopPrice, pending.target, fill.price).mul(fill.quantity), exitRate)
+          : stopPrice.mul(fill.quantity).mul(exitRate);
         const stopLoss = fill.price.minus(stopPrice).abs().mul(fill.quantity).plus(fill.fee).plus(closeReserve);
         if ((!futures || margin.minus(stopLoss).gt(fill.notional.mul(dataset.maintenanceRate))) &&
             margin.plus(fill.fee).plus(closeReserve).lte(available)) {
@@ -199,6 +204,7 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     }
     const equity = position ? mark && funded ?
       futures ? cash.plus(closePnl(position.direction === 1 ? "LONG" : "SHORT", position.entry.toFixed(), mark, position.quantity))
+        .minus(futuresTakerFee(mark.mul(position.quantity), position.direction === 1 ? fees.sell : fees.buy))
         : cash.plus(mark.mul(position.quantity)) : null : cash;
     if (equity) {
       maxEquity = Decimal.max(maxEquity, equity);
@@ -275,11 +281,11 @@ async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNews
 }
 
 async function evaluateReplay(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: readonly Frame[], capital: Decimal,
-  trainPercent: number, signal: AbortSignal, bounds?: ShadowSpotBounds, version: StrategyVersion = "1") {
+  trainPercent: number, signal: AbortSignal, bounds?: ShadowSpotBounds, version: StrategyVersion = "1", futuresFee?: BinanceFuturesFee) {
   const tape = dataset.depth;
   const pivot = Math.floor(tape.length * trainPercent / 100);
-  const inSample = simulate(dataset, strategy, frames, 0, pivot, capital, false, bounds, false, version).metrics;
-  const heldOut = simulate(dataset, strategy, frames, pivot, tape.length, capital, true, bounds, false, version);
+  const inSample = simulate(dataset, strategy, frames, 0, pivot, capital, false, bounds, false, version, futuresFee).metrics;
+  const heldOut = simulate(dataset, strategy, frames, pivot, tape.length, capital, true, bounds, false, version, futuresFee);
   const folds: ResearchRun["folds"] = [];
   for (let i = 0; i < 3; i++) {
     await setImmediate(undefined, { signal });
@@ -287,20 +293,25 @@ async function evaluateReplay(dataset: ReplayDataset, strategy: ResearchStrategy
     const through = pivot + Math.floor((tape.length - pivot) * (i + 1) / 3);
     const trainFrom = Math.max(0, testFrom - pivot);
     folds.push({ trainFrom: tape[trainFrom]!.availableAt, testFrom: tape[testFrom]!.availableAt, through: tape[through - 1]!.availableAt,
-      training: simulate(dataset, strategy, frames, trainFrom, testFrom, capital, false, bounds, false, version).metrics,
-      test: simulate(dataset, strategy, frames, testFrom, through, capital, false, bounds, false, version).metrics });
+      training: simulate(dataset, strategy, frames, trainFrom, testFrom, capital, false, bounds, false, version, futuresFee).metrics,
+      test: simulate(dataset, strategy, frames, testFrom, through, capital, false, bounds, false, version, futuresFee).metrics });
   }
   return { inSample, outOfSample: heldOut.metrics, directions: heldOut.directions, curve: heldOut.curve, folds,
     ...(bounds && { heldOutFills: heldOut.fills, openHeldOutPosition: heldOut.openShadow }) };
 }
 
 export async function backtest(dataset: ReplayDataset, strategy: ResearchStrategyId, capital: Decimal, trainPercent: number,
-  news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void) {
+  news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void,
+  feeInput?: { selected: BinanceFuturesFee; selectedAt: number }) {
   if (!capital.isFinite() || capital.lte(0) || capital.gt(50) || !Number.isInteger(trainPercent) || trainPercent < 50 || trainPercent > 80) {
     throw new Error("Replay needs 0–50 USDT and a 50–80% chronological training split.");
   }
+  const futures = dataset.instrumentId.startsWith("binance:usdm:");
+  if (futures && (!feeInput || !usableFuturesFee(feeInput.selected, dataset.instrumentId.slice("binance:usdm:".length), feeInput.selectedAt))) {
+    throw new Error("Futures replay requires verified account rates or an explicit fee estimate.");
+  }
   const { frames } = await prepareReplay(dataset, news, signal, progress);
-  return evaluateReplay(dataset, strategy, frames, capital, trainPercent, signal);
+  return evaluateReplay(dataset, strategy, frames, capital, trainPercent, signal, undefined, "1", futures ? feeInput?.selected : undefined);
 }
 
 /** Standalone research uses one shared evidence projection for the six fixed rules. */

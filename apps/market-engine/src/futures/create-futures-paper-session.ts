@@ -3,6 +3,7 @@ import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { terminalInstrumentId } from "@arbix/shared-types";
 import { readOnlyPreviewEnabled } from "../api/server-config.js";
+import type { FuturesFeeResolver } from "../config/futures-fees.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import type { FuturesRiskPolicy } from "../risk/futures-risk-and-leverage-manager.js";
 import { binanceFuturesPaperData, type ReviewedFuturesTerms } from "./futures-paper-data.js";
@@ -68,7 +69,7 @@ function manifest(path: string) {
     terminalInstrumentId("usdm", symbol);
     if (terms.has(symbol)) throw new Error("Duplicate reviewed Futures contract.");
     terms.set(symbol, { symbol, source: label(value.source), observedAt: number(value.observedAt, 1, Date.now()),
-      maxNotional: decimal(value.maxNotional, 0, 1_000_000_000), fee: decimal(value.fee, 0, 0.01, true),
+      maxNotional: decimal(value.maxNotional, 0, 1_000_000_000),
       maintenance: decimal(value.maintenance, 0, 0.25), maxLeverage: number(value.maxLeverage, 1, 125),
       fundingIntervalMs: number(value.fundingIntervalHours, 1, 8) * 3_600_000 });
   }
@@ -99,6 +100,7 @@ function manifest(path: string) {
       notional: decimal(value.notional, 0, 50), stressBps: decimal(value.stressBps, 0, 500),
       maxFundingRate: decimal(value.maxFundingRate, 0, 0.1, true), maxHoldingMs: number(value.maxHoldingMs, 1000, 86_400_000),
       evidence: raw && { version: label(raw.version), observedAt: number(raw.observedAt, 1, Date.now()),
+        ...(raw.takerFee !== undefined && { takerFee: decimal(raw.takerFee, 0, 0.01, true) }),
         backtest: sample("backtest"), outOfSample: sample("outOfSample"), paper: sample("paper") },
       highApproval: approval && { id: label(approval.id), policyVersion: label(approval.policyVersion),
         strategyId: label(approval.strategyId), instrumentId: label(approval.instrumentId) as ReturnType<typeof terminalInstrumentId>,
@@ -111,7 +113,8 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
   hooks: { portfolio: () => PaperPeerRisk & { drawdown: string | null }; onSample: (now: number) => void;
     researchDecision?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchDecision"];
     operatorGuard?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["operatorGuard"];
-    sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void }) {
+    sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void;
+    fee: FuturesFeeResolver }) {
   if (environment.ARBIX_FUTURES_PAPER === undefined || environment.ARBIX_FUTURES_PAPER === "0" || readOnlyPreviewEnabled(environment)) return undefined;
   if (environment.ARBIX_FUTURES_PAPER !== "1") throw new Error("ARBIX_FUTURES_PAPER must be 0 or 1.");
   const path = environment.ARBIX_FUTURES_PAPER_DB;
@@ -134,7 +137,10 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
       ...hooks, automation: automation === "1", plans, data: binanceFuturesPaperData(terms),
       policy: paperRiskPolicy(ceiling, maxLoss, correlated), capacity: () => freemem() >= 1.5 * 1024 ** 3,
     });
-    return { runtime, database };
+    return { runtime, database, fundingInterval: (symbol: string, now: number) => {
+      const reviewed = terms.get(symbol);
+      return reviewed && reviewed.observedAt <= now && now - reviewed.observedAt <= 86_400_000 ? reviewed.fundingIntervalMs : undefined;
+    } };
   } catch (error) {
     database.close();
     throw error;

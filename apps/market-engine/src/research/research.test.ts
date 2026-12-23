@@ -17,6 +17,7 @@ import { globalNewsSources } from "./global-news-registry.js";
 import { observeNewsReaction } from "./news-reaction.js";
 import { explainSetup, reviewProtection } from "./unified-decision.js";
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
+import { loadFuturesFees } from "../config/futures-fees.js";
 import type { BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalPosition } from "@arbix/shared-types";
 
 const start = Date.UTC(2026, 0, 1, 12);
@@ -89,6 +90,15 @@ it("explains modeled net economics and gives monotone paper protection advice fr
   const derivatives = { markPrice: "100", openInterest: "50", fundingRate: "0.0001", observedAt: start, nextFundingAt: start + 60_000 };
   expect(explainSetup({ ...signal, side: "LONG", instrumentId: future }, { ...frame, id: future }, { ...detail, derivatives },
     { ...instrument, product: "usdm" }).economics).toBeNull();
+  const selected = loadFuturesFees("standard-estimate")("BTCUSDT", start);
+  const futuresSignal = { ...signal, side: "LONG", instrumentId: future } as const;
+  const usdm = { ...instrument, product: "usdm" as const, symbol: "BTCUSDT", fee: null };
+  const funding = explainSetup(futuresSignal, { ...frame, id: future }, { ...detail, derivatives }, usdm, [],
+    { fee: selected, fundingInterval: 3_600_000 }).economics;
+  expect(funding).toMatchObject({ futuresFee: { kind: "standard-estimate", taker: "0.0005" }, adverseFunding: "0.0019456" });
+  const outside = explainSetup(futuresSignal, { ...frame, id: future },
+    { ...detail, derivatives: { ...derivatives, nextFundingAt: start + 3_600_000 } }, usdm, [], { fee: selected }).economics;
+  expect(new Decimal(outside!.targetNet).minus(funding!.targetNet).toFixed()).toBe(funding!.adverseFunding);
   const position: TerminalPosition = { id: "paper-test", instrumentId: id, product: "spot", symbol: "BTCUSDT", side: "LONG",
     entry: "100", mark: "105", quantity: "0.19", exposure: "19.95", unrealizedPnl: "0.95", stopLoss: "98", takeProfit: "110",
     liquidationPrice: null, freshness: "fresh", paper: { costBasis: "19", realizedPnl: "0", fees: "0.019", strategy: "breakout",
@@ -230,8 +240,12 @@ function tape(product = id, count = 108) {
     fundingSchedule: { anchor: start, intervalMs: 300_000 }, funding: receipts };
 }
 const parse = (raw: unknown) => parseReplayDatasets({ version: 1, datasets: [raw] })[0]!;
-const run = (raw: unknown, abort = new AbortController(), progress = (_bars: number) => undefined) =>
-  backtest(parse(raw), "breakout", number(30), 60, [], abort.signal, progress);
+const run = (raw: unknown, abort = new AbortController(), progress = (_bars: number) => undefined) => {
+  const dataset = parse(raw);
+  const selected = dataset.instrumentId === future ? loadFuturesFees("standard-estimate")("BTCUSDT", start) : null;
+  return backtest(dataset, "breakout", number(30), 60, [], abort.signal, progress,
+    selected ? { selected, selectedAt: start } : undefined);
+};
 
 it("replays Spot and Futures with costs, disjoint held-out windows, and causal fill decisions", async () => {
   const spot = await run(tape());
@@ -251,6 +265,9 @@ it("replays Spot and Futures with costs, disjoint held-out windows, and causal f
   const futures = await run(tape(future));
   expect(futures.outOfSample.trades).toBeGreaterThan(0);
   expect(Number(futures.outOfSample.funding)).toBeGreaterThan(0);
+  expect((await run({ ...tape(future), fees: { buy: "0", sell: "0" } })).outOfSample).toEqual(futures.outOfSample);
+  await expect(backtest(parse(tape(future)), "breakout", number(30), 60, [], new AbortController().signal, () => {}))
+    .rejects.toThrow(/Futures replay requires/);
   const missing = await run({ ...tape(future), funding: [] });
   expect(missing.outOfSample.unresolved).toBe(true);
   expect(missing.curve.some(({ equity }) => equity === null)).toBe(true);

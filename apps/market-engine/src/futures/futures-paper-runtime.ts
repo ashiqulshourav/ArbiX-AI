@@ -6,8 +6,9 @@ import { OrderBook } from "../orderbook/order-book.js";
 import { researchStrategies, strategyDefinition } from "../research/strategies.js";
 import type { ResearchWorkspace } from "../research/research-workspace.js";
 import type { FuturesPaperLedger } from "./futures-paper-ledger.js";
+import { futuresTakerFee, usableFuturesFee, type FuturesFeeResolver } from "../config/futures-fees.js";
 import { closePnl, futuresFill, liquidationPrice, paperAmount, positionCollateral, sideSign,
-  type FundingReceipt, type FuturesMarket, type FuturesPlan, type FuturesPosition, type FuturesTerms } from "./futures-paper-model.js";
+  type FundingReceipt, type FuturesMarket, type FuturesMarketTerms, type FuturesPlan, type FuturesPosition, type FuturesTerms } from "./futures-paper-model.js";
 
 export const futuresMarketAge = 5_000;
 export interface PaperPeerRisk {
@@ -19,13 +20,14 @@ export interface PaperPeerRisk {
 }
 
 export interface FuturesData {
-  market(symbol: string, signal: AbortSignal): Promise<{ market: FuturesMarket; terms: FuturesTerms }>;
+  market(symbol: string, signal: AbortSignal): Promise<{ market: FuturesMarket; terms: FuturesMarketTerms }>;
   funding(symbol: string, since: number, signal: AbortSignal): Promise<readonly FundingReceipt[]>;
 }
 
 interface Options {
   automation: boolean;
   plans: readonly FuturesPlan[];
+  fee: FuturesFeeResolver;
   data: FuturesData;
   policy: FuturesRiskPolicy;
   capacity: () => boolean;
@@ -184,12 +186,16 @@ export class FuturesPaperRuntime {
     return [market.observedAt, market.markAt].every((at) => Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= futuresMarketAge);
   }
 
-  private enter(plan: FuturesPlan, market: FuturesMarket, terms: FuturesTerms, marks: readonly Decimal[], now: number) {
+  private enter(plan: FuturesPlan, market: FuturesMarket, marketTerms: FuturesMarketTerms, marks: readonly Decimal[], now: number) {
     const deny = (reason: string) => { this.reasons.set(plan.symbol, reason); };
     if (!this.options.automation) return deny("Futures paper automation is off.");
     if (this.mode !== "running" || this.draining) return deny("Futures paper entries are closed.");
-    if (this.options.sessionEntry && !this.reviewed(plan, now)) return deny("Session requires an eligible reviewed Futures strategy.");
     if (this.ledger.consumed(plan.id)) return deny("This configured paper intent has already filled.");
+    const feeEvidence = this.options.fee(plan.symbol, now);
+    if (!usableFuturesFee(feeEvidence, plan.symbol, now)) return deny("Verified account rates or an explicit Futures fee estimate are required.");
+    if (plan.evidence?.takerFee !== feeEvidence.taker) return deny("Reviewed Futures strategy evidence must use the selected taker fee.");
+    if (this.options.sessionEntry && !this.reviewed(plan, now)) return deny("Session requires an eligible reviewed Futures strategy.");
+    const terms: FuturesTerms = { ...marketTerms, fee: feeEvidence.taker, feeEvidence };
     if (!plan.evidence || marks.length < 3) return deny("Strategy evidence or fresh mark samples are unavailable.");
     if (!Number.isSafeInteger(market.nextFundingAt) || market.nextFundingAt <= now || !this.options.capacity()) {
       return deny("Funding schedule or processing capacity is unavailable.");
@@ -237,8 +243,8 @@ export class FuturesPaperRuntime {
       }
     }
     const stressed = stop.mul(new Decimal(1).minus(paperAmount(plan.stressBps).mul(sign).div(10_000)));
-    const fee = fill.notional.mul(feeRate).toDecimalPlaces(12, Decimal.ROUND_UP);
-    const reserve = Decimal.max(stressed, target, fill.price).mul(fill.quantity).mul(feeRate).toDecimalPlaces(12, Decimal.ROUND_UP);
+    const fee = futuresTakerFee(fill.notional, feeRate);
+    const reserve = futuresTakerFee(Decimal.max(stressed, target, fill.price).mul(fill.quantity), feeRate);
     const quotedFunding = paperAmount(market.indicativeFundingRate).mul(sign);
     const fundingLimit = paperAmount(plan.maxFundingRate);
     if (quotedFunding.gt(fundingLimit)) return deny("Indicative funding exceeds the reviewed loss allowance.");
@@ -280,7 +286,7 @@ export class FuturesPaperRuntime {
     deny(fill.quantity.lt(requested) ? "Partial IOC filled. The remainder was canceled." : "Paper entry settled.");
   }
 
-  private manage(position: FuturesPosition, market: FuturesMarket, terms: FuturesTerms, now: number) {
+  private manage(position: FuturesPosition, market: FuturesMarket, terms: FuturesMarketTerms, now: number) {
     const mark = paperAmount(market.mark);
     const quantity = paperAmount(position.quantity);
     const sign = sideSign(position.side);
@@ -322,7 +328,9 @@ export class FuturesPaperRuntime {
 
   private reviewed(plan: FuturesPlan, now: number): boolean {
     const { evidence } = plan;
-    if (!evidence || evidence.observedAt > now || now - evidence.observedAt > this.options.policy.maxEvidenceAgeMs ||
+    const fee = this.options.fee(plan.symbol, now);
+    if (!evidence || !usableFuturesFee(fee, plan.symbol, now) || evidence.takerFee !== fee.taker ||
+        evidence.observedAt > now || now - evidence.observedAt > this.options.policy.maxEvidenceAgeMs ||
         !researchStrategies.some((rule) => plan.strategy === `research:${rule.id}@${rule.version}`)) return false;
     const minimum = this.options.policy.tiers.NORMAL;
     const samples = [[evidence.backtest, minimum.minBacktestSamples], [evidence.outOfSample, minimum.minOutOfSampleSamples],
@@ -395,7 +403,9 @@ export class FuturesPaperRuntime {
     const collateral = positionCollateral(position);
     return { id: `future-${position.id}`, instrumentId: position.instrumentId, product: "usdm", symbol: position.symbol, side: position.side,
       entry: position.entry, mark: mark?.toFixed() ?? null, quantity: position.quantity,
-      exposure: open ? mark?.mul(quantity).toFixed() ?? null : "0", unrealizedPnl: open && mark ? closePnl(position.side, position.entry, mark, quantity).toFixed() : null,
+      exposure: open ? mark?.mul(quantity).toFixed() ?? null : "0",
+      unrealizedPnl: mark ? closePnl(position.side, position.entry, mark, quantity)
+        .minus(futuresTakerFee(mark.mul(quantity), position.terms.fee)).toFixed() : null,
       stopLoss: position.stop, takeProfit: position.takeProfit, liquidationPrice: open && now < position.nextFundingAt &&
         market?.nextFundingAt === position.nextFundingAt
         ? liquidationPrice(position.side, paperAmount(position.entry), quantity, collateral, position.terms.maintenance, position.terms.fee)?.toFixed() ?? null : null,

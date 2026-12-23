@@ -17,13 +17,15 @@ The [project master](docs/PROJECT_MASTER.md) defines the product and evidence le
 
 **One local application** serves the dashboard, API and optional Spot and Futures engines on `127.0.0.1:5173`. Use the unified sidebar for Home, Markets, Spot, Futures, Positions, Strategies, News, Backtesting, Performance, Risk Management and Settings. Theme selection is available in the header and Settings.
 
-For a DEMO DATA preview, use the same launcher with `-Preview`. It forces Spot and automation off for that process, rejects direct lifecycle controls and opens no financial ledger. The default launch also uses a read-only demo unless you explicitly select Spot paper. [Windows cutover procedure](docs/CENTRAL_APPLICATION_RUNBOOK.md)
+For a DEMO DATA preview, use the same launcher with `-Preview`. It disables both paper profiles and automation, rejects direct lifecycle controls and opens no financial ledger. The default launcher serves the fixture terminal until a paper profile is explicitly configured. [Windows launcher](docs/CENTRAL_APPLICATION_RUNBOOK.md)
 
 ```powershell
 .\scripts\Start-Arbix.ps1 -Preview
 ```
 
 Open [Home](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positions). Press **Enter** in the launcher terminal to close the session. Demo balances and positions are simulated and do not populate persisted trade statistics. Prepare a matching dashboard bundle separately when the published bundle is missing or stale. The launcher reuses a verified bundle and performs no build. [Verification](docs/archive/TESTING_AND_ACCEPTANCE.md#central-application-consolidation)
+
+Development and Production staging use the same verified dashboard bundle. Archived inspection exports, previous migration definitions and old receipts remain available for evidence and rollback review. [Bundle preparation](docs/CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch) · [Repository migration](docs/archive/REPOSITORY_MIGRATION.md)
 
 ### Markets catalogue preview
 

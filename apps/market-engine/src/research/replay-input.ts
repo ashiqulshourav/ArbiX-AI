@@ -29,7 +29,7 @@ export interface ReplayDataset {
   fingerprint: string;
   depth: RecordedStep[];
   context: { interval: TerminalInterval; bars: RecordedCandle[] } | null;
-  fees: { buy: string; sell: string };
+  fees: { buy: string; sell: string } | null;
   slippageBps: string;
   step: string;
   minimum: string;
@@ -151,8 +151,8 @@ function parseDatasets(input: unknown, forward: boolean): ReplayDataset[] {
         TERMINAL_INTERVALS.indexOf(higherInterval) <= TERMINAL_INTERVALS.indexOf(interval))) throw new Error("Replay context has mismatched scope.");
     const context = higher && higherInterval ? { interval: higherInterval, bars: ordered(ordered(
       limited(higher.bars, replayLimit, (bar) => parseCandle(bar, higherInterval)), (bar) => bar.candle.time), (bar) => bar.availableAt) } : null;
-    const fees = object(row.fees);
     const futures = instrumentId.startsWith("binance:usdm:");
+    const fees = futures ? null : object(row.fees);
     const schedule = futures ? object(row.fundingSchedule) : null;
     const leverage = futures ? integer(row.leverage, 1, 6) : 1;
     const maintenanceRate = futures ? positive(row.maintenanceRate) : "0";
@@ -166,7 +166,7 @@ function parseDatasets(input: unknown, forward: boolean): ReplayDataset[] {
     }), (receipt) => receipt.at) : [];
     return { id, instrumentId, interval, source: row.source === "recorded" ? "recorded" : "fixture",
       trainPercent: integer(row.trainPercent ?? 70, 50, 80), fingerprint: createHash("sha256").update(JSON.stringify(row)).digest("hex"), depth, context,
-      fees: { buy: amount(fees.buy, 0, 0.05), sell: amount(fees.sell, 0, 0.05) },
+      fees: fees && { buy: amount(fees.buy, 0, 0.05), sell: amount(fees.sell, 0, 0.05) },
       slippageBps: amount(row.slippageBps, 0, 500), step: positive(row.step), minimum: positive(row.minimum),
       minNotional: positive(row.minNotional), leverage, maintenanceRate, funding,
       fundingSchedule: schedule && { anchor: time(schedule.anchor), intervalMs: integer(schedule.intervalMs, 60_000, 28_800_000) } };

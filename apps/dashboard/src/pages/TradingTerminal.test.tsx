@@ -319,6 +319,19 @@ it("looks up Binance Futures commission and brackets for the selected contract w
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
+it("shows the Futures standard estimate independently of unavailable account-specific commission", async () => {
+  const fee = { symbol: "BTCUSDT", kind: "standard-estimate", version: "binance-usdt-perpetual-regular-v1",
+    source: "Binance published schedule", maker: "0.0002", taker: "0.0005" };
+  const fetcher = vi.fn(async () => Response.json({ ...accountUnavailable("usdm"), refreshEnabled: true,
+    futuresPaperFee: fee, futuresFallbackFee: fee }));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { render(<BinanceAccount product="usdm" />); });
+  expect(screen.getByText("Account-specific commission unavailable.")).toBeTruthy();
+  expect(screen.getByText(/Binance standard estimate/).textContent).toContain("Taker fraction 0.0005");
+  expect(screen.queryByText("Account commission · BTCUSDT")).toBeNull();
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it("runs a configured replay through the existing app and shows held-out evidence and attributed news", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const at = Date.UTC(2026, 0, 12);

@@ -1,5 +1,5 @@
 import type { BinanceInstrumentId } from "./binance-catalogue.js";
-import type { TerminalInterval } from "./terminal.js";
+import type { BinanceFuturesFee, TerminalInterval } from "./terminal.js";
 
 export const RESEARCH_STRATEGIES = ["trend-following", "mean-reversion", "breakout", "momentum", "volatility", "smc"] as const;
 export type ResearchStrategyId = typeof RESEARCH_STRATEGIES[number];
@@ -43,7 +43,7 @@ export interface ResearchDecisionAnalysis {
   structure: readonly string[];
   scenarios: { side: ResearchSide; state: "conditional" | "wait" | "inventory-only"; reason: string }[];
   economics: { quantity: string; targetNet: string; stopRisk: string;
-    rewardToRisk: string | null; feeSource: string; adverseFunding: string } | null;
+    rewardToRisk: string | null; feeSource: string; adverseFunding: string; futuresFee?: BinanceFuturesFee } | null;
 }
 
 export const GLOBAL_NEWS_CATEGORIES = ["technology", "exchange", "protocol", "ai-cloud", "institution-payment",
@@ -114,6 +114,7 @@ export interface ResearchRun {
   datasetId: string;
   fingerprint: string;
   newsFingerprint: string;
+  futuresFee?: BinanceFuturesFee;
   capital: string;
   trainPercent: number;
   processed: number;

@@ -1,5 +1,70 @@
 # Testing and acceptance
 
+Historical run entries retain the exact command names and receipt paths used at their recorded checkpoints. Current operators use the canonical dashboard preparation command. [Current commands](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
+
+## Repository-wide Binance-only migration
+
+Development base `547b74e` with the existing account-browser changes preserved. Removed the retired default schema from runtime, preserved the original migration definitions and Git checkpoint, and kept the shared writer-recovery checks. The dashboard preparation tests used a mocked compiler and verified the canonical cache, checkout receipt, asset integrity, refusal to rebuild on launch and single-instance guard.
+
+| Focused verification | Result |
+| --- | --- |
+| Engine serial Vitest across dashboard publication, server config, Spot fees and Binance native execution fixtures | 37 passed |
+| SQLite migrations, writer exclusion, recovery and exact decimal persistence | 10 passed |
+| Spot configuration, ledger isolation, preview and account allocation filters | 3 passed |
+| Futures ledger binding and API ledger data filters | 2 passed |
+| Dashboard shared sidebar and emergency control filters | 2 passed |
+| Engine and Dashboard `tsc --noEmit`, sequential | Both passed |
+| Direct dependencies against lockfile specifiers and installed versions | 22 verified across four manifests |
+| Development and Production PowerShell parser, Production bootstrap syntax and AST runtime entry traversal | Passed. The three release entries reach 76 runtime source modules and four external runtime packages. |
+
+The current account viewer was left undisturbed. No dashboard bundle, staged release, market feed, authenticated refresh, paper order or full suite ran. Actual packaging of a new release remains separate from the source-graph check. [Inventory and command details](archive/REPOSITORY_MIGRATION.md)
+
+### Renamed bundle and account-only launch verification
+
+The 2026-12-23 Development worktree used base `547b74e` with the repository migration applied locally. Sent Enter to the previous viewer's verified PowerShell console and confirmed both original processes exited, port 5173 was released and the SQLite checkout guard was free. Ran the canonical `src/api/prepare-dashboard.ts` once. One Vite compilation produced `build-9XXaiT`. A separate `--verify` passed the checkout and artifact receipt. The fresh account viewer served matching HTML, JavaScript and CSS SHA-256 hashes.
+
+The current runtime and built assets had no retired exchange names or endpoint strings. The Production import trace passed across 76 runtime modules. The deny-only startup guard and archives remained intact. The running account-only viewer returned HTTP 404 for `/paper-execution`, `/api/status` and `/api/orderbooks`. Its terminal exposed no paper session or Spot/Futures controls, and Settings returned no policy writer. Signed account reads used the existing local masked credential workflow.
+
+| Scope | Loopback result | Observed and expiry UTC | Account evidence |
+| --- | --- | --- | --- |
+| Spot, account default | HTTP 200, fresh | 10:56:51.285 to 10:57:51.285 | Available-USDT field and account-default commission present |
+| USDⓈ-M, BTCUSDT | HTTP 200, fresh | 10:57:10.253 to 10:58:10.253 | Available-USDT field and leverage brackets present. Separate commission lookup unavailable with upstream HTTP 401 and Binance code `-2015`. |
+
+The commission rejection did not invalidate the Futures wallet snapshot. Its exact cause is unresolved. No credentials, balance values, account rates or raw responses were logged. No retry, permission change, paper ledger, feed, trading action or test-suite run occurred. [Sanitized receipt](../tmp/canonical-binance-account-verification/receipt.json) · [Binance Futures error codes](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/error-code)
+
+### Futures commission access diagnosis
+
+Reviewed the existing sanitized receipts, two loopback status GETs and the unchanged read-only account transport at Development base `547b74e` with local migration changes. Spot's recorded refresh returned HTTP 200 with account-default commission and its cached view returned HTTP 200 with the expected stale snapshot. Futures wallet and BTCUSDT leverage bracket evidence also remained in the stale cache, while commission remained unavailable with the recorded upstream HTTP 401 and Binance `-2015`. A previous session returned commission successfully. The receipts do not establish the credential identity or network state across sessions. No authenticated request was repeated.
+
+The account-only gate requires `enableReading` and rejects enabled trade, transfer and withdrawal permissions, including `enableFutures`. It checks the shape of any `ipRestrict` flag Binance reports. It neither supplies an alternate IP nor changes an allowlist. Both Futures contract requests use the same host, key and signer. Their signed query includes `symbol=BTCUSDT`, a per-request Unix timestamp in milliseconds and a 3,000 ms receive window. On a successful commission response, the reader matches the returned symbol and validates the maker/taker decimal fields. The HTTP 401 occurs before that normalization. No evidence of a local request-construction defect was found. Binance documents different codes for invalid timestamps, signatures and symbols. [Futures signing](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info) · [Futures commission API](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account) · [Futures error codes](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/error-code)
+
+The confirmed limitation is endpoint-specific access for the current launch. Binance's error does not distinguish key, IP or permission, and it does not prove that the endpoint requires Futures trading permission. No code, account permissions, credentials, builds or processes changed. No tests or typechecks reran. [Operator procedure](BINANCE_READ_ONLY_ACCOUNT.md#btcusdt-futures-commission-denied-with--2015)
+
+### Futures fee fallback
+
+Development base `547b74e` with local migration and fee changes. Binance's published USDⓈ-M USDT fee table shows 0.02% maker and 0.05% taker for Regular Users. The versioned standard model assumes no VIP or discount. The paper engine and replay cross executable depth and price both legs as taker fees in USDT. Recorded settlement and account commission remain separate. [Binance fee table](https://www.binance.com/en/vip-institutional-services?tab=trader) · [Configuration](FUTURES_PAPER_RUNBOOK.md#futures-paper-and-replay-fees)
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Resolver fixtures verified exact-contract account precedence, expiry and fallback, explicit estimates, and rejection of ambiguous configuration. |
+| PASS | Engine fixtures verified missing-fee catalogue and admission denial, matching the reviewed taker rate, fee-inclusive sizing, pinned fees across position lifecycle and restart, partial reduce-only fills, funding deduplication, and modeled net ranking and replay. |
+| PASS | Account API fixture preserved the upstream HTTP 401 / `-2015` unavailable state with a separate estimate, and used a subsequent fresh matching response for the paper cost model. Dashboard fixtures distinguished the two. |
+| NOT OBSERVED | New authenticated commission, real settled fees, served browser changes or supervised Futures execution. The last upstream rejection remains unresolved. |
+
+Focused serial commands from the respective app directories passed with 14 engine cases and 3 dashboard cases. The one-case admission regression also passed independently. An earlier engine run exposed a test clock mismatch in the account fixture and passed after the fixture used the injected observation clock. The 14-case engine filter passed again with the confirmed fee-table source. Typechecks passed sequentially for the engine, dashboard and shared types. `node --check scripts/production-bootstrap.mjs` passed. No build, application restart, exchange API request, permission change or trading occurred.
+
+```powershell
+# apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/config/futures-fees.test.ts src/futures/futures-paper-runtime.test.ts src/research/research.test.ts src/sessions/binance-read-only-account.test.ts src/market/binance-catalogue.test.ts --maxWorkers=1 --no-file-parallelism -t 'current account rates|ambiguous operator|missing Futures fee|fee-inclusive LONG|authoritative funding|exposes a paper-only|modeled net economics|replays Spot and Futures|required Futures mark|read-only requirement|research, risk and durable|current versioned research|account defaults if|scope while preserving|explicit Futures fees'
+node ./node_modules/vitest/vitest.mjs run src/futures/futures-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism -t 'blocks missing Futures fee evidence'
+node ./node_modules/typescript/bin/tsc --noEmit
+# apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism -t 'standard estimate independently|looks up Binance Futures|manual Binance balance refresh'
+node ./node_modules/typescript/bin/tsc --noEmit
+# packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+```
+
 ## Current verification scope
 
 The active product is Binance Spot and USDⓈ-M Futures. Use serial tests for the affected modules and isolated SQLite fixtures wherever a test writes or restarts a ledger. Fixtures are DEMO DATA. Recorded public observations establish only the instruments, behavior and time windows measured. [Repository instructions](../AGENTS.md)
@@ -57,6 +122,33 @@ The served source used collapsed-by-default detail panels for the reported table
 | Both apps and `packages/shared-types` | `tsc --noEmit` through the existing local TypeScript compiler, sequentially | All passed |
 
 No build or application restart ran. The updated rendering has offline evidence. A browser review of the updated bundle and Spot symbol-specific commission were not observed. No Session Start, policy write to the running app, order or permission change occurred. [Operator guide](BINANCE_READ_ONLY_ACCOUNT.md)
+
+### Account dashboard browser verification
+
+Development base `547b74e` plus the dashboard expiry presentation change. The operator closed the account viewer. Port 5173 and the SQLite checkout guard were available before preparation. The first sandboxed command stopped in Windows user lookup before Vite. The canonical command then compiled exactly once and published `build-nKEkXd`. The separate `--verify` command passed the receipt and artifact checks. The served HTML, JavaScript and CSS each matched the verified files by SHA-256.
+
+Headless Chromium followed all 11 sidebar links on `http://127.0.0.1:5173/` through one application shell. The real preview disabled account access and policy editing. Browser-only synthetic GET fixtures covered exact Spot dust, locked-only balances, Spot and Futures zero-row toggles, Futures asset precision, and expanded fee and BTCUSDT bracket tables. Missing and expired commission and brackets displayed **Unavailable**. The change suppresses expired tables while retaining the labelled stale balance snapshot. No real account data or screenshots were collected. The Chromium check observed zero page exceptions, off-origin requests or WebSocket connections. [Sanitized browser receipt](../tmp/account-dashboard-browser-verification/browser-receipt.json)
+
+The preview's real session Start endpoint returned HTTP 409 with the read-only denial. Settings PUT returned HTTP 409 because the preview has no policy writer. The application remained STOPPED with no paper ledger, feed or order. Amount-specific validation against fresh same-product Binance availability and separation from simulated paper balances are covered by the earlier passing allocation regressions. Those checks were not repeated, and no actual allocation attempt against a fresh Binance balance was made in the preview. [Allocation evidence](#account-precision-and-commission-audit)
+
+The read-only preview remains available on port 5173. No authenticated refresh, order, automation, permission change or repeat compilation occurred. The operator's cached Spot account-default fees and BTCUSDT Futures evidence remain historical. Spot symbol-specific commission was not observed.
+
+### Fresh Binance commission and BTCUSDT Futures bracket verification
+
+On 2026-12-23, Development base `547b74e` with existing local changes. The fixture preview closed cleanly and the account-only launcher reused `build-nKEkXd`. The operator supplied the existing HMAC credential through masked local prompts. One serial sequence used `node tmp/binance-fresh-commissions.mjs` to call the existing four loopback refreshes with the shared cooldown. Each refresh passed the permission check and returned local HTTP 200 with a fresh snapshot and correctly scoped Binance results. The exact upstream success status and venue-provided timestamps are outside the projection. The UTC times below are local account observation and expiry times. [Sanitized local receipt](../tmp/binance-fresh-commission-verification/receipt.json)
+
+| Scope and Binance source | Observed UTC | Expired UTC | Maker / taker fractions |
+| --- | --- | --- | --- |
+| Spot account default, `/api/v3/account` | 10:33:22.674 | 10:34:22.674 | `0.001 / 0.001` |
+| Spot BTCUSDT, `/api/v3/account/commission` | 10:33:39.242 | 10:34:39.242 | `0.001 / 0.001` |
+| Spot ETHUSDT, `/api/v3/account/commission` | 10:33:55.995 | 10:34:55.995 | `0.001 / 0.001` |
+| USDⓈ-M BTCUSDT, `/fapi/v1/commissionRate` and `/fapi/v1/leverageBracket` | 10:34:13.280 | 10:35:13.280 | `0.0002 / 0.0005` |
+
+Spot buyer and seller fractions were zero. Both symbol responses also had zero special and tax components and a BNB standard-commission multiplier of `0.75`. Both discount flags were enabled. The received asset is the fee base and denomination when paying without BNB. The alternate BNB denomination depends on eligibility and sufficient BNB at execution. The default account response lacked symbol special, tax and discount metadata. [Binance Spot rate and discount contract](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/account) · [Spot commission calculation](https://developers.binance.com/en/docs/products/spot/faqs/commission_faq)
+
+USDⓈ-M rates are fractions of contract notional. BTCUSDT trades normally pay in USDT with a conditional BNB payment option. The account projection exposed maker and taker only. It did not establish BNB burn, effective fee-asset selection, RPI commission or settled fee charges. The same fresh Futures response verified 12 account-specific leverage tiers. Tier one had a 0 to 300,000 USDT notional range, 150× maximum initial leverage and a `0.004` maintenance ratio. The optional account notional coefficient was absent. These are exchange bracket values and confer no ArbiX leverage or execution authorization. [Binance Futures account endpoints](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account) · [Futures fee denominations](https://www.binance.com/en-IA/support/faq/detail/360033544231)
+
+No public estimates populated these account rates. Settings still takes the server-owned fresh same-product availability and denies any changed amount above it before saving. Earlier focused regressions verified that boundary and paper balance separation. The account-only launch had no ledger or policy writer and no Settings mutation was attempted. No orders, transfers, withdrawals, automation, rebuild or test reruns occurred.
 
 ## Unified dashboard and operator paper policy
 

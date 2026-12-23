@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
-import { binanceInstrumentId, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS } from "@arbix/shared-types";
+import { binanceInstrumentId, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS, type BinanceReadOnlyAccountView } from "@arbix/shared-types";
 import { mountLocalDashboard } from "./local-dashboard.js";
 import { terminalFixture } from "./terminal-fixture.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
@@ -13,6 +13,7 @@ import type { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfol
 import { ResearchWorkspace } from "../research/research-workspace.js";
 import type { PaperSession } from "../sessions/paper-session.js";
 import { BinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
+import type { loadFuturesFees } from "../config/futures-fees.js";
 
 export function buildApiApp(
   dashboardDirectory?: string,
@@ -23,11 +24,18 @@ export function buildApiApp(
   research = new ResearchWorkspace({ interactive: false, market: intelligence, catalogue }),
   tradingSession?: PaperSession,
   binanceAccount = new BinanceReadOnlyAccount(),
+  futuresFee?: ReturnType<typeof loadFuturesFees>,
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
   });
   const prefix = dashboardDirectory === undefined ? "" : "/api";
+  const withPaperFee = (view: BinanceReadOnlyAccountView, symbol?: string): BinanceReadOnlyAccountView => {
+    if (!futuresFee || view.product !== "usdm") return view;
+    const snapshot = view.snapshot?.product === "usdm" ? view.snapshot : null;
+    const selected = symbol ?? snapshot?.commission?.symbol ?? snapshot?.bracket?.symbol ?? TERMINAL_FUTURES_CHART_SYMBOLS[0];
+    return { ...view, futuresPaperFee: futuresFee(selected, Date.now()), futuresFallbackFee: futuresFee.fallback(selected) };
+  };
 
   const accountRequest = (headers: import("node:http").IncomingHttpHeaders, mutation = false) => {
     const host = headers.host ?? "";
@@ -40,7 +48,7 @@ export function buildApiApp(
     if (!accountRequest(request.headers)) return reply.code(403).send({ error: "Use the same-origin loopback Binance account view." });
     const { product } = request.params;
     if (product !== "spot" && product !== "usdm") return reply.code(400).send({ error: "Unknown Binance account product." });
-    return binanceAccount.view(product);
+    return withPaperFee(binanceAccount.view(product));
   });
   app.post<{ Params: { product: string } }>(`${prefix}/terminal/binance-account/:product/refresh`, { bodyLimit: 512 }, async (request, reply) => {
     reply.header("Cache-Control", "no-store, private").header("Cross-Origin-Resource-Policy", "same-origin");
@@ -53,7 +61,7 @@ export function buildApiApp(
         Object.keys(body).some((key) => key !== "symbol") || body.symbol !== undefined && typeof body.symbol !== "string") {
       return reply.code(400).send({ error: "Invalid Binance account request scope." });
     }
-    try { return await binanceAccount.refresh(product, body.symbol); }
+    try { return withPaperFee(await binanceAccount.refresh(product, body.symbol), body.symbol); }
     catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message : "Binance account refresh failed." }); }
   });
 

@@ -4,6 +4,7 @@ import { RESEARCH_STRATEGIES, TERMINAL_INTERVALS, type BinanceInstrumentId, type
   type ResearchRun, type ResearchSignal, type ResearchStrategyId, type ResearchWorkspaceView, type TerminalInterval, type TerminalPosition } from "@arbix/shared-types";
 import type { createBinanceCatalogue } from "../market/binance-catalogue.js";
 import type { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
+import { futuresFeeIdentity, usableFuturesFee, type FuturesFeeResolver } from "../config/futures-fees.js";
 import { backtest } from "./backtest.js";
 import { NewsEvidence, parseNewsSources, type NewsSource } from "./news-evidence.js";
 import { parseReplayDatasets, type ReplayDataset } from "./replay-input.js";
@@ -106,6 +107,8 @@ interface Settings {
   strategyAllowed?: (key: string) => boolean;
   prioritized?: () => readonly BinanceInstrumentId[];
   clock?: () => number;
+  futuresFee?: FuturesFeeResolver;
+  futuresFundingInterval?: (symbol: string, now: number) => number | undefined;
 }
 
 export class ResearchWorkspace {
@@ -146,7 +149,13 @@ export class ResearchWorkspace {
     this.news.observe(detail, at);
     const frame = strategyFrame(detail, at, this.news.history());
     const context = structureContext(detail, frame);
-    const instrument = this.settings.catalogue.find(detail.id);
+    const instrument = this.settings.catalogue.find(detail.id, at);
+    const usdm = instrument?.product === "usdm";
+    const futuresCosts = usdm && instrument ? {
+      fee: this.settings.futuresFee?.(instrument.symbol, at) ?? null,
+      fundingInterval: this.settings.futuresFundingInterval?.(instrument.symbol, at),
+    } : undefined;
+    const feeKey = futuresCosts?.fee && futuresFeeIdentity(futuresCosts.fee);
     const key = `${detail.id}/${detail.series.interval}`;
     if (forScreen) {
       this.frames.delete(key);
@@ -161,11 +170,14 @@ export class ResearchWorkspace {
       }
       const result = [...this.results].reverse().find((row) => row.instrumentId === detail.id && row.interval === detail.series.interval &&
         row.strategyId === id && row.version === "1" && row.state === "completed" && row.source === "recorded" &&
-        (row.folds.at(-1)?.through ?? Infinity) <= at && detail.series.source !== "demo");
+        (row.folds.at(-1)?.through ?? Infinity) <= at && detail.series.source !== "demo" &&
+        (!usdm || row.futuresFee && feeKey === futuresFeeIdentity(row.futuresFee)));
       const decision = evaluateStrategy(id, detail.id, detail.series.interval, at, frame,
         result?.outOfSample?.unresolved ? undefined : result?.directions ?? undefined);
-      return { ...decision, ...(frame && { expiresAt: frame.validUntil }),
-        analysis: explainSetup(decision, frame, detail, instrument, context) };
+      const analysis = explainSetup(decision, frame, detail, instrument, context, futuresCosts);
+      const expiresAt = frame && Math.min(frame.validUntil, analysis.economics?.futuresFee?.expiresAt ?? Infinity);
+      const ranked = !usdm || analysis.economics && new Decimal(analysis.economics.targetNet).gt(0);
+      return { ...decision, ...(!ranked && { rank: null, expectedNet: null }), ...(expiresAt && { expiresAt }), analysis };
     });
   }
 
@@ -219,7 +231,11 @@ export class ResearchWorkspace {
   }
 
   isEligible(id: BinanceInstrumentId): boolean {
-    return this.instrumentAllowed(id) && this.settings.catalogue.find(id)?.quoteAsset === "USDT" && this.settings.catalogue.isEligible(id, this.clock());
+    const now = this.clock();
+    const instrument = this.settings.catalogue.find(id, now);
+    return this.instrumentAllowed(id) && instrument?.quoteAsset === "USDT" && this.settings.catalogue.isEligible(id, now) &&
+      (instrument.product !== "usdm" || instrument.marginAsset === "USDT" && instrument.contractType === "PERPETUAL" &&
+        usableFuturesFee(this.settings.futuresFee?.(instrument.symbol, now), instrument.symbol, now));
   }
 
   instrumentAllowed(id: BinanceInstrumentId): boolean { return this.settings.instrumentAllowed?.(id) ?? true; }
@@ -337,6 +353,13 @@ export class ResearchWorkspace {
     if (!this.instrumentAllowed(dataset.instrumentId) || this.settings.strategyAllowed?.(`${strategyId}@1`) === false) {
       throw new Error("Operator policy blocks this instrument or strategy in the research workspace.");
     }
+    const selectedAt = this.clock();
+    const usdm = dataset.instrumentId.startsWith("binance:usdm:");
+    const symbol = dataset.instrumentId.slice("binance:usdm:".length);
+    const selected = usdm ? this.settings.futuresFee?.(symbol, selectedAt) : undefined;
+    if (usdm && !usableFuturesFee(selected, symbol, selectedAt)) {
+      throw new Error("Futures replay requires verified account rates or an explicit fee estimate.");
+    }
     // A dataset declares its holdout before replay. UI requests cannot move the boundary.
     const train = dataset.trainPercent;
     const capital = new Decimal(amount(row.capital, 1, 50));
@@ -344,6 +367,7 @@ export class ResearchWorkspace {
     const id = this.nextJob++;
     this.run = { id, state: "running", instrumentId: dataset.instrumentId, interval: dataset.interval, source: dataset.source, strategyId, version: "1",
       datasetId: dataset.id, fingerprint: dataset.fingerprint, newsFingerprint: createHash("sha256").update(JSON.stringify(news)).digest("hex"),
+      ...(selected && { futuresFee: selected }),
       capital: capital.toFixed(), trainPercent: train, bars: dataset.depth.length, processed: 0, error: null,
       inSample: null, outOfSample: null, directions: null, folds: [], curve: [] };
     const controller = new AbortController();
@@ -352,7 +376,7 @@ export class ResearchWorkspace {
     const running = this.run;
     this.researchWork = backtest(dataset, strategyId, capital, train, news, signal, (processed) => {
       running.processed = processed;
-    }).then((result) => {
+    }, selected ? { selected, selectedAt } : undefined).then((result) => {
       if (signal.aborted) { running.state = "cancelled"; return; }
       Object.assign(running, result, { state: "completed" });
       this.results.push(running);
@@ -386,9 +410,13 @@ export class ResearchWorkspace {
     const signals = [...this.signals.values()].map((entry) => {
       const expired = now >= (entry.expiresAt ?? entry.at + 15_000);
       const inactive = entry.decision === "conditional" && this.settings.guardedSessionRunning?.() === false;
-      if (!expired && !inactive) return entry;
+      const previousFee = entry.analysis?.economics?.futuresFee;
+      const currentFee = previousFee && this.settings.futuresFee?.(previousFee.symbol, now);
+      const feeChanged = previousFee && (!currentFee || futuresFeeIdentity(previousFee) !== futuresFeeIdentity(currentFee));
+      if (!expired && !inactive && !feeChanged) return entry;
       return { ...entry, side: null, entry: null, stop: null, target: null, rank: null, expectedNet: null, analysis: undefined,
-        decision: "abstain" as const, reason: expired ? "Detailed evidence expired." : "Guarded research session is closed to entries." };
+        decision: "abstain" as const, reason: expired ? "Detailed evidence expired." :
+          feeChanged ? "Futures fee evidence changed. Wait for a fresh evaluation." : "Guarded research session is closed to entries." };
     }).sort((a, b) => b.rank !== null && a.rank !== null ? new Decimal(b.rank).cmp(a.rank) :
       Number(b.rank !== null) - Number(a.rank !== null) || Number(b.decision === "conditional") - Number(a.decision === "conditional"));
     const validation = includeValidation ? this.settings.validation : undefined;

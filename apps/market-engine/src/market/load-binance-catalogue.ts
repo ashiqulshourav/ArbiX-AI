@@ -3,10 +3,11 @@ import { createBinanceCatalogue } from "./binance-catalogue.js";
 import { readResearchFile } from "../research/research-input.js";
 import type { BinanceCatalogueQuery } from "@arbix/shared-types";
 import { MARKET_METADATA_MAX_AGE_MS } from "./market-rule-metadata.js";
+import type { FuturesFeeResolver } from "../config/futures-fees.js";
 
 const maximumSnapshotBytes = 16 * 1024 * 1024;
 
-export function loadBinanceCatalogue(path: string | undefined) {
+export function loadBinanceCatalogue(path: string | undefined, futuresFee?: FuturesFeeResolver) {
   if (!path) return createBinanceCatalogue();
   try {
     const file = openSync(path, "r");
@@ -26,25 +27,25 @@ export function loadBinanceCatalogue(path: string | undefined) {
     } finally {
       closeSync(file);
     }
-    return createBinanceCatalogue({ source: "cached", snapshot });
+    return createBinanceCatalogue({ source: "cached", snapshot }, futuresFee);
   } catch {
     return createBinanceCatalogue();
   }
 }
 
-export function createReloadableBinanceCatalogue(path: string) {
-  let current = loadBinanceCatalogue(path);
+export function createReloadableBinanceCatalogue(path: string, futuresFee?: FuturesFeeResolver) {
+  let current = loadBinanceCatalogue(path, futuresFee);
   let pending: Promise<void> | undefined;
   const products = ["spot", "usdm"] as const;
   const emptyQuery = { page: 1, search: "", eligibility: "all", product: "all" } as const;
   const read = (query: BinanceCatalogueQuery, now?: number) => current(query, now);
   const catalogue = Object.assign(read, {
     source: current.source,
-    find: (id: string) => current.find(id),
+    find: (id: string, now?: number) => current.find(id, now),
     isEligible: (id: string, now?: number) => current.isEligible(id, now),
     refresh(signal: AbortSignal): Promise<void> {
       return pending ??= (async () => {
-        const next = createBinanceCatalogue({ source: "cached", snapshot: await readResearchFile(path, maximumSnapshotBytes) });
+        const next = createBinanceCatalogue({ source: "cached", snapshot: await readResearchFile(path, maximumSnapshotBytes) }, futuresFee);
         signal.throwIfAborted();
         const now = Date.now();
         const prior = current(emptyQuery, now);

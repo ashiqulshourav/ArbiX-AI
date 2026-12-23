@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import type { TerminalInstrumentId } from "@arbix/shared-types";
+import type { BinanceFuturesFee, TerminalInstrumentId } from "@arbix/shared-types";
 import type { PriceLevel } from "../orderbook/order-book.js";
 import type { FuturesRiskAndLeverageManager, FuturesRiskInput, FuturesRiskTier } from "../risk/futures-risk-and-leverage-manager.js";
 
@@ -15,10 +15,12 @@ export interface FuturesTerms {
   maxQuantity: string;
   tick: string;
   fee: string;
+  feeEvidence?: BinanceFuturesFee;
   maintenance: string;
   maxLeverage: number;
   fundingIntervalMs: number;
 }
+export type FuturesMarketTerms = Omit<FuturesTerms, "fee" | "feeEvidence">;
 export interface FuturesPlan {
   id: string;
   symbol: string;
@@ -32,7 +34,7 @@ export interface FuturesPlan {
   stressBps: string;
   maxFundingRate: string;
   maxHoldingMs: number;
-  evidence?: FuturesRiskInput["evidence"];
+  evidence?: NonNullable<FuturesRiskInput["evidence"]> & { takerFee?: string };
   highApproval?: FuturesRiskInput["highApproval"];
 }
 export interface FuturesMarket {

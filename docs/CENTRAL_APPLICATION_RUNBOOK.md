@@ -11,10 +11,10 @@ If a launcher already owns port 5173, use its original terminal. For an active p
 From the checkout root, verify the prepared dashboard after the old sessions close.
 
 ```powershell
-pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts --verify
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify
 ```
 
-The preparation command shown above is the current Binance-only bundle verifier. If verification reports a missing or stale bundle, run the same command once without `--verify`. It reuses compatible staged output if available. Launch only after the bundle passes verification.
+If verification reports a missing or stale bundle, run the same command once without `--verify`. It reuses compatible staged output in `tmp/arbix-dashboard` if available. Launch only after the bundle passes verification. The canonical launcher serves the dashboard and API together. Keep earlier artifact receipts with their original checkouts.
 
 ```powershell
 .\scripts\Start-Arbix.ps1 -Preview

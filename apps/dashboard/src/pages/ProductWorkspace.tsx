@@ -28,7 +28,7 @@ export function ProductPerformance({ product, projection, stale, select }: {
         <div><dt>Today realized · UTC</dt><dd><PaperPnl value={workspace?.days[0]?.realizedNetPnl} /></dd></div>
         <div><dt>This month realized · UTC</dt><dd><PaperPnl value={workspace?.monthlyRealized} /></dd></div>
         <div><dt>Lifetime realized</dt><dd><PaperPnl value={account?.realizedPnl} /></dd></div>
-        <div><dt>Lifetime trading fees</dt><dd>{display(account?.tradingFees)}</dd></div>
+        <div><dt>{spot ? "Lifetime trading fees" : "Lifetime simulated trading fees"}</dt><dd>{display(account?.tradingFees)}</dd></div>
         {!spot && <div><dt>Lifetime net funding</dt><dd><PaperPnl value={account?.fundingPnl} /></dd></div>}
       </dl>
     </SectionCard>

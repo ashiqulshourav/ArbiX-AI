@@ -135,6 +135,16 @@ export interface BinanceAccountCommission {
   discount: { enabledForAccount: boolean; enabledForSymbol: boolean; asset: string; rate: string } | null;
 }
 
+export interface BinanceFuturesFee {
+  symbol: string;
+  kind: "account-verified" | "standard-estimate" | "operator-estimate";
+  source: string;
+  version: string;
+  maker: string;
+  taker: string;
+  expiresAt?: number;
+}
+
 export interface BinanceAccountBracket {
   symbol: string;
   notionalCoefficient: string | null;
@@ -158,6 +168,8 @@ export interface BinanceReadOnlyAccountView {
   expiresAt: number | null;
   snapshot: BinanceAccountSnapshot | null;
   executionEligible: false;
+  futuresPaperFee?: BinanceFuturesFee | null;
+  futuresFallbackFee?: BinanceFuturesFee | null;
 }
 
 export interface PaperOperatorSettingsView {

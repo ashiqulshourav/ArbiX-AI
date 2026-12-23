@@ -6,6 +6,7 @@ import {
 } from "../../../../packages/shared-types/src/index.js";
 import { appliesToMarket, getBinanceFilter, type BinanceFilter } from "./market-discovery.js";
 import { MARKET_METADATA_MAX_AGE_MS } from "./market-rule-metadata.js";
+import { futuresFeeLabel, usableFuturesFee, type FuturesFeeResolver } from "../config/futures-fees.js";
 
 const products = ["spot", "usdm"] as const;
 type RecordValue = Record<string, unknown>;
@@ -165,7 +166,7 @@ export function readBinanceCatalogueQuery(params: URLSearchParams): BinanceCatal
   return { search, product, eligibility, page: Number(rawPage) };
 }
 
-export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; snapshot: unknown }) {
+export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; snapshot: unknown }, futuresFee?: FuturesFeeResolver) {
   const data = record(input?.snapshot);
   const evidence = record(data?.evidence);
   const observedAt: BinanceCataloguePage["observedAt"] = { spot: null, usdm: null };
@@ -193,14 +194,24 @@ export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; s
   const ordered = [...entries.values()].sort((a, b) => a.instrument.id.localeCompare(b.instrument.id));
   const source = input && (observedAt.spot !== null || observedAt.usdm !== null) ? input.source : "unavailable";
   const isStale = (at: number, now: number) => at > now || now - at >= MARKET_METADATA_MAX_AGE_MS;
+  const withFees = (row: BinanceCatalogueInstrument, now: number): BinanceCatalogueInstrument => {
+    if (!futuresFee || source !== "cached" || row.product !== "usdm") return row;
+    const selected = row.contractType === "PERPETUAL" && row.marginAsset === "USDT" && row.quoteAsset === "USDT" ?
+      futuresFee(row.symbol, now) : null;
+    if (usableFuturesFee(selected, row.symbol, now)) {
+      return { ...row, fee: { buyTaker: selected.taker, sellTaker: selected.taker, source: futuresFeeLabel(selected) },
+        reasons: row.reasons.filter((reason) => reason !== "fee-unavailable") };
+    }
+    return row.fee === null ? row : { ...row, fee: null, reasons: [...row.reasons, "fee-unavailable"] };
+  };
   const page = (query: BinanceCatalogueQuery, now = Date.now()): BinanceCataloguePage => {
     const search = query.search.toUpperCase();
     const start = (query.page - 1) * BINANCE_CATALOGUE_PAGE_SIZE;
     const rows: BinanceCatalogueInstrument[] = [];
     let total = 0;
     for (const entry of ordered) {
-      const row = entry.instrument;
-      if (query.product !== "all" && row.product !== query.product || search && !entry.search.includes(search)) continue;
+      if (query.product !== "all" && entry.instrument.product !== query.product || search && !entry.search.includes(search)) continue;
+      const row = withFees(entry.instrument, now);
       const staleRules = source === "cached" && isStale(observedAt[row.product]!, now);
       const staleLiquidity = source === "cached" && entry.liquidityAt !== null && isStale(entry.liquidityAt, now);
       const eligible = !row.reasons.length && !staleRules && !staleLiquidity;
@@ -212,10 +223,13 @@ export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; s
     }
     return { source, observedAt, ignoredRows, page: query.page, total, rows };
   };
-  return Object.assign(page, { source, find: (id: string) => entries.get(id)?.instrument,
+  return Object.assign(page, { source, find: (id: string, now = Date.now()) => {
+      const entry = entries.get(id);
+      return entry && withFees(entry.instrument, now);
+    },
     isEligible: (id: string, now = Date.now()) => {
       const entry = entries.get(id);
-      return !!entry && source === "cached" && entry.instrument.reasons.length === 0 &&
+      return !!entry && source === "cached" && withFees(entry.instrument, now).reasons.length === 0 &&
         !isStale(observedAt[entry.instrument.product]!, now) && (entry.liquidityAt === null || !isStale(entry.liquidityAt, now));
     } });
 }

@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
 import { takeBinanceReadOnlyAccount } from "./binance-read-only-account.js";
+import { loadFuturesFees } from "../config/futures-fees.js";
 
 const fakeKey = "unit_fixture_api_key_v1";
 const fakeSecret = "unit_fixture_secret_v1";
@@ -238,6 +239,42 @@ it("keeps fresh Futures balances when contract fee evidence is rate limited and 
     await expect(account.refresh("spot")).rejects.toThrow("Local account cooldown. Wait 30 seconds");
     expect(dispatch).toHaveBeenCalledTimes(3);
   } finally { await account.close(); }
+});
+
+it("exposes a paper-only standard estimate when Binance denies Futures commission without losing Spot or bracket reads", async () => {
+  let time = 1798010000000;
+  let denied = true;
+  const dispatch = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/apiRestrictions")) return Response.json(restrictions);
+    if (url.pathname === "/api/v3/account") return Response.json(spot);
+    if (url.pathname === "/fapi/v3/account") return Response.json({ ...future, multiAssetsMargin: false });
+    if (url.pathname === "/fapi/v1/commissionRate") {
+      return denied ? Response.json({ code: -2015, msg: "discard this" }, { status: 401 }) :
+        Response.json({ symbol: "BTCUSDT", makerCommissionRate: "0.0002", takerCommissionRate: "0.0004" });
+    }
+    return Response.json({ symbol: "BTCUSDT", brackets: [{ bracket: 1, initialLeverage: 20,
+      notionalFloor: 0, notionalCap: 1000, maintMarginRatio: 0.005, cum: 0 }] });
+  });
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time);
+  const fees = loadFuturesFees("standard-estimate", (symbol) => account.futuresFee(symbol, time));
+  const app = buildApiApp(undefined, undefined, undefined, undefined, undefined, undefined, undefined, account, fees);
+  const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json", "x-arbix-account": "read-only" };
+  const request = { method: "POST" as const, url: "/terminal/binance-account/usdm/refresh", headers, payload: { symbol: "BTCUSDT" } };
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => time);
+  try {
+    await account.refresh("spot");
+    time += 15_000;
+    const fallback = (await app.inject(request)).json();
+    expect(fallback).toMatchObject({ state: "fresh", executionEligible: false, snapshot: {
+      commission: null, bracket: { symbol: "BTCUSDT" }, notes: [expect.stringContaining("HTTP 401, Binance code -2015")],
+    }, futuresPaperFee: { kind: "standard-estimate", taker: "0.0005" } });
+    expect(account.view("spot").snapshot?.commission).not.toBeNull();
+    denied = false;
+    time += 15_000;
+    expect((await app.inject(request)).json()).toMatchObject({ snapshot: { commission: { symbol: "BTCUSDT" } },
+      futuresPaperFee: { kind: "account-verified", taker: "0.0004" }, futuresFallbackFee: { kind: "standard-estimate", taker: "0.0005" } });
+  } finally { clock.mockRestore(); await app.close(); }
 });
 
 it("rejects foreign Futures fee and leverage scope while preserving the account snapshot", async () => {

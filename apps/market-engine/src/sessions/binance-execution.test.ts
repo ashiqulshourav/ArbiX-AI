@@ -6,6 +6,12 @@ import { EngineDatabase } from "../persistence/database.js";
 import { BinanceExecutionAdapter, BinanceExecutionJournal, type BinanceExecutionIntent, type BinanceFixtureTransport } from "./binance-execution.js";
 
 const now = Date.UTC(2026, 11, 23, 12);
+const fixtureApplicationId = 1_095_918_199;
+const fixtureSchema = { applicationId: fixtureApplicationId, migrations: [{
+  version: 1, name: "binance_execution_fixture", up(database: EngineDatabase["connection"]) {
+    database.pragma(`application_id = ${fixtureApplicationId}`);
+  },
+}] };
 const spot: BinanceExecutionIntent = {
   id: "s01", product: "spot", symbol: "BTCUSDT", side: "BUY", quantity: "0.10", limit: "100", stop: "98", target: "104",
 };
@@ -71,7 +77,7 @@ const credentialRef = "vault:fixtures/binance";
 
 it("protects the actual Spot net base from a partial IOC with a confirmed native OCO", async () => {
   const data = fixture(spot);
-  const db = new EngineDatabase({ path: ":memory:" });
+  const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });
   try {
     const adapter = new BinanceExecutionAdapter(new BinanceExecutionJournal(db), data.transport, credentialRef, () => now);
     expect(await adapter.submit(spot)).toMatchObject({ status: "PROTECTED", quantity: "0.05" });
@@ -94,7 +100,7 @@ it("confirms both Futures mark-price protection legs and retains the reduce-only
   for (const rejected of [false, true]) {
     const data = fixture(futures);
     data.simulated.rejectTarget = rejected;
-    const db = new EngineDatabase({ path: ":memory:" });
+    const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });
     try {
       const adapter = new BinanceExecutionAdapter(new BinanceExecutionJournal(db), data.transport, credentialRef, () => now);
       expect(await adapter.submit(futures)).toMatchObject({ status: rejected ? "RECOVERY_REQUIRED" : "PROTECTED", quantity: "0.06" });
@@ -120,14 +126,14 @@ it("confirms both Futures mark-price protection legs and retains the reduce-only
 it("persists an unknown order outcome through SQLite reopen and never resubmits", async () => {
   const dir = mkdtempSync(join(tmpdir(), "arbix-binance-execution-"));
   const path = join(dir, "fixtures.sqlite");
-  let db = new EngineDatabase({ path });
+  let db = new EngineDatabase({ path, schema: fixtureSchema });
   const data = fixture(spot);
   data.simulated.timeout = true;
   try {
     const first = new BinanceExecutionAdapter(new BinanceExecutionJournal(db), data.transport, credentialRef, () => now);
     expect(await first.submit(spot)).toMatchObject({ status: "RECOVERY_REQUIRED", quantity: null });
     db.close();
-    db = new EngineDatabase({ path });
+    db = new EngineDatabase({ path, schema: fixtureSchema });
     const journal = new BinanceExecutionJournal(db);
     const reopened = new BinanceExecutionAdapter(journal, data.transport, credentialRef, () => now);
     await expect(reopened.submit(spot)).rejects.toThrow(/already/);
@@ -145,7 +151,7 @@ it("persists an unknown order outcome through SQLite reopen and never resubmits"
 
 it("fails before submission for stale rules, withdrawals, or illegal quantity and blocks after disconnect", async () => {
   const data = fixture(spot);
-  const db = new EngineDatabase({ path: ":memory:" });
+  const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });
   try {
     const adapter = new BinanceExecutionAdapter(new BinanceExecutionJournal(db), data.transport, credentialRef, () => now);
     expect(() => new BinanceExecutionAdapter(new BinanceExecutionJournal(db), data.transport, "raw-secret", () => now)).toThrow(/reference/);

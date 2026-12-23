@@ -6,6 +6,8 @@ ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. The unified ter
 
 Use the active guides for all current launches and acceptance. `docs/archive/` contains historical evidence and rollback references only. Preserve archived ledgers, receipts and migrations. Use a separately approved matching checkout and backup for historical recovery. [Historical archive](docs/archive/README.md)
 
+Use the canonical dashboard preparation command before launching a changed checkout. The active engine requires an explicit product schema and ledger path. Keep retired launch flags deny-only and exclude archived source exports and historical build output from Development and Production runtime inputs. [Local launcher](docs/CENTRAL_APPLICATION_RUNBOOK.md) · [Repository migration](docs/archive/REPOSITORY_MIGRATION.md)
+
 ## Before changing the repository
 
 1. Read the project master, current handoff, safety invariants, and relevant roadmap sections. Use the feature registry and architecture to locate the affected code. [Project master](docs/PROJECT_MASTER.md) · [Current handoff](docs/CURRENT_HANDOFF.md) · [Safety invariants](docs/SAFETY_INVARIANTS.md) · [Roadmap](docs/DEVELOPMENT_ROADMAP.md)

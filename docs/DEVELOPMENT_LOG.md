@@ -130,3 +130,23 @@ This initial history was reconstructed from first-parent Git history and source 
 - On Development base `9a9f00d`, verified cached Spot default fee shape and BTCUSDT Futures commission and brackets. Both snapshots had expired. Signed account requests and account values were outside the audit logs.
 - Updated the account views to render exact decimal strings, make nonzero holdings visible with optional zero rows, and open reported fee and bracket details by default. Added the normalized Futures asset view from the existing account response.
 - Twelve account cases, two allocation cases and two dashboard cases passed serially. Shared types and both apps passed `tsc --noEmit`. The first shared-types command resolved the wrong compiler path and was rerun with the existing engine compiler. No build, restart, authenticated request or write to the running app ran. [Checks and commands](TESTING_AND_ACCEPTANCE.md#account-precision-and-commission-audit)
+
+## 2026-12-23 | Account dashboard browser verification
+
+- On Development base `547b74e`, suppressed expired fee and bracket tables before preparation. The operator closed the previous account viewer. Compiled the canonical bundle once and verified `build-nKEkXd`, including the served HTML, JavaScript and CSS hashes.
+- Chromium verified all 11 routes and account rendering with synthetic fixtures. The actual preview denied Start and Settings writes with HTTP 409. The preview stays STOPPED on port 5173. Earlier allocation regressions establish the amount-specific checks and were not repeated. No credentials, financial ledger or exchange requests were used. [Browser acceptance](TESTING_AND_ACCEPTANCE.md#account-dashboard-browser-verification)
+
+## 2026-12-23 | Supervised Binance fee and BTCUSDT Futures bracket reads
+
+- On Development base `547b74e` with existing local changes, reused `build-nKEkXd` in an account-only launcher. Four serial permission-checked refreshes returned fresh Spot account defaults, BTCUSDT and ETHUSDT Spot rates and BTCUSDT USDⓈ-M rates and leverage tiers. The local receipt records only requested account fee and bracket fields with UTC observation, completion and expiry.
+- Reviewed the unchanged Settings guard and prior allocation regressions. The account viewer had no policy writer or paper ledger. No settings write, order, transfer, withdrawal, automation, rebuild, source change or test rerun occurred. [Account evidence](TESTING_AND_ACCEPTANCE.md#fresh-binance-commission-and-btcusdt-futures-bracket-verification)
+
+## 2026-12-23 | Repository-wide Binance-only cleanup
+
+- On Development base `547b74e`, archived the original inspection exports and retired migrations. Shared SQLite now requires an explicit product schema and ledger path. Removed the observer proxy and changed the canonical dashboard preparation tool and cache names without moving the existing viewer's bundle.
+- Fifty-four focused serial cases and both affected app typechecks passed. Verified 22 direct package resolutions and both launchers. The Production source trace included 76 runtime modules. No build, release staging, account request or market session ran. [Audit and evidence](archive/REPOSITORY_MIGRATION.md)
+
+## 2026-12-23 | Binance Futures fee fallback
+
+- On Development base `547b74e`, added a shared fee resolver for same-contract account rates, sourced operator estimates and an explicit versioned Binance standard estimate. Catalogue, modeled opportunities, replay and paper accounting use the selected taker basis. Existing positions retain their recorded fees. New positions pin their fee evidence for durable exits and recovery.
+- Fourteen focused engine cases, three dashboard cases and the final one-case admission regression passed serially. Engine, dashboard and shared types passed typechecking. The latest commission refusal remains unresolved. No authenticated refresh, application launch, build or trading occurred. [Checks and results](TESTING_AND_ACCEPTANCE.md#futures-fee-fallback)

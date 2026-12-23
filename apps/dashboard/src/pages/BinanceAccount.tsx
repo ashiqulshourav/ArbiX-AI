@@ -102,7 +102,12 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
   const snapshot = view?.snapshot;
   const availableUsdt = state === "fresh" ? snapshot?.availableUsdt : null;
   const futures = snapshot?.product === "usdm" ? snapshot : null;
-  const commission = snapshot?.commission;
+  const commission = state === "fresh" ? snapshot?.commission : null;
+  const bracket = state === "fresh" ? futures?.bracket : null;
+  const selectedFee = view?.futuresPaperFee;
+  const paperFee = selectedFee?.kind === "account-verified" && (!commission || (selectedFee.expiresAt ?? 0) <= now) ?
+    view?.futuresFallbackFee : selectedFee;
+  const staleDetail = state === "stale" ? " Refresh the stale account snapshot." : "";
   const title = product === "spot" ? "Binance Spot account" : "Binance USDⓈ-M account";
   const marginUnit = futures?.marginMode === "single-asset" ? "USDT" : futures?.marginMode === "multi-asset" ? "USD equivalent" : "unit unverified";
   return <SectionCard title={title} subtitle="Actual Binance data · Read-only access"
@@ -143,15 +148,22 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
               <td>{fee?.buyer ?? "Unavailable"}</td><td>{fee?.seller ?? "Unavailable"}</td></tr>)}</tbody></table></div>
         {commission.discount && <p>{commission.discount.asset} discount fraction {commission.discount.rate} · Account {commission.discount.enabledForAccount ? "enabled" : "off"}
           {" · "}Symbol {commission.discount.enabledForSymbol ? "enabled" : "off"}</p>}
-      </details> : <p>Account commission unavailable.</p>}
-      {futures && (futures.bracket ? <details open><summary>Account leverage brackets · {futures.bracket.symbol}</summary>
-        {futures.bracket.notionalCoefficient && <p>Binance account coefficient {futures.bracket.notionalCoefficient}</p>}
+      </details> : product === "spot" ? <p>Account commission unavailable.{staleDetail}</p> : null}
+      {futures && (bracket ? <details open><summary>Account leverage brackets · {bracket.symbol}</summary>
+        {bracket.notionalCoefficient && <p>Binance account coefficient {bracket.notionalCoefficient}</p>}
         <div className="table-scroll"><table className="data-table"><thead><tr><th>Tier</th><th>Notional floor</th><th>Notional cap</th>
           <th>Maximum initial leverage</th><th>Maintenance rate fraction</th><th>Cumulative amount</th></tr></thead>
-          <tbody>{futures.bracket.tiers.map((tier) => <tr key={tier.bracket}><td>{tier.bracket}</td><td>{tier.floor}</td><td>{tier.cap}</td>
+          <tbody>{bracket.tiers.map((tier) => <tr key={tier.bracket}><td>{tier.bracket}</td><td>{tier.floor}</td><td>{tier.cap}</td>
             <td>{tier.maxInitialLeverage}</td><td>{tier.maintenanceRatio}</td><td>{tier.cumulative}</td></tr>)}</tbody></table></div>
-      </details> : <p>Account leverage brackets unavailable.</p>)}
+      </details> : <p>Account leverage brackets unavailable.{staleDetail}</p>)}
       {snapshot.notes.map((note) => <p key={note}>{note}</p>)}
+    </>}
+    {!slim && product === "usdm" && <>
+      {!commission && <p>Account-specific commission unavailable.{staleDetail}</p>}
+      {paperFee ? <p>Paper fee model · {paperFee.symbol} · {paperFee.kind === "account-verified" ? "Binance account rate" :
+        paperFee.kind === "standard-estimate" ? "Binance standard estimate" : "Operator estimate"} · {paperFee.version}<br />
+        Maker fraction {paperFee.maker} · Taker fraction {paperFee.taker} · USDT taker fees on entry and exit<br />
+        Source {paperFee.source}</p> : <p>Paper fee model unavailable.</p>}
     </>}
   </SectionCard>;
 }

@@ -1,0 +1,231 @@
+// Historical migration definitions from 547b74e. See archive/README.md for the matching checkout.
+const initialSchemaMigration: SchemaMigration = {
+  version: SCHEMA_VERSION,
+  name: "initial_paper_state_schema",
+  up(database) {
+    database.pragma(`application_id = ${SQLITE_APPLICATION_ID}`);
+    database.exec(`
+      CREATE TABLE runtime_state (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        master_state TEXT NOT NULL CHECK (master_state IN ('STOPPED', 'STARTING', 'RUNNING', 'STOPPING', 'ERROR')),
+        shutdown_reason TEXT,
+        shutdown_confirmed INTEGER NOT NULL CHECK (shutdown_confirmed IN (0, 1)),
+        mode TEXT NOT NULL CHECK (mode = 'paper-only'),
+        execution_ready INTEGER NOT NULL CHECK (execution_ready = 0),
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE execution_cycles (
+        id TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
+        expected_quantity TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'resolved', 'unresolved')),
+        resolution TEXT CHECK (resolution IS NULL OR resolution IN ('paired-fill', 'zero-fill', 'recovered')),
+        reason TEXT
+      ) STRICT;
+
+      CREATE TABLE execution_legs (
+        cycle_id TEXT NOT NULL REFERENCES execution_cycles(id),
+        leg TEXT NOT NULL CHECK (leg IN ('buy', 'sell')),
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'partial', 'zero', 'filled', 'failed', 'unknown')),
+        filled_amount TEXT NOT NULL,
+        residual_exposure TEXT NOT NULL,
+        filled_quote_amount TEXT NOT NULL,
+        fee_asset TEXT,
+        fee_amount TEXT NOT NULL,
+        fee_quote_value TEXT NOT NULL,
+        reason TEXT,
+        PRIMARY KEY (cycle_id, leg)
+      ) STRICT;
+
+      CREATE TABLE execution_context (
+        cycle_id TEXT PRIMARY KEY REFERENCES execution_cycles(id),
+        opportunity_key TEXT NOT NULL,
+        context_json TEXT NOT NULL,
+        risk_failure_recorded INTEGER NOT NULL CHECK (risk_failure_recorded IN (0, 1)),
+        realized_pnl_recorded TEXT NOT NULL,
+        recovery_realized_pnl TEXT NOT NULL,
+        wallet_changes_committed INTEGER NOT NULL CHECK (wallet_changes_committed IN (0, 1)),
+        reservation_released INTEGER NOT NULL CHECK (reservation_released IN (0, 1)),
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE wallet_balances (
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        asset TEXT NOT NULL,
+        balance TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (exchange, asset)
+      ) STRICT;
+
+      CREATE TABLE wallet_transactions (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL,
+        batch_index INTEGER NOT NULL CHECK (batch_index >= 0),
+        -- Exactly one transaction row per batch carries its unique batch key.
+        batch_idempotency_key TEXT UNIQUE CHECK (batch_idempotency_key IS NULL OR batch_index = 0),
+        idempotency_key TEXT NOT NULL UNIQUE,
+        execution_id TEXT REFERENCES execution_cycles(id),
+        recovery_id TEXT REFERENCES paper_recoveries(recovery_id),
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        asset TEXT NOT NULL,
+        type TEXT NOT NULL CHECK (type IN ('deposit', 'withdrawal')),
+        amount TEXT NOT NULL,
+        balance_after TEXT NOT NULL,
+        timestamp INTEGER NOT NULL,
+        UNIQUE (batch_id, batch_index)
+      ) STRICT;
+
+      CREATE TABLE capital_reservations (
+        id TEXT PRIMARY KEY,
+        execution_id TEXT UNIQUE REFERENCES execution_cycles(id),
+        buy_exchange TEXT NOT NULL CHECK (buy_exchange IN ('binance', 'bybit', 'okx')),
+        sell_exchange TEXT NOT NULL CHECK (sell_exchange IN ('binance', 'bybit', 'okx')),
+        amount TEXT NOT NULL,
+        quote_asset TEXT NOT NULL,
+        quantity_asset TEXT NOT NULL,
+        quantity TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'RELEASED')),
+        created_at INTEGER NOT NULL,
+        released_at INTEGER
+      ) STRICT;
+
+      CREATE TABLE paper_recoveries (
+        recovery_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        cycle_id TEXT NOT NULL REFERENCES execution_cycles(id),
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
+        base_asset TEXT NOT NULL,
+        quote_asset TEXT NOT NULL,
+        quantity TEXT NOT NULL,
+        price TEXT NOT NULL,
+        quote_amount TEXT NOT NULL,
+        fee_asset TEXT NOT NULL,
+        fee_amount TEXT NOT NULL,
+        fee_quote_value TEXT NOT NULL,
+        residual_base_exposure TEXT NOT NULL,
+        wallet_balances_before_json TEXT NOT NULL,
+        wallet_balances_after_json TEXT NOT NULL,
+        committed INTEGER NOT NULL CHECK (committed IN (0, 1)),
+        reason TEXT,
+        timestamp INTEGER NOT NULL,
+        UNIQUE (cycle_id, recovery_id)
+      ) STRICT;
+
+      CREATE TABLE paper_trades (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        cycle_id TEXT NOT NULL UNIQUE REFERENCES execution_cycles(id),
+        symbol TEXT NOT NULL,
+        base_asset TEXT NOT NULL,
+        quote_asset TEXT NOT NULL,
+        buy_exchange TEXT NOT NULL CHECK (buy_exchange IN ('binance', 'bybit', 'okx')),
+        sell_exchange TEXT NOT NULL CHECK (sell_exchange IN ('binance', 'bybit', 'okx')),
+        quantity TEXT NOT NULL,
+        buy_price TEXT NOT NULL,
+        sell_price TEXT NOT NULL,
+        buy_cost TEXT NOT NULL,
+        sell_revenue TEXT NOT NULL,
+        buy_fee TEXT NOT NULL,
+        sell_fee TEXT NOT NULL,
+        buy_fee_asset TEXT NOT NULL,
+        buy_fee_amount TEXT NOT NULL,
+        sell_fee_asset TEXT NOT NULL,
+        sell_fee_amount TEXT NOT NULL,
+        total_fees TEXT NOT NULL,
+        net_profit TEXT NOT NULL,
+        fee_verification TEXT NOT NULL CHECK (fee_verification IN ('estimated', 'verified')),
+        executed_at INTEGER NOT NULL,
+        execution_ready INTEGER NOT NULL CHECK (execution_ready = 0)
+      ) STRICT;
+
+      CREATE TABLE risk_daily_state (
+        date TEXT PRIMARY KEY,
+        daily_net_profit TEXT NOT NULL,
+        daily_trade_count INTEGER NOT NULL CHECK (daily_trade_count >= 0),
+        consecutive_failed_trades INTEGER NOT NULL CHECK (consecutive_failed_trades >= 0),
+        cooldown_until INTEGER,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE risk_accounting_events (
+        id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        execution_id TEXT REFERENCES execution_cycles(id),
+        recovery_id TEXT REFERENCES paper_recoveries(recovery_id),
+        event_type TEXT NOT NULL CHECK (event_type IN ('trade_success', 'execution_failure', 'realized_pnl')),
+        amount TEXT,
+        timestamp INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE capital_configuration (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        maximum_safety_capital_limit TEXT NOT NULL,
+        active_global_capital_limit TEXT NOT NULL,
+        binance_allocation TEXT,
+        bybit_allocation TEXT,
+        okx_allocation TEXT,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX execution_cycles_status_idx ON execution_cycles(status);
+      CREATE INDEX capital_reservations_status_idx ON capital_reservations(status);
+      CREATE INDEX wallet_transactions_execution_idx ON wallet_transactions(execution_id);
+      CREATE INDEX wallet_transactions_recovery_idx ON wallet_transactions(recovery_id);
+      CREATE INDEX risk_accounting_execution_idx ON risk_accounting_events(execution_id);
+    `);
+  },
+};
+
+const walletInitialBaselineMigration: SchemaMigration = {
+  version: 2,
+  name: "wallet_initial_baseline",
+  up(database) {
+    database.exec(`
+      CREATE TABLE wallet_initial_baseline (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        recorded_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE wallet_initial_baseline_balances (
+        exchange TEXT NOT NULL CHECK (exchange IN ('binance', 'bybit', 'okx')),
+        asset TEXT NOT NULL CHECK (length(asset) > 0 AND asset = upper(asset)),
+        balance TEXT NOT NULL CHECK (length(balance) > 0),
+        PRIMARY KEY (exchange, asset)
+      ) STRICT;
+    `);
+  },
+};
+
+export const ENGINE_DATABASE_MIGRATIONS: readonly SchemaMigration[] = [
+  initialSchemaMigration,
+  walletInitialBaselineMigration,
+  {
+    version: 3,
+    name: "scanner_hourly_statistics",
+    up(database) {
+      database.exec(`
+        CREATE TABLE scanner_hourly_statistics (
+          hour_start INTEGER PRIMARY KEY CHECK (hour_start % 3600000 = 0),
+          statistics_json TEXT NOT NULL CHECK (json_type(statistics_json) = 'object')
+        ) STRICT;
+      `);
+    },
+  },
+  {
+    version: 4,
+    name: "scanner_session_statistics",
+    up(database) {
+      database.exec(`
+        CREATE TABLE scanner_session_statistics (
+          id TEXT PRIMARY KEY,
+          statistics_json TEXT NOT NULL CHECK (json_type(statistics_json) = 'object')
+        ) STRICT;
+      `);
+    },
+  },
+];
+

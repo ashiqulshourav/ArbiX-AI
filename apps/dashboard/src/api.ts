@@ -2,7 +2,7 @@ import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
   type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPaperControl, type TerminalPaperOverview,
   TRADING_SESSION_STATES, type BinanceReadOnlyAccountView, type BinanceAccountSnapshot, type BinanceAccountCommission,
-  type BinanceAccountBracket, type PaperOperatorPolicy, type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
+  type BinanceAccountBracket, type BinanceFuturesFee, type PaperOperatorPolicy, type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
   type TerminalPosition, type TerminalProduct, type TerminalProjection, type TradingSessionView,
 } from "../../../packages/shared-types/src/terminal";
 import {
@@ -111,6 +111,18 @@ function requireTimestamp(value: unknown, label: string): number {
 
 function allowNull<T>(value: unknown, decode: (value: unknown, label: string) => T, label: string): T | null {
   return value === null ? null : decode(value, label);
+}
+
+function decodeFuturesFee(value: unknown): BinanceFuturesFee {
+  const row = requireRecord(value, "Futures fee evidence");
+  const kind = requireOneOf(row.kind, ["account-verified", "standard-estimate", "operator-estimate"] as const, "Futures fee kind");
+  const symbol = requireNonEmptyString(row.symbol, "Futures fee symbol");
+  if (!/^[A-Z0-9]{1,24}USDT$/.test(symbol)) throw new Error("Unexpected Futures fee symbol.");
+  return { kind, symbol, source: requireNonEmptyString(row.source, "Futures fee source"),
+    version: requireNonEmptyString(row.version, "Futures fee version"),
+    maker: requireNonNegativeNumericString(row.maker, "maker fraction"),
+    taker: requireNonNegativeNumericString(row.taker, "taker fraction"),
+    ...(kind === "account-verified" && { expiresAt: requireTimestamp(row.expiresAt, "Futures account fee expiry") }) };
 }
 
 function requireOneOf<T extends string>(value: unknown, options: readonly T[], label: string): T {
@@ -470,6 +482,7 @@ function decodeResearchSignal(value: unknown): ResearchSignal {
         rewardToRisk: allowNull(economics.rewardToRisk, requireNumericString, "reward to risk"),
         feeSource: requireNonEmptyString(economics.feeSource, "fee source"),
         adverseFunding: requireNonNegativeNumericString(economics.adverseFunding, "adverse funding"),
+        ...(economics.futuresFee !== undefined && { futuresFee: decodeFuturesFee(economics.futuresFee) }),
       },
     } }),
     context: researchList(row.context, 10).map((item) => requireString(item, "supporting evidence")) };
@@ -520,6 +533,7 @@ function decodeResearchRun(value: unknown): ResearchRun {
     interval: requireOneOf(row.interval, TERMINAL_INTERVALS, "replay interval"), source: requireOneOf(row.source, ["recorded", "fixture"] as const, "dataset provenance"),
     strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"), version: requireString(row.version, "strategy version"),
     datasetId: requireNonEmptyString(row.datasetId, "dataset ID"), fingerprint: requireNonEmptyString(row.fingerprint, "dataset fingerprint"),
+    ...(row.futuresFee !== undefined && { futuresFee: decodeFuturesFee(row.futuresFee) }),
     newsFingerprint: requireNonEmptyString(row.newsFingerprint, "news fingerprint"), capital: requireNonNegativeNumericString(row.capital, "replay capital"),
     trainPercent: requireCount(row.trainPercent, "training percentage"),
     state: requireOneOf(row.state, ["running", "completed", "cancelled", "failed"] as const, "replay state"),
@@ -1105,6 +1119,10 @@ function decodeBinanceAccount(value: unknown, product: TerminalProduct): Binance
     }
   }
   return { product, state, observedAt, expiresAt, snapshot, executionEligible: false,
+    ...(product === "usdm" && (view.futuresPaperFee !== undefined || view.futuresFallbackFee !== undefined) && {
+      futuresPaperFee: (view.futuresPaperFee == null ? null : decodeFuturesFee(view.futuresPaperFee)),
+      futuresFallbackFee: (view.futuresFallbackFee == null ? null : decodeFuturesFee(view.futuresFallbackFee)),
+    }),
     refreshEnabled: requireBoolean(view.refreshEnabled, "account refresh enabled"), reason: allowNull(view.reason, requireString, "account status") };
 }
 

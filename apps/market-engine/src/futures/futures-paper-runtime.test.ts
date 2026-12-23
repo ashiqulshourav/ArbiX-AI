@@ -15,6 +15,7 @@ import { liquidationPrice, type FundingReceipt, type FuturesMarket, type Futures
 import { FuturesPaperRuntime, type PaperPeerRisk } from "./futures-paper-runtime.js";
 import { createFuturesPaperSession, paperRiskPolicy } from "./create-futures-paper-session.js";
 import { PaperSession } from "../sessions/paper-session.js";
+import { loadFuturesFees } from "../config/futures-fees.js";
 
 const start = Date.UTC(2026, 11, 22, 12);
 const interval = 3_600_000;
@@ -60,10 +61,13 @@ afterEach(async () => {
 const plan = (side: "LONG" | "SHORT" = "LONG"): FuturesPlan => ({ id: `intent-${side}`, symbol: "SOLUSDT", side, strategy: "validated-fixture",
   entry: side === "LONG" ? "100" : "99.9", stop: side === "LONG" ? "98" : "102", takeProfit: side === "LONG" ? "105" : "95",
   notional: "12", stressBps: "10", maxFundingRate: "0.001", maxHoldingMs: 120_000,
-  evidence: { version: "fixture-v1", observedAt: start,
+  evidence: { version: "fixture-v1", observedAt: start, takerFee: "0.001",
     backtest: { samples: 250, netAfterCosts: "12" }, outOfSample: { samples: 100, netAfterCosts: "9" }, paper: { samples: 50, netAfterCosts: "3" } } });
-const terms: FuturesTerms = { observedAt: start, revision: "rules-fixture", step: "0.001", minQuantity: "0.001", maxQuantity: "12",
-  minNotional: "5", maxNotional: "50", tick: "0.01", fee: "0.001", maintenance: "0.005", maxLeverage: 6, fundingIntervalMs: interval };
+const terms: Omit<FuturesTerms, "fee"> = { observedAt: start, revision: "rules-fixture", step: "0.001", minQuantity: "0.001", maxQuantity: "12",
+  minNotional: "5", maxNotional: "50", tick: "0.01", maintenance: "0.005", maxLeverage: 6, fundingIntervalMs: interval };
+const fee = loadFuturesFees(JSON.stringify({ version: 1, standardEstimate: false, overrides: [{
+  symbol: "SOLUSDT", kind: "operator-estimate", source: "Test estimate", version: "fixture-v1", maker: "0.0002", taker: "0.001",
+}] }));
 
 function engine(settings: Partial<ConstructorParameters<typeof FuturesPaperRuntime>[1]> = {}) {
   const market = vi.fn(async (symbol: string) => ({
@@ -72,7 +76,7 @@ function engine(settings: Partial<ConstructorParameters<typeof FuturesPaperRunti
       bids: [{ price: bid, quantity: bidSize }], asks: [{ price: ask, quantity: askSize }] } satisfies FuturesMarket, terms,
   }));
   const funding = vi.fn(async () => history);
-  runtime = new FuturesPaperRuntime(ledger, { plans: [plan()], data: { market, funding }, automation: true,
+  runtime = new FuturesPaperRuntime(ledger, { plans: [plan()], data: { market, funding }, automation: true, fee,
     capacity: () => true, policy: paperRiskPolicy("50", "2"), now: () => now, intervalMs: null, portfolio: () => peer, ...settings });
   return { runtime, market, funding };
 }
@@ -85,6 +89,31 @@ async function sample(fresh = true) {
 
 async function warm() { await sample(); await sample(); await sample(); }
 const position = () => [...ledger.openPositions()][0]!;
+
+it("blocks missing Futures fee evidence and pins the published taker estimate on both legs", async () => {
+  let selected = loadFuturesFees(undefined);
+  const reviewed = plan();
+  engine({ fee: (symbol, now) => selected(symbol, now),
+    plans: [{ ...reviewed, evidence: { ...reviewed.evidence!, takerFee: "0.0005" } }] }).runtime.start();
+  await warm();
+  expect(ledger.openCount).toBe(0);
+  expect(runtime!.watchlist()[0]?.reason).toMatch(/fee estimate are required/);
+  selected = fee;
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(runtime!.watchlist()[0]?.reason).toMatch(/selected taker fee/);
+  selected = loadFuturesFees("standard-estimate");
+  await sample();
+  const admitted = position();
+  expect(admitted.terms).toMatchObject({ fee: "0.0005", feeEvidence: { kind: "standard-estimate", maker: "0.0002" } });
+  const quantity = new Decimal(admitted.quantity);
+  expect(admitted.fees).toBe(quantity.mul(admitted.entry).mul("0.0005").toFixed());
+  selected = fee;
+  bid = "97"; ask = "97.1"; mark = "97";
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.account().fees).toBe(quantity.mul(new Decimal(admitted.entry).plus("97")).mul("0.0005").toFixed());
+});
 
 it("uses the Futures research, risk and durable reduce-only paths inside a bounded session", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -287,7 +316,7 @@ it("uses take-profit and measured portfolio loss protection as independent exit 
 it("enforces shared capital partition, conservative correlation limit and original ledger binding", () => {
   expect(() => createFuturesPaperSession({ ARBIX_FUTURES_PAPER: "1", ARBIX_FUTURES_PAPER_DB: path,
     ARBIX_FUTURES_PAPER_MANIFEST: "unused.json", ARBIX_FUTURES_PAPER_BUDGET: "21" }, "30",
-  { portfolio: () => peer, onSample: () => undefined })).toThrow(/combined/i);
+  { portfolio: () => peer, onSample: () => undefined, fee })).toThrow(/combined/i);
   const { runtime: futures } = engine();
   const spotDb = openSpotPaperDatabase(join(directory, "spot.sqlite"));
   try {
@@ -365,7 +394,7 @@ it("normalizes public REST depth and mark without private requests and validates
       return Response.json([{ symbol: "SOLUSDT", fundingTime: start, fundingRate: "0.001", markPrice: "99" }]);
     });
     const data = binanceFuturesPaperData(new Map([["SOLUSDT", { symbol: "SOLUSDT", source: "reviewed fixture",
-      observedAt: start, maxNotional: "50", fee: "0.001", maintenance: "0.005", maxLeverage: 6, fundingIntervalMs: interval }]]), fetcher);
+      observedAt: start, maxNotional: "50", maintenance: "0.005", maxLeverage: 6, fundingIntervalMs: interval }]]), fetcher);
     const { signal } = new AbortController();
     expect(await data.market("SOLUSDT", signal)).toMatchObject({ market: { mark: "100", revision: "20" }, terms: { step: "0.001" } });
     expect(await data.funding("SOLUSDT", start, signal)).toEqual([{ time: start, rate: "0.001", mark: "99" }]);

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import Database from "better-sqlite3";
 import { Decimal } from "decimal.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
@@ -8,7 +9,8 @@ import { assertTerminalProductEnvironment } from "../api/server-config.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
 import { OrderBook } from "../orderbook/order-book.js";
 import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
-import { EngineDatabase } from "../persistence/database.js";
+import { openFuturesPaperDatabase } from "../futures/futures-paper-ledger.js";
+import type { EngineDatabase } from "../persistence/database.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
 import { priceSpotFill } from "./spot-paper-pricing.js";
@@ -515,10 +517,14 @@ it("rejects preview and cross-origin Start and keeps legacy and Spot ledgers inc
     expect(fills()).toEqual([]);
     const path = database.path;
     database.close();
-    expect(() => new EngineDatabase({ path })).toThrow(/another application/);
-    const legacyPath = join(directory, "legacy.sqlite");
-    new EngineDatabase({ path: legacyPath }).close();
-    expect(() => openSpotPaperDatabase(legacyPath)).toThrow(/another application/);
+    expect(() => openFuturesPaperDatabase(path)).toThrow(/another application/);
+    const retiredPath = join(directory, "retired.sqlite");
+    const retired = new Database(retiredPath);
+    retired.pragma("application_id = 1095918168");
+    retired.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES (4)");
+    retired.close();
+    expect(() => openSpotPaperDatabase(retiredPath)).toThrow(/another application/);
+    expect(() => openFuturesPaperDatabase(retiredPath)).toThrow(/another application/);
     database = openSpotPaperDatabase(path);
     expect(() => new SpotPaperLedger(database, "50.01")).toThrow(/USD 50/);
   } finally {

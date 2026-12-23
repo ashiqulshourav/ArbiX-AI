@@ -6,6 +6,8 @@ Production files go outside the Development checkout under `ArbiX-Production\rel
 
 From the Development checkout, verify the canonical dashboard and prepare it only if its bundle is stale. Stage a new immutable version with the existing dependencies. The staging command prints the exact folder. [Bundle verification](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
 
+The stager requires the verified canonical bundle in the current Development cache. It packages the reachable Binance runtime modules and their dependencies. Previous releases, databases and receipts remain with their recorded rollout and rollback procedures.
+
 ```powershell
 Push-Location .\apps\market-engine
 node --import tsx src/api/stage-production.ts 0.1.0-rc.1

@@ -15,7 +15,7 @@ it("requires explicit selection of standard estimates and distinguishes Binance 
   expect(standard("binance", "ETH/USDT")).toMatchObject({ status: "estimated", taker: "0.001",
     paperFeeAsset: { kind: "base" }, paperSellFeeAsset: { kind: "quote" } });
   expect(standard("binance", "SOL/USDT")).toBeUndefined();
-  expect(standard("bybit", "BTC/USDT")).toBeUndefined();
+  expect(standard("unsupported-exchange", "BTC/USDT")).toBeUndefined();
   const configured = loadSpotFeeConfig({ [SPOT_FEES_ENV]: JSON.stringify([
     accountFee,
     { ...accountFee, symbol: "ETH/USDT", buy: { ...accountFee.buy, taker: "0.00085" } },
@@ -26,7 +26,7 @@ it("requires explicit selection of standard estimates and distinguishes Binance 
 
 it.each([
   [accountFee, accountFee],
-  [{ ...accountFee, venue: "bybit" }],
+  [{ ...accountFee, venue: "unsupported-exchange" }],
   [{ ...accountFee, observedAt: null }],
   [{ ...accountFee, observedAt: "2026-02-31T00:00:00Z" }],
   [{ ...accountFee, version: "" }],

@@ -15,10 +15,10 @@ export const LOCAL_DASHBOARD_PORT = 5173;
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const assetTypes: Record<string, string> = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
-const prebuiltDirectory = "arbix-paper-03-dashboard";
+const prebuiltDirectory = "arbix-dashboard";
 const receiptFile = "build-receipt.json";
 const buildDirectoryPattern = /^build-[a-zA-Z0-9]{6}$/;
-const preparationCommand = "pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts";
+const preparationCommand = "pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts";
 const dashboardInputs = [
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json",
   "apps/dashboard/package.json", "apps/dashboard/index.html", "apps/dashboard/tsconfig.json",
@@ -116,7 +116,7 @@ function verifyReceipt(root: string, cache: string, receipt: string, inputs: str
   return output;
 }
 
-export function verifyPaper03Dashboard(repositoryPath = repository): string {
+export function verifyDashboard(repositoryPath = repository): string {
   const root = realpathSync(repositoryPath);
   const cache = dashboardDirectory(root, false, "tmp", prebuiltDirectory);
   return verifyReceipt(root, cache, join(cache, receiptFile), inputFingerprint(root));
@@ -133,7 +133,7 @@ function publishDashboardReceipt(build: string, cache: string): string {
   return build;
 }
 
-export async function preparePaper03Dashboard(repositoryPath = repository): Promise<string> {
+export async function prepareDashboard(repositoryPath = repository): Promise<string> {
   const root = realpathSync(repositoryPath);
   const cache = dashboardDirectory(root, true, "tmp", prebuiltDirectory);
   const inputs = inputFingerprint(root);
@@ -184,7 +184,7 @@ export async function loadLocalDashboard(environment = process.env, repositoryPa
   }
   const preview = readOnlyPreviewEnabled(environment);
   try {
-    return verifyPaper03Dashboard(repositoryPath);
+    return verifyDashboard(repositoryPath);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const mode = preview ? "Read-only preview" : environment.ARBIX_SPOT_PAPER === "1" ? "Spot paper" : "ArbiX";

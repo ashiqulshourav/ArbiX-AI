@@ -1,6 +1,5 @@
 export const DEFAULT_API_HOST = "127.0.0.1";
 export const MARKET_SYMBOLS_ENV = "ARBIX_MARKET_SYMBOLS";
-export const PAPER_AUTOMATION_ENV = "ARBIX_ENABLE_PAPER_AUTOMATION";
 export const READ_ONLY_PREVIEW_ENV = "ARBIX_READ_ONLY_PREVIEW";
 
 export function terminalLaunchEnvironment(environment: NodeJS.ProcessEnv, fixturePreview: boolean): NodeJS.ProcessEnv {
@@ -14,10 +13,11 @@ export function assertTerminalProductEnvironment(environment: NodeJS.ProcessEnv)
   if (environment.ARBIX_LIVE_TRADING !== undefined && environment.ARBIX_LIVE_TRADING !== "0") {
     throw new Error("Live trading is locked in this build. Use paper profiles only.");
   }
-  const legacy = Object.keys(environment).find((key) => key.startsWith("ARBIX_PAPER_03_") ||
-    ["ARBIX_DATABASE_PATH", "ARBIX_CAPITAL_ALLOCATIONS", "ARBIX_PAPER_WALLET_BASELINE"].includes(key) ||
-    ([PAPER_AUTOMATION_ENV, "ARBIX_ENABLE_GATE_PUBLIC_SPOT"].includes(key) && environment[key] !== "0"));
-  if (legacy) throw new Error(`${legacy} belongs to the archived arbitrage product. Clear legacy settings before launching the Binance terminal.`);
+  // Refuse retired settings before any ledger can be selected or opened.
+  const retired = Object.keys(environment).find((key) => key.startsWith("ARBIX_PAPER_03_") ||
+    ["ARBIX_DATABASE_PATH", "ARBIX_CAPITAL_ALLOCATIONS", "ARBIX_PAPER_WALLET_BASELINE", "ARBIX_SOAK_API_PORT"].includes(key) ||
+    (["ARBIX_ENABLE_PAPER_AUTOMATION", "ARBIX_ENABLE_GATE_PUBLIC_SPOT"].includes(key) && environment[key] !== "0"));
+  if (retired) throw new Error(`${retired} belongs to an archived configuration. Clear it before launching the Binance terminal.`);
 }
 
 export function readOnlyPreviewEnabled(environment: NodeJS.ProcessEnv): boolean {

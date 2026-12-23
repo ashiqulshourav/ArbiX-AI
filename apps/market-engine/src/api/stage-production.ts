@@ -4,14 +4,14 @@ import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { dashboardReleaseFingerprint, verifyPaper03Dashboard } from "./local-dashboard.js";
+import { dashboardReleaseFingerprint, verifyDashboard } from "./local-dashboard.js";
 
 const root = realpathSync(fileURLToPath(new URL("../../../../", import.meta.url)));
 const version = process.argv[2];
 if (!version || !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-.][a-z0-9]+)*$/i.test(version) || process.argv.length !== 3) {
   throw new Error("Pass an explicit release version, such as 0.1.0-rc.1.");
 }
-const dashboard = verifyPaper03Dashboard(root);
+const dashboard = verifyDashboard(root);
 const scratch = join(root, "tmp");
 mkdirSync(scratch, { recursive: true });
 const stage = mkdtempSync(join(scratch, `arbix-release-${version}-`));

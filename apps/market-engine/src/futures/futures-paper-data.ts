@@ -2,14 +2,13 @@ import { Decimal } from "decimal.js";
 import { createBinanceCatalogue } from "../market/binance-catalogue.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
 import type { FuturesData } from "./futures-paper-runtime.js";
-import { paperAmount, type FuturesMarket, type FuturesTerms } from "./futures-paper-model.js";
+import { paperAmount, type FuturesMarket, type FuturesMarketTerms } from "./futures-paper-model.js";
 
 export interface ReviewedFuturesTerms {
   symbol: string;
   source: string;
   observedAt: number;
   maxNotional: string;
-  fee: string;
   maintenance: string;
   maxLeverage: number;
   fundingIntervalMs: number;
@@ -65,7 +64,7 @@ export function binanceFuturesPaperData(assumptions: ReadonlyMap<string, Reviewe
       const reviewed = assumptions.get(symbol);
       const now = Date.now();
       if (!reviewed || reviewed.observedAt > now || now - reviewed.observedAt > evidenceAge) {
-        throw new Error("Reviewed Binance Futures fee, bracket and funding schedule are unavailable or expired.");
+        throw new Error("Reviewed Binance Futures bracket and funding schedule are unavailable or expired.");
       }
       if (!catalogue || now - rulesAt >= 120_000) {
         const exchangeInfo = await get("exchangeInfo", {}, signal);
@@ -82,11 +81,11 @@ export function binanceFuturesPaperData(assumptions: ReadonlyMap<string, Reviewe
           !rules.minQuantity || !rules.maxQuantity || !rules.marketMinNotional || !rules.priceTick) throw new Error("Incomplete Futures contract rules.");
       const step = Decimal.max(rules.quantityStep, rules.marketQuantityStep);
       if (!step.mod(Decimal.min(rules.quantityStep, rules.marketQuantityStep)).isZero()) throw new Error("Unsupported Futures quantity grids.");
-      const terms: FuturesTerms = { revision: `${rulesAt}:${reviewed.observedAt}:${reviewed.source}`, observedAt: rulesAt,
+      const terms: FuturesMarketTerms = { revision: `${rulesAt}:${reviewed.observedAt}:${reviewed.source}`, observedAt: rulesAt,
         minNotional: rules.marketMinNotional, maxNotional: reviewed.maxNotional, step: step.toFixed(),
         minQuantity: Decimal.max(rules.minQuantity, rules.marketMinQuantity).toFixed(),
         maxQuantity: Decimal.min(rules.maxQuantity, rules.marketMaxQuantity).toFixed(), tick: rules.priceTick,
-        fee: reviewed.fee, maintenance: reviewed.maintenance, maxLeverage: reviewed.maxLeverage, fundingIntervalMs: reviewed.fundingIntervalMs };
+        maintenance: reviewed.maintenance, maxLeverage: reviewed.maxLeverage, fundingIntervalMs: reviewed.fundingIntervalMs };
       const depth = row(await get("depth", { symbol, limit: "20" }, signal));
       const mark = row(await get("premiumIndex", { symbol }, signal));
       const observedAt = epoch(depth.T);

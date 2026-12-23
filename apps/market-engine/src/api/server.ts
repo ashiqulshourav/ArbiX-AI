@@ -19,6 +19,7 @@ import { PaperSession } from "../sessions/paper-session.js";
 import { guardedSpotProfile, guardedSpotScope } from "../research/guarded-spot-profile.js";
 import { guardedSpotCatalogue } from "../research/guarded-spot-catalogue.js";
 import { takeBinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
+import { loadFuturesFees } from "../config/futures-fees.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
@@ -28,6 +29,8 @@ const binanceAccount = takeBinanceReadOnlyAccount(process.env, !fixturePreview &
   !process.env.ARBIX_GUARDED_SPOT_RESEARCH_DIR && !process.env.ARBIX_RESEARCH_SHADOW_DIR);
 const environment = terminalLaunchEnvironment(process.env, fixturePreview);
 assertTerminalProductEnvironment(environment);
+const futuresFee = loadFuturesFees(fixturePreview ? undefined : environment.ARBIX_FUTURES_FEES,
+  (symbol, now) => binanceAccount.futuresFee(symbol, now));
 
 let session: ReturnType<typeof acquireLocalSession> | undefined;
 type SpotSession = NonNullable<ReturnType<typeof createSpotPaperSession>>;
@@ -134,6 +137,7 @@ try {
     if (spot) ({ spotRuntime, engineDatabase } = spot);
     futuresSession = createFuturesPaperSession(environment, spotRuntime?.journal(Date.now()).budget ?? "0", {
       ...control,
+      fee: futuresFee,
       portfolio: () => portfolio?.forFutures(Date.now()) ??
         { gross: null, loss: null, equity: null, realized: "0", blocked: true, drawdown: null },
       onSample: (now) => portfolio?.observe(now),
@@ -146,7 +150,7 @@ try {
         limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && !packaged);
     }
     const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
-    const catalogue = researchCatalogue?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath)
+    const catalogue = researchCatalogue?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath, futuresFee)
       : portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture);
     const openPositions = () => [...(spotRuntime?.marketWatchPositions() ?? []),
       ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
@@ -164,6 +168,7 @@ try {
     await shadow?.restore(startup.signal, { createDirectory: interactive });
     startup.signal.throwIfAborted();
     research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection,
+      futuresFee, futuresFundingInterval: futuresSession?.fundingInterval,
       shadow, guardedSpot: Boolean(guarded),
       instrumentAllowed: (id) => portfolio?.operator?.permits(id, catalogue.find(id)?.baseAsset) ?? true,
       newsSourceAllowed: (id) => !portfolio?.operator?.policy.mutedNewsSources.includes(id),
@@ -186,7 +191,7 @@ try {
         risk: (now) => portfolio!.monthlyBlock(now),
       } : undefined);
     }
-    app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount);
+    app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount, futuresFee);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

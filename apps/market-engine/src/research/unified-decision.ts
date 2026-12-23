@@ -1,11 +1,13 @@
 import { Decimal } from "decimal.js";
-import type { BinanceCatalogueInstrument, MarketIntelligence, ResearchDecisionAnalysis, ResearchSignal, TerminalPosition } from "@arbix/shared-types";
+import type { BinanceCatalogueInstrument, BinanceFuturesFee, MarketIntelligence, ResearchDecisionAnalysis, ResearchSignal, TerminalPosition } from "@arbix/shared-types";
+import { futuresFeeLabel, futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
 import { sharedQuantityGrid } from "../market/quantity-grid.js";
 import { marketCandleStart } from "../market/candle-window.js";
 import { strategyDefinition } from "./strategies.js";
 import type { StrategyFrame } from "./strategy-evidence.js";
 
 const price = (amount: Decimal) => amount.toDecimalPlaces(12).toFixed();
+type FuturesCosts = { fee: BinanceFuturesFee | null; fundingInterval?: number };
 
 export function structureContext(detail: MarketIntelligence, frame: StrategyFrame | null): string[] {
   if (!frame) return [];
@@ -28,7 +30,7 @@ export function structureContext(detail: MarketIntelligence, frame: StrategyFram
 }
 
 export function explainSetup(signal: ResearchSignal, frame: StrategyFrame | null, detail: MarketIntelligence,
-  instrument: BinanceCatalogueInstrument | undefined, structure = structureContext(detail, frame)): ResearchDecisionAnalysis {
+  instrument: BinanceCatalogueInstrument | undefined, structure = structureContext(detail, frame), futuresCosts?: FuturesCosts): ResearchDecisionAnalysis {
   const spot = signal.instrumentId.startsWith("binance:spot:");
   const sides = spot ? ["BUY", "SELL"] as const : ["LONG", "SHORT"] as const;
   const unmet = signal.reason === "Technical entry conditions were not met." ? strategyDefinition(signal.strategyId).entryRule : signal.reason;
@@ -38,12 +40,12 @@ export function explainSetup(signal: ResearchSignal, frame: StrategyFrame | null
       const selected = signal.decision === "conditional" && signal.side === side;
       return { side, state: selected ? side === "SELL" ? "inventory-only" : "conditional" : "wait",
         reason: selected || signal.decision === "abstain" ? unmet : "Current rule evidence does not support this direction." };
-    }), economics: scenarioEconomics(signal, detail, instrument) };
+    }), economics: scenarioEconomics(signal, detail, instrument, futuresCosts) };
 }
 
 function scenarioEconomics(signal: ResearchSignal, detail: MarketIntelligence,
-  instrument: BinanceCatalogueInstrument | undefined): ResearchDecisionAnalysis["economics"] {
-  if (detail.series.source === "demo" || !instrument?.fee || signal.decision !== "conditional" || !signal.entry ||
+  instrument: BinanceCatalogueInstrument | undefined, futuresCosts?: FuturesCosts): ResearchDecisionAnalysis["economics"] {
+  if (detail.series.source === "demo" || !instrument || signal.decision !== "conditional" || !signal.entry ||
       !signal.stop || !signal.target || !signal.side || signal.side === "SELL" || detail.book.freshness !== "fresh") return null;
   const { book, derivatives } = detail;
   if (!book.sampleQuantity || book.buySlippageBps === null || book.sellSlippageBps === null) return null;
@@ -58,26 +60,40 @@ function scenarioEconomics(signal: ResearchSignal, detail: MarketIntelligence,
   const rule = strategyDefinition(signal.strategyId);
   // These public inputs provide only the next funding event. Later funding requires reviewed interval and rate evidence.
   const through = marketCandleStart(signal.at, signal.interval, rule.maxBars + 1);
-  if (instrument.product === "usdm" && (!derivatives || derivatives.observedAt > signal.at ||
-      signal.at - derivatives.observedAt >= 60_000 || derivatives.nextFundingAt <= through)) return null;
   const direction = signal.side === "SHORT" ? -1 : 1;
+  let funding = new Decimal(0);
+  const futures = instrument.product === "usdm";
+  const futuresFee = futures ? futuresCosts?.fee : null;
+  if (futures) {
+    if (!usableFuturesFee(futuresFee, instrument.symbol, signal.at) || !derivatives || derivatives.observedAt > signal.at ||
+        signal.at - derivatives.observedAt >= 60_000 || derivatives.nextFundingAt <= signal.at) return null;
+    if (derivatives.nextFundingAt <= through) {
+      const interval = futuresCosts?.fundingInterval;
+      if (!interval || derivatives.nextFundingAt + interval <= through) return null;
+      funding = Decimal.max(derivatives.markPrice, signal.entry, signal.target, signal.stop).mul(quantity)
+        .mul(Decimal.max(0, new Decimal(derivatives.fundingRate).mul(direction)));
+    }
+  } else if (!fee) return null;
+  const source = futuresFee ? futuresFeeLabel(futuresFee) : fee!.source;
   const adverse = (observed: string) => Decimal.max(new Decimal(observed), 3).div(10_000);
-  const buy = new Decimal(fee.buyTaker), sell = new Decimal(fee.sellTaker);
+  const buy = new Decimal(futuresFee?.taker ?? fee!.buyTaker), sell = new Decimal(futuresFee?.taker ?? fee!.sellTaker);
+  const cost = (notional: Decimal, rate: Decimal) => futures ? futuresTakerFee(notional, rate) : notional.mul(rate);
   const priceIn = new Decimal(signal.entry).mul(new Decimal(1).plus(adverse(direction === 1 ? book.buySlippageBps : book.sellSlippageBps).mul(direction)));
   const entry = priceIn.mul(quantity);
-  const entryFee = entry.mul(direction === 1 ? buy : sell);
+  const entryFee = cost(entry, direction === 1 ? buy : sell);
   if (entry.plus(entryFee).gt(20) || entry.lt(rules.marketMinNotional)) return null;
   function exit(level: string) {
     const out = new Decimal(level).mul(new Decimal(1).minus(adverse(direction === 1 ? book.sellSlippageBps! : book.buySlippageBps!).mul(direction)))
       .mul(quantity);
     if (out.lt(rules.marketMinNotional!) || rules.marketMaxNotional &&
         Decimal.max(entry, out).gt(rules.marketMaxNotional)) return null;
-    return out.minus(entry).mul(direction).minus(entryFee).minus(out.mul(direction === 1 ? sell : buy));
+    return out.minus(entry).mul(direction).minus(entryFee).minus(cost(out, direction === 1 ? sell : buy)).minus(funding);
   }
   const target = exit(signal.target), stop = exit(signal.stop);
   return target === null || stop === null || !stop.lt(0) ? null : {
     quantity: quantity.toFixed(), targetNet: price(target), stopRisk: price(stop.neg()),
-    rewardToRisk: target.gt(0) ? price(target.div(stop.neg())) : null, feeSource: fee.source, adverseFunding: "0",
+    rewardToRisk: target.gt(0) ? price(target.div(stop.neg())) : null, feeSource: source, adverseFunding: price(funding),
+    ...(futuresFee && { futuresFee }),
   };
 }
 

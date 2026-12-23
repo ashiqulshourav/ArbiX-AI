@@ -57,7 +57,7 @@ if (mode === "--verify") {
   if (configStat && (!configStat.isFile() || configStat.size > 32768)) throw new Error("Invalid Production paper configuration.");
   const config = configStat ? JSON.parse(readFileSync(configPath, "utf8")) : {};
   const names = new Set(["ARBIX_SPOT_PAPER", "ARBIX_FUTURES_PAPER", "ARBIX_SPOT_PAPER_AUTOMATION", "ARBIX_FUTURES_PAPER_AUTOMATION",
-    "ARBIX_SPOT_PAPER_BUDGET", "ARBIX_FUTURES_PAPER_BUDGET", "ARBIX_SPOT_FEES", "ARBIX_MARKET_SYMBOLS", "ARBIX_PAPER_MAX_LOSS",
+    "ARBIX_SPOT_PAPER_BUDGET", "ARBIX_FUTURES_PAPER_BUDGET", "ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS", "ARBIX_PAPER_MAX_LOSS",
     "ARBIX_PAPER_CORRELATED_LIMIT", "MAX_SAFETY_CAPITAL_LIMIT", "ARBIX_MARKET_INTELLIGENCE_PUBLIC"]);
   if (!config || typeof config !== "object" || Array.isArray(config) ||
       Object.entries(config).some(([key, value]) => !names.has(key) || typeof value !== "string" || value.length > 8192)) {

@@ -1,4 +1,4 @@
-import { preparePaper03Dashboard, verifyPaper03Dashboard } from "./local-dashboard.js";
+import { prepareDashboard, verifyDashboard } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 
 const args = process.argv.slice(2);
@@ -7,8 +7,8 @@ if (args.length > 1 || (args.length === 1 && args[0] !== "--verify")) {
 }
 const session = acquireLocalSession();
 try {
-  const output = args.length ? verifyPaper03Dashboard() : await preparePaper03Dashboard();
-  console.info(`Verified PAPER-03 dashboard in ${output}`);
+  const output = args.length ? verifyDashboard() : await prepareDashboard();
+  console.info(`Verified dashboard in ${output}`);
 } finally {
   session.close();
 }

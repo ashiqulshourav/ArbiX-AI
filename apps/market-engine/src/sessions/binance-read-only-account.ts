@@ -1,6 +1,6 @@
 import { createSecretKey } from "node:crypto";
 import { Decimal } from "decimal.js";
-import type { BinanceAccountBracket, BinanceAccountCommission, BinanceAccountSnapshot, BinanceReadOnlyAccountView,
+import type { BinanceAccountBracket, BinanceAccountCommission, BinanceAccountSnapshot, BinanceFuturesFee, BinanceReadOnlyAccountView,
   TerminalProduct } from "@arbix/shared-types";
 import { BinanceAccountReadError, binanceReadOnlyRest, label, quantity, record, rows, walletRows } from "./binance-private-rest.js";
 
@@ -191,6 +191,16 @@ export class BinanceReadOnlyAccount {
     if (this.pending) return null;
     const view = this.view(product);
     return view.state === "fresh" ? view.snapshot?.availableUsdt ?? null : null;
+  }
+
+  futuresFee(symbol: string, now: number): BinanceFuturesFee | null {
+    const data = this.current.get("usdm");
+    const commission = data?.snapshot.commission;
+    if (this.pending || !this.read || this.shutdown.signal.aborted || !data || data.issue ||
+        now < data.at || now >= data.at + ttlMs || commission?.symbol !== symbol) return null;
+    return { symbol, kind: "account-verified", version: "binance-usdm-commission-v1",
+      source: "Binance USDⓈ-M /fapi/v1/commissionRate", maker: commission.standard.maker,
+      taker: commission.standard.taker, expiresAt: data.at + ttlMs };
   }
 
   async refresh(product: TerminalProduct, symbol?: string): Promise<BinanceReadOnlyAccountView> {

@@ -3,6 +3,7 @@ import { TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalPaperOverv
 import { fillPage, paperPerformance, utcDayStart } from "../portfolio/paper-performance.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
+import { futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
 import { closePnl, paperAmount, positionCollateral, sideSign, type FundingReceipt, type FuturesFill, type FuturesPosition } from "./futures-paper-model.js";
 
 const applicationId = 1_095_918_170;
@@ -60,6 +61,8 @@ export class FuturesPaperLedger {
           position.decision.audit.stopProtectionId !== position.planId || position.decision.audit.stopPrice !== position.stop ||
           !Number.isSafeInteger(position.nextFundingAt) || position.nextFundingAt <= position.enteredAt ||
           position.instrumentId !== `binance:usdm:${position.symbol}` ||
+          position.terms.feeEvidence !== undefined && (!usableFuturesFee(position.terms.feeEvidence, position.symbol, position.enteredAt) ||
+            position.terms.fee !== position.terms.feeEvidence.taker) ||
           !["LONG", "SHORT"].includes(position.side) ||
           position.side === "LONG" && !(new Decimal(position.stop).lt(position.entry) && new Decimal(position.takeProfit).gt(position.entry)) ||
           position.side === "SHORT" && !(new Decimal(position.stop).gt(position.entry) && new Decimal(position.takeProfit).lt(position.entry))) {
@@ -242,7 +245,7 @@ export class FuturesPaperLedger {
       const reserve = new Decimal(position.exitReserve).mul(fraction).toDecimalPlaces(12, Decimal.ROUND_DOWN);
       const cap = positionCollateral(position).plus(position.exitReserve).minus(Decimal.max(0, initial.plus(funding))).minus(reserve);
       const pnl = Decimal.max(closePnl(position.side, position.entry, fill.price, fill.quantity).toDecimalPlaces(12, Decimal.ROUND_DOWN), cap.neg());
-      const fee = Decimal.min(fill.notional.mul(position.terms.fee).toDecimalPlaces(12, Decimal.ROUND_UP), pnl.plus(cap));
+      const fee = Decimal.min(futuresTakerFee(fill.notional, position.terms.fee), pnl.plus(cap));
       const net = pnl.minus(fee);
       const next = { ...position, quantity: remaining.toFixed(), closedAt: remaining.isZero() ? at : null,
         initialMargin: initial.toFixed(), exitReserve: reserve.toFixed(), funding: funding.toFixed(),

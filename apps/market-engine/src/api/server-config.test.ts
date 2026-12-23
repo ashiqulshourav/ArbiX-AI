@@ -47,7 +47,7 @@ describe("local market workload configuration", () => {
 });
 
 it("refuses archived trading configuration and live opt-in before canonical startup", () => {
-  for (const env of [{ ARBIX_PAPER_03_PAIR: "ETH/USDT" }, { ARBIX_ENABLE_GATE_PUBLIC_SPOT: "1" },
+  for (const env of [{ ARBIX_PAPER_03_PAIR: "ETH/USDT" }, { ARBIX_ENABLE_GATE_PUBLIC_SPOT: "1" }, { ARBIX_SOAK_API_PORT: "5175" },
     { ARBIX_DATABASE_PATH: "old-ledger.sqlite" }, { ARBIX_LIVE_TRADING: "1" }]) {
     expect(() => assertTerminalProductEnvironment(env)).toThrow();
   }

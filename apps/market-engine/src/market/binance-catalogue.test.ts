@@ -8,6 +8,7 @@ import { binanceCatalogueFixture } from "./binance-catalogue-fixture.js";
 import { createReloadableBinanceCatalogue, loadBinanceCatalogue } from "./load-binance-catalogue.js";
 import { MARKET_METADATA_MAX_AGE_MS } from "./market-rule-metadata.js";
 import { guardedSpotCatalogue } from "../research/guarded-spot-catalogue.js";
+import { loadFuturesFees } from "../config/futures-fees.js";
 
 const observedAt = Date.UTC(2026, 11, 22, 12);
 const all = { search: "", page: 1, product: "all", eligibility: "all" } as const;
@@ -24,6 +25,22 @@ const spot = {
   ],
 };
 const capture = (symbols: unknown[]) => ({ observedAt, exchangeInfo: { symbols } });
+
+it("applies explicit Futures fees to catalogue eligibility without replacing liquidity, status or product checks", () => {
+  const futures = { ...spot, symbol: "LTCUSDT", quoteAsset: "USDT", marginAsset: "USDT", contractType: "PERPETUAL",
+    filters: [spot.filters[0], spot.filters[1], { filterType: "MARKET_LOT_SIZE", minQty: "0.025", maxQty: "80", stepSize: "0.025" },
+      { filterType: "MIN_NOTIONAL", notional: "5" }] };
+  const id = "binance:usdm:LTCUSDT";
+  const input = { source: "cached" as const, snapshot: { usdm: capture([futures]), evidence: { [id]: evidence } } };
+  expect(createBinanceCatalogue(input, loadFuturesFees(undefined)).isEligible(id, observedAt)).toBe(false);
+  const catalogue = createBinanceCatalogue(input, loadFuturesFees("standard-estimate"));
+  expect(catalogue.find(id, observedAt)?.fee).toMatchObject({ buyTaker: "0.0005", sellTaker: "0.0005", source: expect.stringContaining("estimate") });
+  expect(catalogue.isEligible(id, observedAt)).toBe(true);
+  expect(catalogue.isEligible(id, observedAt + MARKET_METADATA_MAX_AGE_MS)).toBe(false);
+  const delivery = createBinanceCatalogue({ ...input, snapshot: { ...input.snapshot, usdm: capture([{ ...futures, contractType: "CURRENT_QUARTER" }]) } },
+    loadFuturesFees("standard-estimate"));
+  expect(delivery.isEligible(id, observedAt)).toBe(false);
+});
 
 it("admits only a fresh bounded BTC research catalogue and retains the public proof identity", async () => {
   const directory = mkdtempSync(join(tmpdir(), "arbix-guarded-catalogue-"));
