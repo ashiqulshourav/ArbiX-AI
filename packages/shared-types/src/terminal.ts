@@ -110,6 +110,7 @@ export interface TradingSessionView {
   marketReady: boolean;
   canRecover: boolean;
   canReset: boolean;
+  research?: { maxMinutes: number; maxEntries: number; closed: number; net: string; dustBtc: string };
 }
 
 export interface TerminalOpportunity {
@@ -121,6 +122,7 @@ export interface TerminalOpportunity {
   strategy: string;
   evidence: string | null;
   observedAt: number | null;
+  expiresAt?: number;
   reason: string;
 }
 

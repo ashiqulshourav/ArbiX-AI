@@ -35,6 +35,8 @@ ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under
 - **Real-market-verified** requires scoped and reproducible Binance public-market evidence from the current feature, with observed results and relevant limits. Simulated fills remain paper fills. This work records no new real-market Binance terminal evidence.
 - **Planned** means the deliverable or its active integration is pending.
 
+The separately authorized Development BTC breakout v1 pilot collects guarded Spot paper evidence on an isolated 20 USDT ledger. Its individual cases are eligible for independent inspection. The approved strategy thresholds, approved ledger and live gate stay separate. [Research operator procedure](TRADING_SESSION_RUNBOOK.md#supervised-btc-guarded-paper-research)
+
 The earlier cross-exchange product is retired from the terminal. Historical ACC-01, OPS-01, PAPER-03 and OPS-02 verdicts retain their original scope, dates and results. PAPER-03 execution and extended OPS-02 acceptance were unresolved in that scope. Both are superseded as Binance-only product gates. Keep archived source checkpoints, ledgers, recovery procedures and acceptance receipts available. [Archived operator reference](LEGACY_ARBITRAGE_REFERENCE.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md)
 
 ## Documentation ownership

@@ -290,8 +290,10 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
   return <div className="overview-page">
       <div className="terminal-title">
         <div><p>BINANCE / SPOT + USDⓈ-M</p><h1>{sectionTitles[section]}</h1></div>
-        {projection && <span>{projection.shadowPositions ? "Shadow workspace" : demo ? "Demo" : "Paper ledger"} · {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
+        {projection && <span>{projection.session?.research ? "Guarded research ledger" : projection.shadowPositions ? "Shadow workspace" :
+          demo ? "Demo" : "Paper ledger"} · {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
       </div>
+      {projection?.session?.research && <p>BTC/USDT · Breakout v1 · Isolated 20 USDT simulated capital · {projection.session.research.closed} guarded research closes · Net <PaperPnl value={projection.session.research.net} /> USDT · Independent review required for approval credit</p>}
       {projection?.shadowPositions && (section === "home" || positions) && <>
         <ShadowPositions rows={projection.shadowPositions} now={projection.asOf} selected={chartId}
           select={positions ? (id) => { setInterval("1m"); selectChart(id); } : undefined} />

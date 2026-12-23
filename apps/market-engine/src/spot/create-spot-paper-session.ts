@@ -7,6 +7,7 @@ import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-li
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { createSpotStrategies } from "./strategies.js";
+import { fetchBinanceMarkets } from "../market/market-discovery.js";
 
 export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   hooks: { entryGuard?: (exposure: string, loss: string, now: number) => string | null;
@@ -14,6 +15,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     researchEntries?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchEntries"];
     researchManaged?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchManaged"];
     researchDecision?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchDecision"];
+    guardedResearch?: ConstructorParameters<typeof SpotPaperRuntime>[1]["guardedResearch"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
@@ -31,7 +33,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   const ceiling = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50");
   const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_SPOT_PAPER_BUDGET ?? ceiling.toFixed()).toFixed();
   if (ceiling.lt(budget)) throw new Error("Spot allocation exceeds the configured hard ceiling.");
-  const database = openSpotPaperDatabase(path);
+  const database = openSpotPaperDatabase(path, Boolean(hooks.guardedResearch));
   try {
     const ledger = new SpotPaperLedger(database, budget, readOnly);
     let loop = performance.eventLoopUtilization();
@@ -39,6 +41,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     let capacity = false;
     const spotRuntime = new SpotPaperRuntime(ledger, {
       ...hooks, readOnly, automation: !readOnly && optIn === "1", symbols, fees, strategies: createSpotStrategies(),
+      ...(hooks.guardedResearch && { discover: (signal?: AbortSignal) => fetchBinanceMarkets(signal, "BTCUSDT") }),
       resourceAvailable: () => {
         const now = performance.now();
         if (now - checkedAt >= 1_000) {

@@ -131,3 +131,28 @@ it("guards the canonical loopback control and leaves live credentials and previe
     await preview.close();
   }
 });
+
+it("requires bounded manual research Start and blocks feeds until cancellable catalogue preparation succeeds", async () => {
+  const spot = product();
+  const prepare = vi.fn<(signal: AbortSignal) => Promise<void>>().mockRejectedValueOnce(new Error("Stale catalogue"))
+    .mockImplementationOnce((signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))))
+    .mockResolvedValueOnce(undefined);
+  const session = new PaperSession(spot, undefined, () => null, async () => {}, Date.now,
+    { maxMinutes: 4, maxEntries: 3, prepare, evidenceTotals: () => ({ closed: 0, net: "0", dustBtc: "0" }) });
+  expect(() => session.start({})).toThrow(/requires/);
+  expect(() => session.start({ durationMinutes: 5, maxTrades: 1 })).toThrow(/duration/);
+  expect(prepare).not.toHaveBeenCalled();
+  session.start({ durationMinutes: 1, maxTrades: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(session.snapshot()).toMatchObject({ state: "STOPPED", issue: "Stale catalogue" });
+  expect(spot.start).not.toHaveBeenCalled();
+  session.start({ durationMinutes: 1, maxTrades: 1 });
+  session.drain();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+  expect(spot.start).not.toHaveBeenCalled();
+  session.start({ durationMinutes: 1, maxTrades: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(spot.start).toHaveBeenCalledOnce();
+  await session.halt(false);
+});

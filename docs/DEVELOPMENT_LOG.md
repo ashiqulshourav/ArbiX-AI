@@ -444,3 +444,14 @@ This initial history was reconstructed from first-parent Git history and source 
 - Reconciled 93 of 93 operator captures, seven closed simulations and three open positions without altering original tapes. Added immutable per-close review receipts and overlap-aware validation progress. No simulated close met the requirements for reviewed paper credit.
 - Preserved all earlier evidence and evaluated four predeclared October windows across all six v1 strategies. No new breakout holdout closed. The fresh unsigned Binance catalogue qualified BTC and ETH under the public fee estimate for the receipt lifetime. SOL and XRP stayed research-only.
 - Added reviewed-paper counts and net to the dashboard's instrument-filtered validation table, separate from simulation and operator approval. Eight focused engine tests, three dashboard tests and both package typechecks passed. No dashboard build, launcher restart or guarded order took place. Stage 2 remains blocked. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#operator-shadow-evidence-review-and-independent-holdout-extension)
+
+## 2026-12-23 | Isolated guarded BTC Spot paper research
+
+- Added the Development-only 20 USDT research ledger, scoped manual session, cancellable Binance catalogue preflight, paper fill receipts and detached evidence export. The current terminal labels research positions and net results. Approved admission and shadow evidence remain separate.
+- Preserved all prior studies and added the predeclared September BTC window for all six strategy rules. Breakout added zero closes. SMC added one close at −0.045109931763 USDT. Prior evidence and research ledgers were left intact.
+- Focused engine coverage verified admission, limits, partial fills, fees, residual accounting, reconciliation and ledger separation. Two focused dashboard control tests passed. Supervised BTC execution evidence and approved ETH Stage 2 remain pending. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#isolated-guarded-btc-spot-paper-research)
+
+## 2026-12-23 | Guarded research Stage 1 shutdown and freshness
+
+- Reconciled the original isolated ledger after the three-minute operator session. Verified SAFE_TO_EXIT, exit code 0, port and writer release, 20 USDT, zero fills or fees and no positions or outstanding reserves.
+- Traced the diagnostic BUY label on Home and changed source presentation to suppress missing, stopped and expired levels. Three focused serial tests and both package typechecks passed. No build or session was opened. Fill evidence and approval remain pending. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#guarded-research-stage-1-reconciliation)

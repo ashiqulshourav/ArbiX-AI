@@ -1,5 +1,7 @@
 # Safety invariants
 
+Development guarded BTC research uses its own SQLite application identity and 20 USDT simulated budget. It requires manual bounded Start, current catalogue evidence, the existing Spot sizing and portfolio checks, durable SL/TP, settlement and recovery. A research record supplies evidence for independent review. Approval and live authorization are separate gates. Any genuine tradable remainder stays in recovery. Individual sub-grid base commission residue is retained at zero realizable value with its basis included in the closed result. [Research runbook](TRADING_SESSION_RUNBOOK.md#supervised-btc-guarded-paper-research)
+
 These rules govern the Binance-only terminal and opt-in Spot and USDⓈ-M Futures paper profiles. Supervised market acceptance and live execution require separate approval. [Testing and acceptance](TESTING_AND_ACCEPTANCE.md) · [Current handoff](CURRENT_HANDOFF.md)
 
 ## Financial and operational boundaries

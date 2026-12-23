@@ -12,6 +12,7 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
   const [issue, setIssue] = useState<string>();
   const canStart = current.state === "STOPPED" || current.state === "SAFE_TO_EXIT";
   const canStop = current.state === "RUNNING" || current.state === "PREFLIGHT";
+  const research = current.research;
   const send = async (action: Parameters<typeof postTradingSession>[0], limits?: Parameters<typeof postTradingSession>[1]) => {
     setIssue(undefined);
     setPending(true);
@@ -21,13 +22,14 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
   };
   return <section className="engine-control" aria-label="Paper trading session">
     <div className="engine-control__summary">
-      <div className="engine-control__state"><span className="engine-control__label">Paper session</span>
+      <div className="engine-control__state"><span className="engine-control__label">{research ? "Guarded research · BTC/USDT Breakout v1" : "Paper session"}</span>
         <strong role="status">{label[current.state]}</strong></div>
       <div className="engine-control__metrics">
         <span>{current.entries}{current.maxTrades === null ? "" : ` / ${current.maxTrades}`} entries</span>
         <span>{current.openPositions} open</span>
         {current.endsAt !== null && <span>Entry deadline {new Date(current.endsAt).toISOString().slice(11, 19)} UTC</span>}
         {current.state === "PREFLIGHT" && <span>Waiting for synchronized market data</span>}
+        {research && research.dustBtc !== "0" && <span>{research.dustBtc} BTC fee remainder segregated · valued at zero</span>}
       </div>
       {(issue ?? current.issue) && <span className="engine-control__error" role="alert">{issue ?? current.issue}</span>}
       {stale && <span className="engine-control__shutdown">Session status unavailable. Verify the launcher before closing.</span>}
@@ -40,9 +42,11 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         const max = fields.get("max");
         void send("start", { durationMinutes: duration ? Number(duration) : undefined, maxTrades: max ? Number(max) : undefined });
       }}>
-        <label>Session minutes <input name="duration" type="number" min={1} max={480} placeholder="Optional" /></label>
-        <label>Max entries <input name="max" type="number" min={1} max={1000} placeholder="Optional" /></label>
-        <button className="engine-control__button engine-control__button--start" type="submit" disabled={stale || pending}>Start Session</button>
+        <label>Session minutes <input name="duration" type="number" min={1} max={research?.maxMinutes ?? 480}
+          required={Boolean(research)} defaultValue={research ? 3 : undefined} placeholder={research ? undefined : "Optional"} /></label>
+        <label>Max entries <input name="max" type="number" min={1} max={research?.maxEntries ?? 1000}
+          required={Boolean(research)} defaultValue={research ? 1 : undefined} placeholder={research ? undefined : "Optional"} /></label>
+        <button className="engine-control__button engine-control__button--start" type="submit" disabled={stale || pending}>{research ? "Start Research Session" : "Start Session"}</button>
       </form>}
       {canStop && <button type="button" className="engine-control__button engine-control__button--stop"
         onClick={() => void send("stop")}>Stop New Entries</button>}

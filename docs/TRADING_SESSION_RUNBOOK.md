@@ -73,7 +73,28 @@ Remove-Item Env:ARBIX_READ_ONLY_PREVIEW -ErrorAction SilentlyContinue
 
 ### Stage 2 Spot strategy evidence
 
-Leave the guarded session closed until an approved v1 strategy exists for Binance Spot ETH/USDT at 1m. The same strategy must have at least 10 reviewed held-out and five reviewed paper trades with separately positive aggregate net results. Verify the review reference, expiry and fresh execution-eligible catalogue before enabling Spot automation. Keep Futures execution and automation off for this ETH/USDT trial. The isolated research procedure can collect candidate evidence without arming a session. Open shadow simulations and price-only history cannot supply closed performance. [Shadow research](RESEARCH_WORKSPACE.md#isolated-ethusdt-shadow-research)
+Leave approved Stage 2 closed until an approved v1 strategy exists for Binance Spot ETH/USDT at 1m. The same strategy must have at least 10 reviewed held-out and five reviewed paper trades with separately positive aggregate net results. Verify the review reference, expiry and fresh execution-eligible catalogue before enabling approved Spot automation. Keep Futures execution and automation off for this ETH/USDT trial. BTC guarded research requires its own profile and explicit Start. Its evidence stays BTC-scoped. [Research procedure](#supervised-btc-guarded-paper-research)
+
+### Supervised BTC guarded paper research
+
+In a clean Development PowerShell after the verified bundle is prepared and port 5173 is clear, launch the dedicated simulated account. Reuse the same directory after shutdown or recovery. The profile refuses an approved ledger, an approved paper or Futures profile, shadow capture, preview, a custom fee override, or a Production release. The existing ledgers remain parked.
+
+```powershell
+$env:ARBIX_GUARDED_SPOT_RESEARCH_DIR = Join-Path $PWD.Path 'tmp\guarded-spot-btc-20261223'
+$env:ARBIX_RESEARCH_VALIDATION_PATH = (Resolve-Path 'tmp\guarded-spot-holdout-20261223\validation-index.json').Path
+.\scripts\Start-Arbix.ps1
+```
+
+1. Open [Home](http://127.0.0.1:5173/). Confirm **Guarded research**, **STOPPED**, 20 USDT simulated Spot, no Futures controls, zero open exposure for a new ledger and live locked. In **Session minutes** and **Max entries**, keep the first-session defaults of **3** and **1**, then click **Start Research Session** once. The allowed ranges are 1–4 minutes and 1–3 entries. Each explicit Start validates three bounded unsigned Binance responses for BTC rules, turnover, and depth before opening the one BTC feed. A failed refresh leaves the session stopped.
+2. Review **Home**, **Positions** and **Strategies**. Positions use the same fill and chart projections as the existing executor. A qualifying BUY must clear the fresh confirmed-candle, fees, sizing, market rules, position protection, aggregate exposure and loss gates. Abstention is valid. Only a committed entry consumes the limit.
+3. Use **Stop New Entries** for normal drain, or let the session limits initiate it. Stay on the dashboard until **SAFE TO EXIT**. Use **Emergency Stop** for a safety incident. A genuine failed or partial drain with a tradable remainder requires the documented **Reconcile and Drain** on the same ledger, then an explicit latch reset. A settled position's residual below its legal base lot is recorded as separately segregated BTC with no buying power or assumed sale value. Its cost is included in the closed result. Press **Enter** in the original launcher on safe exit.
+4. Export each closed or unresolved position after the launcher no longer owns the ledger, replacing `1` with the ID from **Positions**. Inspect the strategy confirmation, Binance receipt identity, exact simulated fill levels, fee assets, protection, partial exits, any residual, and account settlement. Keep every result and unresolved record. Review before entering any independently accepted BTC scope evidence in the standard review manifest. No research record updates that manifest or grants an approval. [Research workspace](RESEARCH_WORKSPACE.md#paper-review-boundary)
+
+```powershell
+Push-Location .\apps\market-engine
+node --import tsx src/research/guarded-spot-evidence-cli.ts ../../tmp/guarded-spot-btc-20261223 1
+Pop-Location
+```
 
 ### Paired paper profile after evidence review
 

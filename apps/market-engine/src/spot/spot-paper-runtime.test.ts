@@ -16,6 +16,7 @@ import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
 import { SpotStrategyRegistry, createSpotStrategies, spotRegime, type SpotStrategy } from "./strategies.js";
 import { PaperSession } from "../sessions/paper-session.js";
+import { guardedSpotProfile } from "../research/guarded-spot-profile.js";
 
 const market: SpotMarket = { exchange: "binance", symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT", baseAsset: "BTC",
   quoteAsset: "USDT", priceTickSize: "0.01", quantityStepSize: "0.001", minQuantity: "0.001", minNotional: "5" };
@@ -133,6 +134,84 @@ it("requires reviewed Spot research evidence and consumes a confirmed candle onl
   await vi.advanceTimersByTimeAsync(1000);
   depth("100.35", "100.40");
   expect(fills()).toHaveLength(2);
+});
+
+it("clears Spot watchlist levels when the supporting evidence expires or the session stops", async () => {
+  const confirmedAt = Date.now();
+  const expiry = confirmedAt + 9_000;
+  const engine = openRuntime({}, { entryGuard: () => "Risk denied.", researchManaged: () => true,
+    researchEntries: (id) => [{ id, price: "101", strategy: "breakout", interval: "1m", confirmedAt,
+      expiresAt: expiry, evidence: "Fixture breakout" }] });
+  await engine.start();
+  await rising();
+  expect(engine.journal(Date.now()).watchlist[0]).toMatchObject({ entryLevel: "101", expiresAt: expiry });
+  expect(engine.journal(expiry).watchlist[0]).toMatchObject({ entryLevel: null, stopLoss: null, takeProfit: null,
+    reason: "Spot market evidence expired." });
+  await engine.stop();
+  expect(engine.journal(Date.now()).watchlist[0]).toMatchObject({ entryLevel: null, stopLoss: null, takeProfit: null,
+    reason: "Spot engine stopped." });
+});
+
+it("settles guarded research through the same executor, conserves base fees and sub-grid dust, and reopens only in research", async () => {
+  const profile = guardedSpotProfile({ ARBIX_GUARDED_SPOT_RESEARCH_DIR: directory }, false)!;
+  expect(() => guardedSpotProfile({ ...profile.environment }, false)).toThrow(/exclusive/);
+  expect(() => guardedSpotProfile({ ARBIX_GUARDED_SPOT_RESEARCH_DIR: directory }, true)).toThrow(/Development/);
+  const normalPath = database.path;
+  database.close();
+  expect(() => openSpotPaperDatabase(normalPath, true)).toThrow(/another application/);
+  const path = profile.environment.ARBIX_SPOT_PAPER_DB;
+  database = openSpotPaperDatabase(path, true);
+  ledger = new SpotPaperLedger(database, "20");
+  const confirmedAt = Date.now();
+  const proof = { receipt: "spot-catalogue-2026-12-22T12-00-00-000Z.receipts.json", sha256: "1".repeat(64) };
+  let session: PaperSession;
+  let gateAllowed = false;
+  const engine = openRuntime({ feeLookup: () => nativeFee }, {
+    sessionEntry: (at) => session.blockEntry(at), onEntry: () => session.entryCommitted(),
+    entryGuard: () => gateAllowed ? null : "Portfolio risk denied.",
+    guardedResearch: () => proof,
+    researchEntries: (id) => [{ id, price: "101", strategy: "breakout", interval: "1m", confirmedAt,
+      expiresAt: confirmedAt + 60_000, evidence: "Synthetic confirmation-time breakout" }],
+  });
+  session = new PaperSession(engine, undefined, () => null, async () => {}, Date.now,
+    { maxMinutes: 4, maxEntries: 3, prepare: async () => {}, evidenceTotals: () => engine.researchEvidenceTotals() });
+  try {
+    session.start({ durationMinutes: 1, maxTrades: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    await rising();
+    expect(fills()).toEqual([]);
+    gateAllowed = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    depth("100.35", "100.40", "1", "0.115");
+    expect(ledger.guardedEvidence(1).position).toMatchObject({ strategyId: "research:breakout@1", guardedResearch: proof });
+    expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 1, openPositions: 1 });
+    depth("100.35", "100.40", "0.06");
+    expect(ledger.openCount).toBe(1);
+    expect(ledger.closedResults().closed).toBe(0);
+    await session.halt(true);
+    expect(session.snapshot().state).toBe("RECOVERY_REQUIRED");
+  } finally { await session.halt(false); }
+  database.close();
+  expect(() => openSpotPaperDatabase(path)).toThrow(/another application/);
+  database = openSpotPaperDatabase(path, true);
+  ledger = new SpotPaperLedger(database, "20");
+  expect(ledger.openCount).toBe(1);
+  const recovery = openRuntime({ feeLookup: () => nativeFee }, { guardedResearch: () => undefined });
+  await recovery.start(true);
+  depth("100.35", "100.40");
+  expect(ledger.openCount).toBe(0);
+  const { position, fills: evidence } = ledger.guardedEvidence(1);
+  expect(position.dust).toMatchObject({ quantity: "0.000885", step: "0.001" });
+  expect(evidence).toMatchObject([{ side: "buy", fee_asset: "BTC", depthReceipt: { partial: true } },
+    { side: "sell", fee_asset: "USDT", depthReceipt: { partial: true } },
+    { side: "sell", fee_asset: "USDT", depthReceipt: { partial: false } }]);
+  expect(ledger.dailyActivity(Date.now()).realizedNetPnl).toBe(position.realized);
+  await recovery.stop(true);
+  database.close();
+  database = openSpotPaperDatabase(path, true);
+  ledger = new SpotPaperLedger(database, "20");
+  expect(ledger.guardedEvidence(1).position).toEqual(position);
+  expect(ledger.closedResults()).toEqual({ closed: 1, net: position.realized });
 });
 
 it("sizes fee-inclusive IOC fills on the legal grid and leaves any buy base fee out of inventory", () => {

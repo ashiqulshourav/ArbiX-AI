@@ -16,6 +16,8 @@ import { readApprovalProjection, researchConfiguration, ResearchWorkspace } from
 import { loadValidation } from "../research/validation-progress.js";
 import { ShadowResearchSession } from "../research/shadow-session.js";
 import { PaperSession } from "../sessions/paper-session.js";
+import { guardedSpotProfile, guardedSpotScope } from "../research/guarded-spot-profile.js";
+import { guardedSpotCatalogue } from "../research/guarded-spot-catalogue.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
@@ -84,9 +86,12 @@ if (process.send) {
 }
 
 try {
+  const packaged = existsSync(new URL("../../../../production-release.json", import.meta.url));
+  const guarded = guardedSpotProfile(environment, packaged);
+  const researchCatalogue = guarded && guardedSpotCatalogue(guarded.directory);
   if (!shutdownTask) {
     const state = environment.ARBIX_PRODUCTION_STATE;
-    if (state && (!isAbsolute(state) || !existsSync(new URL("../../../../production-release.json", import.meta.url)))) {
+    if (state && (!isAbsolute(state) || !packaged)) {
       throw new Error("Only a packaged release can configure a separate Production state path.");
     }
     session = acquireLocalSession(state && join(state, ".arbix-local-session.sqlite"));
@@ -95,7 +100,7 @@ try {
   const interactive = !readOnlyPreviewEnabled(environment);
   const shadowDirectory = interactive ? environment.ARBIX_RESEARCH_SHADOW_DIR : undefined;
   if (shadowDirectory !== undefined && (!isAbsolute(shadowDirectory) || environment.ARBIX_PRODUCTION_STATE !== undefined ||
-      existsSync(new URL("../../../../production-release.json", import.meta.url)) ||
+      packaged ||
       [environment.ARBIX_SPOT_PAPER, environment.ARBIX_FUTURES_PAPER, environment.ARBIX_SPOT_PAPER_AUTOMATION,
         environment.ARBIX_FUTURES_PAPER_AUTOMATION].some((value) => value !== undefined && value !== "0"))) {
     throw new Error("Shadow capture requires an absolute Development directory with both paper profiles and automation disabled.");
@@ -111,12 +116,13 @@ try {
       sessionFault: (reason: string) => tradingSession?.disconnected(reason),
       onEntry: () => tradingSession?.entryCommitted(),
     };
-    const spot = createSpotPaperSession(environment, {
+    const spot = createSpotPaperSession(guarded?.environment ?? environment, {
       ...control,
       entryGuard: (gross, loss, now) => portfolio?.guardSpot(gross, loss, now) ?? null,
       exitProtection: (now) => portfolio?.lossLimitReached(now) ?? false,
       onSample: (now) => portfolio?.observe(now),
-      researchEntries: (id, now) => research?.approvedSpot(id, now) ?? [],
+      researchEntries: (id, now) => (guarded ? research?.guardedSpotEntries(id, now) : research?.approvedSpot(id, now)) ?? [],
+      ...(researchCatalogue && { guardedResearch: researchCatalogue.evidence }),
       researchManaged: (id) => research?.managesSpot(id) ?? false,
       researchDecision: (key, id, now, interval) => research?.paperDecision(key, id, "LONG", now, true, interval) ?? "unavailable",
     });
@@ -135,12 +141,12 @@ try {
         limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated);
     }
     const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
-    const catalogue = cataloguePath ? createReloadableBinanceCatalogue(cataloguePath)
-      : portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture;
+    const catalogue = researchCatalogue?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath)
+      : portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture);
     const openPositions = () => [...(spotRuntime?.marketWatchPositions() ?? []),
       ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
     const intelligence = new BinanceMarketIntelligence(catalogue, {
-      publicReads: !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1" && interactive,
+      publicReads: (Boolean(guarded) || !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1") && interactive,
       shadowReads: Boolean(shadowDirectory),
       charts: spotRuntime?.marketChartCache(),
       sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`)
@@ -152,10 +158,12 @@ try {
     const shadow = shadowDirectory ? new ShadowResearchSession(shadowDirectory, intelligence) : undefined;
     await shadow?.restore(startup.signal);
     startup.signal.throwIfAborted();
-    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection, shadow });
+    research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection,
+      shadow, guardedSpot: Boolean(guarded),
+      ...(guarded && { guardedSessionRunning: () => tradingSession?.snapshot().state === "RUNNING" }) });
     if (portfolio && interactive) {
       tradingSession = new PaperSession(spotRuntime, futuresSession?.runtime, (now) => {
-        if (spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
+        if (!guarded && spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
           return "Spot automation needs a current reviewed strategy approval for an enrolled instrument.";
         }
         if (futuresSession?.runtime.status.automation && !futuresSession.runtime.sessionInstruments(now).some((id) => research?.isEligible(id))) {
@@ -164,13 +172,15 @@ try {
         const blocker = portfolio!.sessionPreflight(now);
         if (!blocker) research?.clearSessionFrames();
         return blocker;
-      }, () => research!.screen());
+      }, () => research!.screen(), Date.now, researchCatalogue && { ...guardedSpotScope, prepare: researchCatalogue.prepare,
+        evidenceTotals: () => spotRuntime!.researchEvidenceTotals() });
     }
     app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);
-      if (portfolio) console.info("Paper engines are stopped.");
+      if (guarded) console.info("Guarded BTC breakout v1 research is STOPPED. Only explicit Dashboard Start opens public feeds.");
+      else if (portfolio) console.info("Paper engines are stopped.");
       else if (shadow) console.info("Development shadow research is idle. No paper ledger is open.");
       else console.info("Read-only demo. Paper automation and exchange feeds are disabled.");
       if (process.stdin.isTTY) {

@@ -33,6 +33,28 @@ it("uses one paper session control for optional limits and keeps Emergency Stop 
   expect(screen.queryByRole("button", { name: "Start Spot" })).toBeNull();
 });
 
+it("labels the isolated research portfolio and routes only the explicit bounded Start", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const session = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,
+    issue: null, liveEnabled: false, marketReady: false, canRecover: false, canReset: false,
+    research: { maxMinutes: 4, maxEntries: 3, dustBtc: "0", closed: 0, net: "0" } };
+  const fetcher = vi.fn(async (path: string, input?: RequestInit) => {
+    if (input?.method === "POST") return Response.json(session);
+    if (path === "/api/terminal") return Response.json({ ...terminalFixture(16_000), source: "spot-paper", futures: null, session });
+    throw new Error("Unexpected route.");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
+  expect(screen.getByText(/Guarded research ledger/)).toBeTruthy();
+  expect(screen.getByText(/0 guarded research closes/)).toBeTruthy();
+  expect(fetcher.mock.calls.some(([, request]) => request?.method === "POST")).toBe(false);
+  await act(async () => { fireEvent.click(control.getByRole("button", { name: "Start Research Session" })); });
+  expect(fetcher.mock.calls).toContainEqual(["/api/terminal/session/start", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: '{"durationMinutes":3,"maxTrades":1}',
+  }]);
+});
+
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

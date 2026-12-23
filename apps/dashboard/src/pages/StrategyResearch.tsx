@@ -8,6 +8,7 @@ import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../component
 import { PaperPnl } from "./PaperEvidence";
 import { ShadowPositions } from "./ShadowPositions";
 import { display, formatTime } from "./terminal-format";
+import { useEvidenceTime } from "./useEvidenceTime";
 
 const strategyLabel = (key: string) => key.replaceAll("-", " ");
 const instrumentLabel = (key: string) => {
@@ -16,18 +17,23 @@ const instrumentLabel = (key: string) => {
 };
 
 export function StrategyDecisions({ entries }: { entries?: readonly ResearchSignal[] }) {
+  const now = useEvidenceTime(entries);
   if (!entries?.length) return <p>No screened strategy decisions.</p>;
   return <div className="table-scroll"><table className="data-table">
     <thead><tr><th>Instrument / timeframe</th><th>Strategy</th><th>Conditional levels</th><th>Held-out expectancy</th><th>Decision and evidence</th></tr></thead>
-    <tbody>{entries.map((row) => <tr key={`${row.instrumentId}:${row.interval}:${row.strategyId}`}>
-      <td>{instrumentLabel(row.instrumentId)} · {row.interval}</td>
-      <td>{strategyLabel(row.strategyId)} <small>v{row.version}</small></td>
-      <td>{row.side ? <>{row.side} · {display(row.entry)}
-        {row.stop && <small><br />SL {display(row.stop)} · TP {display(row.target)}</small>}</> : "Abstain"}</td>
-      <td>{row.expectedNet === null ? "Unavailable" : <><PaperPnl value={row.expectedNet} /> USDT</>}</td>
-      <td>{row.reason}<small><br />{row.context.join(" · ")}
-        {row.confirmedAt !== null && <><br />Confirmed {formatTime(row.confirmedAt)} UTC</>}</small></td>
-    </tr>)}</tbody>
+    <tbody>{entries.map((row) => {
+      const expired = row.expiresAt !== undefined && now >= row.expiresAt;
+      const conditional = !expired && row.decision === "conditional" && row.side !== null && row.entry !== null;
+      return <tr key={`${row.instrumentId}:${row.interval}:${row.strategyId}`}>
+        <td>{instrumentLabel(row.instrumentId)} · {row.interval}</td>
+        <td>{strategyLabel(row.strategyId)} <small>v{row.version}</small></td>
+        <td>{conditional ? <>{row.side} · {display(row.entry)}
+          {row.stop && <small><br />SL {display(row.stop)} · TP {display(row.target)}</small>}</> : "Abstain"}</td>
+        <td>{expired || row.expectedNet === null ? "Unavailable" : <><PaperPnl value={row.expectedNet} /> USDT</>}</td>
+        <td>{expired ? "Detailed evidence expired." : row.reason}<small><br />{row.context.join(" · ")}
+          {row.confirmedAt !== null && <><br />Confirmed {formatTime(row.confirmedAt)} UTC</>}</small></td>
+      </tr>;
+    })}</tbody>
   </table></div>;
 }
 

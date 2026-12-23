@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import type { TerminalPaperOverview } from "../../../../packages/shared-types/src/terminal";
 import { SectionCard } from "../components/ui";
 import { display, formatTime } from "./terminal-format";
+import { useEvidenceTime } from "./useEvidenceTime";
 
 export function PaperPnl({ value }: { value?: string | null }) {
   const sign = value == null ? 0 : Number(value);
@@ -40,17 +41,24 @@ export function PaperWatchlist({ entries, futuresOnly = false, demo = false }: {
   entries?: TerminalPaperOverview["watchlist"]; futuresOnly?: boolean; demo?: boolean;
 }) {
   const visible = entries?.filter((item) => !futuresOnly || item.instrumentId.startsWith("binance:usdm:"));
+  const now = useEvidenceTime(visible);
   return <SectionCard title="Opportunity watchlist" subtitle={demo ? "DEMO DATA · Conditional setups" : "Conditional entries and exit levels"}
     action={<Link to={futuresOnly ? "/risk" : "/markets"}>{futuresOnly ? "View risk" : "View markets"}</Link>}>
     {!visible?.length ? <p>No evaluated paper opportunities or configured conditional entries.</p> :
       <div className="table-scroll"><table className="data-table">
-        <thead><tr><th>Instrument</th><th>Action</th><th>Entry / trigger</th><th>Stop-loss</th><th>Take-profit</th><th>Strategy / evidence</th><th>Decision</th></tr></thead>
-        <tbody>{visible.slice(0, 24).map((item) => <tr key={`${item.instrumentId}:${item.side}`}>
-          <td>{item.instrumentId.split(":")[2]} <small>{item.side === "BUY" || item.side === "SELL" ? "Spot" : "Futures"}</small></td>
-          <td>{item.side}</td><td>{display(item.entryLevel)}</td><td>{display(item.stopLoss)}</td><td>{display(item.takeProfit)}</td>
-          <td>{item.strategy}<br />{item.evidence ?? "Evidence unavailable"}</td>
-          <td>{item.reason}{item.observedAt !== null && <small> · {formatTime(item.observedAt)} UTC</small>}</td>
-        </tr>)}</tbody>
+        <thead><tr><th>Instrument</th><th>Direction</th><th>Entry / trigger</th><th>Stop-loss</th><th>Take-profit</th><th>Strategy / evidence</th><th>Decision</th></tr></thead>
+        <tbody>{visible.slice(0, 24).map((item) => {
+          const expired = item.expiresAt !== undefined && now >= item.expiresAt;
+          const level = expired ? null : item.entryLevel;
+          return <tr key={`${item.instrumentId}:${item.side}`}>
+            <td>{item.instrumentId.split(":")[2]} <small>{item.side === "BUY" || item.side === "SELL" ? "Spot" : "Futures"}</small></td>
+            <td>{level === null ? "No active setup" : item.side}</td><td>{display(level)}</td>
+            <td>{display(expired ? null : item.stopLoss)}</td><td>{display(expired ? null : item.takeProfit)}</td>
+            <td>{item.strategy}<br />{item.evidence ?? "Evidence unavailable"}</td>
+            <td>{expired && item.entryLevel !== null ? "Market evidence expired." : item.reason}
+              {item.observedAt !== null && <small> · {formatTime(item.observedAt)} UTC</small>}</td>
+          </tr>;
+        })}</tbody>
       </table></div>}
   </SectionCard>;
 }

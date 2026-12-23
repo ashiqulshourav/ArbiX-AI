@@ -7,6 +7,7 @@ import { createBinanceCatalogue, readBinanceCatalogueQuery } from "./binance-cat
 import { binanceCatalogueFixture } from "./binance-catalogue-fixture.js";
 import { createReloadableBinanceCatalogue, loadBinanceCatalogue } from "./load-binance-catalogue.js";
 import { MARKET_METADATA_MAX_AGE_MS } from "./market-rule-metadata.js";
+import { guardedSpotCatalogue } from "../research/guarded-spot-catalogue.js";
 
 const observedAt = Date.UTC(2026, 11, 22, 12);
 const all = { search: "", page: 1, product: "all", eligibility: "all" } as const;
@@ -23,6 +24,30 @@ const spot = {
   ],
 };
 const capture = (symbols: unknown[]) => ({ observedAt, exchangeInfo: { symbols } });
+
+it("admits only a fresh bounded BTC research catalogue and retains the public proof identity", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "arbix-guarded-catalogue-"));
+  const requested: string[] = [];
+  const request: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    requested.push(url.pathname.split("/").at(-1)!);
+    if (url.pathname.endsWith("/exchangeInfo")) return Response.json({ symbols: [{ ...spot, symbol: "BTCUSDT", baseAsset: "BTC",
+      quoteAsset: "USDT" }] });
+    if (url.pathname.endsWith("/ticker/24hr")) return Response.json([{ symbol: "BTCUSDT", quoteVolume: "30000000", closeTime: Date.now() }]);
+    return Response.json({ lastUpdateId: 1, bids: [["100.00", "2"]], asks: [["100.01", "2"]] });
+  };
+  const id = "binance:spot:BTCUSDT";
+  try {
+    const guarded = guardedSpotCatalogue(directory, request);
+    expect(guarded.catalogue.isEligible(id)).toBe(false);
+    await guarded.prepare(new AbortController().signal);
+    expect(requested).toEqual(["exchangeInfo", "24hr", "depth"]);
+    expect(guarded.catalogue.isEligible(id)).toBe(true);
+    expect(guarded.catalogue.isEligible(id, Date.now() + MARKET_METADATA_MAX_AGE_MS)).toBe(false);
+    expect(guarded.catalogue.isEligible("binance:spot:ETHUSDT")).toBe(false);
+    expect(guarded.evidence()).toMatchObject({ sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
 
 it("reloads a valid replacement snapshot atomically and preserves the current view after rejected changes", async () => {
   const directory = mkdtempSync(join(tmpdir(), "arbix-catalogue-reload-"));

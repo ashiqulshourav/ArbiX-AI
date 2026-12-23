@@ -1,11 +1,42 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 import { loadResearchWorkspace } from "../api";
-import { ForwardShadow, SavedValidation } from "./StrategyResearch";
+import { ForwardShadow, SavedValidation, StrategyDecisions } from "./StrategyResearch";
+import { PaperWatchlist } from "./PaperEvidence";
 import { ShadowPositions } from "./ShadowPositions";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("renders blank Spot diagnostics without a direction and independently expires displayed levels", async () => {
+  vi.useFakeTimers();
+  try {
+    const at = Date.now();
+    const instrumentId = "binance:spot:BTCUSDT";
+    const inactive = { instrumentId, side: "BUY" as const, entryLevel: null,
+      strategy: "Breakout v1", evidence: null, observedAt: at, reason: "Spot engine stopped." } as const;
+    render(<MemoryRouter><PaperWatchlist entries={[inactive]} />
+      <PaperWatchlist entries={[{ ...inactive, entryLevel: "100", stopLoss: "98", takeProfit: "102", expiresAt: at + 500 }]} />
+      <StrategyDecisions entries={[{ instrumentId, interval: "1m", strategyId: "breakout", version: "1", at,
+        expiresAt: at + 1000, confirmedAt: at, side: "BUY", entry: "100", stop: "98", target: "102",
+        decision: "conditional", reason: "Fresh fixture", context: [], expectedNet: "0.1", rank: null }]} /></MemoryRouter>);
+    const [inactiveTable, spotTable, strategyTable] = screen.getAllByRole("table");
+    expect(within(inactiveTable!).getByText("No active setup")).toBeTruthy();
+    expect(within(inactiveTable!).queryByText("BUY")).toBeNull();
+    expect(within(spotTable!).getByText("BUY")).toBeTruthy();
+    expect(within(strategyTable!).getByText(/BUY · 100/)).toBeTruthy();
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(within(spotTable!).getByText("No active setup")).toBeTruthy();
+    expect(within(spotTable!).queryByText("100.00")).toBeNull();
+    expect(within(strategyTable!).getByText("Abstain")).toBeTruthy();
+    expect(within(strategyTable!).getByText("Detailed evidence expired.")).toBeTruthy();
+    expect(within(strategyTable!).queryByText(/SL 98/)).toBeNull();
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
 
 describe("saved research validation", () => {
   it("decodes actual samples and keeps shadow gains separate from operator approval", async () => {

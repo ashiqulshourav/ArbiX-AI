@@ -14,6 +14,13 @@ const drainMs = 60_000;
 const cadence = 1_000;
 const screenCadence = 5_000;
 
+interface ResearchSessionOptions {
+  maxMinutes: number;
+  maxEntries: number;
+  prepare: (signal: AbortSignal) => Promise<void>;
+  evidenceTotals: () => { closed: number; net: string; dustBtc: string };
+}
+
 function limit(value: unknown, name: string, maximum: number): number | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
@@ -37,9 +44,10 @@ export class PaperSession {
   private stopping?: Promise<void>;
   private screening?: Promise<void>;
   private marketReady = false;
+  private preparing?: AbortController;
 
   constructor(spot: Product | undefined, futures: Product | undefined, private readonly preflight: (at: number) => string | null,
-    private readonly screen: () => Promise<void>, private readonly clock = Date.now) {
+    private readonly screen: () => Promise<void>, private readonly clock = Date.now, private readonly research?: ResearchSessionOptions) {
     this.products = [spot, futures].filter((product): product is Product => product !== undefined);
   }
 
@@ -51,6 +59,8 @@ export class PaperSession {
     return { state, openPositions, issue: this.issue ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
       startedAt: this.startedAt, endsAt: this.endsAt, maxTrades: this.maxTrades, entries: this.entries,
       liveEnabled: false, marketReady: this.marketReady,
+      ...(this.research && { research: { maxMinutes: this.research.maxMinutes, maxEntries: this.research.maxEntries,
+        ...this.research.evidenceTotals() } }),
       canRecover: recovery && openPositions > 0 && this.products.every((product) => !product.status.openPositions || product.status.canRecover),
       canReset: recovery && openPositions === 0 && this.products.every((product) => product.status.canStart || product.status.canReset) };
   }
@@ -63,8 +73,9 @@ export class PaperSession {
     if (typeof body !== "object" || !body || Array.isArray(body)) throw new Error("Supply a session configuration object.");
     const data = body as Record<string, unknown>;
     if (Object.keys(data).some((key) => key !== "durationMinutes" && key !== "maxTrades")) throw new Error("Unknown paper session option.");
-    const minutes = limit(data.durationMinutes, "session duration in minutes", 480);
-    const trades = limit(data.maxTrades, "maximum entry count", 1000);
+    const minutes = limit(data.durationMinutes, "session duration in minutes", this.research?.maxMinutes ?? 480);
+    const trades = limit(data.maxTrades, "maximum entry count", this.research?.maxEntries ?? 1000);
+    if (this.research && (minutes === null || trades === null)) throw new Error("Guarded research requires a duration and entry limit.");
     const now = this.clock();
     const blocker = this.preflight(now);
     if (blocker) { this.issue = blocker; throw new Error(blocker); }
@@ -82,12 +93,24 @@ export class PaperSession {
   }
 
   private begin(products: readonly Product[], recovery: boolean): void {
-    this.startup = Promise.allSettled(products.map(async (product) => product.start(recovery))).then((settled) => {
-      if (settled.some((result) => result.status === "rejected") && !this.stopping) {
-        const failed = settled.find((result) => result.status === "rejected");
-        this.trip(failed?.status === "rejected" && failed.reason instanceof Error ? failed.reason.message : "Paper preflight failed.");
+    this.startup = (async () => {
+      if (this.research && !recovery) {
+        const controller = new AbortController();
+        this.preparing = controller;
+        try { await this.research.prepare(controller.signal); controller.signal.throwIfAborted(); }
+        catch (error) {
+          // No product was armed or started during catalogue preparation.
+          if (!controller.signal.aborted) {
+            this.issue = error instanceof Error ? error.message : "Research catalogue preflight failed.";
+            this.phase = "STOPPED";
+          }
+          return;
+        } finally { this.preparing = undefined; }
       }
-    }).finally(() => { this.startup = undefined; });
+      const settled = await Promise.allSettled(products.map(async (product) => product.start(recovery)));
+      const failed = settled.find((result) => result.status === "rejected");
+      if (failed && !this.stopping) this.trip(failed.reason instanceof Error ? failed.reason.message : "Paper preflight failed.");
+    })().finally(() => { this.startup = undefined; });
   }
 
   private schedule(minutes: number | null = null): void {
@@ -168,6 +191,7 @@ export class PaperSession {
 
   halt(emergency: boolean, reason?: string): Promise<void> {
     clearTimeout(this.timer);
+    this.preparing?.abort();
     if (emergency) this.phase = "RECOVERY_REQUIRED";
     else if (this.phase !== "RECOVERY_REQUIRED") this.phase = "DRAINING";
     this.marketReady = false;

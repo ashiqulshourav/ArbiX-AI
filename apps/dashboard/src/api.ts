@@ -447,6 +447,7 @@ function decodeResearchSignal(value: unknown): ResearchSignal {
     side: allowNull(row.side, (item, label) => requireOneOf(item, ["BUY", "SELL", "LONG", "SHORT"] as const, label), "signal side"),
     entry: number("entry"), stop: number("stop"), target: number("target"), expectedNet: number("expectedNet"), rank: number("rank"),
     decision: requireOneOf(row.decision, ["conditional", "abstain"] as const, "decision"), reason: requireString(row.reason, "reason"),
+    ...(row.expiresAt !== undefined && { expiresAt: requireTimestamp(row.expiresAt, "signal expiry") }),
     context: researchList(row.context, 10).map((item) => requireString(item, "supporting evidence")) };
 }
 
@@ -740,13 +741,18 @@ const terminalFreshness = ["fresh", "stale", "unavailable"] as const;
 function decodeTradingSession(value: unknown): TradingSessionView {
   const session = requireRecord(value, "paper session");
   if (session.liveEnabled !== false) throw new Error("Unexpected live trading gate state.");
+  const research = session.research === undefined ? undefined : requireRecord(session.research, "guarded research profile");
   return { state: requireOneOf(session.state, TRADING_SESSION_STATES, "session state"),
     entries: requireCount(session.entries, "filled entries"), openPositions: requireCount(session.openPositions, "open positions"),
     startedAt: allowNull(session.startedAt, requireTimestamp, "session start"), endsAt: allowNull(session.endsAt, requireTimestamp, "session deadline"),
     maxTrades: allowNull(session.maxTrades, requireCount, "entry limit"), issue: allowNull(session.issue, requireString, "session issue"),
     liveEnabled: false,
     marketReady: requireBoolean(session.marketReady, "market readiness"), canRecover: requireBoolean(session.canRecover, "can recover"),
-    canReset: requireBoolean(session.canReset, "can reset") };
+    canReset: requireBoolean(session.canReset, "can reset"),
+    ...(research && { research: { maxMinutes: requireCount(research.maxMinutes, "maximum research minutes"),
+      maxEntries: requireCount(research.maxEntries, "maximum research entries"),
+      closed: requireCount(research.closed, "closed research positions"), net: requireNumericString(research.net, "closed research net"),
+      dustBtc: requireNonNegativeNumericString(research.dustBtc, "non-spendable BTC remainder") } }) };
 }
 
 function decodeTerminalProjection(value: unknown): TerminalProjection {
@@ -834,7 +840,8 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
         stopLoss: signal.stopLoss === undefined ? null : allowNull(signal.stopLoss, requirePositiveNumericString, "conditional stop-loss"),
         takeProfit: signal.takeProfit === undefined ? null : allowNull(signal.takeProfit, requirePositiveNumericString, "conditional take-profit"),
         strategy: requireNonEmptyString(signal.strategy, "strategy name"), evidence: allowNull(signal.evidence, requireString, "strategy evidence"),
-        observedAt: allowNull(signal.observedAt, requireTimestamp, "opportunity time"), reason: requireNonEmptyString(signal.reason, "decision reason") };
+        observedAt: allowNull(signal.observedAt, requireTimestamp, "opportunity time"), reason: requireNonEmptyString(signal.reason, "decision reason"),
+        ...(signal.expiresAt !== undefined && { expiresAt: requireTimestamp(signal.expiresAt, "opportunity expiry") }) };
     }), risk: risk && { budget: requireNonNegativeNumericString(risk.budget, "portfolio budget"),
       gross: allowNull(risk.gross, requireNonNegativeNumericString, "gross exposure"),
       correlated: allowNull(risk.correlated, requireNonNegativeNumericString, "correlated exposure"),

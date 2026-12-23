@@ -12,6 +12,7 @@ import { relevantNews, strategyFrame, type StrategyFrame } from "./strategy-evid
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
 import type { loadValidation } from "./validation-progress.js";
 import type { ShadowResearchSession } from "./shadow-session.js";
+import { guardedSpotScope } from "./guarded-spot-profile.js";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail">;
@@ -92,6 +93,8 @@ interface Settings {
   paperReviews?: readonly PaperReview[];
   validation?: Awaited<ReturnType<typeof loadValidation>>;
   shadow?: ShadowResearchSession;
+  guardedSpot?: boolean;
+  guardedSessionRunning?: () => boolean;
   allowRemoteNews?: boolean;
   prioritized?: () => readonly BinanceInstrumentId[];
   clock?: () => number;
@@ -144,8 +147,9 @@ export class ResearchWorkspace {
       const result = [...this.results].reverse().find((row) => row.instrumentId === detail.id && row.interval === detail.series.interval &&
         row.strategyId === id && row.version === "1" && row.state === "completed" && row.source === "recorded" &&
         (row.folds.at(-1)?.through ?? Infinity) <= at && detail.series.source !== "demo");
-      return evaluateStrategy(id, detail.id, detail.series.interval, at, frame,
+      const decision = evaluateStrategy(id, detail.id, detail.series.interval, at, frame,
         result?.outOfSample?.unresolved ? undefined : result?.directions ?? undefined);
+      return decision.decision === "conditional" && frame ? { ...decision, expiresAt: frame.validUntil } : decision;
     });
   }
 
@@ -162,10 +166,24 @@ export class ResearchWorkspace {
       if (approval.id !== id || approval.expiresAt <= at) return [];
       const frame = this.current(id, at, approval.interval);
       const candidate = evaluateStrategy(approval.strategy, id, approval.interval, at, frame);
-      return candidate.side === "BUY" && candidate.entry && candidate.confirmedAt !== null
-        ? [{ id: approval.id, interval: approval.interval, strategy: approval.strategy, expiresAt: approval.expiresAt,
+      return frame && candidate.side === "BUY" && candidate.entry && candidate.confirmedAt !== null
+        ? [{ id: approval.id, interval: approval.interval, strategy: approval.strategy, expiresAt: Math.min(approval.expiresAt, frame.validUntil),
           evidence: approval.evidence, price: candidate.entry, confirmedAt: candidate.confirmedAt }] : [];
     });
+  }
+
+  guardedSpotEntries(id: BinanceInstrumentId, at: number): ReturnType<ResearchWorkspace["approvedSpot"]> {
+    const scope = guardedSpotScope;
+    if (!this.settings.guardedSpot || id !== scope.instrumentId || !this.isEligible(id)) return [];
+    const frame = this.current(id, at, scope.interval);
+    const candidate = evaluateStrategy(scope.strategy, id, scope.interval, at, frame);
+    if (!frame || candidate.decision !== "conditional" || candidate.side !== "BUY" || !candidate.entry ||
+        candidate.confirmedAt === null) return [];
+    return [{ id, interval: scope.interval, strategy: scope.strategy, expiresAt: frame.validUntil,
+      evidence: JSON.stringify({ reason: candidate.reason, candleThrough: frame.confirmedAt, rangeHigh: frame.rangeHigh,
+        closedPrice: frame.price, relativeVolume: frame.volume, emaSlopeBps: frame.slope, regime: frame.regime,
+        higher: frame.higher, atrBps: frame.atrBps, spreadBps: frame.book.spread, framedAt: frame.at }),
+      price: candidate.entry, confirmedAt: candidate.confirmedAt }];
   }
 
   managesSpot(id: BinanceInstrumentId): boolean {
@@ -225,6 +243,18 @@ export class ResearchWorkspace {
 
   private async screenOnce() {
     const generation = this.frameGeneration;
+    if (this.settings.guardedSpot) {
+      const id = guardedSpotScope.instrumentId;
+      const detail = await this.settings.market.detail(id, guardedSpotScope.interval, undefined, { context: "5m" });
+      this.shutdown.signal.throwIfAborted();
+      if (generation !== this.frameGeneration) return;
+      const signal = detail && this.observe(detail, true).find((item) => item.strategyId === guardedSpotScope.strategy);
+      const key = `${id}:${guardedSpotScope.strategy}`;
+      if (signal) this.signals.set(key, signal); else this.signals.delete(key);
+      this.latestScreen = { eligible: Number(this.isEligible(id)), checked: 1, detailed: Number(Boolean(detail)),
+        asOf: this.clock(), signals: [] };
+      return;
+    }
     const query = { search: "", product: "all", eligibility: "eligible", page: this.page } as const;
     const page = await this.settings.market.screen(this.settings.catalogue(query), "all", true);
     this.shutdown.signal.throwIfAborted();
@@ -319,9 +349,11 @@ export class ResearchWorkspace {
   snapshot(includeValidation = true): ResearchWorkspaceView {
     const now = this.clock();
     const signals = [...this.signals.values()].map((entry) => {
-      if (now - entry.at <= 15_000) return entry;
+      const expired = now >= (entry.expiresAt ?? entry.at + 15_000);
+      const inactive = entry.decision === "conditional" && this.settings.guardedSessionRunning?.() === false;
+      if (!expired && !inactive) return entry;
       return { ...entry, side: null, entry: null, stop: null, target: null, rank: null, expectedNet: null,
-        decision: "abstain" as const, reason: "Detailed evidence expired." };
+        decision: "abstain" as const, reason: expired ? "Detailed evidence expired." : "Guarded research session is closed to entries." };
     }).sort((a, b) => b.rank !== null && a.rank !== null ? new Decimal(b.rank).cmp(a.rank) :
       Number(b.rank !== null) - Number(a.rank !== null) || Number(b.decision === "conditional") - Number(a.decision === "conditional"));
     const validation = includeValidation ? this.settings.validation : undefined;

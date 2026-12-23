@@ -4,9 +4,13 @@ import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { EngineDatabase } from "../persistence/database.js";
+import type { SpotMarket } from "../market/market-discovery.js";
+import type { PriceLevel } from "../orderbook/order-book.js";
+import { guardedSpotScope } from "../research/guarded-spot-profile.js";
 
 const applicationId = 1_095_918_169;
-const schema = { applicationId, migrations: [{
+const researchApplicationId = 1_095_918_171;
+const spotSchema = (applicationId: number) => ({ applicationId, migrations: [{
   version: 1, name: "spot_paper_positions", up(database: EngineDatabase["connection"]) {
     database.pragma(`application_id = ${applicationId}`);
     database.exec(`
@@ -39,7 +43,15 @@ const schema = { applicationId, migrations: [{
       symbol, json_extract(payload, '$.strategyId'), json_extract(payload, '$.researchAt')
     ) WHERE json_extract(payload, '$.researchAt') IS NOT NULL`);
   },
-}] };
+}] });
+const schema = spotSchema(applicationId);
+const researchSchema = spotSchema(researchApplicationId);
+researchSchema.migrations.push({ version: 4, name: "guarded_spot_fill_evidence", up(database) {
+  database.exec(`CREATE TABLE spot_research_fill_receipts (
+    fill_id INTEGER PRIMARY KEY REFERENCES spot_fills(id),
+    payload TEXT NOT NULL CHECK(json_valid(payload))
+  ) STRICT;`);
+} });
 
 export interface SpotPosition {
   id: number;
@@ -63,6 +75,8 @@ export interface SpotPosition {
   exitReason: string | null;
   researchAt?: number;
   researchInterval?: TerminalInterval;
+  guardedResearch?: { receipt: string; sha256: string; conditionalPrice: string; evidence: string };
+  dust?: { quantity: string; costBasis: string; step: string };
 }
 
 export interface SpotFill {
@@ -74,6 +88,7 @@ export interface SpotFill {
   update: number;
   session: string;
   reason: string;
+  proof?: { bookObservedAt: number; market: SpotMarket; levels: readonly PriceLevel[]; partial: boolean };
 }
 
 export interface SpotState { budget: string; cash: string; realized: string; fees: string; control: "stopped" | "armed" | "latched" }
@@ -87,9 +102,9 @@ function exitAmounts(base: string, before: Decimal, basis: Decimal, fill: Pick<S
   return { remaining, proceeds, basisUsed };
 }
 
-export function openSpotPaperDatabase(path: string): EngineDatabase {
+export function openSpotPaperDatabase(path: string, research = false): EngineDatabase {
   if (!path.trim() || path.trim() === ":memory:") throw new Error("Spot paper requires an isolated file-backed ledger.");
-  return new EngineDatabase({ path, schema });
+  return new EngineDatabase({ path, schema: research ? researchSchema : schema });
 }
 
 export class SpotPaperLedger {
@@ -97,9 +112,15 @@ export class SpotPaperLedger {
   private state: SpotState;
   private total: number;
   private daily?: TerminalDailyActivity;
+  private dust = new Decimal(0);
+  private closedCount = 0;
+  private closedNet = new Decimal(0);
+  private readonly research: boolean;
 
   constructor(private readonly database: EngineDatabase, budget: string, readOnly = false) {
     const amount = validateMaximumSafetyCapitalLimit(budget).toFixed();
+    this.research = database.connection.pragma("application_id", { simple: true }) === researchApplicationId;
+    if (this.research && amount !== guardedSpotScope.budget) throw new Error("Guarded research ledger requires exactly 20 USDT.");
     const existing = database.connection.prepare("SELECT budget, cash, realized, fees, control FROM spot_account").get() as SpotState | undefined;
     if (!existing && readOnly) throw new Error("Spot paper ledger has no existing account to preview.");
     if (!existing) {
@@ -113,7 +134,7 @@ export class SpotPaperLedger {
     let count = 0;
     const fillHistory = database.connection.prepare(`SELECT side, quantity, notional, fee_asset, fee_amount, fee_quote, observed_at
       FROM spot_fills WHERE position_id = ? ORDER BY id`);
-    for (const raw of database.connection.prepare("SELECT id, symbol, open, payload FROM spot_positions").iterate() as Iterable<{
+    for (const raw of database.connection.prepare("SELECT id, symbol, open, payload FROM spot_positions ORDER BY id").iterate() as Iterable<{
       id: number; symbol: string; open: number; payload: string;
     }>) {
       const position = JSON.parse(raw.payload) as SpotPosition;
@@ -128,6 +149,14 @@ export class SpotPaperLedger {
           (raw.open ? exitedAt !== null || !new Decimal(costBasis).gt(0) :
             !Number.isSafeInteger(exitedAt) || exitedAt! < enteredAt || !exitReason || !new Decimal(costBasis).isZero())) {
         throw new Error("Spot position accounting failed restart validation.");
+      }
+      this.verifyResearchPosition(position);
+      if (position.dust) {
+        const residual = new Decimal(position.dust.quantity);
+        const basis = new Decimal(position.dust.costBasis);
+        if (raw.open || !this.canRetainDust(residual, new Decimal(position.dust.step)) ||
+            !basis.isFinite() || basis.lte(0) || basis.gte(entryCost)) throw new Error("Guarded research residual did not reconcile.");
+        this.dust = this.dust.plus(residual);
       }
       restoreBinanceSpotFee(position.fee, position.symbol);
       const base = position.symbol.split("/")[0];
@@ -162,9 +191,14 @@ export class SpotPaperLedger {
         }
         if (inventory.lt(0)) throw new Error("Spot fill history overdraws inventory.");
       }
-      if (!debit.eq(entryCost) || !credits.eq(proceeds) || !feeTotal.eq(position.fees) || !inventory.eq(quantity) ||
+      if (!debit.eq(entryCost) || !credits.eq(proceeds) || !feeTotal.eq(position.fees) ||
+          !inventory.eq(new Decimal(quantity).plus(position.dust?.quantity ?? 0)) ||
           (exitedAt !== null && priorTime !== exitedAt)) throw new Error("Spot fills and position accounting disagree on restart.");
       if (raw.open) this.active.set(position.symbol, position);
+      else {
+        this.closedCount++;
+        this.closedNet = this.closedNet.plus(position.realized);
+      }
       cash = cash.minus(entryCost).plus(proceeds);
       realized = realized.plus(position.realized);
       fees = fees.plus(position.fees);
@@ -173,6 +207,8 @@ export class SpotPaperLedger {
     if (cash.lt(0) || !cash.eq(this.state.cash) || !realized.eq(this.state.realized) || !fees.eq(this.state.fees)) {
       throw new Error("Spot account failed restart reconciliation.");
     }
+    if (this.research && database.connection.prepare(`SELECT 1 FROM spot_fills f LEFT JOIN spot_research_fill_receipts r
+      ON r.fill_id=f.id WHERE r.fill_id IS NULL LIMIT 1`).get()) throw new Error("Guarded research ledger has a missing fill receipt.");
     this.total = count;
   }
 
@@ -181,6 +217,36 @@ export class SpotPaperLedger {
   openPositions(): Iterable<SpotPosition> { return this.active.values(); }
   get openCount(): number { return this.active.size; }
   get count(): number { return this.total; }
+  get researchDust(): string { return this.dust.toFixed(); }
+  closedResults() { return { closed: this.closedCount, net: this.closedNet.toFixed() }; }
+
+  guardedEvidence(id: number) {
+    if (!this.research) throw new Error("This ledger is not guarded research.");
+    const position = this.position(id);
+    if (!position?.guardedResearch) throw new Error("No guarded research position with that ID.");
+    const fills = this.database.connection.prepare(`SELECT f.side, f.observed_at, f.book_update, f.book_session,
+      f.quantity, f.notional, f.fee_asset, f.fee_amount, f.fee_quote, f.reason, r.payload
+      FROM spot_fills f JOIN spot_research_fill_receipts r ON r.fill_id=f.id WHERE f.position_id=? ORDER BY f.id`)
+      .all(id) as ({ payload: string } & Record<string, unknown>)[];
+    return { position, fills: fills.map(({ payload, ...fill }) => ({ ...fill, depthReceipt: JSON.parse(payload) as SpotFill["proof"] })),
+      account: this.account(), results: this.closedResults(), dustBtc: this.researchDust };
+  }
+
+  canRetainDust(residual: Decimal, step: Decimal): boolean {
+    return this.research && residual.isFinite() && residual.gt(0) && step.isFinite() && step.gt(0) && residual.lt(step);
+  }
+
+  private verifyResearchPosition(position: Omit<SpotPosition, "id">): void {
+    const evidence = position.guardedResearch;
+    if (this.research !== Boolean(evidence) || (!this.research && position.dust) || (this.research && (
+      position.symbol !== guardedSpotScope.symbol || position.strategyId !== "research:breakout@1" ||
+      position.strategyVersion !== "1" || position.researchInterval !== "1m" ||
+      !Number.isSafeInteger(position.researchAt) || position.researchAt! > position.enteredAt || position.researchAt! <= 0 ||
+      !evidence || !/^spot-catalogue-[\dTZ-]+\.receipts\.json$/.test(evidence.receipt) ||
+      !/^[a-f0-9]{64}$/.test(evidence.sha256) || !new Decimal(evidence.conditionalPrice).gt(0) || !evidence.evidence))) {
+      throw new Error("Spot position evidence does not match its ledger profile.");
+    }
+  }
 
   saveControl(control: SpotState["control"]): void {
     if (control === this.state.control) return;
@@ -269,12 +335,16 @@ export class SpotPaperLedger {
         basis = basis.minus(basisUsed);
         if (fill.observed_at >= start) net = net.plus(proceeds).minus(basisUsed);
       }
+      if (position.dust && position.exitedAt !== null && position.exitedAt >= start && position.exitedAt < end) {
+        net = net.minus(position.dust.costBasis);
+      }
     }
     return this.daily = { utcDate, total, profitable, losing, realizedNetPnl: net.toFixed(),
       winRate: total ? new Decimal(profitable).div(total).mul(100).toFixed(2) : null };
   }
 
   enter(position: Omit<SpotPosition, "id">, fill: SpotFill, exposure: Decimal): void {
+    this.verifyResearchPosition(position);
     let committed = new Decimal(position.entryCost);
     for (const { costBasis } of this.active.values()) committed = committed.plus(costBasis);
     if (fill.side !== "buy" || this.state.control !== "armed" || this.active.has(position.symbol) ||
@@ -284,18 +354,24 @@ export class SpotPaperLedger {
     this.commit({ ...position, id: 0 }, fill, new Decimal(position.entryCost).neg());
   }
 
-  exit(position: SpotPosition, fill: SpotFill): void {
+  exit(position: SpotPosition, fill: SpotFill, step?: Decimal): void {
     if (fill.side !== "sell" || this.state.control === "stopped" || this.active.get(position.symbol)?.id !== position.id) {
       throw new Error("Spot exit requires the current open position and active protection.");
     }
     const basis = new Decimal(position.costBasis);
     const { remaining, proceeds, basisUsed } = exitAmounts(position.symbol.split("/")[0]!, new Decimal(position.quantity), basis, fill);
-    this.commit({ ...position, quantity: remaining.toFixed(), costBasis: basis.minus(basisUsed).toFixed(),
+    // A completed legal sell may leave only sub-grid base commission residue. Retain it at zero realizable value.
+    const dust = step && fill.proof?.partial === false && this.canRetainDust(remaining, step)
+      ? { quantity: remaining.toFixed(), costBasis: basis.minus(basisUsed).toFixed(), step: step.toFixed() } : undefined;
+    const used = dust ? basis : basisUsed;
+    const closed = remaining.isZero() || Boolean(dust);
+    this.commit({ ...position, quantity: closed ? "0" : remaining.toFixed(), costBasis: basis.minus(used).toFixed(),
       proceeds: new Decimal(position.proceeds).plus(proceeds).toFixed(),
-      realized: new Decimal(position.realized).plus(proceeds).minus(basisUsed).toFixed(),
+      realized: new Decimal(position.realized).plus(proceeds).minus(used).toFixed(),
       fees: new Decimal(position.fees).plus(fill.fee.quoteValue).toFixed(),
-      exitReason: fill.reason, exitedAt: remaining.isZero() ? fill.time : null,
-    }, fill, proceeds, proceeds.minus(basisUsed));
+      exitReason: fill.reason, exitedAt: closed ? fill.time : null, ...(dust && { dust }),
+    }, fill, proceeds, proceeds.minus(used));
+    if (dust) this.dust = this.dust.plus(dust.quantity);
   }
 
   private commit(position: SpotPosition, fill: SpotFill, cashDelta: Decimal, pnl = new Decimal(0)): void {
@@ -308,17 +384,29 @@ export class SpotPaperLedger {
         position.id = Number(db.prepare("INSERT INTO spot_positions(symbol, open, payload) VALUES (?, 1, '{}')").run(position.symbol).lastInsertRowid);
       }
       db.prepare("UPDATE spot_positions SET open = ?, payload = ? WHERE id = ?").run(Number(open), JSON.stringify(position), position.id);
-      db.prepare(`INSERT INTO spot_fills (position_id, side, observed_at, book_update, book_session, quantity, notional,
+      const result = db.prepare(`INSERT INTO spot_fills (position_id, side, observed_at, book_update, book_session, quantity, notional,
         fee_asset, fee_amount, fee_quote, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(position.id, fill.side, fill.time, fill.update, fill.session, fill.quantity, fill.notional,
           fill.fee.asset, fill.fee.amount, fill.fee.quoteValue, fill.reason);
+      if (this.research) {
+        const proof = fill.proof;
+        if (!proof || proof.market.symbol !== position.symbol || !proof.levels.length || proof.levels.length > 12 ||
+            !Number.isSafeInteger(proof.bookObservedAt) || proof.bookObservedAt > fill.time || fill.time - proof.bookObservedAt > 2_000) {
+          throw new Error("Guarded research fill requires a fresh scoped depth receipt.");
+        }
+        db.prepare("INSERT INTO spot_research_fill_receipts VALUES (?, ?)").run(result.lastInsertRowid, JSON.stringify(proof));
+      }
       db.prepare("UPDATE spot_account SET cash = ?, realized = ?, fees = ? WHERE id = 1").run(next.cash, next.realized, next.fees);
       return position;
     });
     this.state = next;
     if (!isEntry) this.daily = undefined;
     if (open) this.active.set(saved.symbol, saved);
-    else this.active.delete(saved.symbol);
+    else {
+      this.active.delete(saved.symbol);
+      this.closedCount++;
+      this.closedNet = this.closedNet.plus(saved.realized);
+    }
     if (isEntry) this.total++;
   }
 }

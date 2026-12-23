@@ -21,6 +21,7 @@ export interface ResearchSignal {
   strategyId: ResearchStrategyId;
   version: string;
   at: number;
+  expiresAt?: number;
   confirmedAt: number | null;
   side: ResearchSide | null;
   entry: string | null;

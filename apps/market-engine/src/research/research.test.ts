@@ -91,6 +91,29 @@ it("traverses every eligible catalogue row with bounded detail and preserves ope
   } finally { await workspace.close(); }
 });
 
+it("removes guarded decision levels immediately on drain or earlier market evidence expiry", async () => {
+  let now = start;
+  let running = true;
+  const decision = { ...evaluateStrategy("breakout", id, "1m", start, frame), expiresAt: frame.validUntil };
+  const intelligence = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const fixture = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 }).rows[0]!;
+  const detail = await intelligence.detail(fixture.id, "1m");
+  expect(detail).toBeTruthy();
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue: binanceCatalogueFixture, guardedSpot: true,
+    guardedSessionRunning: () => running, clock: () => now,
+    market: { detail: async () => detail, screen: async (page) => page } });
+  vi.spyOn(workspace, "observe").mockReturnValue([decision]);
+  try {
+    await workspace.screen();
+    expect(workspace.snapshot().screen?.signals[0]).toMatchObject({ decision: "conditional", entry: "100" });
+    running = false;
+    expect(workspace.snapshot().screen?.signals[0]).toMatchObject({ decision: "abstain", side: null, entry: null, stop: null, target: null });
+    running = true;
+    now = frame.validUntil;
+    expect(workspace.home().signals[0]).toMatchObject({ decision: "abstain", reason: "Detailed evidence expired.", entry: null });
+  } finally { await workspace.close(); }
+});
+
 function tape(product = id, count = 108) {
   const offsets = [0, 0.3, 0.6, 1.2, 1.05, 2.2, 3.3, 3.5];
   const funding = product === future;

@@ -84,10 +84,11 @@ function activeFilterValue(value: string | undefined): string | undefined {
 // BINANCE SPOT MARKET DISCOVERY
 // ========================================
 
-export async function fetchBinanceMarkets(signal?: AbortSignal): Promise<SpotMarket[]> {
+export async function fetchBinanceMarkets(signal?: AbortSignal, symbol?: string): Promise<SpotMarket[]> {
+  if (symbol && !/^[A-Z0-9]{2,20}$/.test(symbol)) throw new Error("Invalid Binance Spot discovery symbol.");
   // Request the same trading rows without the account permission arrays this reader never consumes.
   const data = await fetchJson<BinanceExchangeInfo>(
-    "https://api.binance.com/api/v3/exchangeInfo?symbolStatus=TRADING&showPermissionSets=false",
+    `https://api.binance.com/api/v3/exchangeInfo?${symbol ? `symbol=${symbol}` : "symbolStatus=TRADING"}&showPermissionSets=false`,
     signal,
   );
 
