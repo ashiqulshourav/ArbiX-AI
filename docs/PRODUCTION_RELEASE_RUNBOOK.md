@@ -4,11 +4,10 @@ Production files go outside the Development checkout under `ArbiX-Production\rel
 
 ## Stage and verify
 
-From the Development checkout, use the canonical dashboard preparation command only if the verified bundle is stale. Stage a new immutable version with the existing dependencies. The staging command prints the exact folder.
+From the Development checkout, verify the canonical dashboard and prepare it only if its bundle is stale. Stage a new immutable version with the existing dependencies. The staging command prints the exact folder. [Bundle verification](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
 
 ```powershell
 Push-Location .\apps\market-engine
-node --import tsx src/api/prepare-paper03-dashboard.ts --verify
 node --import tsx src/api/stage-production.ts 0.1.0-rc.1
 Pop-Location
 ```

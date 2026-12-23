@@ -43,7 +43,7 @@ For a first-party publication RSS feed declare `rssTopics` as a list of `{ "phra
 
 A normalized receipt file has `version: 1` and an `events` array. Each event includes `title`, original `url`, `publishedAt`, `observedAt`, `verifiedAt`, `verified: true`, an auditable `verificationRef`, scoped `instruments` and `relevance` (`direct` or `market-wide`). Millisecond UTC timestamps must be ordered. Optional `sentiment` is `positive`, `negative`, `neutral` or `mixed`, with `uncertainty` of `low`, `medium`, `high` or `unknown`. Preserve unavailable sentiment where a source or reviewer cannot support it. First-party remote entries become visible to replay at retrieval time. Reviewed local receipts become visible at their recorded verification time. Strategy context requires publication within 24 hours of the decision. Individual stale, future or unverified receipts do not authorize a decision.
 
-The app accepts at most 32 configured sources and rotates through up to four per refresh. A remote source has a five-minute cooldown, conditional requests where validators are available, and a five-second timeout. The normal response or receipt limit is 384 KiB. NVIDIA has a measured feed size above that limit and a fixed 576 KiB budget. The app retains 1,000 deduplicated receipts with up to 25 current dashboard rows. Source failures appear as unavailable. The pre-existing reviewed adverse rule remains limited to legacy configured evidence. Global intelligence is advisory.
+The app accepts at most 32 configured sources and rotates through up to four per refresh. A remote source has a five-minute cooldown, conditional requests where validators are available, and a five-second timeout. The normal response or receipt limit is 384 KiB. NVIDIA has a measured feed size above that limit and a fixed 576 KiB budget. The app retains 1,000 deduplicated receipts with up to 25 current dashboard rows. Source failures appear as unavailable. The adverse-news rule uses reviewed receipts configured directly in the research manifest, outside the Global News registry. Global intelligence is advisory.
 
 ### Global Crypto & Technology Intelligence
 
@@ -140,12 +140,11 @@ node --import tsx src/research/shadow-paper-cli.ts archive $archive ETHUSDT 2026
 
 Declare the instruments and report paths in `validation-plan.json` before inspecting outcomes. A version 1 plan contains `instruments` with product-qualified Spot IDs, `historical` with `instrumentId`, UTC `day` and relative report `path`, and `shadow` with `instrumentId` and relative `path` to each session's `shadow-latest.json`. Include every planned window. The index counts missing files, rejects inconsistent scope, duplicate fingerprints and overlapping same-instrument windows, and takes only one report from each shadow tape. An open shadow's costs stay outside closed expectancy. The priority score requires at least two held-out windows, ten closed trades, positive aggregate net and resolved held-out exposure. It divides closed net expectancy by worst sampled window drawdown with a 0.01 USDT floor. This only orders research for review.
 
-From the checkout root, use the saved Development plan and verified dashboard bundle.
+From the checkout root, use the saved Development plan and a current verified dashboard bundle. [Bundle verification](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
 
 ```powershell
 Push-Location apps/market-engine
 node --import tsx src/research/shadow-paper-cli.ts index ../../tmp/final-strategy-plan
-node --import tsx src/api/prepare-paper03-dashboard.ts --verify
 Pop-Location
 $env:ARBIX_RESEARCH_VALIDATION_PATH = (Resolve-Path 'tmp/final-strategy-plan/validation-index.json').Path
 .\scripts\Start-Arbix.ps1 -Preview

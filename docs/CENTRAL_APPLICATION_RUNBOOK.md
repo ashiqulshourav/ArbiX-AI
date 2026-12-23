@@ -1,18 +1,10 @@
 # Central application operator runbook
 
-ArbiX uses one Windows launcher, one loopback listener on **127.0.0.1:5173**, and one dashboard/API origin. The fixture preview opens no financial ledger. The optional Spot profile opens only its explicit Spot ledger. Use the current checkout from Development and keep Production artifacts and state separate.
+ArbiX uses one Windows launcher, one loopback listener on **127.0.0.1:5173**, and one dashboard/API origin. The fixture preview opens no financial ledger. The optional Binance Spot and USDⓈ-M Futures profiles each open their explicitly configured ledger. Use the current checkout from Development and keep Production artifacts and state separate.
 
-## One-time cutover
+## Close the existing session
 
-1. Identify the running listeners in PowerShell:
-
-   ```powershell
-   netstat -ano -p tcp | Select-String '127\.0\.0\.1:(5173|5174|5175)\s+.*LISTENING'
-   ```
-
-   At the consolidation checkpoint, user account **HP** owned both Node listeners. PID **10160** was the existing 5173 ArbiX launcher and owned the writer marker at `apps/market-engine/data/arbix.sqlite.writer.lock`. PID **16996** was the 5174 Vite `terminal-preview` process. Port 5175 was free. The 5173 status read reported STOPPED, zero active and unresolved executions, and automation disabled. Recheck the PIDs and status before closing anything.
-2. In the original 5173 launcher terminal, press **Enter** once the engine is safely STOPPED. Wait for the API and SQLite close confirmation. If an engine is running, use its existing Stop and recovery controls first. Keep an unresolved ledger and its reservations intact if shutdown reports an error.
-3. In the original 5174 preview terminal, press **Ctrl+C**. If a later 5175 fixture preview is running, close it the same way in its own terminal. Repeat the listener check and verify that the original launcher released its writer marker. An absent process with an existing marker requires the documented, explicit recovery procedure. [Writer ownership](SAFETY_INVARIANTS.md#writer-ownership)
+If a launcher already owns port 5173, use its original terminal. For an active paper session, stop new entries and wait for **SAFE TO EXIT** before pressing Enter. Confirm the launcher reports closure and releases the ledger writer. If the session requires recovery, retain its ledger and follow the current reconciliation procedure. [Trading sessions](TRADING_SESSION_RUNBOOK.md#read-status-and-stop) · [Writer ownership](SAFETY_INVARIANTS.md#writer-ownership)
 
 ## Prepare and launch
 
@@ -22,7 +14,7 @@ From the checkout root, verify the prepared dashboard after the old sessions clo
 pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts --verify
 ```
 
-If verification reports a missing or stale bundle, run the same preparation command once without `--verify`. It reuses compatible staged output if available. Launch only after the bundle passes verification.
+The preparation command shown above is the current Binance-only bundle verifier. If verification reports a missing or stale bundle, run the same command once without `--verify`. It reuses compatible staged output if available. Launch only after the bundle passes verification.
 
 ```powershell
 .\scripts\Start-Arbix.ps1 -Preview

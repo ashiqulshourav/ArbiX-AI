@@ -2,7 +2,9 @@
 
 ## Product boundary
 
-ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under development. The unified terminal has offline evidence for operator-controlled paper sessions, aggregate portfolio risk and confirmation-time strategy research. An explicit Start, independently configured automation, separate ledgers, durable protection and the combined USD 50 hard ceiling apply. Binance native execution contracts are fixture-only and the live gate is build-locked. Supervised market acceptance, validated strategy performance and Production packaging remain pending. Treat archived cross-exchange tools and PAPER-03 / OPS-02 results as historical research and recovery material. Preserve their ledgers, receipts, migrations and rollback references. [Project master](docs/PROJECT_MASTER.md) · [Product roadmap](docs/DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. The unified terminal has offline evidence for operator-controlled paper sessions, aggregate portfolio risk and confirmation-time strategy research. An explicit Start, independently configured automation, separate ledgers, durable protection and the combined USD 50 hard ceiling apply. Binance native execution contracts are fixture-only and live execution is build-locked. Supervised paper execution, validated strategy performance and populated-state Production acceptance remain pending. [Project master](docs/PROJECT_MASTER.md) · [Product roadmap](docs/DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+
+Use the active guides for all current launches and acceptance. `docs/archive/` contains historical evidence and rollback references only. Preserve archived ledgers, receipts and migrations. Use a separately approved matching checkout and backup for historical recovery. [Historical archive](docs/archive/README.md)
 
 ## Before changing the repository
 
@@ -16,7 +18,7 @@ ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under dev
 
 - Add focused coverage when the task or a regression requires it. Run the relevant checks with the documented commands. Diagnose failed tests and keep the safety checks intact. [Testing and acceptance](docs/TESTING_AND_ACCEPTANCE.md)
 - Record the commands actually run, their results, the commit or working state tested, and any omissions. Report assumptions, blockers, and unfinished work. Mark a phase complete only when its stated acceptance criteria have been met.
-- Label implemented, offline-verified, real-market-verified and planned work explicitly. Fixtures belong to DEMO DATA. A public market-data check establishes only what was observed, and a historical multi-venue result cannot certify a Binance-only flow.
+- Label implemented, offline-verified, real-market-verified and planned work explicitly. Fixtures belong to DEMO DATA. Acceptance applies only to the tested product, workflow and evidence scope.
 - After each meaningful implementation task, update the affected documents. Reconcile the registry, append a log entry, refresh the handoff, and update roadmap status when applicable. Completion requires implementation, verification, and the relevant documentation updates. [Feature registry](docs/FEATURE_REGISTRY.md) · [Development log](docs/DEVELOPMENT_LOG.md) · [Current handoff](docs/CURRENT_HANDOFF.md)
 
 ## Workspace and publication

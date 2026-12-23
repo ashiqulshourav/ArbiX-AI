@@ -8,7 +8,7 @@ Use the existing Development launcher and a separately reviewed paper manifest. 
 | --- | --- |
 | `ARBIX_FUTURES_PAPER` | Set to `1` to open the configured Futures paper ledger. Default is `0`. |
 | `ARBIX_FUTURES_PAPER_AUTOMATION` | Set to `1` only for an approved paper session. Default is `0`. Start still requires operator action. |
-| `ARBIX_FUTURES_PAPER_DB` | File-backed Development ledger. Use a dedicated path outside the Spot and historical arbitrage ledgers. |
+| `ARBIX_FUTURES_PAPER_DB` | File-backed Development ledger. Use a dedicated Futures path and preserve existing ledger files. |
 | `ARBIX_FUTURES_PAPER_BUDGET` | Explicit positive Futures allocation in USDT. The ledger must reopen with its original budget. |
 | `ARBIX_FUTURES_PAPER_MANIFEST` | File path for the reviewed JSON described below. Keep this file in local Development state. |
 | `ARBIX_SPOT_PAPER_BUDGET` | Explicit Spot allocation when using both profiles. A previously initialized Spot ledger must match its original budget. Use a separately approved fresh ledger to test a different allocation. |

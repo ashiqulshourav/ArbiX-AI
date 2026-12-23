@@ -1,3 +1,5 @@
+> **Historical record.** This document is outside the active Binance-only product. Use its recorded checkpoint for evidence and isolated rollback review. [Archive index](README.md)
+
 # Paper Execution Reliability
 
 ## 1. Purpose

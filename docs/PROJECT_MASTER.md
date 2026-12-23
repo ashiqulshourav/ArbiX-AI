@@ -41,7 +41,7 @@ The unified research projection now reports separate Spot BUY/SELL and USDⓈ-M 
 
 The separately authorized Development BTC breakout v1 pilot collects guarded Spot paper evidence on an isolated 20 USDT ledger. Its individual cases are eligible for independent inspection. The approved strategy thresholds, approved ledger and live gate stay separate. [Research operator procedure](TRADING_SESSION_RUNBOOK.md#supervised-btc-guarded-paper-research)
 
-The earlier cross-exchange product is retired from the terminal. Historical ACC-01, OPS-01, PAPER-03 and OPS-02 verdicts retain their original scope, dates and results. PAPER-03 execution and extended OPS-02 acceptance were unresolved in that scope. Both are superseded as Binance-only product gates. Keep archived source checkpoints, ledgers, recovery procedures and acceptance receipts available. [Archived operator reference](LEGACY_ARBITRAGE_REFERENCE.md) · [Testing and acceptance](TESTING_AND_ACCEPTANCE.md)
+Binance Spot and USDⓈ-M Futures are the only product integrations. Current acceptance uses product-scoped Binance evidence. Preserve archived checkpoints, ledgers, recovery references and original verdicts in their original scope. [Historical archive](archive/README.md) · [Current acceptance](TESTING_AND_ACCEPTANCE.md)
 
 ## Documentation ownership
 

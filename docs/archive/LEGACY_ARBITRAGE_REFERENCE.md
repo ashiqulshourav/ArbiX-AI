@@ -1,6 +1,8 @@
+> **Historical record.** This document is outside the active Binance-only product. Use its recorded checkpoint for evidence and isolated rollback review. [Archive index](README.md)
+
 # Archived cross-exchange reference
 
-These instructions describe the retired product through checkpoint `d2e5718`. They preserve prior command and architecture context. Use a matching historical checkout and keep the original ledgers and receipts protected. The [Binance-only README](../README.md) describes the active product. PAPER-03 and OPS-02 verdicts remain historical.
+This record describes the retired product through checkpoint `d2e5718`. Commands are historical evidence for a separately authorized recovery on a matching checkout. Preserve the original ledgers and receipts. The [Binance-only README](../../README.md) describes the active product. PAPER-03 and OPS-02 verdicts remain historical.
 
 ## Recover archived source
 
@@ -204,7 +206,7 @@ The Phase 6.7 implementation persists capital configuration across restarts.
 ACC-01 capital and persistence integration and OPS-01 emergency control acceptance
 are complete. OPS-02 automated acceptance and local startup recovery passed. The extended public soak awaits operator approval.
 For delivered features, coverage and future approval gates, see the
-[feature registry](FEATURE_REGISTRY.md) and [development roadmap](DEVELOPMENT_ROADMAP.md).
+[feature registry](../FEATURE_REGISTRY.md) and [development roadmap](../DEVELOPMENT_ROADMAP.md).
 
 ## Future Scope
 
@@ -216,7 +218,7 @@ Any future live-trading capability would require separate explicit approval and 
 
 ## On-demand local operation on Windows
 
-For the current product, use the [Binance Spot paper profile](../README.md#binance-spot-paper-profile). The older lifecycle commands and messages in the following arbitrage sections apply to the archived checkout.
+For the current product, use the [Binance Spot paper profile](../../README.md#binance-spot-paper-profile). The older lifecycle commands and messages in the following arbitrage sections apply to the archived checkout.
 
 Install the workspace dependencies once with `pnpm install`. Then run this from the repository root in PowerShell.
 
@@ -266,7 +268,7 @@ Public book changes enqueue a market once. PAPER-01 examines at most one changed
 
 The coordinator ranks both ordered directions at the same base quantity and queues the highest estimated net that passes the existing 0.01 USDT floor and read-only admission checks. Available balances account for active holds. The coordinator repeats admission checks at recheck, and the guarded executor owns reservation and settlement. An unfunded direction cannot consume the trial submission. [Phase 1 verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-1-bidirectional-paper-selection)
 
-Stop, Emergency stop and graceful exit cancel pending rechecks. An unresolved or uncertain outcome pauses automation and preserves committed legs and reservations. Review the engine status and resolve exposure through the existing in-process paper reconciliation and recovery path before restarting. An interrupted ledger keeps its existing recovery and reset requirements. [Safety invariants](SAFETY_INVARIANTS.md) · [PAPER-01 verification](TESTING_AND_ACCEPTANCE.md#paper-01-automated-paper-execution)
+Stop, Emergency stop and graceful exit cancel pending rechecks. An unresolved or uncertain outcome pauses automation and preserves committed legs and reservations. Review the engine status and resolve exposure through the existing in-process paper reconciliation and recovery path before restarting. An interrupted ledger keeps its existing recovery and reset requirements. [Safety invariants](../SAFETY_INVARIANTS.md) · [PAPER-01 verification](TESTING_AND_ACCEPTANCE.md#paper-01-automated-paper-execution)
 
 #### PAPER-02 operator check
 
@@ -282,30 +284,30 @@ Open **Paper Execution Monitor** from the dashboard, or use `/paper-execution`. 
 - Use **Market Economics** to compare both directions at the scanned size. It shows best prices and gross spread, depth-priced cost and proceeds, gross and signed net estimates, both configured fee estimates, fee-only break-even, and the gap to the configured minimum net. Funding is assessed at evaluation against the paper wallet, current allocations and active holds. The best funded estimate can still be a loss.
 - Each direction has a UTC evaluation time and a freshness label. An evaluation without a validated quote leaves its metrics unavailable. Market Economics receives only the existing opted-in coordinator scans. The latest observations and session best stay in memory through Stop and reset on the next Start or process exit.
 - Compare the candidate estimate with the last finalized session's settled paper P&L. Estimated delayed slippage is the signal gross estimate minus the gross estimate at a qualifying recheck. Fill slippage is unavailable for interactive sessions. Both legs show reported fills, fees and residual base exposure. The view prioritizes active and unresolved cycles and shows up to six cycles and six active capital holds.
-- The spot fee table shows buy and sell maker and taker rates, denomination, source, version and evidence status for the monitored pair. Select the published standard estimate explicitly with `$env:ARBIX_SPOT_FEES = 'standard-estimate'`, or load independently checked account rates using the documented JSON format. Missing required fees block PAPER-03 Start. [Fee configuration](SPOT_FEE_CONFIGURATION.md)
+- The spot fee table shows buy and sell maker and taker rates, denomination, source, version and evidence status for the monitored pair. Select the published standard estimate explicitly with `$env:ARBIX_SPOT_FEES = 'standard-estimate'`, or load independently checked account rates using the documented JSON format. Missing required fees block PAPER-03 Start. [Fee configuration](../SPOT_FEE_CONFIGURATION.md)
 - Read cumulative process CPU time, current RSS, uptime and the reported SQLite availability or write-block reason. SQLite status reflects existing runtime checks.
 
 [Monitor verification](TESTING_AND_ACCEPTANCE.md#paper-execution-monitor) · [Market Economics verification](TESTING_AND_ACCEPTANCE.md#paper-execution-market-economics)
 
 ### Read-only dashboard preview
 
-Use `ARBIX_READ_ONLY_PREVIEW=1` with the Windows launcher, a verified dashboard prebuild, and a fresh isolated SQLite ledger. The shared controls show **Read-only preview** and disable **Start**. The API rejects direct Start requests with HTTP 409 before discovery, and PAPER-01 stays disabled even if opted in by the shell. Stop and Emergency stop retain their existing protections. Open `/paper-execution` to inspect the unavailable Market Economics state without opening exchange connections. [Preview launch and shutdown](PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off)
+Use `ARBIX_READ_ONLY_PREVIEW=1` with the Windows launcher, a verified dashboard prebuild, and a fresh isolated SQLite ledger. The shared controls show **Read-only preview** and disable **Start**. The API rejects direct Start requests with HTTP 409 before discovery, and PAPER-01 stays disabled even if opted in by the shell. Stop and Emergency stop retain their existing protections. Open `/paper-execution` to inspect the unavailable Market Economics state without opening exchange connections. [Preview launch and shutdown](README.md#retired-operator-guides) (`PAPER_03_OPERATOR_RUN.md#preview-the-dashboard-with-feeds-off`)
 
 ### PAPER-03 bounded public-market trial
 
-Run one supervised Binance/Bybit pair on an isolated paper ledger. BTC/USDT remains the default with `ARBIX_PAPER_03_BTC_MARK_USDT`. For ETH, set `ARBIX_PAPER_03_PAIR=ETH/USDT` and `ARBIX_PAPER_03_ETH_MARK_USDT` to the corresponding public reference price. Use only the mark for the selected pair. The launcher fixes the pair for the session, caps allocation at 40 USDT, and requires compatible venue rules and funded size before opening feeds. It opens **STOPPED**. Explicit automation opt-in and dashboard **Start** are required. The trial permits one guarded submission and requests **Stop** after 90 seconds, including discovery time. [Operator procedure](PAPER_03_OPERATOR_RUN.md)
+Run one supervised Binance/Bybit pair on an isolated paper ledger. BTC/USDT remains the default with `ARBIX_PAPER_03_BTC_MARK_USDT`. For ETH, set `ARBIX_PAPER_03_PAIR=ETH/USDT` and `ARBIX_PAPER_03_ETH_MARK_USDT` to the corresponding public reference price. Use only the mark for the selected pair. The launcher fixes the pair for the session, caps allocation at 40 USDT, and requires compatible venue rules and funded size before opening feeds. It opens **STOPPED**. Explicit automation opt-in and dashboard **Start** are required. The trial permits one guarded submission and requests **Stop** after 90 seconds, including discovery time. [Operator procedure](README.md#retired-operator-guides) (`PAPER_03_OPERATOR_RUN.md`)
 
 The trial uses one immutable scope for discovery, rules refresh, books, candidate selection, and the monitor. Only the selected symbol on Binance and Bybit is enrolled, with one connection per venue. Market Economics reports the latest freshness and funding at evaluation for both routes, and retains one best funded estimate for the session. [Phase 2 verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-2-scoped-paper-session)
 
-For a separately approved trial, set `ARBIX_PAPER_03_FUNDING=bidirectional` with a new isolated ledger. The selected profile seeds both venues with USDT and the base asset within the 40 USDT marked budget. It evaluates up to three funded shared quantities. The default one-direction profile keeps its existing seed. Both profiles use the explicitly selected fee rates and denominations. [Operator procedure](PAPER_03_OPERATOR_RUN.md#launch-and-check-stopped-after-operator-approval) · [Offline evidence](TESTING_AND_ACCEPTANCE.md#explicit-binance-and-bybit-spot-fees)
+For a separately approved trial, set `ARBIX_PAPER_03_FUNDING=bidirectional` with a new isolated ledger. The selected profile seeds both venues with USDT and the base asset within the 40 USDT marked budget. It evaluates up to three funded shared quantities. The default one-direction profile keeps its existing seed. Both profiles use the explicitly selected fee rates and denominations. [Operator procedure](README.md#retired-operator-guides) (`PAPER_03_OPERATOR_RUN.md#launch-and-check-stopped-after-operator-approval`) · [Offline evidence](TESTING_AND_ACCEPTANCE.md#explicit-binance-and-bybit-spot-fees)
 
 The Phase 3 offline profile exercises all six ordered routes across Binance, Bybit and OKX with one symbol, fixture discovery and fixture adapters. The BTC/USDT public REST check established OKX's base lot rules, market-order cap units and published 0.1% regular taker rate. The instrument-specific quote minimum remains unverified and blocks OKX paper admission. Funding all six directions at the existing sizing targets exceeds the 40 USDT marked inventory budget. The operator launcher uses Binance and Bybit only. [Offline verification](TESTING_AND_ACCEPTANCE.md#multi-exchange-phase-3-offline-okx) · [Public metadata and funding](TESTING_AND_ACCEPTANCE.md#phase-3-okx-btcusdt-public-metadata-verification)
 
-Verify the existing dashboard from the repository root with `pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts --verify`. Omit `--verify` to prepare a missing or stale build, or publish a verified build left staged by a Windows file error. PAPER-03 launch and reopen require a verified receipt from this checkout. Before Start, verify the pair, funding profile and actual Binance and Bybit allocations in the Paper Execution Monitor. [Preparation and status checks](PAPER_03_OPERATOR_RUN.md)
+Verify the existing dashboard from the repository root with `pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts --verify`. Omit `--verify` to prepare a missing or stale build, or publish a verified build left staged by a Windows file error. PAPER-03 launch and reopen require a verified receipt from this checkout. Before Start, verify the pair, funding profile and actual Binance and Bybit allocations in the Paper Execution Monitor. [Preparation and status checks](README.md#retired-operator-guides) (`PAPER_03_OPERATOR_RUN.md`)
 
 The trial panel also shows the reference, base quantity and Stop deadline. Save the actual P&L and leg/hold evidence after Stop and verify it on reopen with the same pair and automation off. The second BTC trial and the ETH trial verified timed Stop and clean reopen with no qualifying candidates. The ETH trial also verified funded sizing against the current venue rules. Market-driven execution acceptance remains pending. [BTC trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-second-supervised-public-trial) · [ETH trial evidence](TESTING_AND_ACCEPTANCE.md#paper-03-supervised-ethusdt-public-trial)
 
-The PAPER-03 wallet still starts with Binance USDT and Bybit base inventory. Both directions can qualify when their actual venue-local balances support them. The scoped API reports the theoretical minimum starting inventory for both directions at the reference price, including fees, for the selected size and the smallest rule-valid size. This reference calculation leaves the wallet and its allocations untouched. [Funding interpretation](PAPER_03_OPERATOR_RUN.md#interpret-bidirectional-funding)
+The PAPER-03 wallet still starts with Binance USDT and Bybit base inventory. Both directions can qualify when their actual venue-local balances support them. The scoped API reports the theoretical minimum starting inventory for both directions at the reference price, including fees, for the selected size and the smallest rule-valid size. This reference calculation leaves the wallet and its allocations untouched. [Funding interpretation](README.md#retired-operator-guides) (`PAPER_03_OPERATOR_RUN.md#interpret-bidirectional-funding`)
 
 ## Development Setup
 
@@ -342,7 +344,7 @@ pnpm --filter @arbix/market-engine dev:api
 
 ### Lightweight local paper operation
 
-Set `ARBIX_MARKET_SYMBOLS=BTC` in the API process environment to enroll and scan BTC/USDT only. The value accepts 1–15 distinct comma-separated USDT base symbols. Public catalogue discovery and normal metadata validation still apply. The API waits for explicit Start. Set `VITE_LIGHTWEIGHT_POLLING=1` for the dashboard dev server or build to fetch shared status and book health plus the active page's data. The Order Books page uses three reads per refresh in this mode. The OPS-02 observer uses the full polling profile. [Configuration](architecture.md#configuration-and-operational-limits)
+Set `ARBIX_MARKET_SYMBOLS=BTC` in the API process environment to enroll and scan BTC/USDT only. The value accepts 1–15 distinct comma-separated USDT base symbols. Public catalogue discovery and normal metadata validation still apply. The API waits for explicit Start. Set `VITE_LIGHTWEIGHT_POLLING=1` for the dashboard dev server or build to fetch shared status and book health plus the active page's data. The Order Books page uses three reads per refresh in this mode. The OPS-02 observer uses the full polling profile. [Configuration](ARCHITECTURE.md#archived-cross-exchange-configuration)
 
 ### Screen captured books offline
 

@@ -23,7 +23,7 @@ For a DEMO DATA preview, use the same launcher with `-Preview`. It forces Spot a
 .\scripts\Start-Arbix.ps1 -Preview
 ```
 
-Open [Home](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positions). Press **Enter** in the launcher terminal to close the session. Demo balances and positions are simulated and do not populate persisted trade statistics. Prepare a matching dashboard bundle separately when the published bundle is missing or stale. The launcher reuses a verified bundle and performs no build. [Verification](docs/TESTING_AND_ACCEPTANCE.md#central-application-consolidation)
+Open [Home](http://127.0.0.1:5173/) or [Positions](http://127.0.0.1:5173/positions). Press **Enter** in the launcher terminal to close the session. Demo balances and positions are simulated and do not populate persisted trade statistics. Prepare a matching dashboard bundle separately when the published bundle is missing or stale. The launcher reuses a verified bundle and performs no build. [Verification](docs/archive/TESTING_AND_ACCEPTANCE.md#central-application-consolidation)
 
 ### Markets catalogue preview
 
@@ -41,10 +41,9 @@ Select a persisted position for on-demand Binance OHLCV, its protection levels, 
 
 Futures stays disabled by default. An enabled profile requires its own ledger and reviewed local manifest. The combined Spot and Futures allocation must fit the USD 50 paper ceiling. **Start Session**, **Stop New Entries** and **Emergency Stop** control both configured profiles. Home shows recorded equity history, settled UTC activity, open positions and conditional paper intents. [Unified session procedure](docs/TRADING_SESSION_RUNBOOK.md) · [Futures operating procedure](docs/FUTURES_PAPER_RUNBOOK.md)
 
-Use a new PowerShell terminal from the checkout root after closing the earlier launcher. Prepare the verified dashboard once for the new checkout using the documented builder. The following opens an empty, isolated development Spot paper ledger while the engine is STOPPED and automation is off.
+Use a new PowerShell terminal from the checkout root after closing the earlier launcher and verifying the dashboard. The following opens an empty, isolated Development Spot paper ledger while the engine is STOPPED and automation is off. [Verify or prepare the dashboard](docs/CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
 
 ```powershell
-pnpm --filter @arbix/market-engine exec node --import tsx src/api/prepare-paper03-dashboard.ts
 $env:ARBIX_SPOT_PAPER = '1'
 $env:ARBIX_SPOT_PAPER_AUTOMATION = '0'
 $env:ARBIX_SPOT_PAPER_DB = Join-Path $PWD.Path ('tmp\spot-paper-' + [guid]::NewGuid().ToString('N') + '\spot.sqlite')
@@ -64,4 +63,4 @@ The terminal, guarded Spot and Futures paper workflows, combined risk admission 
 
 Home presents the combined portfolio summary. Spot and Futures each show their own positions, recorded fills, performance and retained equity. Settings can tighten paper admission for a stopped, flat Development profile and records each policy revision in the existing ledger. The read-only preview shows clearly labeled demo values. The separate opt-in Binance account reader can display actual balances using a dedicated key with no trading permissions. Planning allocations require fresh verified availability and stay separate from paper capital. [Operator settings](docs/TRADING_SESSION_RUNBOOK.md#development-operator-paper-policy) · [Local credential configuration](docs/BINANCE_READ_ONLY_ACCOUNT.md)
 
-The Development checkout serves the Binance-only terminal. Retired cross-exchange source remains available at Git checkpoint `91ad170` for historical recovery and rollback. Prior PAPER-03 and OPS-02 records retain their original scope. [Archived operator reference](docs/LEGACY_ARBITRAGE_REFERENCE.md#recover-archived-source)
+Historical evidence and recovery checkpoints are available in the archive. Use the current runbooks above for Development and Production. [Historical archive](docs/archive/README.md)
