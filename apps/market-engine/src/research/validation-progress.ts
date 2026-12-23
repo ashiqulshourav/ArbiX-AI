@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Decimal } from "decimal.js";
 import { RESEARCH_STRATEGIES, type BinanceInstrumentId, type ResearchStrategyId, type StrategyValidation,
   type ValidationMetrics } from "@arbix/shared-types";
@@ -44,17 +44,52 @@ function counts(value: unknown) {
   return { planned, complete: integer(row.complete, 0, planned) };
 }
 
-export async function loadValidation(path: string | undefined): Promise<StrategyValidation | { reason: string } | undefined> {
+interface ShadowWindow {
+  instrumentId: BinanceInstrumentId;
+  strategyId: ResearchStrategyId;
+  from: number;
+  through: number;
+  closed: number;
+  net: string;
+}
+export type SavedValidation = StrategyValidation & {
+  shadowRanges?: { instrumentId: BinanceInstrumentId; from: number; through: number }[];
+  shadowWindows?: ShadowWindow[];
+};
+
+export async function loadValidation(path: string | undefined, signal = new AbortController().signal): Promise<SavedValidation | { reason: string } | undefined> {
   if (!path) return undefined;
   try {
+    // The operator's campaign is the source of truth. Rebuild on launch from its declared inputs, without rewriting evidence.
+    if (basename(path) === "validation-index.json" && await optionalReport(join(dirname(path), "validation-plan.json"))) {
+      return buildValidation(dirname(path), signal).then((index) => ({
+        ...index, shadowRanges: index.receipts.flatMap((receipt) => receipt.kind === "shadow" &&
+          receipt.from !== undefined && receipt.through !== undefined
+          ? [{ instrumentId: receipt.instrumentId, from: receipt.from, through: receipt.through }] : []),
+      })).catch(() => ({ reason: "Saved strategy validation plan is unavailable or invalid." }));
+    }
     const row = object(await readResearchFile(path, maximum));
     if (row.version !== 1) throw new Error("Unknown validation version.");
+    const shadowRanges = row.receipts === undefined ? undefined : limited(row.receipts, 40, object).flatMap((receipt) =>
+      receipt.kind === "shadow" && receipt.state === "complete"
+        ? [{ instrumentId: scope(receipt.instrumentId), from: timestamp(receipt.from), through: timestamp(receipt.through) }] : []);
     return { asOf: timestamp(row.asOf), windows: counts(row.windows), shadowSessions: counts(row.shadowSessions),
       rows: limited(row.rows, 48, (value) => {
         const item = object(value);
-        return { instrumentId: scope(item.instrumentId), strategyId: strategy(item.strategyId), heldOut: metrics(item.heldOut),
+        if (item.version !== undefined && item.version !== "1" || item.interval !== undefined && item.interval !== "1m") {
+          throw new Error("Unexpected validation version or timeframe.");
+        }
+        return { instrumentId: scope(item.instrumentId), strategyId: strategy(item.strategyId), version: "1" as const, interval: "1m" as const,
+          heldOut: metrics(item.heldOut),
           shadow: metrics(item.shadow), priorityScore: item.priorityScore === null ? null : amount(item.priorityScore, 0) };
-      }) } satisfies StrategyValidation;
+      }), shadowRanges, shadowWindows: row.shadowWindows === undefined ? undefined : limited(row.shadowWindows, 96, (value) => {
+        const item = object(value);
+        const from = timestamp(item.from);
+        const through = timestamp(item.through);
+        if (through < from) throw new Error("Invalid saved shadow window.");
+        return { instrumentId: scope(item.instrumentId), strategyId: strategy(item.strategyId), from, through,
+          closed: count(item.closed), net: decimal(item.net) };
+      }) } satisfies SavedValidation;
   } catch {
     return { reason: "Saved strategy validation evidence is unavailable or invalid." };
   }
@@ -101,13 +136,14 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
   const historical = limited(plan.historical, 24, object);
   const shadow = limited(plan.shadow, 16, object);
   const rows = planned.flatMap((instrumentId) => RESEARCH_STRATEGIES.map((strategyId) => ({
-    instrumentId, strategyId, heldOut: totals(), shadow: totals(), priorityScore: null as string | null,
+    instrumentId, strategyId, version: "1" as const, interval: "1m" as const, heldOut: totals(), shadow: totals(), priorityScore: null as string | null,
   })));
   const ranges = new Map<string, [number, number][]>();
   const fingerprints = new Set<string>();
   const receipts: { instrumentId: BinanceInstrumentId; kind: "historical" | "shadow"; path: string; state: "complete" | "missing";
     fingerprint?: string; from?: number; through?: number }[] = [];
   const targets = new Set<string>();
+  const shadowWindows: ShadowWindow[] = [];
   async function add(target: Record<string, unknown>, kind: "historical" | "shadow") {
     signal.throwIfAborted();
     const instrumentId = sameScope(target.instrumentId);
@@ -116,7 +152,7 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
     if (targets.has(unique)) throw new Error("Duplicate validation report reference.");
     targets.add(unique);
     let report = await optionalReport(join(folder, path));
-    if (report && kind === "shadow") {
+    if (report && kind === "shadow" && target.source !== "operator-shadow") {
       const pointer = report;
       const name = text(pointer.report);
       if (pointer.instrumentId !== instrumentId || !/^shadow-report-\d{13}\.json$/.test(name)) throw new Error("Invalid shadow checkpoint.");
@@ -133,6 +169,7 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
     if (kind === "historical" && (from !== time(`${text(target.day, 10)}T00:00:00.000Z`) ||
         through !== from + archiveMinutes * 60_000 - 1)) throw new Error("Archive does not match the predeclared UTC window.");
     const fingerprint = hash(report.datasetFingerprint);
+    if (kind === "shadow" && target.source === "operator-shadow") hash(report.tapeFingerprint);
     const key = `${instrumentId}/${kind}`;
     const periods = ranges.get(key) ?? [];
     if (through < from || fingerprints.has(fingerprint) || periods.some(([start, end]) => from <= end && through >= start)) {
@@ -158,6 +195,8 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
       current.unresolved += next.unresolved;
       current.worstDrawdown = Decimal.max(next.drawdown, current.worstDrawdown ?? 0).toFixed();
       current.expectancy = current.closed ? new Decimal(current.net).div(current.closed).toFixed(12) : null;
+      if (kind === "shadow") shadowWindows.push({ instrumentId, strategyId: row.strategyId, from, through,
+        closed: next.closed, net: next.net.toFixed() });
     }
     receipts.push({ instrumentId, kind, path, state: "complete", fingerprint, from, through });
   }
@@ -172,5 +211,5 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
   const complete = (kind: "historical" | "shadow") => receipts.filter((row) => row.kind === kind && row.state === "complete").length;
   rows.sort((left, right) => new Decimal(right.priorityScore ?? -1).cmp(left.priorityScore ?? -1));
   return { version: 1, asOf: Date.now(), windows: { complete: complete("historical"), planned: historical.length },
-    shadowSessions: { complete: complete("shadow"), planned: shadow.length }, rows, receipts };
+    shadowSessions: { complete: complete("shadow"), planned: shadow.length }, rows, receipts, shadowWindows };
 }

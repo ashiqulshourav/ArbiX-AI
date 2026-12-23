@@ -432,3 +432,15 @@ This initial history was reconstructed from first-parent Git history and source 
 - Added Start and Stop to Strategies and Backtesting in a dedicated Development profile. The default research scope is BTC, SOL and XRP with breakout displayed first and all six rules evaluated. The bounded sampler reuses Binance chart, depth and request budgets and preserves genuine recorded evidence atomically by instrument.
 - Journal replay resumes open simulations across process restarts, excludes duplicate observations and clears pending entries at a new capture boundary. The independent held-out engine and trading admission continue to consume their existing evidence only.
 - Nine engine and two dashboard focused serial cases plus both typechecks passed. Compiled and verified `build-1n0vCI` once after the operator closed the prior launcher. A supervised public run through the new controls remains pending. [Verification](TESTING_AND_ACCEPTANCE.md#dashboard-forward-shadow-session-verification)
+
+## 2026-12-23 | Shadow monitoring and validation progress
+
+- Restored the supervised BTC breakout simulation from the unchanged operator tape. Added separate shadow position panels, recorded candles with overlays, sampled valuation and continuation decisions. Archived and live-tape research counts assemble by scope, while reviewed paper progress and approval remain distinct.
+- Extended operator windows to 30 minutes with expiring metadata refresh and per-observation execution bounds. Preserved manual Start and Stop, bounded resource limits and conservative gaps. The existing fresh-entry and guarded execution requirements remained in force.
+- Ten engine tests, three dashboard tests and both typechecks passed. Verified the actual saved position using a listener-free API injection and compiled one verified dashboard bundle, `build-mSwpgB`. No new market session or trade ran. [Evidence](TESTING_AND_ACCEPTANCE.md#shadow-position-monitoring-and-validation-progress)
+
+## 2026-12-23 | Individual shadow evidence review and independent holdout extension
+
+- Reconciled 93 of 93 operator captures, seven closed simulations and three open positions without altering original tapes. Added immutable per-close review receipts and overlap-aware validation progress. No simulated close met the requirements for reviewed paper credit.
+- Preserved all earlier evidence and evaluated four predeclared October windows across all six v1 strategies. No new breakout holdout closed. The fresh unsigned Binance catalogue qualified BTC and ETH under the public fee estimate for the receipt lifetime. SOL and XRP stayed research-only.
+- Added reviewed-paper counts and net to the dashboard's instrument-filtered validation table, separate from simulation and operator approval. Eight focused engine tests, three dashboard tests and both package typechecks passed. No dashboard build, launcher restart or guarded order took place. Stage 2 remains blocked. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#operator-shadow-evidence-review-and-independent-holdout-extension)

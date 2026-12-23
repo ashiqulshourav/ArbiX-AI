@@ -15,7 +15,9 @@ import type { ShadowResearchSession } from "./shadow-session.js";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail">;
-type Approval = { id: BinanceInstrumentId; strategy: ResearchStrategyId; interval: TerminalInterval; expiresAt: number; evidence: string };
+type Approval = { id: BinanceInstrumentId; strategy: ResearchStrategyId; interval: TerminalInterval; expiresAt: number;
+  evidence: string; paperTrades: number; paperNet: string };
+type PaperReview = Pick<Approval, "id" | "strategy" | "paperTrades" | "paperNet" | "evidence">;
 const comparisonLimit = 12;
 const watchLimit = 36;
 const detailedLimit = 2;
@@ -33,12 +35,31 @@ function parseApproval(value: unknown): Approval {
   const interval = TERMINAL_INTERVALS.find((item) => item === row.interval);
   const strategyId = strategy(row.strategy);
   integer(row.heldOutTrades, 10, 10_000_000);
-  integer(row.paperTrades, 5, 10_000_000);
+  const paperTrades = integer(row.paperTrades, 5, 10_000_000);
+  const paperNet = amount(row.paperNet, 0);
   if (!id.startsWith("binance:spot:") || interval !== "1m" || row.version !== "1" || row.approved !== true ||
-      new Decimal(amount(row.heldOutNet, 0)).lte(0) || new Decimal(amount(row.paperNet, 0)).lte(0)) {
+      new Decimal(amount(row.heldOutNet, 0)).lte(0) || new Decimal(paperNet).lte(0)) {
     throw new Error("Spot research approval requires positive scoped held-out and paper evidence.");
   }
-  return { id, interval, strategy: strategyId, expiresAt: integer(row.expiresAt, 1, Number.MAX_SAFE_INTEGER), evidence: text(row.evidence) };
+  return { id, interval, strategy: strategyId, expiresAt: integer(row.expiresAt, 1, Number.MAX_SAFE_INTEGER),
+    evidence: text(row.evidence), paperTrades, paperNet };
+}
+
+function parsePaperReviews(value: unknown) {
+  const seen = new Set<string>();
+  return limited(value, 24, (input): PaperReview => {
+    const row = object(input);
+    const id = instrument(row.instrumentId);
+    const key = strategy(row.strategy);
+    if (!id.startsWith("binance:spot:") || row.interval !== "1m" || row.version !== "1" || seen.has(`${id}/${key}`)) {
+      throw new Error("Invalid or duplicate forward paper review scope.");
+    }
+    const paperTrades = integer(row.paperTrades, 0, 10_000_000);
+    const paperNet = amount(row.paperNet, -1_000_000);
+    if (!paperTrades && !new Decimal(paperNet).isZero()) throw new Error("Forward paper net requires a reviewed close.");
+    seen.add(`${id}/${key}`);
+    return { id, strategy: key, evidence: text(row.evidence), paperTrades, paperNet };
+  });
 }
 
 export async function researchConfiguration(path: string | undefined, enabled: boolean) {
@@ -47,7 +68,8 @@ export async function researchConfiguration(path: string | undefined, enabled: b
   if (row.version !== 1) throw new Error("Unknown research workspace configuration version.");
   const news = parseNewsSources(row.newsSources ?? []);
   const dataset = row.datasetFile === undefined ? [] : parseReplayDatasets(await readResearchFile(text(row.datasetFile, 1000), 12 * 1024 * 1024));
-  return { news, dataset, approvals: limited(row.spotApprovals ?? [], 24, parseApproval), allowRemoteNews: row.allowRemoteNews === true };
+  return { news, dataset, approvals: limited(row.spotApprovals ?? [], 24, parseApproval),
+    paperReviews: parsePaperReviews(row.spotPaperReviews ?? []), allowRemoteNews: row.allowRemoteNews === true };
 }
 
 export async function readApprovalProjection(path: string | undefined): Promise<Approval[] | null> {
@@ -67,6 +89,7 @@ interface Settings {
   dataset?: readonly ReplayDataset[];
   approvals?: readonly Approval[];
   approvalProjection?: readonly Approval[] | null;
+  paperReviews?: readonly PaperReview[];
   validation?: Awaited<ReturnType<typeof loadValidation>>;
   shadow?: ShadowResearchSession;
   allowRemoteNews?: boolean;
@@ -140,7 +163,8 @@ export class ResearchWorkspace {
       const frame = this.current(id, at, approval.interval);
       const candidate = evaluateStrategy(approval.strategy, id, approval.interval, at, frame);
       return candidate.side === "BUY" && candidate.entry && candidate.confirmedAt !== null
-        ? [{ ...approval, price: candidate.entry, confirmedAt: candidate.confirmedAt }] : [];
+        ? [{ id: approval.id, interval: approval.interval, strategy: approval.strategy, expiresAt: approval.expiresAt,
+          evidence: approval.evidence, price: candidate.entry, confirmedAt: candidate.confirmedAt }] : [];
     });
   }
 
@@ -289,6 +313,9 @@ export class ResearchWorkspace {
     return this.settings.shadow.stop();
   }
 
+  shadowPositions() { return this.settings.shadow?.positions(); }
+  shadowChart(id: string) { return this.settings.shadow?.chart(id) ?? null; }
+
   snapshot(includeValidation = true): ResearchWorkspaceView {
     const now = this.clock();
     const signals = [...this.signals.values()].map((entry) => {
@@ -304,17 +331,40 @@ export class ResearchWorkspace {
       return !matching ? "unavailable" as const : matching.some((candidate) => candidate.expiresAt > now) ? "reviewed" as const :
         matching.length ? "expired" as const : "unapproved" as const;
     };
+    const paperReview = (id: BinanceInstrumentId, strategyId: ResearchStrategyId) => {
+      const matches = (item: PaperReview) => item.id === id && item.strategy === strategyId;
+      return this.settings.paperReviews?.find(matches) ?? approvals?.find(matches);
+    };
     const validationView: ResearchWorkspaceView["validation"] = validation && ("reason" in validation ? validation : {
-      ...validation, rows: validation.rows.map((row) => ({ ...row, approval: approval(row.instrumentId, row.strategyId),
-        catalogueEligible: this.isEligible(row.instrumentId) })),
+      ...validation, rows: validation.rows.map((row) => {
+        const reviewed = paperReview(row.instrumentId, row.strategyId);
+        return { ...row, approval: approval(row.instrumentId, row.strategyId), catalogueEligible: this.isEligible(row.instrumentId),
+          ...(approvals !== null && { reviewedPaper: { closed: reviewed?.paperTrades ?? 0, net: reviewed?.paperNet ?? null } }) };
+      }),
     });
     const shadow = includeValidation ? this.settings.shadow?.view() : undefined;
     const shadowView: ResearchWorkspaceView["shadow"] = shadow && { ...shadow, results: shadow.results.map((row) => {
-      const historical = validation && !("reason" in validation) && validation.rows.find((item) =>
-        item.instrumentId === row.instrumentId && item.strategyId === row.strategyId)?.heldOut;
-      return { ...row, approval: approval(row.instrumentId, row.strategyId), evidenceReady: Boolean(historical &&
-        historical.closed >= 10 && !historical.unresolved && new Decimal(historical.net).gt(0) &&
-        row.closed >= 5 && !row.open && new Decimal(row.net).gt(0)) };
+      const saved = validation && !("reason" in validation) ? validation : undefined;
+      const archive = saved?.rows.find((item) => item.instrumentId === row.instrumentId && item.strategyId === row.strategyId);
+      const history = archive?.heldOut;
+      const range = this.settings.shadow?.evidenceRange(row.instrumentId);
+      const old = saved?.shadowRanges?.filter((item) => item.instrumentId === row.instrumentId);
+      const overlaps = (item: { from: number; through: number }) => !!range && item.from <= range.through && item.through >= range.from;
+      const scoped = saved?.shadowWindows?.filter((item) => item.instrumentId === row.instrumentId && item.strategyId === row.strategyId);
+      const separate = scoped?.filter((item) => !overlaps(item));
+      const overlap = scoped && separate ? scoped.length !== separate.length :
+        Boolean(archive?.shadow.windows && range && (!old?.length || old.some(overlaps)));
+      const shadowClosed = row.closed + (separate ? separate.reduce((total, item) => total + item.closed, 0) :
+        overlap ? 0 : archive?.shadow.closed ?? 0);
+      const shadowNet = (separate ? separate.reduce((total, item) => total.plus(item.net), new Decimal(row.net)) :
+        new Decimal(row.net).plus(overlap ? "0" : archive?.shadow.net ?? "0")).toFixed();
+      const reviewed = paperReview(row.instrumentId, row.strategyId);
+      const catalogueEligible = this.isEligible(row.instrumentId);
+      return { ...row, approval: approval(row.instrumentId, row.strategyId),
+        progress: { historicClosed: history?.closed ?? 0, historicNet: history?.net ?? null, shadowClosed, shadowNet,
+          reviewedClosed: reviewed?.paperTrades ?? 0, reviewedNet: reviewed?.paperNet ?? null, catalogueEligible, overlappingShadow: overlap },
+        evidenceReady: Boolean(history && history.closed >= 10 && !history.unresolved && new Decimal(history.net).gt(0) &&
+          reviewed && reviewed.paperTrades >= 5 && new Decimal(reviewed.paperNet).gt(0)) };
     }) };
     return { interactive: this.settings.interactive, strategies: researchStrategies, news: this.news.view(now),
       screen: this.latestScreen && { ...this.latestScreen, signals }, run: this.run,

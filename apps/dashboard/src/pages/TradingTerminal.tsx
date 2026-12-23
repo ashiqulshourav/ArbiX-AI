@@ -10,6 +10,7 @@ import { BinanceMarkets } from "./BinanceMarkets";
 import { CandleChart } from "./CandleChart";
 import { PaperActivity, PaperEquity, PaperPnl, PaperRisk, PaperWatchlist } from "./PaperEvidence";
 import { NewsEvents, ResearchSection, StrategyDecisions } from "./StrategyResearch";
+import { ShadowPositions } from "./ShadowPositions";
 import { display, formatTime } from "./terminal-format";
 import "./trading-terminal.css";
 
@@ -29,6 +30,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
     const session = new AbortController();
     let timer: number | undefined;
     let pendingChart = chartId;
+    let lastShadowSample: number | null | undefined;
     let updating = false;
     setState((previous) => ({ projection: previous.projection }));
     const update = async () => {
@@ -36,9 +38,15 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
       updating = true;
       try {
         const signal = AbortSignal.any([session.signal, AbortSignal.timeout(5_000)]);
-        const next = await loadTerminalProjection(offset, pendingChart, signal, interval);
+        const requestedChart = pendingChart;
+        const next = await loadTerminalProjection(offset, requestedChart, signal, interval);
         if (session.signal.aborted) return;
         if (next.chart !== undefined) pendingChart = undefined;
+        if (chartId?.startsWith("shadow-")) {
+          const sample = next.shadowPositions?.find((row) => row.id === chartId)?.markAt;
+          if (sample !== undefined && lastShadowSample !== sample && requestedChart !== chartId) pendingChart = chartId;
+          lastShadowSample = sample;
+        }
         setState((previous) => ({ projection: next, chart: next.chart === undefined ? previous.chart : next.chart }));
       } catch (error) {
         if (session.signal.aborted) return;
@@ -271,6 +279,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
   const demo = projection?.source === "fixture";
   const positions = section === "positions";
   const selected = pageReady ? page?.rows.find((row) => row.id === chartId) : undefined;
+  const selectedShadow = projection?.shadowPositions?.find((row) => row.id === chartId);
   const pageCount = Math.ceil((page?.total ?? 0) / TERMINAL_PAGE_SIZE);
   const pageNumber = Math.floor(offset / TERMINAL_PAGE_SIZE) + 1;
   const intervalControls = <div className="terminal-intervals" aria-label="Chart interval">
@@ -281,8 +290,17 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
   return <div className="overview-page">
       <div className="terminal-title">
         <div><p>BINANCE / SPOT + USDⓈ-M</p><h1>{sectionTitles[section]}</h1></div>
-        {projection && <span>{demo ? "Demo" : "Paper ledger"} snapshot {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
+        {projection && <span>{projection.shadowPositions ? "Shadow workspace" : demo ? "Demo" : "Paper ledger"} · {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
       </div>
+      {projection?.shadowPositions && (section === "home" || positions) && <>
+        <ShadowPositions rows={projection.shadowPositions} now={projection.asOf} selected={chartId}
+          select={positions ? (id) => { setInterval("1m"); selectChart(id); } : undefined} />
+        {positions && selectedShadow && <SectionCard title="Shadow position chart" subtitle="Binance Spot · Recorded 1m candles · Entry, stop-loss and take-profit">
+          {chart?.positionId === selectedShadow.id
+            ? <CandleChart chart={chart} now={projection.asOf} staleSnapshot={!!error} shadow />
+            : <p>{error ? "Shadow chart unavailable." : "Loading recorded chart…"}</p>}
+        </SectionCard>}
+      </>}
       {demo && <div className="terminal-demo-notice"><StatusBadge tone="warning">DEMO DATA</StatusBadge> Fixture prices, positions, and balances are simulated.</div>}
       {error && <ErrorState title={projection ? "Terminal snapshot is stale" : "Terminal data unavailable"} message={error} />}
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}

@@ -105,6 +105,8 @@ export interface ValidationMetrics {
 export interface StrategyValidationRow {
   instrumentId: BinanceInstrumentId;
   strategyId: ResearchStrategyId;
+  version?: "1";
+  interval?: "1m";
   heldOut: ValidationMetrics;
   shadow: ValidationMetrics;
   priorityScore: string | null;
@@ -119,6 +121,40 @@ export interface StrategyValidation {
 
 export type SpotReviewStatus = "unapproved" | "expired" | "reviewed" | "unavailable";
 
+export const SHADOW_SESSION_MAX_MINUTES = 30;
+
+export interface ShadowPosition {
+  id: string;
+  instrumentId: BinanceInstrumentId;
+  strategyId: ResearchStrategyId;
+  entry: string;
+  enteredAt: number;
+  entryReason: string;
+  quantity: string;
+  mark: string | null;
+  markAt: number | null;
+  unrealized: string | null;
+  closedNet: string;
+  fees: string;
+  drawdown: string;
+  stop: string;
+  target: string;
+  stopDistance: string | null;
+  targetDistance: string | null;
+  decision: string;
+}
+
+export interface ShadowValidationProgress {
+  historicClosed: number;
+  historicNet: string | null;
+  shadowClosed: number;
+  shadowNet: string;
+  reviewedClosed: number;
+  reviewedNet: string | null;
+  catalogueEligible: boolean;
+  overlappingShadow: boolean;
+}
+
 export interface ShadowStrategyResult {
   instrumentId: BinanceInstrumentId;
   strategyId: ResearchStrategyId;
@@ -127,6 +163,10 @@ export interface ShadowStrategyResult {
   net: string;
   drawdown: string;
   open: boolean;
+  fees?: string;
+  latest?: ResearchSignal;
+  decision?: string;
+  position?: ShadowPosition;
 }
 
 export interface ShadowResearchView {
@@ -137,7 +177,7 @@ export interface ShadowResearchView {
   saved: number;
   message: string | null;
   instruments: { symbol: string; reason: string | null }[];
-  results: (ShadowStrategyResult & { approval: SpotReviewStatus; evidenceReady: boolean })[];
+  results: (ShadowStrategyResult & { approval: SpotReviewStatus; evidenceReady: boolean; progress?: ShadowValidationProgress })[];
 }
 
 export interface ResearchWorkspaceView {
@@ -150,7 +190,8 @@ export interface ResearchWorkspaceView {
   run: ResearchRun | null;
   comparisons: ResearchRun[];
   validation?: { reason: string } | (Omit<StrategyValidation, "rows"> & {
-    rows: (StrategyValidationRow & { approval: SpotReviewStatus; catalogueEligible: boolean })[];
+    rows: (StrategyValidationRow & { approval: SpotReviewStatus; catalogueEligible: boolean;
+      reviewedPaper?: { closed: number; net: string | null } })[];
   });
   shadow?: ShadowResearchView;
 }

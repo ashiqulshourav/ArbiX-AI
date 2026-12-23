@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { Decimal } from "decimal.js";
 import { RESEARCH_STRATEGIES, TERMINAL_CANDLE_LIMIT, type DirectionalResearchMetrics, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
-  type ResearchStrategyId } from "@arbix/shared-types";
+  type ResearchSignal, type ResearchStrategyId, type ShadowPosition } from "@arbix/shared-types";
 import { closePnl, futuresFill } from "../futures/futures-paper-model.js";
 import { marketCandleStart } from "../market/candle-window.js";
 import { summarizeBook } from "../market/market-features.js";
@@ -13,10 +13,11 @@ interface Frame { step: RecordedStep; evidence: StrategyFrame | null }
 interface Holding {
   direction: 1 | -1; quantity: Decimal; entry: Decimal; margin: Decimal; funding: Decimal;
   net: Decimal; stop: Decimal; target: Decimal; index: number; due: number | null;
+  entryReason: string; remainingEntryFee: Decimal;
 }
-interface Intent { at: number; nextBar: number; direction: 1 | -1; limit: string; stop: string; target: string }
+interface Intent { at: number; nextBar: number; direction: 1 | -1; limit: string; stop: string; target: string; reason: string }
 export interface ShadowSpotBounds { maximum: string; maximumNotional: string | null }
-interface ShadowFill {
+export interface ShadowFill {
   at: number; updateId: number; action: "BUY" | "SELL"; quantity: string; price: string; fee: string;
   reason: "entry" | "stop" | "target" | "strategy" | "remainder"; realizedDelta: string; remaining: string;
 }
@@ -24,7 +25,7 @@ interface ShadowFill {
 const money = (value: Decimal) => value.toDecimalPlaces(12, Decimal.ROUND_HALF_UP).toFixed();
 
 function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: readonly Frame[], start: number, end: number,
-  capital: Decimal, collect: boolean, shadow?: ShadowSpotBounds) {
+  capital: Decimal, collect: boolean, shadow?: ShadowSpotBounds, monitor = false) {
   const futures = dataset.instrumentId.startsWith("binance:usdm:");
   const fundingByTime = new Map(dataset.funding.map((item) => [item.at, item]));
   const rules = strategyDefinition(strategy);
@@ -43,16 +44,22 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
   let exitAfter: number | undefined, latestFill = -1;
   const curve: ResearchRun["curve"] = [];
   const fills: ShadowFill[] = [];
+  let latest: ResearchSignal | undefined;
+  let decision = "No observation.";
   const cadence = Math.max(1, Math.ceil((end - start) / 119));
-  function executable(frame: Frame, side: "buy" | "sell", quantity: Decimal, limit?: string) {
+  function executable(frame: Frame, side: "buy" | "sell", quantity: Decimal, limit?: string, estimate = false) {
     const book = frame.step.book;
-    if (!book || latestFill === book.updateId || frame.step.availableAt - book.observedAt >= researchBookAge) return null;
-    const requested = shadow ? Decimal.min(quantity, shadow.maximum) : quantity;
-    const fill = futuresFill(side === "buy" ? book.asks : book.bids, side, requested, dataset.step, limit === undefined ? undefined : new Decimal(limit));
-    if (!fill || fill.quantity.lt(dataset.minimum)) return null;
+    const bounds = frame.step.execution ?? shadow;
+    const execution = frame.step.execution;
+    if (!book || !estimate && latestFill === book.updateId || frame.step.availableAt - book.observedAt >= researchBookAge) return null;
+    const requested = bounds ? Decimal.min(quantity, bounds.maximum) : quantity;
+    const fill = futuresFill(side === "buy" ? book.asks : book.bids, side, requested, execution?.step ?? dataset.step,
+      limit === undefined ? undefined : new Decimal(limit));
+    if (!fill || fill.quantity.lt(execution?.minimum ?? dataset.minimum)) return null;
     const price = fill.price.mul(new Decimal(1).plus(slippage.mul(side === "buy" ? 1 : -1)));
     const notional = price.mul(fill.quantity);
-    if (shadow && (notional.lt(dataset.minNotional) || shadow.maximumNotional !== null && notional.gt(shadow.maximumNotional) ||
+    if (bounds && (notional.lt(execution?.minNotional ?? dataset.minNotional) ||
+      bounds.maximumNotional !== null && notional.gt(bounds.maximumNotional) ||
       limit !== undefined && (side === "buy" ? price.gt(limit) : price.lt(limit)))) return null;
     return { ...fill, price, notional, fee: notional.mul(fees[side]), update: book.updateId };
   }
@@ -61,6 +68,10 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     const { step, evidence } = current;
     const now = step.availableAt;
     if (step.newSession || step.entriesBlocked) pending = undefined;
+    if (monitor) {
+      latest = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence);
+      decision = step.entriesBlocked ? "Tape is in exit-only mode." : latest.reason;
+    }
     const freshBook = step.book && now - step.book.observedAt < researchBookAge && new Decimal(step.book.asks[0]!.price).gt(step.book.bids[0]!.price);
     const mark = futures ? step.mark && now - step.mark.observedAt < researchBookAge ? new Decimal(step.mark.price) : null
       : freshBook ? new Decimal(step.book!.bids[0]!.price) : null;
@@ -91,12 +102,17 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
       const targetReached = !!mark && mark.minus(position.target).mul(position.direction).gte(0);
       const protective = stopReached || targetReached;
       const heldBars = shadow ? (step.candle.time - frames[position.index]!.step.candle.time) / 60_000 : i - position.index;
-      const follow = heldBars >= rules.maxBars || continueStrategy(strategy, evidence, position.direction) === "exit" ||
+      const continuation = continueStrategy(strategy, evidence, position.direction);
+      const follow = heldBars >= rules.maxBars || continuation === "exit" ||
         (!futures && evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence).side === "SELL");
       const continuingExit = exitAfter !== undefined;
       if (follow) exitAfter ??= now;
       const bookTime = step.book?.observedAt ?? 0;
       const protectionKnown = !futures || bookTime >= (step.mark?.availableAt ?? Infinity);
+      if (monitor) decision = stopReached ? "Stop-loss crossed at the sampled bid." : targetReached ? "Take-profit crossed at the sampled bid." :
+        heldBars >= rules.maxBars ? "Maximum holding window reached. Waiting for later executable depth." :
+        exitAfter !== undefined ? "Strategy exit pending later executable depth." :
+        continuation === "unavailable" ? "Continuation evidence unavailable. Holding for recorded protection." : "Holding under the strategy continuation rule.";
       if (funded && freshBook && bookTime >= settledFundingAt &&
           ((liquidation || protective) && protectionKnown || exitAfter !== undefined && bookTime > exitAfter)) {
         const fill = executable(current, position.direction === 1 ? "sell" : "buy", position.quantity);
@@ -111,9 +127,11 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
           tradingFees = tradingFees.plus(appliedFee);
           position.net = position.net.plus(delta);
           position.quantity = position.quantity.minus(fill.quantity);
+          position.remainingEntryFee = position.remainingEntryFee.mul(new Decimal(1).minus(fraction));
           position.margin = position.margin.mul(new Decimal(1).minus(fraction));
           position.funding = position.funding.mul(new Decimal(1).minus(fraction));
           latestFill = fill.update;
+          if (monitor) decision = position.quantity.isZero() ? "Shadow position closed on recorded depth." : "Partial shadow exit. Remainder stays open.";
           if (shadow) fills.push({ at: now, updateId: fill.update, action: "SELL", quantity: fill.quantity.toFixed(),
             price: fill.price.toFixed(), fee: money(appliedFee), reason: stopReached ? "stop" : targetReached ? "target" :
               continuingExit && !follow ? "remainder" : "strategy", realizedDelta: money(delta), remaining: position.quantity.toFixed() });
@@ -139,9 +157,11 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
       const worst = Decimal.max(pending.limit, level).mul(new Decimal(1).plus(slippage));
       const available = Decimal.min(cash, capital);
       const capped = Decimal.min(50, available.div(new Decimal(1).div(dataset.leverage).plus(fees.buy).plus(fees.sell)));
-      const quantity = capped.div(worst).div(stepSize).floor().mul(stepSize);
+      const grid = step.execution ? new Decimal(step.execution.step) : stepSize;
+      const quantity = capped.div(worst).div(grid).floor().mul(grid);
+      if (monitor) decision = "Prior entry rejected by its price limit, depth, trading rules or capital and protection checks.";
       const fill = executable(current, side, quantity, pending.limit);
-      if (fill && fill.notional.gte(dataset.minNotional) && fill.price.minus(pending.stop).mul(direction).gt(0) &&
+      if (fill && fill.notional.gte(step.execution?.minNotional ?? dataset.minNotional) && fill.price.minus(pending.stop).mul(direction).gt(0) &&
           new Decimal(pending.target).minus(fill.price).mul(direction).gt(0) &&
           mark.minus(pending.stop).mul(direction).gt(0) && new Decimal(pending.target).minus(mark).mul(direction).gt(0)) {
         const schedule = dataset.fundingSchedule;
@@ -153,11 +173,13 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
             margin.plus(fill.fee).plus(closeReserve).lte(available)) {
           position = { direction, entry: fill.price, quantity: fill.quantity, margin, net: fill.fee.neg(), funding: new Decimal(0),
             stop: new Decimal(pending.stop), target: new Decimal(pending.target), index: i,
+            entryReason: pending.reason, remainingEntryFee: fill.fee,
             due: schedule ? schedule.anchor + (Math.floor((now - schedule.anchor) / schedule.intervalMs) + 1) * schedule.intervalMs : null };
           cash = cash.minus(futures ? fill.fee : fill.notional.plus(fill.fee));
           realized = realized.minus(fill.fee);
           tradingFees = tradingFees.plus(fill.fee);
           latestFill = fill.update;
+          if (monitor) decision = "Shadow entry filled on the next recorded book.";
           if (shadow) fills.push({ at: now, updateId: fill.update, action: "BUY", quantity: fill.quantity.toFixed(),
             price: fill.price.toFixed(), fee: money(fill.fee), reason: "entry", realizedDelta: money(fill.fee.neg()),
             remaining: fill.quantity.toFixed() });
@@ -167,10 +189,11 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     }
     if (pending && step.candle.time >= pending.nextBar) pending = undefined;
     if (!step.entriesBlocked && !heldAtStart && !position && !pending && i < end - 1) {
-      const candidate = evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence);
+      const candidate = latest ?? evaluateStrategy(strategy, dataset.instrumentId, dataset.interval, now, evidence);
       if (candidate.entry && candidate.stop && candidate.target && candidate.side !== "SELL") pending = {
         at: now, nextBar: marketCandleStart(step.candle.time, dataset.interval, 1),
         direction: candidate.side === "SHORT" ? -1 : 1, limit: candidate.entry, stop: candidate.stop, target: candidate.target,
+        reason: [rules.entryRule, ...candidate.context].join(" "),
       };
     }
     const equity = position ? mark && funded ?
@@ -195,7 +218,21 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
   };
   const openShadow = shadow && position ? { quantity: position.quantity.toFixed(), entry: position.entry.toFixed(),
     stop: position.stop.toFixed(), target: position.target.toFixed() } : null;
-  return { metrics, curve, directions: { long: directional("long"), short: directional("short") }, fills, openShadow };
+  let openMonitor: Omit<ShadowPosition, "closedNet"> | undefined;
+  if (monitor && openShadow && position && end > start) {
+    const last = frames[end - 1]!;
+    const book = last.step.book;
+    const mark = book && last.step.availableAt - book.observedAt < researchBookAge ? new Decimal(book.bids[0]!.price) : null;
+    const estimate = mark && executable(last, "sell", position.quantity, undefined, true);
+    openMonitor = { ...openShadow, id: `shadow-${dataset.instrumentId.split(":")[2]}-${strategy}`,
+      instrumentId: dataset.instrumentId, strategyId: strategy, enteredAt: frames[position.index]!.step.availableAt,
+      entryReason: position.entryReason, mark: mark?.toFixed() ?? null, markAt: mark && book ? book.observedAt : null,
+      unrealized: estimate && estimate.quantity.eq(position.quantity) ? money(estimate.notional.minus(estimate.fee)
+        .minus(position.entry.mul(position.quantity)).minus(position.remainingEntryFee)) : null,
+      stopDistance: mark ? money(mark.minus(position.stop)) : null, targetDistance: mark ? money(position.target.minus(mark)) : null,
+      fees: money(tradingFees), drawdown: money(drawdown), decision };
+  }
+  return { metrics, curve, directions: { long: directional("long"), short: directional("short") }, fills, openShadow, openMonitor, latest, decision };
 }
 
 async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void) {
@@ -218,7 +255,8 @@ async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNews
       higher.push(dataset.context.bars[nextHigher++]!.candle);
       if (higher.length > TERMINAL_CANDLE_LIMIT) higher.shift();
     }
-    const book = summarizeBook(item.book, item.book?.observedAt ?? null, item.availableAt, "cached", dataset.minimum, researchBookAge);
+    const book = summarizeBook(item.book, item.book?.observedAt ?? null, item.availableAt, "cached",
+      item.execution?.minimum ?? dataset.minimum, researchBookAge);
     const detail = replayDetail(dataset.instrumentId, dataset.interval, [...candles], book, item.availableAt,
       dataset.context ? { interval: dataset.context.interval, candles: [...higher] } : undefined);
     const evidence = strategyFrame(detail, item.availableAt, news);
@@ -264,7 +302,8 @@ export async function backtest(dataset: ReplayDataset, strategy: ResearchStrateg
 }
 
 /** Standalone research uses one shared evidence projection for the six fixed rules. */
-export async function spotResearchReplay(dataset: ReplayDataset, signal: AbortSignal, bounds?: ShadowSpotBounds, heldOutDepth = false) {
+export async function spotResearchReplay(dataset: ReplayDataset, signal: AbortSignal, bounds?: ShadowSpotBounds,
+  heldOutDepth = false, monitor = false) {
   if (!dataset.instrumentId.startsWith("binance:spot:") || !dataset.instrumentId.endsWith("USDT") ||
       dataset.interval !== "1m" || dataset.source !== "recorded") {
     throw new Error("The supervised research tape must be recorded Binance Spot USDT 1m.");
@@ -288,12 +327,13 @@ export async function spotResearchReplay(dataset: ReplayDataset, signal: AbortSi
       decisions[key] = (decisions[key] ?? 0) + 1;
     }
     const replay = !shadow ? await evaluateReplay(dataset, strategy, frames, capital, dataset.trainPercent, signal, bounds) : null;
-    const forward = shadow && from >= 0 ? simulate(dataset, strategy, frames, from, frames.length, capital, false, shadow) : null;
+    const forward = shadow && from >= 0 ? simulate(dataset, strategy, frames, from, frames.length, capital, false, shadow, monitor) : null;
     results.push({
       strategy, version: strategyDefinition(strategy).version, decisions, inSample: replay?.inSample ?? null,
       heldOut: replay?.outOfSample ?? null, folds: replay?.folds ?? [],
       ...(replay?.heldOutFills && { heldOutFills: replay.heldOutFills, openHeldOutPosition: replay.openHeldOutPosition }),
       shadow: forward ? { metrics: forward.metrics, fills: forward.fills, openPosition: forward.openShadow } : null,
+      ...(monitor && forward && { monitoring: { position: forward.openMonitor, latest: forward.latest, decision: forward.decision } }),
     });
   }
   return { coverage, evaluationBars: from < 0 ? 0 : frames.length - from, results };

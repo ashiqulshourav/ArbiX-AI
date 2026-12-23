@@ -1,5 +1,5 @@
 import type { TechnicalIndicators } from "./technical-indicators.js";
-import type { ResearchHomeSummary } from "./strategy-research.js";
+import type { ResearchHomeSummary, ShadowPosition } from "./strategy-research.js";
 
 export type TerminalProduct = "spot" | "usdm";
 export type TerminalInstrumentId = `binance:${TerminalProduct}:${string}`;
@@ -147,6 +147,7 @@ export interface TerminalProjection {
   paperOverview?: TerminalPaperOverview;
   demoOverview?: TerminalPaperOverview;
   research?: ResearchHomeSummary;
+  shadowPositions?: readonly ShadowPosition[];
   session?: TradingSessionView;
   total: {
     equity: string | null;

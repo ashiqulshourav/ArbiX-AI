@@ -96,6 +96,14 @@ it("records a later depth-backed shadow entry and protective exit without a runt
     new AbortController().signal, { maximum: "1000", maximumNotional: null });
   const open = before.results.find(({ strategy }) => strategy === "breakout")!.shadow;
   expect(open).toMatchObject({ metrics: { trades: 0, unresolved: true }, fills: [{ action: "BUY", updateId: 202 }] });
+  const monitored = await spotResearchReplay({ ...dataset, depth: dataset.depth.slice(0, -1) },
+    new AbortController().signal, { maximum: "1000", maximumNotional: null }, false, true);
+  const monitoredBreakout = monitored.results.find(({ strategy }) => strategy === "breakout")!;
+  expect(monitoredBreakout.shadow).toEqual(open);
+  expect(monitoredBreakout.monitoring?.position).toMatchObject({ instrumentId: "binance:spot:ETHUSDT", strategyId: "breakout",
+    mark: "102.79", quantity: open?.openPosition?.quantity, enteredAt: open?.fills[0]?.at,
+    fees: open?.metrics.fees, decision: "Shadow entry filled on the next recorded book." });
+  expect(Number(monitoredBreakout.monitoring?.position?.unrealized)).toBeLessThan(0);
   const report = await spotResearchReplay(dataset, new AbortController().signal, { maximum: "1000", maximumNotional: null });
   const modeled = report.results.find(({ strategy }) => strategy === "breakout")!.shadow;
   expect(modeled).toMatchObject({

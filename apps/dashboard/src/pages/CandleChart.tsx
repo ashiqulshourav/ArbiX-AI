@@ -8,14 +8,15 @@ import { display, formatTime } from "./terminal-format";
 
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
-export function CandleChart({ chart, position, now, staleSnapshot, structureEvents, sweeps, bands }: {
+export function CandleChart({ chart, position, now, staleSnapshot, structureEvents, sweeps, bands, shadow }: {
   chart: TerminalChart; position?: TerminalPosition; now: number; staleSnapshot: boolean;
   structureEvents?: readonly StructureEvent[];
   sweeps?: readonly ConfirmedLiquiditySweep[];
   bands?: readonly SmcChartBand[];
+  shadow?: boolean;
 }) {
   const bars = chart.candles;
-  const endTime = bars.at(-1)?.closeTime ?? 0;
+  const endTime = Math.max(bars.at(-1)?.closeTime ?? 0, shadow ? chart.observedAt ?? 0 : 0);
   const last = bars.at(-1);
   const start = bars[0]?.time ?? 0;
   const overlays = chart.overlays.filter((event) => event.kind === "sl" || event.kind === "tp" || event.time >= start && event.time <= endTime);
@@ -28,7 +29,8 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
   const max = Math.max(...values);
   const end = bars.at(-1)?.time ?? 0;
   const y = (price: string) => 6 + 88 * (max - Number(price)) / (max - min || 1);
-  const x = (index: number) => 3 + 92 * index / (bars.length - 1 || 1);
+  const xAt = (time: number) => 3 + 92 * (time - start) / (endTime - start || 1);
+  const x = (index: number) => shadow ? xAt(bars[index]!.time) : 3 + 92 * index / (bars.length - 1 || 1);
   const stale = staleSnapshot || chart.observedAt === null || now - chart.observedAt >= TERMINAL_CHART_MAX_AGE ||
     !!last && now - last.closeTime >= TERMINAL_CHART_MAX_AGE;
   const forming = !!last && (chart.observedAt ?? now) <= last.closeTime;
@@ -72,9 +74,9 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
       {overlays.map((event, index) => {
         const marker = event.kind === "entry" || event.kind === "exit";
         const candle = bars.findIndex((bar) => event.time >= bar.time && event.time <= bar.closeTime);
-        return marker && candle < 0 ? null : <div key={index}
+        return marker && candle < 0 && !shadow ? null : <div key={index}
           className={`terminal-overlay terminal-overlay--${event.kind}${marker ? " terminal-overlay--marker" : ""}`}
-          style={{ top: `${y(event.price)}%`, left: marker ? `${x(candle)}%` : 0 }}>
+          style={{ top: `${y(event.price)}%`, left: marker ? `${shadow ? xAt(event.time) : x(candle)}%` : 0 }}>
           <span>{overlayLabels[event.kind]}</span>
         </div>;
       })}

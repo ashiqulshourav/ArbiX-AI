@@ -18,7 +18,7 @@ import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STR
 import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
   type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
 import { RESEARCH_STRATEGIES, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
-  type ResearchSignal, type ResearchWorkspaceView, type ShadowResearchView, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
+  type ResearchSignal, type ResearchWorkspaceView, type ShadowPosition, type ShadowResearchView, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -529,11 +529,14 @@ function decodeValidation(value: unknown): NonNullable<ResearchWorkspaceView["va
   return { asOf: requireTimestamp(root.asOf, "validation snapshot time"), windows: progress(root.windows),
     shadowSessions: progress(root.shadowSessions), rows: researchList(root.rows, 48).map((value) => {
       const row = requireRecord(value, "strategy validation row");
+      const reviewed = row.reviewedPaper === undefined ? undefined : requireRecord(row.reviewedPaper, "reviewed paper");
       return { instrumentId: researchInstrument(row.instrumentId), strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"),
         heldOut: metrics(row.heldOut), shadow: metrics(row.shadow),
         priorityScore: allowNull(row.priorityScore, requireNumericString, "research priority"),
         approval: requireOneOf(row.approval, ["unapproved", "expired", "reviewed", "unavailable"] as const, "operator review"),
-        catalogueEligible: requireBoolean(row.catalogueEligible, "catalogue eligibility") };
+        catalogueEligible: requireBoolean(row.catalogueEligible, "catalogue eligibility"),
+        ...(reviewed && { reviewedPaper: { closed: requireCount(reviewed.closed, "reviewed paper closes"),
+          net: allowNull(reviewed.net, requireNumericString, "reviewed paper net") } }) };
     }) };
 }
 
@@ -569,6 +572,20 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
     }) };
 }
 
+function decodeShadowPosition(value: unknown): ShadowPosition {
+  const row = requireRecord(value, "shadow position");
+  return { id: requireNonEmptyString(row.id, "shadow chart id"), instrumentId: researchInstrument(row.instrumentId),
+    strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "shadow strategy"), entry: requirePositiveNumericString(row.entry, "shadow entry"),
+    enteredAt: requireTimestamp(row.enteredAt, "shadow entry time"), entryReason: requireString(row.entryReason, "shadow entry reason"),
+    quantity: requirePositiveNumericString(row.quantity, "shadow quantity"), mark: allowNull(row.mark, requirePositiveNumericString, "sampled bid"),
+    markAt: allowNull(row.markAt, requireTimestamp, "sampled bid time"), unrealized: allowNull(row.unrealized, requireNumericString, "shadow unrealized"),
+    closedNet: requireNumericString(row.closedNet, "shadow closed net"), fees: requireNonNegativeNumericString(row.fees, "shadow fees"),
+    drawdown: requireNonNegativeNumericString(row.drawdown, "shadow drawdown"),
+    stop: requirePositiveNumericString(row.stop, "shadow stop"), target: requirePositiveNumericString(row.target, "shadow target"),
+    stopDistance: allowNull(row.stopDistance, requireNumericString, "stop distance"),
+    targetDistance: allowNull(row.targetDistance, requireNumericString, "target distance"), decision: requireString(row.decision, "shadow decision") };
+}
+
 function decodeShadow(value: unknown): ShadowResearchView {
   const row = requireRecord(value, "shadow research");
   return {
@@ -583,12 +600,27 @@ function decodeShadow(value: unknown): ShadowResearchView {
     }),
     results: researchList(row.results, 48).map((value) => {
       const item = requireRecord(value, "shadow strategy result");
+      const progress = item.progress === undefined ? undefined : requireRecord(item.progress, "shadow validation progress");
       return { instrumentId: researchInstrument(item.instrumentId), strategyId: requireOneOf(item.strategyId, RESEARCH_STRATEGIES, "shadow strategy"),
         samples: requireCount(item.samples, "saved samples"), closed: requireCount(item.closed, "closed trades"),
         net: requireNumericString(item.net, "closed P&L"), drawdown: requireNumericString(item.drawdown, "sampled drawdown"),
         open: requireBoolean(item.open, "open shadow position"),
         approval: requireOneOf(item.approval, ["unapproved", "expired", "reviewed", "unavailable"] as const, "operator review"),
-        evidenceReady: requireBoolean(item.evidenceReady, "research sample status") };
+        evidenceReady: requireBoolean(item.evidenceReady, "research sample status"),
+        ...(item.fees !== undefined && { fees: requireNonNegativeNumericString(item.fees, "shadow trading fees") }),
+        ...(item.latest !== undefined && { latest: decodeResearchSignal(item.latest) }),
+        ...(item.decision !== undefined && { decision: requireString(item.decision, "shadow decision") }),
+        ...(item.position !== undefined && { position: decodeShadowPosition(item.position) }),
+        ...(progress && { progress: {
+          historicClosed: requireCount(progress.historicClosed, "held-out closes"),
+          historicNet: allowNull(progress.historicNet, requireNumericString, "held-out net"),
+          shadowClosed: requireCount(progress.shadowClosed, "shadow closes"), shadowNet: requireNumericString(progress.shadowNet, "shadow net"),
+          reviewedClosed: requireCount(progress.reviewedClosed, "reviewed forward paper closes"),
+          reviewedNet: allowNull(progress.reviewedNet, requireNumericString, "reviewed forward paper net"),
+          catalogueEligible: requireBoolean(progress.catalogueEligible, "execution catalogue eligibility"),
+          overlappingShadow: requireBoolean(progress.overlappingShadow, "shadow scope overlap"),
+        } }),
+      };
     }),
   };
 }
@@ -854,6 +886,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   return {
     source, asOf: requireTimestamp(snapshot.asOf, "update time"),
     ...(snapshot.research === undefined ? {} : { research: decodeResearchHome(snapshot.research) }),
+    ...(snapshot.shadowPositions === undefined ? {} : { shadowPositions: researchList(snapshot.shadowPositions, 48).map(decodeShadowPosition) }),
     ...(source === "fixture" || snapshot.session === undefined ? {} : { session: decodeTradingSession(snapshot.session) }),
     spot: allowNull(snapshot.spot, account, "Spot"), futures: allowNull(snapshot.futures, account, "Futures"), total: summary(snapshot.total),
     daily: daily && {

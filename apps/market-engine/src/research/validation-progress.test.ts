@@ -25,7 +25,7 @@ it("aggregates nonoverlapping v1 reports, excludes open costs from closed expect
     await save("validation-plan.json", { version: 1, instruments: [instrumentId],
       historical: [{ instrumentId, day: "2026-11-01", path: "nov.json" }, { instrumentId, day: "2026-12-01", path: "dec.json" },
         { instrumentId, day: "2026-10-01", path: "missing.json" }],
-      shadow: [{ instrumentId, path: "shadow-latest.json" }] });
+      shadow: [{ instrumentId, path: "shadow-latest.json" }, { instrumentId, path: "operator.json", source: "operator-shadow" }] });
     await save("nov.json", historical("2026-11-01", "a", "-0.04"));
     await save("dec.json", historical("2026-12-01", "b", "0.14"));
     const datasetFingerprint = "c".repeat(64);
@@ -40,14 +40,19 @@ it("aggregates nonoverlapping v1 reports, excludes open costs from closed expect
           { action: "BUY", realizedDelta: "-0.01", remaining: "0.1" },
         ] } : { metrics: metric(0, "0"), fills: [] } })),
     });
+    await save("operator.json", { version: 1, instrumentId, interval: "1m", evidenceClass: "isolated-forward-shadow-simulation",
+      evaluationFrom: "2026-12-22T20:00:00Z", evaluationThrough: "2026-12-22T20:05:00Z", datasetFingerprint: "d".repeat(64),
+      tapeFingerprint: "e".repeat(64), results: researchStrategies.map(({ id, version }) => ({ strategy: id, version,
+        shadow: { metrics: id === "smc" ? metric(1, "-0.02") : metric(0, "0"), fills: [] } })) });
     const signal = new AbortController().signal;
     const result = await buildValidation(folder, signal);
     expect(result.windows).toEqual({ complete: 2, planned: 3 });
     expect(result.rows[0]).toMatchObject({ strategyId: "smc", priorityScore: "0.100000000000",
       heldOut: { closed: 10, net: "0.1", expectancy: "0.010000000000" },
-      shadow: { closed: 1, net: "0.05", unresolved: 1 } });
-    await save("progress.json", result);
-    const validation = await loadValidation(join(folder, "progress.json"));
+      shadow: { closed: 2, net: "0.03", unresolved: 1 } });
+    expect(result.shadowWindows.filter((item) => item.strategyId === "smc").map((item) => item.net)).toEqual(["0.05", "-0.02"]);
+    const validation = await loadValidation(join(folder, "validation-index.json"));
+    expect(validation).toMatchObject({ windows: { complete: 2, planned: 3 }, shadowRanges: [{ instrumentId }, { instrumentId }] });
     await save("approvals.json", { version: 1, spotApprovals: [{ instrumentId, strategy: "smc", version: "1", interval: "1m",
       approved: true, expiresAt: clock() + 1000, evidence: "fixture", heldOutTrades: 10, heldOutNet: "0.1", paperTrades: 5, paperNet: "0.1" }] });
     const approvalProjection = await readApprovalProjection(join(folder, "approvals.json"));

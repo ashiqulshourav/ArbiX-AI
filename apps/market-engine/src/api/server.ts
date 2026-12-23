@@ -101,7 +101,7 @@ try {
     throw new Error("Shadow capture requires an absolute Development directory with both paper profiles and automation disabled.");
   }
   const configuration = shutdownTask ? undefined : await researchConfiguration(environment.ARBIX_RESEARCH_CONFIG, interactive);
-  const validation = shutdownTask ? undefined : await loadValidation(environment.ARBIX_RESEARCH_VALIDATION_PATH);
+  const validation = shutdownTask ? undefined : await loadValidation(environment.ARBIX_RESEARCH_VALIDATION_PATH, startup.signal);
   const approvalProjection = validation && !interactive ? await readApprovalProjection(environment.ARBIX_RESEARCH_CONFIG) : undefined;
   if (shutdownTask) {
     await shutdownTask;

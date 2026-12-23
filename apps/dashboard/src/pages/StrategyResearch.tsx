@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ResearchMetrics, ResearchNewsEvent, ResearchRun, ResearchSignal, ResearchWorkspaceView,
   ValidationMetrics } from "../../../../packages/shared-types/src/strategy-research";
-import { RESEARCH_STRATEGIES } from "../../../../packages/shared-types/src/strategy-research";
+import { RESEARCH_STRATEGIES, SHADOW_SESSION_MAX_MINUTES } from "../../../../packages/shared-types/src/strategy-research";
 import { loadResearchWorkspace, requestResearch } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { PaperPnl } from "./PaperEvidence";
+import { ShadowPositions } from "./ShadowPositions";
 import { display, formatTime } from "./terminal-format";
 
 const strategyLabel = (key: string) => key.replaceAll("-", " ");
@@ -82,10 +83,11 @@ export function SavedValidation({ value }: { value: ResearchWorkspaceView["valid
     <p>Held-out windows {value.windows.complete}/{value.windows.planned} · Shadow sessions {value.shadowSessions.complete}/{value.shadowSessions.planned}
       {" · Saved "}{formatTime(value.asOf)} UTC</p>
     <div className="table-scroll"><table className="data-table">
-      <thead><tr><th>Strategy</th><th>Held-out</th><th>Forward shadow</th><th>Research priority</th><th>Spot approval</th></tr></thead>
+      <thead><tr><th>Strategy</th><th>Held-out (10 required)</th><th>Forward shadow</th><th>Reviewed paper (5 required)</th><th>Research priority</th><th>Spot approval</th></tr></thead>
       <tbody>{value.rows.filter((row) => row.instrumentId === selected).map((row) => <tr key={row.strategyId}>
         <td>{strategyLabel(row.strategyId)} v1</td><td><ValidationSample value={row.heldOut} /></td>
         <td><ValidationSample value={row.shadow} /></td>
+        <td>{row.reviewedPaper ? <>{row.reviewedPaper.closed}/5 closes<br /><small>Net <PaperPnl value={row.reviewedPaper.net} /></small></> : "Unavailable"}</td>
         <td>{row.priorityScore === null ? "Insufficient qualifying evidence" : display(row.priorityScore)}</td>
         <td>{reviewLabels[row.approval]}<small><br />{row.catalogueEligible ? "Catalogue eligible" : "Catalogue does not allow execution"}</small></td>
       </tr>)}</tbody>
@@ -117,7 +119,7 @@ export function ForwardShadow({ value, disabled, start, stop }: {
       start({ symbols: String(data.get("symbols")).split(",").map((symbol) => symbol.trim().toUpperCase()), minutes: Number(data.get("minutes")) });
     }}>
       <label>Spot pairs <input name="symbols" defaultValue="BTCUSDT,SOLUSDT,XRPUSDT" required disabled={active} /></label>
-      <label>Minutes <input name="minutes" type="number" min={1} max={4} defaultValue={3} required disabled={active} /></label>
+      <label>Minutes <input name="minutes" type="number" min={1} max={SHADOW_SESSION_MAX_MINUTES} defaultValue={4} required disabled={active} /></label>
       <button className="refresh-button" type="submit" disabled={disabled || active || value?.run?.state === "running"}>Start shadow</button>
       <button className="refresh-button" type="button" disabled={disabled || shadow.state !== "running"} onClick={stop}>Stop shadow</button>
     </form>
@@ -132,15 +134,26 @@ export function ForwardShadow({ value, disabled, start, stop }: {
       {RESEARCH_STRATEGIES.map((id) => <option key={id} value={id}>{strategyLabel(id)} v1</option>)}
     </select></label>
     {rows.length ? <div className="table-scroll"><table className="data-table">
-      <thead><tr><th>Instrument</th><th>Saved observations</th><th>Closed trades</th><th>Closed net</th><th>Sampled drawdown</th>
-        <th>Position</th><th>Approval status</th></tr></thead>
+      <thead><tr><th>Instrument</th><th>Saved observations</th><th>Closed trades</th><th>Closed net / fees</th><th>Sampled drawdown</th>
+        <th>Position and latest decision</th><th>Validation progress</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.instrumentId}>
         <td>{instrumentLabel(row.instrumentId)}</td><td>{row.samples}</td><td>{row.closed}</td>
-        <td>{row.closed ? <><PaperPnl value={row.net} /> USDT</> : "Unavailable"}</td>
-        <td>{display(row.drawdown)} USDT</td><td>{row.open ? "Open simulation" : "Flat"}</td>
-        <td>{reviewLabels[row.approval]}<small><br />{row.evidenceReady ? "Sample thresholds met for review" : "Sample thresholds unmet"}</small></td>
+        <td>{row.closed ? <><PaperPnl value={row.net} /> USDT</> : "No closes"}<small><br />Fees {display(row.fees)} USDT</small></td>
+        <td>{display(row.drawdown)} USDT</td><td>{row.open ? "Open simulation" : "Flat"}<small><br />{row.decision}</small></td>
+        <td>{row.progress && <>
+          <span>Held-out {row.progress.historicClosed}/10 · <PaperPnl value={row.progress.historicNet} /></span><br />
+          <span>Reviewed paper {row.progress.reviewedClosed}/5 · <PaperPnl value={row.progress.reviewedNet} /></span><br />
+          <small>Shadow {row.progress.shadowClosed} · <PaperPnl value={row.progress.shadowNet} /> USDT
+            {row.progress.overlappingShadow && " · Potential overlap excluded"}</small><br />
+          <small>{row.progress.catalogueEligible ? "Execution catalogue eligible" : "Execution catalogue ineligible"}</small><br />
+        </>}
+        {reviewLabels[row.approval]}<small><br />{row.evidenceReady ? "Reviewed count and net thresholds met" : "Reviewed count or net thresholds unmet"}</small></td>
       </tr>)}</tbody>
     </table></div> : <p>No saved observations for this view.</p>}
+    {rows.some((row) => row.latest) && <>
+      <h3>Latest recorded decisions</h3>
+      <StrategyDecisions entries={rows.flatMap((row) => row.latest ? [row.latest] : [])} />
+    </>}
   </SectionCard>;
 }
 
@@ -254,6 +267,8 @@ export function ResearchSection({ page, onCatalogueReload }: {
     {error && <ErrorState title="Research workspace" message={error} />}
     {(page === "strategies" || page === "backtesting") && <ForwardShadow value={value} disabled={disabled}
       start={(input) => void act("shadow-start", input)} stop={() => void act("shadow-stop")} />}
+    {page === "strategies" && value?.shadow && <ShadowPositions
+      rows={value.shadow.results.flatMap((row) => row.position ? [row.position] : [])} now={Date.now()} />}
     {page === "markets" && <SectionCard title="Bounded strategy screen" action={<div className="terminal-intervals">
       <button type="button" className="refresh-button" disabled={disabled}
         onClick={() => void act("catalogue").then((ok) => { if (ok) onCatalogueReload?.(); })}>Reload local catalogue</button>

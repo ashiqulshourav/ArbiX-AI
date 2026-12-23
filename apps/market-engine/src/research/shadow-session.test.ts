@@ -122,3 +122,34 @@ it("cancels in-flight preflight and settles Stop without saving fabricated obser
     await rm(folder, { recursive: true });
   }
 });
+
+it("refreshes expiring metadata during a longer run and persists each observation's own bounds", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "arbix-shadow-longer-"));
+  let now = boundary + 1000;
+  let update = 100;
+  let refreshes = 0;
+  const market = {
+    shadowScope: vi.fn(async () => {
+      const info = structuredClone(exchangeInfo);
+      info.symbols[0]!.filters[2]!.maxQty = refreshes++ === 0 ? "100" : "80";
+      return { observedAt: now, liquid: new Set([symbol]),
+        catalogue: createBinanceCatalogue({ source: "cached", snapshot: { spot: { observedAt: now, exchangeInfo: info } } }) };
+    }),
+    sampleShadow: vi.fn(async () => ({ candles: candlesAt(Math.floor(now / minute) * minute), availableAt: now + 10,
+      book: { observedAt: now + 5, updateId: update++, bids: [{ price: "99.99", quantity: "5" }],
+        asks: [{ price: "100.01", quantity: "5" }] } })),
+  };
+  try {
+    const session = new ShadowResearchSession(folder, market, () => now, async (ms) => { now += ms; });
+    session.start({ symbols: [symbol], minutes: 6 });
+    await vi.waitFor(() => expect(session.view()).toMatchObject({ state: "stopped", saved: 6 }), { interval: 5 });
+    const tape = JSON.parse(await readFile(join(folder, "BTCUSDT.shadow.json"), "utf8"));
+    expect(market.shadowScope).toHaveBeenCalledTimes(2);
+    expect(tape.bars.map((bar: { execution: { maximum: string } }) => bar.execution.maximum)).toEqual(["100", "100", "100", "100", "80", "80"]);
+    await session.close();
+    const reopened = new ShadowResearchSession(folder, market, () => now);
+    await reopened.restore(new AbortController().signal);
+    expect(reopened.view()).toMatchObject({ state: "idle", results: expect.arrayContaining([expect.objectContaining({ samples: 6 })]) });
+    await reopened.close();
+  } finally { await rm(folder, { recursive: true }); }
+});

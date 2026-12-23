@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadResearchWorkspace } from "../api";
 import { ForwardShadow, SavedValidation } from "./StrategyResearch";
+import { ShadowPositions } from "./ShadowPositions";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -10,18 +11,21 @@ describe("saved research validation", () => {
   it("decodes actual samples and keeps shadow gains separate from operator approval", async () => {
     const evidence = { windows: 2, closed: 3, net: "0.12", expectancy: "0.04", worstDrawdown: "0.08", unresolved: 0 };
     const row = { instrumentId: "binance:spot:BTCUSDT", strategyId: "smc", heldOut: evidence, shadow: evidence,
-      priorityScore: null, approval: "unapproved", catalogueEligible: false };
+      priorityScore: null, approval: "unapproved", catalogueEligible: false, reviewedPaper: { closed: 0, net: null } };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({
       interactive: false, strategies: [], news: { sources: [], events: [] }, screen: null, run: null, comparisons: [], datasets: [],
       validation: { asOf: 1797968460000, windows: { complete: 2, planned: 3 }, shadowSessions: { complete: 1, planned: 1 },
-        rows: [row, { ...row, instrumentId: "binance:spot:SOLUSDT", strategyId: "breakout", approval: "expired" }] },
+        rows: [row, { ...row, instrumentId: "binance:spot:SOLUSDT", strategyId: "breakout", approval: "expired",
+          reviewedPaper: { closed: 2, net: "-0.07" } }] },
     })));
     const workspace = await loadResearchWorkspace(new AbortController().signal);
     render(<SavedValidation value={workspace.validation} />);
     expect(screen.getByText(/Held-out windows 2\/3/)).toBeTruthy();
     expect(screen.getByText("No operator approval")).toBeTruthy();
+    expect(screen.getByText("0/5 closes")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Instrument"), { target: { value: "binance:spot:SOLUSDT" } });
     expect(screen.getByText("Approval expired")).toBeTruthy();
+    expect(screen.getByText("2/5 closes")).toBeTruthy();
     expect(screen.queryByText("No operator approval")).toBeNull();
   });
 
@@ -39,10 +43,23 @@ describe("saved research validation", () => {
     expect(screen.getByText("BTCUSDT Spot")).toBeTruthy();
     expect(screen.getByText("No operator approval")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Start shadow" }));
-    expect(start).toHaveBeenCalledWith({ symbols: ["BTCUSDT", "SOLUSDT", "XRPUSDT"], minutes: 3 });
+    expect(start).toHaveBeenCalledWith({ symbols: ["BTCUSDT", "SOLUSDT", "XRPUSDT"], minutes: 4 });
     rerender(<ForwardShadow value={{ ...value, shadow: { ...value.shadow!, state: "running" } }} disabled={false} start={start} stop={stop} />);
     expect((screen.getByRole("button", { name: "Start shadow" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Stop shadow" }));
     expect(stop).toHaveBeenCalledOnce();
+  });
+  it("shows a saved shadow position separately with its sampled bid and chart control", () => {
+    const select = vi.fn();
+    render(<ShadowPositions now={1797971088194} select={select} rows={[{
+      id: "shadow-BTCUSDT-breakout", instrumentId: "binance:spot:BTCUSDT", strategyId: "breakout", entry: "45578.679503",
+      enteredAt: 1797970981769, entryReason: "Closed price broke the range.", quantity: "0.00043", mark: "45554.56", markAt: 1797971041898,
+      unrealized: "-0.0554", closedNet: "0", fees: "0.019598832186", drawdown: "0.029970218476", stop: "45038.36532",
+      target: "46679.43936", stopDistance: "516.19468", targetDistance: "1124.87936", decision: "Holding under the strategy continuation rule.",
+    }]} />);
+    expect(screen.getByText("SHADOW")).toBeTruthy();
+    expect(screen.getByText(/Last sampled/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "BTCUSDT" }));
+    expect(select).toHaveBeenCalledWith("shadow-BTCUSDT-breakout");
   });
 });

@@ -9,12 +9,16 @@ export const replayLimit = 1200;
 const earliest = 1;
 const latest = 8_640_000_000_000_000;
 export interface RecordedCandle { candle: TerminalCandle; availableAt: number }
+export interface ShadowExecutionRules {
+  step: string; minimum: string; maximum: string; minNotional: string; maximumNotional: string | null;
+}
 export interface RecordedStep extends RecordedCandle {
   book: (OrderBookSnapshot & { observedAt: number; availableAt: number }) | null;
   mark: { price: string; observedAt: number; availableAt: number } | null;
   warmup?: TerminalCandle[];
   newSession?: true;
   entriesBlocked?: true;
+  execution?: ShadowExecutionRules;
 }
 export interface ReplayDataset {
   id: string;
@@ -98,11 +102,18 @@ function parseStep(input: unknown, interval: TerminalInterval, forward: boolean)
   if (warmup?.some((bar, index) => marketCandleStart(bar.time, interval, 1) !== (warmup[index + 1]?.time ?? step.candle.time))) {
     throw new Error("Shadow context must be contiguous and precede its observed closed candle.");
   }
+  const settings = forward && value.execution !== undefined ? object(value.execution) : undefined;
+  const execution = settings && { step: positive(settings.step), minimum: positive(settings.minimum), maximum: positive(settings.maximum),
+    minNotional: positive(settings.minNotional), maximumNotional: settings.maximumNotional === null ? null : positive(settings.maximumNotional) };
+  if (execution && (new Decimal(execution.minimum).gt(execution.maximum) ||
+      execution.maximumNotional !== null && new Decimal(execution.minNotional).gt(execution.maximumNotional))) {
+    throw new Error("Invalid shadow observation execution bounds.");
+  }
   return { ...step, book: market && { ...timing(market), bids: levels(market.bids, -1), asks: levels(market.asks, 1),
     updateId: integer(market.updateId, 1, Number.MAX_SAFE_INTEGER) },
   mark: mark && { ...timing(mark), price: positive(mark.price) },
     ...(warmup && { warmup }), ...(forward && value.newSession === true && { newSession: true }),
-    ...(forward && value.entriesBlocked === true && { entriesBlocked: true }) };
+    ...(forward && value.entriesBlocked === true && { entriesBlocked: true }), ...(execution && { execution }) };
 }
 
 export function parseReplayDatasets(input: unknown): ReplayDataset[] {

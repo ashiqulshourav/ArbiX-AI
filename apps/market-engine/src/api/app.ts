@@ -30,11 +30,13 @@ export function buildApiApp(
   app.get<{ Querystring: { offset?: string; chart?: string; interval?: string } }>(`${prefix}/terminal`, async (request, reply) => {
     const { offset, chart, interval } = request.query;
     const frame = TERMINAL_INTERVALS.find((value) => value === (interval ?? "1m"));
+    const shadowPositions = research.shadowPositions();
+    const isShadowChart = shadowPositions !== undefined && typeof chart === "string" && /^shadow-[A-Z0-9]{6,19}-[a-z-]{3,24}$/.test(chart);
     const futures = TERMINAL_FUTURES_CHART_SYMBOLS.some((symbol) => chart === `usdm-${symbol}`) ||
       typeof chart === "string" && chart.startsWith("usdm-") && paper?.futures?.acceptsContract(chart.slice(5));
     if ((offset !== undefined && (!/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
         !frame || (chart !== undefined && (typeof chart !== "string" ||
-          !(paper || spot ? /^spot-\d{1,12}$/.test(chart) || futures || !!paper?.futures && /^future-\d{1,12}$/.test(chart)
+          !(isShadowChart ? frame === "1m" : paper || spot ? /^spot-\d{1,12}$/.test(chart) || futures || !!paper?.futures && /^future-\d{1,12}$/.test(chart)
             : /^fixture-\d{1,12}$/.test(chart))))) {
       return reply.code(400).send({ error: "Invalid terminal page or chart." });
     }
@@ -44,8 +46,10 @@ export function buildApiApp(
     const selected = chart && (paper || spot) ? await (paper ?? spot)!.chart(chart, frame, periods) : undefined;
     const projection = paper || spot
       ? { ...(paper ?? spot)!.projection(Date.now(), page), ...(selected !== undefined && { chart: selected }) }
-      : terminalFixture(Date.now(), page, chart, frame, periods);
+      : terminalFixture(Date.now(), page, isShadowChart ? undefined : chart, frame, periods);
     return reply.header("Cache-Control", "no-store").send({ ...projection,
+      ...(shadowPositions !== undefined && { shadowPositions }),
+      ...(isShadowChart && chart && { chart: research.shadowChart(chart) }),
       ...(page === undefined && chart === undefined && { research: research.home() }),
       ...(tradingSession && { session: tradingSession.snapshot() }) });
   });
