@@ -1,10 +1,18 @@
 # Current handoff
 
+## Binance read-only account connectivity
+
+The Development checkout now supports explicit Spot and USDⓈ-M account review through the same loopback application. `-BinanceAccountReadOnly` uses masked local HMAC credential prompts. Account routes verify Binance key permissions before any balances, and account results stay isolated from paper execution. Spot shows available, locked and total assets with applicable fees. Futures shows wallet and margin, open positions and optional symbol fee/bracket data where Binance permits the read. Fixture coverage passed for both products. Actual connectivity and availability of USDⓈ-M endpoints with a strictly read-only operator key remain unverified. [Local setup](BINANCE_READ_ONLY_ACCOUNT.md) · [Acceptance](TESTING_AND_ACCEPTANCE.md#binance-read-only-account-connectivity)
+
+The existing audited paper policy supports separate Binance planning amounts validated against fresh product-specific available USDT. These values have no execution or funding effect. The USD 50 paper hard cap and current readiness gates apply. Live remains build-locked.
+
+**Next operator action.** Close the prior preview from its launcher before preparing the updated dashboard, then use the read-only account guide with a dedicated key and both automation flags off. Verify Spot and Futures separately. Keep write permissions off if Binance denies a read. The previous preview was not restarted for this implementation.
+
 ## Unified dashboard and operator paper policy
 
 The canonical read-only preview now serves `build-Gh3fTZ` at `http://127.0.0.1:5173/`. Chromium followed all 11 routes through one shell and captured Home, Spot, Futures and Settings. Home uses one combined summary and animated recorded or explicitly tagged demo equity. The product workspaces isolate positions, receipts, booked performance and retained equity. Shadow remained idle and the preview opened no paper ledger. [Browser evidence](../tmp/operator-workspaces-verification/browser-receipt.json) · [Verification](TESTING_AND_ACCEPTANCE.md#unified-dashboard-and-operator-paper-policy)
 
-Standard Development paper profiles can save validated, revisioned entry caps on existing SQLite storage while stopped, flat and reconciled. Settings enforce separate paper caps, allow and block lists, a UTC monthly loss lock, session limits, product entry permissions, leverage, exposure, stressed risk, strategy, news and book age. Verified actual Binance balances, real account allocation, authenticated account sync, external notifications and historical period-specific unrealized P&L remain unavailable. The historical evidence stays separate. [Operator procedure](TRADING_SESSION_RUNBOOK.md#development-operator-paper-policy)
+Standard Development paper profiles can save validated, revisioned entry caps on existing SQLite storage while stopped, flat and reconciled. Settings enforce separate paper caps, allow and block lists, a UTC monthly loss lock, session limits, product entry permissions, leverage, exposure, stressed risk, strategy, news and book age. External notifications and historical period-specific unrealized P&L remain unavailable. The historical evidence stays separate. [Operator procedure](TRADING_SESSION_RUNBOOK.md#development-operator-paper-policy)
 
 **Next operator action.** Review the screenshots or the current preview on port 5173. For a separately approved settings exercise, close the preview with Enter in its original launcher, use a fresh isolated Development paper ledger with automation off, and verify blocked policy edits during a session. Keep Stage 2 blocked until independent strategy evidence qualifies.
 

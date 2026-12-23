@@ -18,10 +18,15 @@ import { ShadowResearchSession } from "../research/shadow-session.js";
 import { PaperSession } from "../sessions/paper-session.js";
 import { guardedSpotProfile, guardedSpotScope } from "../research/guarded-spot-profile.js";
 import { guardedSpotCatalogue } from "../research/guarded-spot-catalogue.js";
+import { takeBinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
-const environment = terminalLaunchEnvironment(process.env, process.argv.includes("--preview"));
+const fixturePreview = process.argv.includes("--preview");
+const packaged = existsSync(new URL("../../../../production-release.json", import.meta.url));
+const binanceAccount = takeBinanceReadOnlyAccount(process.env, !fixturePreview && !packaged && !readOnlyPreviewEnabled(process.env) &&
+  !process.env.ARBIX_GUARDED_SPOT_RESEARCH_DIR && !process.env.ARBIX_RESEARCH_SHADOW_DIR);
+const environment = terminalLaunchEnvironment(process.env, fixturePreview);
 assertTerminalProductEnvironment(environment);
 
 let session: ReturnType<typeof acquireLocalSession> | undefined;
@@ -86,7 +91,6 @@ if (process.send) {
 }
 
 try {
-  const packaged = existsSync(new URL("../../../../production-release.json", import.meta.url));
   const guarded = guardedSpotProfile(environment, packaged);
   const researchCatalogue = guarded && guardedSpotCatalogue(guarded.directory);
   if (!shutdownTask) {
@@ -182,7 +186,7 @@ try {
         risk: (now) => portfolio!.monthlyBlock(now),
       } : undefined);
     }
-    app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession);
+    app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

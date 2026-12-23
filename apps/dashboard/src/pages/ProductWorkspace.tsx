@@ -5,6 +5,7 @@ import { loadPaperFills } from "../api";
 import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
 import { display, formatTime } from "./terminal-format";
 import { PaperEquity, PaperPnl } from "./PaperEvidence";
+import { BinanceAccount } from "./BinanceAccount";
 
 export function ProductPerformance({ product, projection, stale, select }: {
   product: TerminalProduct; projection: TerminalProjection | null; stale: boolean; select?: (id: string) => void;
@@ -16,10 +17,10 @@ export function ProductPerformance({ product, projection, stale, select }: {
   const demo = projection?.source === "fixture";
   const positions = projection?.paperOverview?.open.filter((position) => position.product === product) ?? [];
   return <>
+    <BinanceAccount key={product} product={product} />
     <SectionCard title={`${title} account`} subtitle={demo ? "DEMO DATA · Illustrative values" : "Separate simulated ledger · USDT"}
       action={<StatusBadge tone="warning">{stale ? "Stale snapshot" : demo ? "Demo" : account ? "Paper ledger" : "Unavailable"}</StatusBadge>}>
       <dl className="portfolio-summary">
-        <div><dt>Actual Binance {spot ? "Spot balance" : "wallet balance"}</dt><dd>Unavailable</dd></div>
         <div><dt>{spot ? "Paper available USDT" : "Paper wallet"}</dt><dd>{display(account?.balance)}</dd></div>
         {!spot && <div><dt>Paper available margin</dt><dd>{display(account?.availableMargin)}</dd></div>}
         <div><dt>Marked equity</dt><dd>{display(account?.equity)}</dd></div>

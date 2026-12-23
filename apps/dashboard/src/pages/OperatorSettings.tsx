@@ -3,6 +3,7 @@ import type { PaperOperatorPolicy, PaperOperatorSettingsView, TradingSessionView
 import { loadOperatorSettings } from "../api";
 import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
 import { display, formatTime } from "./terminal-format";
+import { BinanceAccount } from "./BinanceAccount";
 
 const amountFields = [["spotBudget", "Spot entry budget · USDT"], ["futuresBudget", "Futures collateral budget · USDT"],
   ["monthlyLoss", "UTC monthly loss limit · USDT"], ["maxExposure", "Combined exposure limit · USDT"],
@@ -24,6 +25,7 @@ function policyFrom(fields: FormData): PaperOperatorPolicy {
     spotEntries: fields.has("spotEntries"), futuresEntries: fields.has("futuresEntries"), allowOnly: fields.has("allowOnly"),
     allow: list("allow"), block: list("block"), disabledStrategies: list("disabledStrategies"),
     mutedNewsSources: fields.getAll("mutedNewsSources").map(String),
+    binanceSpotAllocation: amount("binanceSpotAllocation"), binanceFuturesAllocation: amount("binanceFuturesAllocation"),
   };
 }
 
@@ -55,24 +57,34 @@ export function OperatorSettings({ session, stale }: { session?: TradingSessionV
   };
   const policy = value?.policy;
   return <>
+    <div className="terminal-accounts"><BinanceAccount product="spot" slim /><BinanceAccount product="usdm" slim /></div>
     <SectionCard title="Operator controls" subtitle="Development paper policy" action={<StatusBadge tone={editable ? "teal" : "warning"}>
       {editable ? "Editable while stopped" : "Read-only"}
     </StatusBadge>}>
       <dl className="portfolio-summary">
-        <div><dt>Verified Binance available balances</dt><dd>Unavailable</dd></div>
         <div><dt>Paper Spot cash · USDT</dt><dd>{display(value?.balances.spot)}</dd></div>
         <div><dt>Paper Futures margin · USDT</dt><dd>{display(value?.balances.usdm)}</dd></div>
         <div><dt>Combined paper hard ceiling</dt><dd>{display(value?.ceiling)}{value?.ceiling && " USDT"}</dd></div>
       </dl>
       {error && <ErrorState title="Operator policy unavailable or rejected" message={error} />}
       {notice && <p role="status">{notice}</p>}
-      {!value || !policy ? <p>{value === undefined && !error ? "Loading operator policy…" : "Open a stopped Development paper profile to edit policy. Live account controls and external notifications are unavailable."}</p> : <>
+      {!value || !policy ? <p>{value === undefined && !error ? "Loading operator policy…" : "Open a stopped Development paper profile to save caps or Binance planning allocations."}</p> : <>
         {!editable && <p>{value.reason ?? "Policy changes require a fresh stopped session."}</p>}
         {value.monthly && <p role="status">{value.monthly.utcMonth} UTC · Monthly recognized loss {display(value.monthly.netLoss)} USDT · {value.monthly.tripped ? "Locked" : "Monitoring"}</p>}
         <form key={value.revision} className="operator-policy" onSubmit={(event) => {
           event.preventDefault();
           void save(policyFrom(new FormData(event.currentTarget)));
         }}>
+          <fieldset disabled={!editable || busy}>
+            <legend>Binance planning allocations</legend>
+            <p>Refresh the matching Binance account first. Saved amounts are planning records. Paper budgets use the separate simulated ledger.</p>
+            <div className="operator-policy-fields">
+              <label>Binance Spot allocation · USDT<input name="binanceSpotAllocation" type="text" inputMode="decimal"
+                defaultValue={policy.binanceSpotAllocation ?? ""} placeholder="Unset" maxLength={12} /></label>
+              <label>Binance Futures allocation · USDT<input name="binanceFuturesAllocation" type="text" inputMode="decimal"
+                defaultValue={policy.binanceFuturesAllocation ?? ""} placeholder="Unset" maxLength={12} /></label>
+            </div>
+          </fieldset>
           <fieldset disabled={!editable || busy}>
             <legend>Paper capital and risk</legend>
             <p>Empty caps retain launch and risk defaults. A cap may only constrain those defaults. Monthly loss includes booked net and any current net unrealized loss. The calendar and lock use UTC.</p>

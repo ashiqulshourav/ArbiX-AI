@@ -1,7 +1,8 @@
 import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
   type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPaperControl, type TerminalPaperOverview,
-  TRADING_SESSION_STATES, type PaperOperatorPolicy, type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
+  TRADING_SESSION_STATES, type BinanceReadOnlyAccountView, type BinanceAccountSnapshot, type BinanceAccountCommission,
+  type BinanceAccountBracket, type PaperOperatorPolicy, type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
   type TerminalPosition, type TerminalProduct, type TerminalProjection, type TradingSessionView,
 } from "../../../packages/shared-types/src/terminal";
 import {
@@ -1025,15 +1026,86 @@ function decodeOperatorSettings(value: unknown): PaperOperatorSettingsView | nul
       allowOnly: flag("allowOnly"), allow: list("allow"), block: list("block"), monthlyLoss: amount("monthlyLoss"), maxExposure: amount("maxExposure"),
       maxPositionLoss: amount("maxPositionLoss"), maxMinutes: number("maxMinutes"), maxEntries: number("maxEntries"), maxLeverage: number("maxLeverage"),
       maxTier: allowNull(policy.maxTier, (tier) => requireOneOf(tier, ["NORMAL", "MEDIUM", "HIGH"] as const, "Futures risk cap"), "Futures risk cap"),
-      disabledStrategies: list("disabledStrategies"), mutedNewsSources: list("mutedNewsSources"), maxBookAgeMs: number("maxBookAgeMs") },
+      disabledStrategies: list("disabledStrategies"), mutedNewsSources: list("mutedNewsSources"), maxBookAgeMs: number("maxBookAgeMs"),
+      binanceSpotAllocation: policy.binanceSpotAllocation === undefined ? null : amount("binanceSpotAllocation"),
+      binanceFuturesAllocation: policy.binanceFuturesAllocation === undefined ? null : amount("binanceFuturesAllocation") },
     sources: researchList(row.sources, 32).map((value) => {
       const source = requireRecord(value, "configured news source");
       return { id: requireNonEmptyString(source.id, "source ID"), publisher: requireNonEmptyString(source.publisher, "source name") };
     }), audit: researchList(row.audit, 24).map((value) => {
       const item = requireRecord(value, "policy audit event");
       return { revision: requireCount(item.revision, "revision"), at: requireTimestamp(item.at, "change time"),
-        changed: researchList(item.changed, 18).map((field) => requireNonEmptyString(field, "changed field")) };
+        changed: researchList(item.changed, 24).map((field) => requireNonEmptyString(field, "changed field")) };
     }) };
+}
+
+function decodeBinanceAccount(value: unknown, product: TerminalProduct): BinanceReadOnlyAccountView {
+  const view = requireRecord(value, "Binance account view");
+  if (view.product !== product || view.executionEligible !== false) throw new Error("Unexpected Binance account scope.");
+  const row = allowNull(view.snapshot, requireRecord, "Binance account snapshot");
+  const state = requireOneOf(view.state, ["unavailable", "fresh", "stale"] as const, "Binance account availability");
+  const observedAt = allowNull(view.observedAt, requireTimestamp, "account observed time");
+  const expiresAt = allowNull(view.expiresAt, requireTimestamp, "account expiry");
+  if (row && (row.product !== product || observedAt === null || expiresAt === null || expiresAt <= observedAt) ||
+      !row && state !== "unavailable" || row && state === "unavailable") throw new Error("Invalid Binance account evidence.");
+  let snapshot: BinanceAccountSnapshot | null = null;
+  if (row) {
+    const feePart = (value: unknown): BinanceAccountCommission["standard"] => {
+      const fee = requireRecord(value, "commission component");
+      return { maker: requireNumericString(fee.maker, "maker fraction"), taker: requireNumericString(fee.taker, "taker fraction"),
+        buyer: allowNull(fee.buyer, requireNumericString, "buyer fraction"), seller: allowNull(fee.seller, requireNumericString, "seller fraction") };
+    };
+    const fee = allowNull(row.commission, requireRecord, "account commission");
+    const discount = fee && allowNull(fee.discount, requireRecord, "commission discount");
+    const commission = fee && { symbol: allowNull(fee.symbol, requireNonEmptyString, "commission symbol"), standard: feePart(fee.standard),
+      special: allowNull(fee.special, feePart, "special commission"), tax: allowNull(fee.tax, feePart, "tax commission"),
+      discount: discount && { enabledForAccount: requireBoolean(discount.enabledForAccount, "account discount enabled"),
+        enabledForSymbol: requireBoolean(discount.enabledForSymbol, "symbol discount enabled"),
+        asset: requireNonEmptyString(discount.asset, "discount asset"), rate: requireNonNegativeNumericString(discount.rate, "discount fraction") } };
+    const common = { commission, availableUsdt: allowNull(row.availableUsdt, requireNonNegativeNumericString, "allocatable USDT"),
+      notes: researchList(row.notes, 4).map((note) => requireString(note, "account note")) };
+    if (product === "spot") snapshot = { ...common, product, assets: researchList(row.assets, 2000).map((value) => {
+      const asset = requireRecord(value, "Spot asset");
+      return { asset: requireNonEmptyString(asset.asset, "Spot asset symbol"), available: requireNonNegativeNumericString(asset.available, "Spot free"),
+        locked: requireNonNegativeNumericString(asset.locked, "Spot locked"), total: requireNonNegativeNumericString(asset.total, "Spot total") };
+    }) };
+    else {
+      const tiers = allowNull(row.bracket, requireRecord, "Futures leverage bracket");
+      const bracket: BinanceAccountBracket | null = tiers && { symbol: requireNonEmptyString(tiers.symbol, "bracket symbol"),
+        notionalCoefficient: allowNull(tiers.notionalCoefficient, requirePositiveNumericString, "account bracket multiplier"),
+        tiers: researchList(tiers.tiers, 64).map((value) => {
+          const tier = requireRecord(value, "Futures leverage tier");
+          return { bracket: requireCount(tier.bracket, "tier number"), maxInitialLeverage: requireCount(tier.maxInitialLeverage, "maximum leverage"),
+            floor: requireNonNegativeNumericString(tier.floor, "notional floor"), cap: requirePositiveNumericString(tier.cap, "notional cap"),
+            maintenanceRatio: requireNonNegativeNumericString(tier.maintenanceRatio, "maintenance rate"),
+            cumulative: requireNonNegativeNumericString(tier.cumulative, "cumulative maintenance amount") };
+        }) };
+      snapshot = { ...common, product, bracket,
+        marginMode: requireOneOf(row.marginMode, ["single-asset", "multi-asset", "unknown"] as const, "Futures margin mode"),
+        walletBalance: requireNumericString(row.walletBalance, "Futures wallet balance"), availableMargin: requireNumericString(row.availableMargin, "Futures available margin"),
+        marginBalance: requireNumericString(row.marginBalance, "Futures margin balance"), initialMargin: requireNonNegativeNumericString(row.initialMargin, "Futures initial margin"),
+        maintenanceMargin: requireNonNegativeNumericString(row.maintenanceMargin, "Futures maintenance margin"),
+        openOrderInitialMargin: requireNonNegativeNumericString(row.openOrderInitialMargin, "Futures open order margin"),
+        unrealizedPnl: requireNumericString(row.unrealizedPnl, "Futures unrealized P&L"),
+        positions: researchList(row.positions, 2000).map((value) => {
+          const position = requireRecord(value, "Futures position");
+          return { symbol: requireNonEmptyString(position.symbol, "Futures contract"),
+            positionSide: requireOneOf(position.positionSide, ["LONG", "SHORT", "BOTH"] as const, "Futures position side"),
+            positionAmount: requireNumericString(position.positionAmount, "Futures position amount"), notional: requireNumericString(position.notional, "Futures position notional"),
+            initialMargin: requireNonNegativeNumericString(position.initialMargin, "position initial margin"),
+            maintenanceMargin: requireNonNegativeNumericString(position.maintenanceMargin, "position maintenance margin"),
+            isolatedWallet: requireNumericString(position.isolatedWallet, "isolated collateral"), unrealizedPnl: requireNumericString(position.unrealizedPnl, "position unrealized P&L") };
+        }) };
+    }
+  }
+  return { product, state, observedAt, expiresAt, snapshot, executionEligible: false,
+    refreshEnabled: requireBoolean(view.refreshEnabled, "account refresh enabled"), reason: allowNull(view.reason, requireString, "account status") };
+}
+
+export function loadBinanceAccount(product: TerminalProduct, signal: AbortSignal, refresh?: { symbol?: string }) {
+  return getApiJson(`/terminal/binance-account/${product}${refresh ? "/refresh" : ""}`, (value) => decodeBinanceAccount(value, product), signal,
+    (url, init) => fetch(url, { ...init, ...(refresh && { method: "POST", body: JSON.stringify(refresh) }),
+      headers: { Accept: "application/json", "X-ArbiX-Account": "read-only", ...(refresh && { "Content-Type": "application/json" }) } }));
 }
 
 export function loadOperatorSettings(signal: AbortSignal, update?: { revision: number; policy: PaperOperatorPolicy }) {

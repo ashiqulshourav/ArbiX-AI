@@ -123,6 +123,40 @@ export interface PaperOperatorPolicy {
   disabledStrategies: string[];
   mutedNewsSources: string[];
   maxBookAgeMs: number | null;
+  binanceSpotAllocation?: string | null;
+  binanceFuturesAllocation?: string | null;
+}
+
+export interface BinanceAccountCommission {
+  symbol: string | null;
+  standard: { maker: string; taker: string; buyer: string | null; seller: string | null };
+  special: { maker: string; taker: string; buyer: string | null; seller: string | null } | null;
+  tax: { maker: string; taker: string; buyer: string | null; seller: string | null } | null;
+  discount: { enabledForAccount: boolean; enabledForSymbol: boolean; asset: string; rate: string } | null;
+}
+
+export interface BinanceAccountBracket {
+  symbol: string;
+  notionalCoefficient: string | null;
+  tiers: readonly { bracket: number; maxInitialLeverage: number; floor: string; cap: string; maintenanceRatio: string; cumulative: string }[];
+}
+
+export type BinanceAccountSnapshot = ({ product: "spot"; assets: readonly { asset: string; available: string; locked: string; total: string }[] }
+  | { product: "usdm"; marginMode: "single-asset" | "multi-asset" | "unknown"; walletBalance: string; availableMargin: string;
+    marginBalance: string; initialMargin: string; maintenanceMargin: string; openOrderInitialMargin: string; unrealizedPnl: string;
+    positions: readonly { symbol: string; positionSide: "BOTH" | "LONG" | "SHORT"; positionAmount: string; notional: string;
+      initialMargin: string; maintenanceMargin: string; isolatedWallet: string; unrealizedPnl: string }[];
+    bracket: BinanceAccountBracket | null }) & { availableUsdt: string | null; commission: BinanceAccountCommission | null; notes: readonly string[] };
+
+export interface BinanceReadOnlyAccountView {
+  product: TerminalProduct;
+  refreshEnabled: boolean;
+  state: "unavailable" | "fresh" | "stale";
+  reason: string | null;
+  observedAt: number | null;
+  expiresAt: number | null;
+  snapshot: BinanceAccountSnapshot | null;
+  executionEligible: false;
 }
 
 export interface PaperOperatorSettingsView {

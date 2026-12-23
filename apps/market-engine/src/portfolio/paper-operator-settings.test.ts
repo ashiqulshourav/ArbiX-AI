@@ -67,3 +67,27 @@ it("preserves UTC reporting across month rollover and preview denies paper polic
     expect(spot.daily).toBeNull();
   } finally { await app.close(); }
 });
+
+it("requires verified available Binance USDT for new planning allocations and keeps paper caps and prior revisions separate", () => {
+  const folder = mkdtempSync(join(tmpdir(), "arbix-account-allocation-"));
+  const path = join(folder, "policy.sqlite");
+  const database = openSpotPaperDatabase(path);
+  try {
+    const init = new PaperOperatorSettings(database.connection, "test", "50");
+    const { binanceSpotAllocation, binanceFuturesAllocation, ...legacy } = init.policy;
+    database.connection.prepare("INSERT INTO paper_operator_policy VALUES(?,?,?,?,?)").run("test", 1, at, JSON.stringify(legacy), "[]");
+    const store = new PaperOperatorSettings(database.connection, "test", "50");
+    expect(store.policy).toMatchObject({ binanceSpotAllocation, binanceFuturesAllocation });
+    const input = { revision: 1, policy: { ...legacy, spotBudget: "20", futuresBudget: "18", binanceSpotAllocation: "12.01", binanceFuturesAllocation: "1" } };
+    expect(() => store.save(input, at + 1, balances, [])).toThrow(/Refresh and verify available Binance Spot/);
+    expect(() => store.save(input, at + 1, balances, [], { spot: "12", usdm: null })).toThrow(/exceeds fresh available USDT/);
+    expect(() => store.save(input, at + 1, balances, [], { spot: "13", usdm: null })).toThrow(/Futures USDT margin/);
+    store.save(input, at + 1, balances, [], { spot: "13", usdm: "2" });
+    const stored = store.view(null, balances, [], null);
+    expect(stored).toMatchObject({ revision: 2, balances, policy: { spotBudget: "20", futuresBudget: "18", binanceSpotAllocation: "12.01", binanceFuturesAllocation: "1" },
+      audit: [{ changed: expect.arrayContaining(["binanceSpotAllocation", "binanceFuturesAllocation"]) }, { revision: 1 }] });
+    store.save({ revision: 2, policy: { ...legacy, spotBudget: "10" } }, at + 2, balances, []);
+    expect(store.policy.binanceSpotAllocation).toBe("12.01");
+    expect(() => store.save({ revision: 3, policy: { ...legacy, spotBudget: "51" } }, at + 3, balances, [])).toThrow(/50 USDT paper ceiling/);
+  } finally { database.close(); unlinkSync(path); rmdirSync(folder); }
+});

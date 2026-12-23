@@ -32,6 +32,8 @@ Open [Home](http://127.0.0.1:5173/) and [Markets](http://127.0.0.1:5173/markets)
 
 For an approved paper session, close the preview and follow the unified session runbook using the same launcher without `-Preview`. Home and Positions use `/` and `/positions`. The `/api/terminal` API remains the active terminal data path. [Trading session procedure](TRADING_SESSION_RUNBOOK.md)
 
+For separately opted-in Development account inspection, use the same launcher with `-BinanceAccountReadOnly` and both automation flags off. Enter the dedicated HMAC key at the masked local prompts. An explicit dashboard refresh begins the first permission check. [Binance account operator guide](BINANCE_READ_ONLY_ACCOUNT.md)
+
 ## Preview saved shadow research
 
 From a clean Development PowerShell at the checkout root, select an existing tape folder and the saved validation index. The preview reads those files without capture or writes. Keep this mode open only while viewing the saved evidence. The original launcher closes on **Enter**.

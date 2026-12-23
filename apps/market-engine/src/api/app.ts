@@ -12,6 +12,7 @@ import { readStructureSettings } from "../market/market-structure.js";
 import type { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
 import { ResearchWorkspace } from "../research/research-workspace.js";
 import type { PaperSession } from "../sessions/paper-session.js";
+import { BinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
 
 export function buildApiApp(
   dashboardDirectory?: string,
@@ -21,11 +22,40 @@ export function buildApiApp(
   paper?: PaperTerminalPortfolio,
   research = new ResearchWorkspace({ interactive: false, market: intelligence, catalogue }),
   tradingSession?: PaperSession,
+  binanceAccount = new BinanceReadOnlyAccount(),
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
   });
   const prefix = dashboardDirectory === undefined ? "" : "/api";
+
+  const accountRequest = (headers: import("node:http").IncomingHttpHeaders, mutation = false) => {
+    const host = headers.host ?? "";
+    return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) && headers["x-arbix-account"] === "read-only" &&
+      (headers.origin === `http://${host}` || !mutation && headers.origin === undefined) &&
+      (headers["sec-fetch-site"] === undefined || headers["sec-fetch-site"] === "same-origin");
+  };
+  app.get<{ Params: { product: string } }>(`${prefix}/terminal/binance-account/:product`, async (request, reply) => {
+    reply.header("Cache-Control", "no-store, private").header("Cross-Origin-Resource-Policy", "same-origin");
+    if (!accountRequest(request.headers)) return reply.code(403).send({ error: "Use the same-origin loopback Binance account view." });
+    const { product } = request.params;
+    if (product !== "spot" && product !== "usdm") return reply.code(400).send({ error: "Unknown Binance account product." });
+    return binanceAccount.view(product);
+  });
+  app.post<{ Params: { product: string } }>(`${prefix}/terminal/binance-account/:product/refresh`, { bodyLimit: 512 }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store, private").header("Cross-Origin-Resource-Policy", "same-origin");
+    if (!accountRequest(request.headers, true) || request.headers["content-type"] !== "application/json") {
+      return reply.code(403).send({ error: "Binance account refresh requires a same-origin loopback JSON request." });
+    }
+    const { product } = request.params;
+    const body = request.body as { symbol?: unknown } | undefined;
+    if ((product !== "spot" && product !== "usdm") || !body || typeof body !== "object" || Array.isArray(body) ||
+        Object.keys(body).some((key) => key !== "symbol") || body.symbol !== undefined && typeof body.symbol !== "string") {
+      return reply.code(400).send({ error: "Invalid Binance account request scope." });
+    }
+    try { return await binanceAccount.refresh(product, body.symbol); }
+    catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message : "Binance account refresh failed." }); }
+  });
 
   app.get<{ Querystring: { offset?: string; chart?: string; interval?: string; product?: string } }>(`${prefix}/terminal`, async (request, reply) => {
     const { offset, chart, interval, product } = request.query;
@@ -77,7 +107,14 @@ export function buildApiApp(
     const now = Date.now();
     return paper?.operator?.view(policyReason(), paper.paperBalances(now), research.newsSources(), paper.monthly(now)) ?? null;
   };
-  app.get(`${prefix}/terminal/settings`, async (_request, reply) => reply.header("Cache-Control", "no-store").send(policyView()));
+  app.get(`${prefix}/terminal/settings`, async (request, reply) => {
+    const host = request.headers.host ?? "";
+    reply.header("Cache-Control", "no-store, private").header("Cross-Origin-Resource-Policy", "same-origin");
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) || request.headers.origin && request.headers.origin !== `http://${host}`) {
+      return reply.code(403).send({ error: "Use the same-origin loopback settings view." });
+    }
+    return reply.send(policyView());
+  });
   app.put(`${prefix}/terminal/settings`, async (request, reply) => {
     const host = request.headers.host ?? "";
     if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) || request.headers.origin !== `http://${host}` ||
@@ -86,7 +123,9 @@ export function buildApiApp(
     if (reason || !paper?.operator) return reply.code(409).send({ error: reason ?? "Paper settings unavailable." });
     try {
       const now = Date.now();
-      paper.operator.save(request.body, now, paper.paperBalances(now), research.newsSources());
+      paper.operator.save(request.body, now, paper.paperBalances(now), research.newsSources(), {
+        spot: binanceAccount.availableUsdt("spot"), usdm: binanceAccount.availableUsdt("usdm"),
+      });
       research.catalogueRefreshed();
       return reply.header("Cache-Control", "no-store").send(policyView());
     } catch (error) {
@@ -138,7 +177,7 @@ export function buildApiApp(
   }));
 
   const catalogueRefresh = new AbortController();
-  app.addHook("preClose", async () => { catalogueRefresh.abort(); });
+  app.addHook("preClose", async () => { catalogueRefresh.abort(); await binanceAccount.close(); });
   app.addHook("onClose", async () => { await Promise.all([intelligence.close(), research.close()]); });
   app.post<{ Params: { action: string } }>(`${prefix}/terminal/session/:action`, async (request, reply) => {
     if (!tradingSession) return reply.code(409).send({ error: "Trading sessions are unavailable in the read-only profile." });

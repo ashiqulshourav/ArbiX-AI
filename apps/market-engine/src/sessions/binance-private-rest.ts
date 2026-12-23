@@ -4,6 +4,7 @@ import { Decimal } from "decimal.js";
 type Product = "spot" | "usdm";
 type Method = "GET" | "POST" | "DELETE";
 type Parameters = Readonly<Record<string, string>>;
+const walletDecimal = Decimal.clone({ precision: 50 });
 
 export interface BinanceCredentialProvider {
   resolve(reference: string, product: Product, signal: AbortSignal): Promise<{ apiKey: string; signingKey: KeyObject }>;
@@ -23,12 +24,34 @@ const endpoints = {
   },
 } as const;
 
-/** This module has no default network transport and no caller in the canonical server. */
+const accountPaths = {
+  spot: ["/sapi/v1/account/apiRestrictions", "/api/v3/account", "/api/v3/account/commission"],
+  usdm: ["/fapi/v3/account", "/fapi/v1/multiAssetsMargin", "/fapi/v1/commissionRate", "/fapi/v1/leverageBracket"],
+} as const;
+type AccountPath = typeof accountPaths[Product][number];
+const usdtSymbol = /^[A-Z0-9]{1,24}USDT$/;
+
+/** Execution-fixture transport uses an explicitly injected dispatcher. */
 export function binancePrivateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch, now = Date.now) {
+  return privateRest(provider, dispatch, now, false);
+}
+
+export function binanceReadOnlyRest(provider: BinanceCredentialProvider, dispatch: typeof fetch, now = Date.now) {
+  const request = privateRest(provider, dispatch, now, true);
+  return (product: Product, path: AccountPath, signal: AbortSignal, symbol?: string) => {
+    const symbolRequired = path === "/api/v3/account/commission" || path === "/fapi/v1/commissionRate" || path === "/fapi/v1/leverageBracket";
+    if (symbolRequired ? !symbol || !usdtSymbol.test(symbol) : symbol !== undefined) throw new Error("Invalid Binance account symbol scope.");
+    return request(product, "GET", path, symbol ? { symbol } : {}, "vault:binance-account-read-only", signal);
+  };
+}
+
+function privateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch, now: () => number, accountOnly: boolean) {
   return async (product: Product, method: Method, path: string, params: Parameters, reference: string,
     signal: AbortSignal): Promise<unknown> => {
     const bound = endpoints[product];
-    if (!bound || !(bound[method] as readonly string[] | undefined)?.includes(path) ||
+    const allowed = accountOnly ? method === "GET" && (accountPaths[product] as readonly string[] | undefined)?.includes(path)
+      : (bound?.[method] as readonly string[] | undefined)?.includes(path);
+    if (!bound || !allowed ||
         !/^vault:[a-zA-Z0-9/_-]{1,100}$/.test(reference) ||
         Object.keys(params).some((field) => !/^[A-Za-z][A-Za-z0-9]*$/.test(field) || /^(signature|timestamp|recvWindow|apiKey)$/i.test(field))) {
       throw new Error("Binance private request is outside the allowed scope.");
@@ -53,11 +76,12 @@ export function binancePrivateRest(provider: BinanceCredentialProvider, dispatch
         headers: { "X-MBX-APIKEY": apiKey, ...(method === "POST" && { "Content-Type": "application/x-www-form-urlencoded" }) },
         ...(method === "POST" && { body: signed }) });
     } catch {
-      throw new Error("Binance private request unavailable. Reconcile unknown order outcomes before retrying.");
+      throw new Error(accountOnly ? "Binance account request unavailable." : "Binance private request unavailable. Reconcile unknown order outcomes before retrying.");
     }
     if (!response.ok || !response.body) {
-      await response.body?.cancel();
-      throw new Error(`Binance private request HTTP ${response.status}. Confirm the outcome using order reconciliation.`);
+      await response.body?.cancel().catch(() => {});
+      throw new Error(accountOnly ? `Binance account request HTTP ${response.status}.` :
+        `Binance private request HTTP ${response.status}. Confirm the outcome using order reconciliation.`);
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -74,8 +98,9 @@ export function binancePrivateRest(provider: BinanceCredentialProvider, dispatch
       deadline.throwIfAborted();
       return JSON.parse(body + decoder.decode()) as unknown;
     } catch {
-      throw new Error("Binance private response is unavailable or invalid. Reconcile the order outcome.");
-    } finally { await reader.cancel(); }
+      throw new Error(accountOnly ? "Binance account response is unavailable or invalid." :
+        "Binance private response is unavailable or invalid. Reconcile the order outcome.");
+    } finally { await reader.cancel().catch(() => {}); }
   };
 }
 
@@ -89,7 +114,7 @@ export function walletRows(value: unknown, product: Product) {
     seen.add(asset);
     const available = quantity(product === "spot" ? item.free : item.availableBalance);
     const held = product === "spot" ? quantity(item.locked) : quantity(item.walletBalance, true).minus(available);
-    return { asset, available: available.toFixed(), total: available.plus(held).toFixed() };
+    return { asset, available: available.toFixed(), total: new walletDecimal(available.toFixed()).plus(held).toFixed() };
   });
 }
 
@@ -160,24 +185,24 @@ export async function readBinancePrivateSnapshot(request: ReturnType<typeof bina
   return { balances, normalOrders, protective, position, reconciled };
 }
 
-function rows(input: unknown): Record<string, unknown>[] {
+export function rows(input: unknown): Record<string, unknown>[] {
   if (!Array.isArray(input) || input.length > 2000) throw new Error("Binance account evidence exceeds request scope.");
   return input.map(record);
 }
 
-function record(input: unknown): Record<string, unknown> {
+export function record(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid Binance account evidence.");
   return input as Record<string, unknown>;
 }
 
-function quantity(input: unknown, signed = false): Decimal {
+export function quantity(input: unknown, signed = false): Decimal {
   if (typeof input !== "string" || !/^-?\d{1,24}(?:\.\d{1,24})?$/.test(input)) throw new Error("Invalid Binance account decimal.");
   const value = new Decimal(input);
   if (!signed && value.lt(0)) throw new Error("Unexpected negative Binance amount.");
   return value;
 }
 
-function label(input: unknown): string {
+export function label(input: unknown): string {
   if (typeof input !== "string" || !/^[A-Z0-9]{1,24}$/.test(input)) throw new Error("Invalid Binance account asset.");
   return input;
 }

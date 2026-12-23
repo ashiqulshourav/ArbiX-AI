@@ -1,0 +1,253 @@
+import { createSecretKey } from "node:crypto";
+import { Decimal } from "decimal.js";
+import type { BinanceAccountBracket, BinanceAccountCommission, BinanceAccountSnapshot, BinanceReadOnlyAccountView,
+  TerminalProduct } from "@arbix/shared-types";
+import { binanceReadOnlyRest, label, quantity, record, rows, walletRows } from "./binance-private-rest.js";
+
+const enabledVariable = "ARBIX_BINANCE_ACCOUNT_READ_ONLY";
+const keyVariable = "ARBIX_BINANCE_READ_ONLY_API_KEY";
+const secretVariable = "ARBIX_BINANCE_READ_ONLY_API_SECRET";
+const symbolPattern = /^[A-Z0-9]{1,24}USDT$/;
+const contractPattern = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u;
+const ttlMs = 60_000;
+const cooldownMs = 15_000;
+type Reader = ReturnType<typeof binanceReadOnlyRest>;
+type Current = { at: number; snapshot: BinanceAccountSnapshot; issue: string | null };
+
+/** Take process-local credentials before other launch configuration reads the environment. */
+export function takeBinanceReadOnlyAccount(environment: NodeJS.ProcessEnv, allowed: boolean, dispatch: typeof fetch = fetch, now = Date.now) {
+  const mode = environment[enabledVariable];
+  const apiKey = environment[keyVariable];
+  const secret = environment[secretVariable];
+  delete environment[keyVariable];
+  delete environment[secretVariable];
+  if (!allowed) return new BinanceReadOnlyAccount(undefined, "Binance account access is unavailable in this launch profile.", now);
+  if (mode !== undefined && mode !== "0" && mode !== "1") return new BinanceReadOnlyAccount(undefined, "Invalid read-only account opt-in.", now);
+  if (mode !== "1") return new BinanceReadOnlyAccount(undefined, "Binance read-only account access is off.", now);
+  if (environment.ARBIX_SPOT_PAPER_AUTOMATION === "1" || environment.ARBIX_FUTURES_PAPER_AUTOMATION === "1") {
+    throw new Error("Binance read-only account access requires both paper automation flags off.");
+  }
+  if (!apiKey || !/^[\w-]{16,128}$/.test(apiKey) || !secret || !/^[A-Za-z0-9_+/=-]{16,128}$/.test(secret)) {
+    return new BinanceReadOnlyAccount(undefined, "Local Binance read-only HMAC credentials are missing or invalid.", now);
+  }
+  const bytes = Buffer.from(secret, "utf8");
+  const signingKey = createSecretKey(bytes);
+  bytes.fill(0);
+  const reader = binanceReadOnlyRest({ async resolve(reference, _product, signal) {
+    signal.throwIfAborted();
+    if (reference !== "vault:binance-account-read-only") throw new Error("Account credential reference is unavailable.");
+    return { apiKey, signingKey };
+  } }, dispatch, now);
+  return new BinanceReadOnlyAccount(reader, "Refresh to verify the Binance API key permissions.", now);
+}
+
+function readOnlyPermissions(input: unknown): boolean {
+  const permissions = record(input);
+  const requiredDenied = ["enableWithdrawals", "enableInternalTransfer", "permitsUniversalTransfer", "enableMargin",
+    "enableFutures", "enableVanillaOptions", "enableSpotAndMarginTrading"];
+  return permissions.enableReading === true && requiredDenied.every((field) => permissions[field] === false) &&
+    Object.entries(permissions).every(([key, value]) => {
+      if (key === "enableReading" || key === "ipRestrict" || key === "enableFixReadOnly") return typeof value === "boolean";
+      if (key === "createTime" || key === "tradingAuthorityExpirationTime") return Number.isSafeInteger(value);
+      return value === false;
+    });
+}
+
+function rate(input: unknown): string {
+  const value = quantity(input, true);
+  if (value.abs().gt(1)) throw new Error("Invalid Binance account rate.");
+  return value.toFixed();
+}
+
+function commissionRow(input: unknown): BinanceAccountCommission["standard"] {
+  const row = record(input);
+  return { maker: rate(row.maker), taker: rate(row.taker), buyer: row.buyer === undefined ? null : rate(row.buyer),
+    seller: row.seller === undefined ? null : rate(row.seller) };
+}
+
+function spotCommission(input: unknown, symbol: string): BinanceAccountCommission {
+  const row = record(input);
+  if (row.symbol !== symbol) throw new Error("Spot commission scope mismatch.");
+  const discount = record(row.discount);
+  const fraction = quantity(discount.discount);
+  if (typeof discount.enabledForAccount !== "boolean" || typeof discount.enabledForSymbol !== "boolean" || fraction.gt(1)) {
+    throw new Error("Invalid Spot account discount.");
+  }
+  return { symbol, standard: commissionRow(row.standardCommission), special: commissionRow(row.specialCommission), tax: commissionRow(row.taxCommission),
+    discount: { enabledForAccount: discount.enabledForAccount, enabledForSymbol: discount.enabledForSymbol,
+      asset: label(discount.discountAsset), rate: fraction.toFixed() } };
+}
+
+function optional<T>(parse: () => T): T | null { try { return parse(); } catch { return null; } }
+
+function futureBracket(input: unknown, symbol: string): BinanceAccountBracket {
+  const entries = Array.isArray(input) ? rows(input) : [record(input)];
+  if (entries.length !== 1 || entries[0]?.symbol !== symbol) throw new Error("Futures bracket scope mismatch.");
+  const row = entries[0];
+  const brackets = rows(row.brackets);
+  if (brackets.length === 0 || brackets.length > 64) throw new Error("Invalid Futures bracket count.");
+  const decimal = (input: unknown): Decimal => {
+    if (typeof input === "number" && (!Number.isFinite(input) || Math.abs(input) > Number.MAX_SAFE_INTEGER)) throw new Error("Invalid numeric bracket.");
+    return quantity(String(input));
+  };
+  const coefficient = row.notionalCoef === undefined ? null : decimal(row.notionalCoef);
+  if (coefficient?.lte(0)) throw new Error("Invalid Futures bracket coefficient.");
+  let priorCap = new Decimal(0);
+  const tiers = brackets.map((tier, index) => {
+    const floor = decimal(tier.notionalFloor), cap = decimal(tier.notionalCap), ratio = decimal(tier.maintMarginRatio);
+    const leverage = tier.initialLeverage;
+    if (tier.bracket !== index + 1 || typeof leverage !== "number" || !Number.isSafeInteger(leverage) || leverage < 1 ||
+        !floor.eq(priorCap) || cap.lte(floor) || ratio.gte(1)) throw new Error("Invalid Futures leverage tier.");
+    priorCap = cap;
+    return { bracket: index + 1, maxInitialLeverage: leverage, floor: floor.toFixed(), cap: cap.toFixed(),
+      maintenanceRatio: ratio.toFixed(), cumulative: decimal(tier.cum).toFixed() };
+  });
+  return { symbol, notionalCoefficient: coefficient?.toFixed() ?? null, tiers };
+}
+
+function spotSnapshot(input: unknown): Extract<BinanceAccountSnapshot, { product: "spot" }> {
+  const row = record(input);
+  if (row.accountType !== "SPOT") throw new Error("Unexpected Binance Spot account type.");
+  const source = rows(row.balances);
+  const assets = walletRows(row, "spot").map(({ asset, available, total }, index) => ({ asset, available, total,
+    locked: quantity(source[index]!.locked).toFixed() }));
+  const standard = optional(() => commissionRow(row.commissionRates));
+  return { product: "spot", assets, availableUsdt: assets.find(({ asset }) => asset === "USDT")?.available ?? null,
+    commission: standard && { symbol: null, standard, special: null, tax: null, discount: null }, notes: [] };
+}
+
+function futuresSnapshot(input: unknown): Extract<BinanceAccountSnapshot, { product: "usdm" }> {
+  const row = record(input);
+  const seen = new Set<string>();
+  type Position = Extract<BinanceAccountSnapshot, { product: "usdm" }>["positions"][number];
+  const positions = rows(row.positions).flatMap<Position>((position) => {
+    const { positionSide, symbol } = position;
+    const positionAmount = quantity(position.positionAmt, true);
+    if (typeof symbol !== "string" || !contractPattern.test(symbol) ||
+        (positionSide !== "BOTH" && positionSide !== "LONG" && positionSide !== "SHORT") ||
+        positionSide === "LONG" && positionAmount.lt(0) || positionSide === "SHORT" && positionAmount.gt(0)) {
+      throw new Error("Invalid Binance Futures position identity.");
+    }
+    const key = `${symbol}:${positionSide}`;
+    if (seen.has(key)) throw new Error("Duplicate Binance Futures position.");
+    seen.add(key);
+    return positionAmount.isZero() ? [] : [{ symbol, positionSide, positionAmount: positionAmount.toFixed(),
+      notional: quantity(position.notional, true).toFixed(), initialMargin: quantity(position.initialMargin).toFixed(),
+      maintenanceMargin: quantity(position.maintMargin).toFixed(), isolatedWallet: quantity(position.isolatedWallet, true).toFixed(),
+      unrealizedPnl: quantity(position.unrealizedProfit, true).toFixed() }];
+  });
+  return { product: "usdm", marginMode: "unknown", walletBalance: quantity(row.totalWalletBalance, true).toFixed(),
+    availableMargin: quantity(row.availableBalance, true).toFixed(), marginBalance: quantity(row.totalMarginBalance, true).toFixed(),
+    initialMargin: quantity(row.totalInitialMargin).toFixed(), maintenanceMargin: quantity(row.totalMaintMargin).toFixed(),
+    openOrderInitialMargin: quantity(row.totalOpenOrderInitialMargin).toFixed(), unrealizedPnl: quantity(row.totalUnrealizedProfit, true).toFixed(),
+    positions, bracket: null, availableUsdt: null, commission: null, notes: [] };
+}
+
+export class BinanceReadOnlyAccount {
+  private readonly current = new Map<TerminalProduct, Current>();
+  private readonly issues = new Map<TerminalProduct, string>();
+  private readonly shutdown = new AbortController();
+  private nextRefresh = 0;
+  private pending?: Promise<void>;
+  private permissionIssue: string | null = null;
+
+  constructor(private readonly read?: Reader, private readonly initial = "Binance read-only account access is off.", private readonly now = Date.now) {}
+
+  view(product: TerminalProduct): BinanceReadOnlyAccountView {
+    const data = this.current.get(product);
+    const elapsed = data ? this.now() - data.at : Infinity;
+    const fresh = data !== undefined && elapsed >= 0 && elapsed < ttlMs && !data.issue;
+    return { product, refreshEnabled: !!this.read && !this.shutdown.signal.aborted, executionEligible: false,
+      state: fresh ? "fresh" : data ? "stale" : "unavailable", snapshot: data?.snapshot ?? null,
+      observedAt: data?.at ?? null, expiresAt: data ? data.at + ttlMs : null,
+      reason: fresh ? null : this.permissionIssue ?? data?.issue ?? this.issues.get(product) ??
+        (data ? "Binance account snapshot expired. Refresh before validating an allocation." : this.initial) };
+  }
+
+  availableUsdt(product: TerminalProduct): string | null {
+    if (this.pending) return null;
+    const view = this.view(product);
+    return view.state === "fresh" ? view.snapshot?.availableUsdt ?? null : null;
+  }
+
+  async refresh(product: TerminalProduct, symbol?: string): Promise<BinanceReadOnlyAccountView> {
+    if (!this.read || this.shutdown.signal.aborted) throw new Error(this.initial);
+    if (symbol !== undefined && !symbolPattern.test(symbol)) throw new Error("Enter a Binance USDT symbol such as BTCUSDT.");
+    if (this.pending || this.now() < this.nextRefresh) throw new Error("A Binance account refresh is in progress or on cooldown. Wait 15 seconds.");
+    this.nextRefresh = this.now() + cooldownMs;
+    this.pending = this.retrieve(product, symbol);
+    try { await this.pending; return this.view(product); }
+    finally { this.pending = undefined; }
+  }
+
+  private async retrieve(product: TerminalProduct, symbol?: string): Promise<void> {
+    const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(16_000)]);
+    try {
+      const permissions = await this.read!("spot", "/sapi/v1/account/apiRestrictions", signal);
+      if (!readOnlyPermissions(permissions)) throw new Error("Permissions do not meet the read-only requirement.");
+    } catch {
+      this.current.clear();
+      this.permissionIssue = "The API key could not be verified as read-only. Check Binance API Management and IP access.";
+      return;
+    }
+    this.permissionIssue = null;
+    const attempt = async <T>(request: () => Promise<T>): Promise<T | null> => {
+      try { return await request(); } catch { return null; }
+    };
+    try {
+      const raw = await this.read!(product, product === "spot" ? "/api/v3/account" : "/fapi/v3/account", signal);
+      const at = this.now();
+      const snapshot = product === "spot" ? spotSnapshot(raw) : futuresSnapshot(raw);
+      const notes: string[] = [];
+      if (snapshot.product === "spot" && symbol) {
+        const fees = await attempt(async () => spotCommission(await this.read!("spot", "/api/v3/account/commission", signal, symbol), symbol));
+        if (fees) snapshot.commission = fees;
+        else notes.push("Symbol commission unavailable. Account rates are shown only if Binance supplied them.");
+      }
+      if (snapshot.product === "usdm") {
+        const account = record(raw);
+        const mode = typeof account.multiAssetsMargin === "boolean" ? account.multiAssetsMargin :
+          await attempt(async () => record(await this.read!("usdm", "/fapi/v1/multiAssetsMargin", signal)).multiAssetsMargin);
+        snapshot.marginMode = mode === true ? "multi-asset" : mode === false ? "single-asset" : "unknown";
+        if (mode === false) {
+          const assets = rows(account.assets);
+          const usdt = assets.filter((row) => row.asset === "USDT");
+          if (usdt.length === 1) {
+            const spendable = Decimal.min(quantity(usdt[0]!.availableBalance, true), quantity(snapshot.availableMargin, true));
+            snapshot.availableUsdt = spendable.gte(0) ? spendable.toFixed() : null;
+          }
+        }
+        if (snapshot.availableUsdt === null) notes.push("A separate available USDT allocation could not be verified for this margin mode or balance.");
+        if (symbol) {
+          snapshot.commission = await attempt(async () => {
+            const fee = record(await this.read!("usdm", "/fapi/v1/commissionRate", signal, symbol));
+            if (fee.symbol !== symbol) throw new Error("Futures fee scope mismatch.");
+            return { symbol, standard: commissionRow({ maker: fee.makerCommissionRate, taker: fee.takerCommissionRate }),
+              special: null, tax: null, discount: null };
+          });
+          snapshot.bracket = await attempt(async () => futureBracket(await this.read!("usdm", "/fapi/v1/leverageBracket", signal, symbol), symbol));
+          if (!snapshot.commission) notes.push("Futures symbol commission unavailable.");
+          if (!snapshot.bracket) notes.push("Futures symbol leverage brackets unavailable.");
+        }
+      }
+      // Optional reads can time out without invalidating a successful account snapshot.
+      this.shutdown.signal.throwIfAborted();
+      this.current.set(product, { at, snapshot: { ...snapshot, notes }, issue: null });
+      this.issues.delete(product);
+    } catch {
+      if (this.shutdown.signal.aborted) return;
+      const issue = product === "spot" ? "Binance Spot account data is unavailable or invalid." :
+        "Binance USDⓈ-M account data is unavailable for this read-only key or account. Keep trading permissions off.";
+      const previous = this.current.get(product);
+      if (previous) this.current.set(product, { ...previous, issue });
+      this.issues.set(product, issue);
+    }
+  }
+
+  async close() {
+    this.shutdown.abort();
+    await this.pending;
+    this.current.clear();
+    this.issues.clear();
+  }
+}

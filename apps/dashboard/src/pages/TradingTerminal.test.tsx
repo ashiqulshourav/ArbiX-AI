@@ -9,6 +9,10 @@ import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/bin
 import { TERMINAL_INTERVALS, type PaperOperatorPolicy, type TerminalProjection } from "../../../../packages/shared-types/src/terminal";
 import type { ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
 import { DashboardRoutes } from "../App";
+import { BinanceAccount } from "./BinanceAccount";
+
+const accountUnavailable = (product: "spot" | "usdm" = "spot") => ({ product, state: "unavailable", refreshEnabled: false,
+  executionEligible: false, snapshot: null, observedAt: null, expiresAt: null, reason: "Binance account access is off." });
 
 it("uses one paper session control for optional limits and keeps Emergency Stop available", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -161,6 +165,7 @@ function fixtureBackend() {
   let time = day + 16_000;
   const fetcher = vi.fn(async (path: string) => {
     const url = new URL(path, "http://localhost");
+    if (url.pathname.startsWith("/api/terminal/binance-account/")) return Response.json(accountUnavailable(url.pathname.endsWith("/usdm") ? "usdm" : "spot"));
     if (url.pathname === "/api/terminal/research") return Response.json({ interactive: false, strategies: [],
       news: { sources: [], events: [] }, screen: null, datasets: [], run: null, comparisons: [] });
     if (url.pathname === "/api/terminal/catalogue") return Response.json(binanceCatalogueFixture(readBinanceCatalogueQuery(url.searchParams)!));
@@ -219,19 +224,45 @@ it("keeps actual balances unavailable and submits an explicit revisioned paper p
   const session = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,
     issue: null, liveEnabled: false, marketReady: false, canRecover: false, canReset: false };
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  const fetcher = vi.fn(async (path: string, options?: RequestInit) => path.includes("/settings")
-    ? Response.json(options?.method === "PUT" ? { ...settings, revision: 1 } : settings)
-    : Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", session }));
+  const fetcher = vi.fn(async (path: string, options?: RequestInit) => {
+    if (path.includes("/binance-account/")) return Response.json(accountUnavailable(path.endsWith("/usdm") ? "usdm" : "spot"));
+    if (path.includes("/settings")) return Response.json(options?.method === "PUT" ? { ...settings, revision: 1 } : settings);
+    return Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", session });
+  });
   vi.stubGlobal("fetch", fetcher);
   open("/settings");
   const submit = await screen.findByRole("button", { name: "Save paper policy" });
   await screen.findByText("Editable while stopped");
-  expect(screen.getByText("Verified Binance available balances").parentElement?.textContent).toContain("Unavailable");
+  expect(screen.getAllByText("Verified available USDT for allocation").every((field) => field.parentElement?.textContent?.includes("Unavailable"))).toBe(true);
   fireEvent.change(screen.getByLabelText("Spot entry budget · USDT"), { target: { value: "10" } });
   await act(async () => { fireEvent.click(submit); });
   const saved = fetcher.mock.calls.find(([, init]) => init?.method === "PUT");
   expect(JSON.parse(String(saved?.[1]?.body))).toMatchObject({ revision: 0, policy: { spotBudget: "10", futuresBudget: null } });
   expect(await screen.findByText("Revision 1")).toBeTruthy();
+});
+
+it("shows manual Binance balance refresh and expires account availability without polling", async () => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const unavailable = { ...accountUnavailable(), refreshEnabled: true };
+  const fetcher = vi.fn(async (_path: string, init?: RequestInit) => Response.json(init?.method === "POST" ? { ...unavailable,
+    state: "fresh", reason: null, observedAt: now, expiresAt: now + 60_000,
+    snapshot: { product: "spot", availableUsdt: "12.01", assets: [{ asset: "USDT", available: "12.01", locked: "3", total: "15.01" }],
+      commission: null, notes: [] } } : unavailable));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    await act(async () => { render(<BinanceAccount product="spot" />); });
+    expect(fetcher).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByLabelText("Symbol for fees"), { target: { value: "ETHUSDT" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Binance account" })); });
+    expect(fetcher.mock.calls[1]).toMatchObject(["/api/terminal/binance-account/spot/refresh", { method: "POST", body: '{"symbol":"ETHUSDT"}' }]);
+    expect(screen.getByText("fresh")).toBeTruthy();
+    expect(screen.getByText("15.01")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText("stale")).toBeTruthy();
+    expect(screen.getByText("Verified available USDT for allocation").parentElement?.textContent).toContain("Unavailable");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally { cleanup(); vi.useRealTimers(); }
 });
 
 it("runs a configured replay through the existing app and shows held-out evidence and attributed news", async () => {
@@ -384,6 +415,7 @@ it("shows Binance Futures traded candles beside a separately labeled market mark
   const now = Date.UTC(2026, 11, 22, 12);
   const projection = { ...terminalFixture(now), source: "spot-paper", futures: null };
   const fetcher = vi.fn(async (path: string) => {
+    if (path === "/api/terminal/binance-account/usdm") return Response.json(accountUnavailable("usdm"));
     if (path === "/api/terminal?offset=0&product=usdm") return Response.json(projection);
     if (path !== "/api/terminal?offset=0&chart=usdm-ETHUSDT&interval=1m&product=usdm") throw new Error("Unexpected query");
     return Response.json({ ...projection, chart: {
@@ -399,7 +431,7 @@ it("shows Binance Futures traded candles beside a separately labeled market mark
   expect(screen.getByText(/Futures mark price 106.75/)).toBeTruthy();
   expect(screen.getByText("Last traded price 107.00")).toBeTruthy();
   expect(screen.getByText("Executable price unavailable")).toBeTruthy();
-  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls.filter(([path]) => !path.includes("/binance-account/")).length).toBe(2);
 });
 
 it("downgrades a retained Futures candle and mark snapshot when the shared refresh fails", async () => {
@@ -407,7 +439,7 @@ it("downgrades a retained Futures candle and mark snapshot when the shared refre
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const now = Date.UTC(2026, 11, 22, 12);
   const snapshot = { ...terminalFixture(now), source: "spot-paper", futures: null };
-  const fetcher = vi.fn()
+  const terminal = vi.fn<(path: string) => Promise<Response>>()
     .mockImplementationOnce(async () => Response.json(snapshot))
     .mockImplementationOnce(async () => Response.json({ ...snapshot, chart: {
       instrumentId: "binance:usdm:BTCUSDT", positionId: "usdm-BTCUSDT", source: "binance", interval: "1m",
@@ -415,6 +447,8 @@ it("downgrades a retained Futures candle and mark snapshot when the shared refre
       candles: [{ time: now, closeTime: now + 59_999, open: "103", high: "108", low: "101", close: "107", volume: "5" }],
     } }))
     .mockRejectedValue(new Error("Network unavailable"));
+  const fetcher = vi.fn((path: string) => path === "/api/terminal/binance-account/usdm"
+    ? Promise.resolve(Response.json(accountUnavailable("usdm"))) : terminal(path));
   vi.stubGlobal("fetch", fetcher);
   await act(async () => { open("/futures"); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "BTCUSDT" })); });
@@ -422,6 +456,6 @@ it("downgrades a retained Futures candle and mark snapshot when the shared refre
   await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
   expect(screen.getByText("Stale candles")).toBeTruthy();
   expect(screen.getByText(/Futures mark price 106.75 · Stale/)).toBeTruthy();
-  expect(fetcher.mock.calls.map(([path]) => path)).toEqual(["/api/terminal?offset=0&product=usdm",
+  expect(terminal.mock.calls.map(([path]) => path)).toEqual(["/api/terminal?offset=0&product=usdm",
     "/api/terminal?offset=0&chart=usdm-BTCUSDT&interval=1m&product=usdm", "/api/terminal?offset=0&product=usdm"]);
 });

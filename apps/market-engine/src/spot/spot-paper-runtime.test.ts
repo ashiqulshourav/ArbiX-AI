@@ -17,6 +17,7 @@ import { BinanceChartData } from "../market/binance-chart-data.js";
 import { SpotStrategyRegistry, createSpotStrategies, spotRegime, type SpotStrategy } from "./strategies.js";
 import { PaperSession } from "../sessions/paper-session.js";
 import { PaperTerminalPortfolio } from "../portfolio/paper-terminal-portfolio.js";
+import { BinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
 import { guardedSpotProfile } from "../research/guarded-spot-profile.js";
 
 const market: SpotMarket = { exchange: "binance", symbol: "BTC/USDT", exchangeSymbol: "BTCUSDT", baseAsset: "BTC",
@@ -316,6 +317,34 @@ it("saves paper operator caps while flat and uses current Spot net marks for the
     expect(portfolio.monthlyBlock(Date.now())).toMatch(/loss limit was reached/);
     expect(portfolio.monthly(Date.now())?.tripped).toBe(true);
     expect((await app.inject({ ...write, payload: { ...write.payload, revision: 1 } })).statusCode).toBe(409);
+  } finally { await app.close(); }
+});
+
+it("uses server-owned Binance snapshots for allocation saves and rejects an expired increase without touching paper balances", async () => {
+  const spot = openRuntime({ automation: false });
+  const portfolio = new PaperTerminalPortfolio(spot, undefined, database, "50", "2", database, "50", true);
+  const session = new PaperSession(spot, undefined, () => null, async () => {});
+  const read = vi.fn(async (_product, path) => path === "/sapi/v1/account/apiRestrictions" ? {
+    enableReading: true, enableFutures: false, enableMargin: false, enableSpotAndMarginTrading: false,
+    enableWithdrawals: false, enableInternalTransfer: false, permitsUniversalTransfer: false, enableVanillaOptions: false,
+  } : { accountType: "SPOT", balances: [{ asset: "USDT", free: "12", locked: "8" }] });
+  const account = new BinanceReadOnlyAccount(read);
+  const app = buildApiApp(undefined, spot, undefined, undefined, portfolio, undefined, session, account);
+  const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json" };
+  try {
+    const { policy } = (await app.inject({ url: "/terminal/settings", headers })).json();
+    const update = (amount: string, revision = 0) => app.inject({ method: "PUT", url: "/terminal/settings", headers,
+      payload: { revision, policy: { ...policy, binanceSpotAllocation: amount } } });
+    expect((await update("10")).json().error).toMatch(/Refresh/);
+    expect(read).not.toHaveBeenCalled();
+    await account.refresh("spot");
+    expect((await update("12.01")).json().error).toMatch(/exceeds fresh/);
+    expect((await update("10")).json()).toMatchObject({ revision: 1, balances: { spot: "50" },
+      policy: { binanceSpotAllocation: "10", spotBudget: null } });
+    vi.setSystemTime(Date.now() + 60_000);
+    expect((await update("11", 1)).json().error).toMatch(/Refresh/);
+    expect(ledger.account()).toMatchObject({ cash: "50", control: "stopped" });
+    expect(read).toHaveBeenCalledTimes(2);
   } finally { await app.close(); }
 });
 

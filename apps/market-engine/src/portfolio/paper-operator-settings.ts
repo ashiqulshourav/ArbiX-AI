@@ -7,9 +7,12 @@ const defaults: PaperOperatorPolicy = {
   allowOnly: false, allow: [], block: [], monthlyLoss: null, maxExposure: null, maxPositionLoss: null,
   maxMinutes: null, maxEntries: null, maxLeverage: null, maxTier: null, disabledStrategies: [],
   mutedNewsSources: [], maxBookAgeMs: null,
+  binanceSpotAllocation: null, binanceFuturesAllocation: null,
 };
 const tiers = ["NORMAL", "MEDIUM", "HIGH"] as const;
 const keys = Object.keys(defaults) as (keyof PaperOperatorPolicy)[];
+const allocations = [["binanceSpotAllocation", "spot"], ["binanceFuturesAllocation", "usdm"]] as const;
+const optionalKeys = new Set<keyof PaperOperatorPolicy>(allocations.map(([key]) => key));
 type Balances = PaperOperatorSettingsView["balances"];
 type Monthly = NonNullable<PaperOperatorSettingsView["monthly"]>;
 
@@ -20,10 +23,11 @@ function record(value: unknown) {
 
 function validated(value: unknown, ceiling: string): PaperOperatorPolicy {
   const row = record(value);
-  if (Object.keys(row).length !== keys.length || !keys.every((key) => Object.hasOwn(row, key))) throw new Error("Operator policy fields are incomplete or unknown.");
+  if (Object.keys(row).some((key) => !Object.hasOwn(defaults, key)) ||
+      !keys.every((key) => optionalKeys.has(key) || Object.hasOwn(row, key))) throw new Error("Operator policy fields are incomplete or unknown.");
   const amount = (field: keyof PaperOperatorPolicy, zero = false) => {
     const value = row[field];
-    if (value === null) return null;
+    if (value === null || value === undefined && optionalKeys.has(field)) return null;
     if (typeof value !== "string" || !/^\d{1,3}(\.\d{1,8})?$/.test(value) || new Decimal(value).gt(ceiling) || !zero && new Decimal(value).lte(0)) {
       throw new Error(`${field} must be ${zero ? "nonnegative" : "positive"} and at most the ${ceiling} USDT paper ceiling.`);
     }
@@ -58,7 +62,8 @@ function validated(value: unknown, ceiling: string): PaperOperatorPolicy {
     monthlyLoss: amount("monthlyLoss"), maxExposure: amount("maxExposure"), maxPositionLoss: amount("maxPositionLoss"),
     maxMinutes: integer("maxMinutes", 1, 480), maxEntries: integer("maxEntries", 1, 1000),
     maxLeverage: integer("maxLeverage", 1, 125), maxTier, maxBookAgeMs: integer("maxBookAgeMs", 250, 15_000),
-    disabledStrategies: list("disabledStrategies", /^[a-zA-Z0-9@_.:-]{1,64}$/), mutedNewsSources: list("mutedNewsSources", /^[a-z0-9-]{1,40}$/) };
+    disabledStrategies: list("disabledStrategies", /^[a-zA-Z0-9@_.:-]{1,64}$/), mutedNewsSources: list("mutedNewsSources", /^[a-z0-9-]{1,40}$/),
+    binanceSpotAllocation: amount("binanceSpotAllocation", true), binanceFuturesAllocation: amount("binanceFuturesAllocation", true) };
 }
 
 export class PaperOperatorSettings {
@@ -87,10 +92,13 @@ export class PaperOperatorSettings {
       audit: audit.map(({ changed, ...row }) => ({ ...row, changed: JSON.parse(changed) as string[] })) };
   }
 
-  save(input: unknown, at: number, balances: Balances, sources: PaperOperatorSettingsView["sources"]) {
+  save(input: unknown, at: number, balances: Balances, sources: PaperOperatorSettingsView["sources"],
+    binanceBalances: Balances = { spot: null, usdm: null }) {
     const row = record(input);
     if (Object.keys(row).length !== 2 || row.revision !== this.revision) throw new Error("Settings changed. Reload the current revision before saving.");
-    const next = validated(row.policy, this.ceiling);
+    const supplied = record(row.policy);
+    const next = validated({ binanceSpotAllocation: this.policy.binanceSpotAllocation,
+      binanceFuturesAllocation: this.policy.binanceFuturesAllocation, ...supplied }, this.ceiling);
     for (const [field, product] of [["spotBudget", "spot"], ["futuresBudget", "usdm"]] as const) {
       const value = next[field];
       const available = balances[product];
@@ -99,6 +107,16 @@ export class PaperOperatorSettings {
       }
     }
     if (new Decimal(next.spotBudget ?? 0).plus(next.futuresBudget ?? 0).gt(this.ceiling)) throw new Error("Combined paper budgets exceed the hard ceiling.");
+    for (const [field, product] of allocations) {
+      const value = next[field];
+      if (value == null || value === this.policy[field]) continue;
+      const available = binanceBalances[product];
+      if (available === null) throw new Error(`Refresh and verify available Binance ${product === "spot" ? "Spot USDT" : "Futures USDT margin"} before saving an allocation.`);
+      if (new Decimal(value).gt(available)) throw new Error(`Binance ${product === "spot" ? "Spot" : "Futures"} allocation exceeds fresh available USDT.`);
+    }
+    if (new Decimal(next.binanceSpotAllocation ?? 0).plus(next.binanceFuturesAllocation ?? 0).gt(this.ceiling)) {
+      throw new Error("Combined Binance planning allocations exceed the configured planning ceiling.");
+    }
     if (next.mutedNewsSources.some((id) => !sources.some((source) => source.id === id) && !this.policy.mutedNewsSources.includes(id))) {
       throw new Error("Select only news sources configured for this profile.");
     }

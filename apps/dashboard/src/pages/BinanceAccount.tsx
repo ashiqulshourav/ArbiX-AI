@@ -1,0 +1,115 @@
+import { useEffect, useRef, useState } from "react";
+import type { BinanceAccountSnapshot, BinanceReadOnlyAccountView, TerminalProduct } from "../../../../packages/shared-types/src/terminal";
+import { loadBinanceAccount } from "../api";
+import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
+import { PaperPnl } from "./PaperEvidence";
+import { display, formatTime } from "./terminal-format";
+import { useEvidenceTime } from "./useEvidenceTime";
+
+const pageSize = 24;
+
+function AccountRows({ snapshot }: { snapshot: BinanceAccountSnapshot }) {
+  const [page, setPage] = useState(0);
+  const spot = snapshot.product === "spot";
+  const records = spot ? snapshot.assets.length : snapshot.positions.length;
+  const offset = Math.min(page * pageSize, Math.max(0, Math.ceil(records / pageSize) - 1) * pageSize);
+  if (!records) return <p>{spot ? "Binance returned no Spot asset rows." : "Binance reported no open USDⓈ-M positions."}</p>;
+  return <>
+    <div className="table-scroll"><table className="data-table">
+      <thead>{spot ? <tr><th>Asset</th><th>Available</th><th>Locked</th><th>Total</th></tr> :
+        <tr><th>Contract</th><th>Position side</th><th>Position amount</th><th>Notional</th><th>Initial margin</th>
+          <th>Maintenance margin</th><th>Isolated wallet</th><th>Unrealized P&L</th></tr>}</thead>
+      <tbody>{spot ? snapshot.assets.slice(offset, offset + pageSize).map((row) => <tr key={row.asset}>
+        <td>{row.asset}</td><td>{row.available}</td><td>{row.locked}</td><td>{row.total}</td>
+      </tr>) : snapshot.positions.slice(offset, offset + pageSize).map((row) => <tr key={`${row.symbol}:${row.positionSide}`}>
+        <td>{row.symbol}</td><td>{row.positionSide === "BOTH" ? row.positionAmount.startsWith("-") ? "Short · one-way" : "Long · one-way" : row.positionSide}</td>
+        <td>{row.positionAmount}</td><td>{row.notional}</td><td>{row.initialMargin}</td><td>{row.maintenanceMargin}</td>
+        <td>{row.isolatedWallet}</td><td><PaperPnl value={row.unrealizedPnl} /></td>
+      </tr>)}</tbody>
+    </table></div>
+    {records > pageSize && <div className="terminal-pagination">
+      <span>{offset + 1}–{Math.min(offset + pageSize, records)} of {records}</span>
+      <button type="button" className="refresh-button" disabled={!offset} onClick={() => setPage(offset / pageSize - 1)}>Previous</button>
+      <button type="button" className="refresh-button" disabled={offset + pageSize >= records} onClick={() => setPage(offset / pageSize + 1)}>Next</button>
+    </div>}
+  </>;
+}
+
+export function BinanceAccount({ product, slim = false }: { product: TerminalProduct; slim?: boolean }) {
+  const [view, setView] = useState<BinanceReadOnlyAccountView>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const session = new AbortController();
+    void loadBinanceAccount(product, session.signal).then((account) => { if (!session.signal.aborted) setView(account); })
+      .catch((problem: unknown) => {
+        if (!session.signal.aborted) setError(problem instanceof Error ? problem.message : "Binance account status unavailable.");
+      });
+    return () => { session.abort(); inFlight.current?.abort(); };
+  }, [product]);
+  const refresh = async (symbol: string) => {
+    if (!view?.refreshEnabled || inFlight.current) return;
+    const request = new AbortController();
+    inFlight.current = request;
+    setBusy(true); setError(undefined);
+    try {
+      const account = await loadBinanceAccount(product, AbortSignal.any([request.signal, AbortSignal.timeout(19_000)]),
+        symbol ? { symbol } : {});
+      if (!request.signal.aborted) setView(account);
+    } catch (problem) {
+      if (!request.signal.aborted) setError(problem instanceof Error ? problem.message : "Binance account refresh unavailable.");
+    } finally { inFlight.current = null; if (!request.signal.aborted) setBusy(false); }
+  };
+  const now = useEvidenceTime(view?.expiresAt == null ? undefined : [{ expiresAt: view.expiresAt }]);
+  const state = view?.state === "fresh" && view.expiresAt !== null && view.expiresAt <= now ? "stale" : view?.state ?? "unavailable";
+  const snapshot = view?.snapshot;
+  const futures = snapshot?.product === "usdm" ? snapshot : null;
+  const commission = snapshot?.commission;
+  const title = product === "spot" ? "Binance Spot account" : "Binance USDⓈ-M account";
+  const marginUnit = futures?.marginMode === "single-asset" ? "USDT" : futures?.marginMode === "multi-asset" ? "USD equivalent" : "unit unverified";
+  return <SectionCard title={title} subtitle="Actual Binance data · Read-only access"
+    action={<StatusBadge tone={state === "fresh" ? "teal" : "warning"}>{view ? state : "Checking profile"}</StatusBadge>}>
+    {view?.refreshEnabled && <form className="terminal-catalogue-filters" onSubmit={(event) => {
+      event.preventDefault();
+      void refresh(String(new FormData(event.currentTarget).get("symbol") ?? "").trim().toUpperCase());
+    }}>
+      {!slim && <label>Symbol for fees{product === "usdm" ? " and brackets" : ""}<input name="symbol" placeholder="Optional · BTCUSDT"
+        maxLength={28} pattern="[A-Za-z0-9]{1,24}[Uu][Ss][Dd][Tt]" /></label>}
+      <button type="submit" className="refresh-button" disabled={busy}>{busy ? "Reading Binance…" : "Refresh Binance account"}</button>
+    </form>}
+    {error && <ErrorState title="Account read unavailable" message={error} />}
+    {state !== "fresh" && <p>{view?.reason ?? (state === "stale" ? "Snapshot expired. Refresh for current balances." : "Binance account snapshot unavailable.")}</p>}
+    {view?.observedAt != null && <p>Observed {formatTime(view.observedAt)} UTC{state === "stale" ? " · Stale snapshot" : ""}</p>}
+    <dl className="portfolio-summary">
+      <div><dt>Verified available USDT for allocation</dt><dd>{display(state === "fresh" ? snapshot?.availableUsdt : null)}</dd></div>
+      {!slim && futures && <>
+        <div><dt>Wallet balance · {marginUnit}</dt><dd>{display(futures.walletBalance)}</dd></div>
+        <div><dt>Available margin · {marginUnit}</dt><dd>{display(futures.availableMargin)}</dd></div>
+        <div><dt>Margin balance · {marginUnit}</dt><dd>{display(futures.marginBalance)}</dd></div>
+        <div><dt>Initial and maintenance margin</dt><dd>{display(futures.initialMargin)} / {display(futures.maintenanceMargin)}</dd></div>
+        <div><dt>Open order initial margin</dt><dd>{display(futures.openOrderInitialMargin)}</dd></div>
+        <div><dt>Unrealized P&L</dt><dd><PaperPnl value={futures.unrealizedPnl} /></dd></div>
+      </>}
+    </dl>
+    {!slim && snapshot && <>
+      <AccountRows key={snapshot.product} snapshot={snapshot} />
+      {commission ? <details><summary>Account commission{commission.symbol ? ` · ${commission.symbol}` : " · account defaults"}</summary>
+        <div className="table-scroll"><table className="data-table"><thead><tr><th>Rate fraction</th><th>Maker</th><th>Taker</th><th>Buyer</th><th>Seller</th></tr></thead>
+          <tbody>{([ ["Standard", commission.standard], ["Special", commission.special], ["Tax", commission.tax] ] as const)
+            .filter(([, fee]) => fee !== null).map(([name, fee]) => <tr key={name}><td>{name}</td><td>{fee?.maker}</td><td>{fee?.taker}</td>
+              <td>{fee?.buyer ?? "Unavailable"}</td><td>{fee?.seller ?? "Unavailable"}</td></tr>)}</tbody></table></div>
+        {commission.discount && <p>{commission.discount.asset} discount fraction {commission.discount.rate} · Account {commission.discount.enabledForAccount ? "enabled" : "off"}
+          {" · "}Symbol {commission.discount.enabledForSymbol ? "enabled" : "off"}</p>}
+      </details> : <p>Account commission unavailable. For Futures commission, refresh with a contract symbol.</p>}
+      {futures?.bracket && <details><summary>Account leverage brackets · {futures.bracket.symbol}</summary>
+        {futures.bracket.notionalCoefficient && <p>Binance account coefficient {futures.bracket.notionalCoefficient}</p>}
+        <div className="table-scroll"><table className="data-table"><thead><tr><th>Tier</th><th>Notional floor</th><th>Notional cap</th>
+          <th>Maximum initial leverage</th><th>Maintenance rate fraction</th><th>Cumulative amount</th></tr></thead>
+          <tbody>{futures.bracket.tiers.map((tier) => <tr key={tier.bracket}><td>{tier.bracket}</td><td>{tier.floor}</td><td>{tier.cap}</td>
+            <td>{tier.maxInitialLeverage}</td><td>{tier.maintenanceRatio}</td><td>{tier.cumulative}</td></tr>)}</tbody></table></div>
+      </details>}
+      {snapshot.notes.map((note) => <p key={note}>{note}</p>)}
+    </>}
+  </SectionCard>;
+}

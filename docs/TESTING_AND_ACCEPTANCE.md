@@ -1,5 +1,11 @@
 # Testing and acceptance
 
+## Binance read-only account connectivity
+
+Development source at `3a18315` with local changes. Both app typechecks passed. Twelve distinct focused engine cases and five dashboard cases passed. Verification covered the GET allowlist and sign/dispatch fixtures, permission rejection before balance reads, separate Spot/Futures state, Spot fee scope, Futures brackets and single-asset margin, unavailable and stale paths, loopback request scope, revision persistence and real-evidence versus paper-cap isolation. Dashboard cases verified manual refresh, stale display, one fetch per action and the existing Futures chart and navigation behavior. The PowerShell launcher passed parser validation. [Operator guide](BINANCE_READ_ONLY_ACCOUNT.md)
+
+The original three research tape hashes and the guarded paper ledger SHA-256 matched their saved values. No operator credentials were loaded. No private request or trading session was started, and no dashboard build ran. The previous read-only preview remains on port 5173. A supervised operator read is required to verify actual Spot/Futures availability, fees and brackets. The tests verify that an unavailable Futures endpoint leaves execution locked and that insufficient or stale account evidence rejects a new planning amount.
+
 ## Unified dashboard and operator paper policy
 
 Development base `e25b308` with local changes. Both app typechecks passed. Nine distinct focused engine cases covered paper policy validation, persistence, rejected preview writes, UTC close statistics, same-product account and receipt scope, monthly loss lock and normal drain, and existing safety paths. Nine dashboard cases covered the canonical shell, availability and demo labels, policy form revision, quote expiry, Futures marks and chart refresh, daily statistics and position virtualization. The initial Futures test fixtures assumed the old terminal query or wrong symbol. The scoped query and authoritative fixture instrument were corrected and the directly affected checks passed. [Development log](DEVELOPMENT_LOG.md)
