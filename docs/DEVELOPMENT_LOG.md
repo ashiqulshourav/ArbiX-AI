@@ -119,3 +119,8 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - On base `6223287`, reconciled the active product, operating guides, safety rules and verification evidence. Moved historical material to a labelled archive and kept exact retired guide paths available through the source checkpoint. [Historical index](archive/README.md)
 - The active Markdown search went from 1,165 migration-related matches in the original tree to 12 references to the existing dashboard-bundle tool and receipt path. Verified local document links and anchors. Trading code and financial records were outside the change. [Occurrence audit](archive/MIGRATION_AUDIT.md)
+
+## 2026-12-23 | Spot diagnostics and Futures contract reads
+
+- On Development base `d2b80c6`, inspected only cached local account status. Confirmed fresh USDⓈ-M wallet evidence and the prior generic Spot product error. The historical Spot upstream cause could not be determined. Fixed the confirmed non-ASCII Spot asset normalization gap and added bounded, sanitized diagnostics and exchange backoff.
+- The Futures account panel now prefills `BTCUSDT` for scoped commission and leverage bracket reads. Fourteen focused engine tests, two filtered dashboard tests and both app typechecks passed. The running app was left in place. No authenticated refresh or dashboard build ran, so Spot recovery and real Futures contract data remain pending. [Checks and commands](TESTING_AND_ACCEPTANCE.md#spot-diagnostics-and-futures-contract-reads)

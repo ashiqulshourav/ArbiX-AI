@@ -29,6 +29,20 @@ Development source at `3a18315` with local changes. Both app typechecks passed. 
 
 The original three research tape hashes and the guarded paper ledger SHA-256 matched their saved values. No operator credentials were loaded. No private request or trading session was started, and no dashboard build ran. The previous read-only preview remains on port 5173. A supervised operator read is required to verify actual Spot/Futures availability, fees and brackets. The tests verify that an unavailable Futures endpoint leaves execution locked and that insufficient or stale account evidence rejects a new planning amount.
 
+### Spot diagnostics and Futures contract reads
+
+Development base `d2b80c6` with local changes. The running app was inspected using only the two same-origin cached account GETs. Both local endpoints returned HTTP 200. Spot had no snapshot and the prior generic account-read reason. Its wording proves the permission gate had passed for that attempt. The earlier local cooldown path can return before dispatch. The prior reader discarded upstream errors and collapsed transport and normalization failures into the same reason, so the exact Spot cause is **unknown**. The cached USDⓈ-M view was fresh with no commission or bracket. The operator reported zero wallet balances. No account values were collected in the inspection.
+
+Fixed the confirmed normalization gap for Binance-listed non-ASCII Spot assets. Added sanitized stage and HTTP diagnostics, separate local cooldown and exchange backoff, a default `BTCUSDT` Futures contract selection, and distinct unavailable states for commission and brackets. The account readers stay GET-only and permission-first. Fee and bracket fixtures prove contract scope and rejection of mismatched results.
+
+| Working directory | Serial check | Result |
+| --- | --- | --- |
+| `apps/market-engine` | `node ./node_modules/vitest/vitest.mjs run src/sessions/binance-read-only-account.test.ts src/sessions/binance-private-rest.test.ts --maxWorkers=1 --no-file-parallelism` | 14 passed |
+| `apps/dashboard` | `node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism -t 'manual Binance balance refresh\|looks up Binance Futures'` | 2 passed, 14 filtered |
+| Both apps, sequentially | `node ./node_modules/typescript/bin/tsc --noEmit` | Both passed |
+
+The running app was left in place. No authenticated refresh, build, trading session or account permission change was made in this task. Spot recovery and real account-specific Futures commission and leverage brackets were **not observed** on the updated source. [Operator checks](BINANCE_READ_ONLY_ACCOUNT.md#diagnose-a-failed-refresh)
+
 ## Unified dashboard and operator paper policy
 
 Development base `e25b308` with local changes. Both app typechecks passed. Nine distinct focused engine cases covered paper policy validation, persistence, rejected preview writes, UTC close statistics, same-product account and receipt scope, monthly loss lock and normal drain, and existing safety paths. Nine dashboard cases covered the canonical shell, availability and demo labels, policy form revision, quote expiry, Futures marks and chart refresh, daily statistics and position virtualization. The initial Futures test fixtures assumed the old terminal query or wrong symbol. The scoped query and authoritative fixture instrument were corrected and the directly affected checks passed. [Development log](DEVELOPMENT_LOG.md)

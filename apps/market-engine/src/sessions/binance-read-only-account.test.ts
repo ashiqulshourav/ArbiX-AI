@@ -11,7 +11,8 @@ const restrictions = { enableReading: true, enableFutures: false, enableMargin: 
   enableFixApiTrade: false, enablePortfolioMarginTrading: false, ipRestrict: true, createTime: 1798010000000 };
 const spot = { accountType: "SPOT", uid: 123456, canTrade: true, canWithdraw: true,
   commissionRates: { maker: "0.001", taker: "0.002", buyer: "0", seller: "0" },
-  balances: [{ asset: "USDT", free: "12.0001", locked: "1.1234" }, { asset: "BTC", free: "0", locked: "0.01" }] };
+  balances: [{ asset: "USDT", free: "12.0001", locked: "1.1234" }, { asset: "BTC", free: "0", locked: "0.01" },
+    { asset: "币安人生", free: "0.25", locked: "0.75" }] };
 const future = { totalWalletBalance: "190", availableBalance: "110", totalMarginBalance: "197", totalInitialMargin: "30", totalMaintMargin: "12",
   totalOpenOrderInitialMargin: "1", totalUnrealizedProfit: "7", assets: [{ asset: "USDT", availableBalance: "40" }],
   positions: [{ symbol: "ETHUSDT", positionSide: "SHORT", positionAmt: "-0.2", notional: "-40", initialMargin: "20", maintMargin: "5",
@@ -27,6 +28,7 @@ it("uses signed GETs only, erases inherited credentials and projects fresh then 
     expect(init?.body).toBeUndefined();
     const signed = url.searchParams.get("signature");
     url.searchParams.delete("signature");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ timestamp: String(time), recvWindow: "3000" });
     expect(signed).toBe(createHmac("sha256", fakeSecret).update(url.searchParams.toString()).digest("hex"));
     if (url.pathname.endsWith("/apiRestrictions")) return Response.json(restrictions);
     expect(url.pathname).toBe("/api/v3/account");
@@ -39,7 +41,8 @@ it("uses signed GETs only, erases inherited credentials and projects fresh then 
   expect(dispatch).not.toHaveBeenCalled();
   const view = await account.refresh("spot");
   expect(view).toMatchObject({ state: "fresh", executionEligible: false, snapshot: { product: "spot", availableUsdt: "12.0001",
-    assets: [{ asset: "USDT", available: "12.0001", locked: "1.1234", total: "13.1235" }, { asset: "BTC", locked: "0.01" }],
+    assets: [{ asset: "USDT", available: "12.0001", locked: "1.1234", total: "13.1235" }, { asset: "BTC", locked: "0.01" },
+      { asset: "币安人生", available: "0.25", locked: "0.75", total: "1" }],
     commission: { standard: { maker: "0.001", taker: "0.002" } } } });
   expect(JSON.stringify(view)).not.toMatch(/123456|fixture_api|fixture_secret|signature|canTrade/);
   expect(account.availableUsdt("spot")).toBe("12.0001");
@@ -50,6 +53,51 @@ it("uses signed GETs only, erases inherited credentials and projects fresh then 
   expect(account.availableUsdt("spot")).toBeNull();
   expect(account.view("usdm").state).toBe("unavailable");
   await account.close();
+});
+
+it.each([
+  { status: 400, code: -1021, reason: "Sync the Windows clock" },
+  { status: 400, code: -1022, reason: "Signature rejected" },
+  { status: 401, code: -2015, reason: "Binance IP allowlist" },
+])("keeps sanitized Spot rejection metadata after a verified permission read (code $code)", async ({ status, code, reason }) => {
+  const dispatch = vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    return path.endsWith("/apiRestrictions") ? Response.json(restrictions) :
+      Response.json({ code, msg: `sensitive ${fakeKey} ${fakeSecret} signature=hidden` }, { status });
+  });
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch);
+  try {
+    const view = await account.refresh("spot");
+    expect(view).toMatchObject({ state: "unavailable", snapshot: null, executionEligible: false });
+    expect(view.reason).toContain("after the read-only permission check passed");
+    expect(view.reason).toContain(`HTTP ${status}, Binance code ${code}`);
+    expect(view.reason).toContain(reason);
+    expect(JSON.stringify(view)).not.toMatch(/sensitive|fixture_api|fixture_secret|signature=hidden/);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  } finally { await account.close(); }
+});
+
+it("fails closed on invalid Spot account shape and distinguishes permission failures from product failures", async () => {
+  let time = 1798010000000;
+  let failPermissions = false;
+  const dispatch = vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/apiRestrictions")) {
+      return failPermissions ? Response.json({ code: -2015, msg: "sensitive detail" }, { status: 401 }) : Response.json(restrictions);
+    }
+    return Response.json({ ...spot, balances: [...spot.balances, { ...spot.balances[0] }] });
+  });
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time);
+  try {
+    expect(await account.refresh("spot")).toMatchObject({ state: "unavailable", snapshot: null,
+      reason: expect.stringContaining("returned account balances or position fields failed validation") });
+    failPermissions = true;
+    time += 15_000;
+    const view = await account.refresh("spot");
+    expect(view.reason).toContain("Permission check: HTTP 401, Binance code -2015");
+    expect(view.reason).not.toContain("sensitive detail");
+    expect(dispatch).toHaveBeenCalledTimes(3);
+  } finally { await account.close(); }
 });
 
 it("fails closed on writer permissions, missing restrictions and unknown enabled capabilities before any balance read", async () => {
@@ -135,6 +183,47 @@ it("separates USDⓈ-M wallet, available USDT, positions, fees and bracket evide
   expect(await account.refresh("usdm")).toMatchObject({ state: "stale", executionEligible: false });
   expect(account.availableUsdt("usdm")).toBeNull();
   expect(account.view("spot").state).toBe("fresh");
+});
+
+it("keeps fresh Futures balances when contract fee evidence is rate limited and skips the second contract lookup", async () => {
+  let time = 1798010000000;
+  const dispatch = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/apiRestrictions")) return Response.json(restrictions);
+    if (url.pathname === "/fapi/v3/account") return Response.json({ ...future, multiAssetsMargin: false });
+    expect(url.pathname).toBe("/fapi/v1/commissionRate");
+    expect(url.searchParams.get("symbol")).toBe("BTCUSDT");
+    return Response.json({ code: -1003, msg: "do not display" }, { status: 429, headers: { "Retry-After": "45" } });
+  });
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time);
+  try {
+    expect(await account.refresh("usdm", "BTCUSDT")).toMatchObject({ state: "fresh", executionEligible: false, snapshot: {
+      walletBalance: "190", commission: null, bracket: null, notes: [
+        expect.stringContaining("HTTP 429, Binance code -1003"), expect.stringContaining("Lookup skipped"),
+      ],
+    } });
+    time += 15_000;
+    await expect(account.refresh("spot")).rejects.toThrow("Local account cooldown. Wait 30 seconds");
+    expect(dispatch).toHaveBeenCalledTimes(3);
+  } finally { await account.close(); }
+});
+
+it("rejects foreign Futures fee and leverage scope while preserving the account snapshot", async () => {
+  const dispatch = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/apiRestrictions")) return Response.json(restrictions);
+    if (url.pathname === "/fapi/v3/account") return Response.json({ ...future, multiAssetsMargin: false });
+    expect(url.searchParams.get("symbol")).toBe("BTCUSDT");
+    return Response.json({ symbol: "ETHUSDT", makerCommissionRate: "0.0002", takerCommissionRate: "0.0004", brackets: [] });
+  });
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch);
+  try {
+    expect(await account.refresh("usdm", "BTCUSDT")).toMatchObject({ state: "fresh", snapshot: {
+      commission: null, bracket: null, notes: ["Futures symbol commission unavailable. Response failed validation.",
+        "Futures symbol leverage brackets unavailable. Response failed validation."],
+    } });
+    expect(dispatch).toHaveBeenCalledTimes(4);
+  } finally { await account.close(); }
 });
 
 it("scopes loopback account endpoints and never refreshes from reads, preview or browser cross-origin calls", async () => {

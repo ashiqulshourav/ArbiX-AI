@@ -265,6 +265,38 @@ it("shows manual Binance balance refresh and expires account availability withou
   } finally { cleanup(); vi.useRealTimers(); }
 });
 
+it("looks up Binance Futures commission and brackets for the selected contract without starting a refresh on load", async () => {
+  const now = Date.now();
+  const unavailable = { ...accountUnavailable("usdm"), refreshEnabled: true };
+  const fetcher = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return Response.json(unavailable);
+    if (JSON.parse(String(init.body)).symbol !== "BTCUSDT") {
+      return Response.json({ error: "Local account cooldown. Wait 15 seconds before refreshing either product." }, { status: 409 });
+    }
+    return Response.json({ ...unavailable, state: "fresh", reason: null, observedAt: now, expiresAt: now + 60_000,
+      snapshot: { product: "usdm", walletBalance: "0", availableMargin: "0", marginBalance: "0", initialMargin: "0",
+        maintenanceMargin: "0", openOrderInitialMargin: "0", unrealizedPnl: "0", marginMode: "single-asset", availableUsdt: "0",
+        positions: [], notes: [], commission: { symbol: "BTCUSDT", standard: { maker: "0.0002", taker: "0.0004", buyer: null, seller: null },
+          special: null, tax: null, discount: null }, bracket: { symbol: "BTCUSDT", notionalCoefficient: null,
+          tiers: [{ bracket: 1, maxInitialLeverage: 20, floor: "0", cap: "1000", maintenanceRatio: "0.005", cumulative: "0" }] } } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { render(<BinanceAccount product="usdm" />); });
+  expect(fetcher).toHaveBeenCalledOnce();
+  const input = screen.getByLabelText("Contract for commission and leverage brackets") as HTMLInputElement;
+  expect(input.value).toBe("BTCUSDT");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Binance account" })); });
+  expect(fetcher.mock.calls[1]).toMatchObject(["/api/terminal/binance-account/usdm/refresh", { method: "POST", body: '{"symbol":"BTCUSDT"}' }]);
+  expect(screen.getByText("Account commission · BTCUSDT")).toBeTruthy();
+  expect(screen.getByText("Account leverage brackets · BTCUSDT")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "ETHUSDT" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Binance account" })); });
+  expect(fetcher.mock.calls[2]).toMatchObject(["/api/terminal/binance-account/usdm/refresh", { method: "POST", body: '{"symbol":"ETHUSDT"}' }]);
+  expect(screen.getByText(/Local account cooldown/)).toBeTruthy();
+  expect(screen.queryByText("Account commission · ETHUSDT")).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
 it("runs a configured replay through the existing app and shows held-out evidence and attributed news", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const at = Date.UTC(2026, 0, 12);

@@ -31,6 +31,55 @@ const accountPaths = {
 type AccountPath = typeof accountPaths[Product][number];
 const usdtSymbol = /^[A-Z0-9]{1,24}USDT$/;
 
+/** Only fixed descriptions and bounded numeric response metadata reach the account view. */
+export class BinanceAccountReadError extends Error {
+  constructor(message: string, readonly backoffMs = 0) { super(message); }
+}
+
+async function readBoundedJson(stream: ReadableStream<Uint8Array>, signal: AbortSignal, limit: number): Promise<unknown> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let body = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > limit) throw new Error("Response budget exceeded.");
+      body += decoder.decode(chunk.value, { stream: true });
+    }
+    signal.throwIfAborted();
+    return JSON.parse(body + decoder.decode()) as unknown;
+  } finally { await reader.cancel().catch(() => {}); }
+}
+
+async function accountHttpFailure(response: Response, signal: AbortSignal) {
+  let code: number | undefined;
+  if (response.body) {
+    try {
+      const result = record(await readBoundedJson(response.body, signal, 8 * 1024));
+      if (typeof result.code === "number" && Number.isSafeInteger(result.code) && result.code >= -99_999 && result.code <= -1_000) {
+        code = result.code;
+      }
+    } catch { /* HTTP status is still usable when the response has no supported error envelope. */ }
+  }
+  const status = response.status;
+  const metadata = `HTTP ${status}${code === undefined ? "" : `, Binance code ${code}`}. `;
+  let guidance = "Binance rejected the read.";
+  if (status === 418 || status === 429 || code === -1003) {
+    const retryAfter = response.headers.get("Retry-After");
+    const seconds = retryAfter && /^[1-9]\d{0,7}$/.test(retryAfter) ? Number(retryAfter) : 60;
+    return new BinanceAccountReadError(`${metadata}Binance rate limit. Wait at least ${seconds} seconds and until the exchange limit clears.`,
+      seconds * 1000);
+  } else if (code === -1021) guidance = "Timestamp rejected. Sync the Windows clock and retry once when permitted.";
+  else if (code === -1022) guidance = "Signature rejected. Check the local HMAC key and secret pairing.";
+  else if (code === -2015 || code === -2014 || status === 401 || status === 403) {
+    guidance = "Access rejected. Check the dedicated read-only key, Binance IP allowlist and current egress IP. Keep trading permissions off.";
+  } else if (code === -1121) guidance = "Unknown symbol. Select a current Binance contract or pair for this product.";
+  return new BinanceAccountReadError(metadata + guidance);
+}
+
 /** Execution-fixture transport uses an explicitly injected dispatcher. */
 export function binancePrivateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch, now = Date.now) {
   return privateRest(provider, dispatch, now, false);
@@ -76,40 +125,32 @@ function privateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch
         headers: { "X-MBX-APIKEY": apiKey, ...(method === "POST" && { "Content-Type": "application/x-www-form-urlencoded" }) },
         ...(method === "POST" && { body: signed }) });
     } catch {
-      throw new Error(accountOnly ? "Binance account request unavailable." : "Binance private request unavailable. Reconcile unknown order outcomes before retrying.");
+      if (accountOnly) throw new BinanceAccountReadError(deadline.aborted ? "Request cancelled or timed out." :
+        "Request could not be sent. Check local configuration and connectivity.");
+      throw new Error("Binance private request unavailable. Reconcile unknown order outcomes before retrying.");
     }
     if (!response.ok || !response.body) {
+      if (accountOnly) throw response.ok ? new BinanceAccountReadError(`HTTP ${response.status}. Account response has no body.`)
+        : await accountHttpFailure(response, deadline);
       await response.body?.cancel().catch(() => {});
-      throw new Error(accountOnly ? `Binance account request HTTP ${response.status}.` :
-        `Binance private request HTTP ${response.status}. Confirm the outcome using order reconciliation.`);
+      throw new Error(`Binance private request HTTP ${response.status}. Confirm the outcome using order reconciliation.`);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    let bytes = 0;
-    let body = "";
     try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        bytes += chunk.value.byteLength;
-        if (bytes > 512 * 1024) throw new Error("Response budget exceeded.");
-        body += decoder.decode(chunk.value, { stream: true });
-      }
-      deadline.throwIfAborted();
-      return JSON.parse(body + decoder.decode()) as unknown;
+      return await readBoundedJson(response.body, deadline, 512 * 1024);
     } catch {
-      throw new Error(accountOnly ? "Binance account response is unavailable or invalid." :
-        "Binance private response is unavailable or invalid. Reconcile the order outcome.");
-    } finally { await reader.cancel().catch(() => {}); }
+      if (accountOnly) throw new BinanceAccountReadError(deadline.aborted ? "Response cancelled or timed out." :
+        `HTTP ${response.status}. Account response was unreadable or exceeded the response limit.`);
+      throw new Error("Binance private response is unavailable or invalid. Reconcile the order outcome.");
+    }
   };
 }
 
-export function walletRows(value: unknown, product: Product) {
+export function walletRows(value: unknown, product: Product, assetLabel = label) {
   const account = record(value);
   const balances = rows(product === "spot" ? account.balances : account.assets);
   const seen = new Set<string>();
   return balances.map((item) => {
-    const asset = label(item.asset);
+    const asset = assetLabel(item.asset);
     if (seen.has(asset)) throw new Error("Ambiguous Binance balance.");
     seen.add(asset);
     const available = quantity(product === "spot" ? item.free : item.availableBalance);

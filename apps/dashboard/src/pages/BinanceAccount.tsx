@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { BinanceAccountSnapshot, BinanceReadOnlyAccountView, TerminalProduct } from "../../../../packages/shared-types/src/terminal";
+import { TERMINAL_FUTURES_CHART_SYMBOLS, type BinanceAccountSnapshot, type BinanceReadOnlyAccountView,
+  type TerminalProduct } from "../../../../packages/shared-types/src/terminal";
 import { loadBinanceAccount } from "../api";
 import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
 import { PaperPnl } from "./PaperEvidence";
@@ -74,11 +75,15 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
       event.preventDefault();
       void refresh(String(new FormData(event.currentTarget).get("symbol") ?? "").trim().toUpperCase());
     }}>
-      {!slim && <label>Symbol for fees{product === "usdm" ? " and brackets" : ""}<input name="symbol" placeholder="Optional · BTCUSDT"
-        maxLength={28} pattern="[A-Za-z0-9]{1,24}[Uu][Ss][Dd][Tt]" /></label>}
+      {!slim && (product === "usdm" ? <>
+        <label>Contract for commission and leverage brackets<input name="symbol" defaultValue={TERMINAL_FUTURES_CHART_SYMBOLS[0]}
+          list="binance-account-contracts" required maxLength={28} pattern="[A-Za-z0-9]{1,24}[Uu][Ss][Dd][Tt]" /></label>
+        <datalist id="binance-account-contracts">{TERMINAL_FUTURES_CHART_SYMBOLS.map((symbol) => <option key={symbol} value={symbol} />)}</datalist>
+      </> : <label>Symbol for fees<input name="symbol" placeholder="Optional · BTCUSDT" maxLength={28}
+        pattern="[A-Za-z0-9]{1,24}[Uu][Ss][Dd][Tt]" /></label>)}
       <button type="submit" className="refresh-button" disabled={busy}>{busy ? "Reading Binance…" : "Refresh Binance account"}</button>
     </form>}
-    {error && <ErrorState title="Account read unavailable" message={error} />}
+    {error && <ErrorState title="Account request did not complete" message={error} />}
     {state !== "fresh" && <p>{view?.reason ?? (state === "stale" ? "Snapshot expired. Refresh for current balances." : "Binance account snapshot unavailable.")}</p>}
     {view?.observedAt != null && <p>Observed {formatTime(view.observedAt)} UTC{state === "stale" ? " · Stale snapshot" : ""}</p>}
     <dl className="portfolio-summary">
@@ -101,14 +106,14 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
               <td>{fee?.buyer ?? "Unavailable"}</td><td>{fee?.seller ?? "Unavailable"}</td></tr>)}</tbody></table></div>
         {commission.discount && <p>{commission.discount.asset} discount fraction {commission.discount.rate} · Account {commission.discount.enabledForAccount ? "enabled" : "off"}
           {" · "}Symbol {commission.discount.enabledForSymbol ? "enabled" : "off"}</p>}
-      </details> : <p>Account commission unavailable. For Futures commission, refresh with a contract symbol.</p>}
-      {futures?.bracket && <details><summary>Account leverage brackets · {futures.bracket.symbol}</summary>
+      </details> : <p>Account commission unavailable.</p>}
+      {futures && (futures.bracket ? <details><summary>Account leverage brackets · {futures.bracket.symbol}</summary>
         {futures.bracket.notionalCoefficient && <p>Binance account coefficient {futures.bracket.notionalCoefficient}</p>}
         <div className="table-scroll"><table className="data-table"><thead><tr><th>Tier</th><th>Notional floor</th><th>Notional cap</th>
           <th>Maximum initial leverage</th><th>Maintenance rate fraction</th><th>Cumulative amount</th></tr></thead>
           <tbody>{futures.bracket.tiers.map((tier) => <tr key={tier.bracket}><td>{tier.bracket}</td><td>{tier.floor}</td><td>{tier.cap}</td>
             <td>{tier.maxInitialLeverage}</td><td>{tier.maintenanceRatio}</td><td>{tier.cumulative}</td></tr>)}</tbody></table></div>
-      </details>}
+      </details> : <p>Account leverage brackets unavailable.</p>)}
       {snapshot.notes.map((note) => <p key={note}>{note}</p>)}
     </>}
   </SectionCard>;

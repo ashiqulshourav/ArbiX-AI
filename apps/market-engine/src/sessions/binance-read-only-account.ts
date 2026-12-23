@@ -2,7 +2,7 @@ import { createSecretKey } from "node:crypto";
 import { Decimal } from "decimal.js";
 import type { BinanceAccountBracket, BinanceAccountCommission, BinanceAccountSnapshot, BinanceReadOnlyAccountView,
   TerminalProduct } from "@arbix/shared-types";
-import { binanceReadOnlyRest, label, quantity, record, rows, walletRows } from "./binance-private-rest.js";
+import { BinanceAccountReadError, binanceReadOnlyRest, label, quantity, record, rows, walletRows } from "./binance-private-rest.js";
 
 const enabledVariable = "ARBIX_BINANCE_ACCOUNT_READ_ONLY";
 const keyVariable = "ARBIX_BINANCE_READ_ONLY_API_KEY";
@@ -80,6 +80,17 @@ function spotCommission(input: unknown, symbol: string): BinanceAccountCommissio
 
 function optional<T>(parse: () => T): T | null { try { return parse(); } catch { return null; } }
 
+function accountFailure(error: unknown, invalid: string) {
+  return error instanceof BinanceAccountReadError ? error.message : invalid;
+}
+
+function spotAsset(value: unknown): string {
+  if (typeof value !== "string" || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N}]{0,23}$/u.test(value)) {
+    throw new Error("Invalid Spot balance asset identity.");
+  }
+  return value;
+}
+
 function futureBracket(input: unknown, symbol: string): BinanceAccountBracket {
   const entries = Array.isArray(input) ? rows(input) : [record(input)];
   if (entries.length !== 1 || entries[0]?.symbol !== symbol) throw new Error("Futures bracket scope mismatch.");
@@ -109,7 +120,7 @@ function spotSnapshot(input: unknown): Extract<BinanceAccountSnapshot, { product
   const row = record(input);
   if (row.accountType !== "SPOT") throw new Error("Unexpected Binance Spot account type.");
   const source = rows(row.balances);
-  const assets = walletRows(row, "spot").map(({ asset, available, total }, index) => ({ asset, available, total,
+  const assets = walletRows(row, "spot", spotAsset).map(({ asset, available, total }, index) => ({ asset, available, total,
     locked: quantity(source[index]!.locked).toFixed() }));
   const standard = optional(() => commissionRow(row.commissionRates));
   return { product: "spot", assets, availableUsdt: assets.find(({ asset }) => asset === "USDT")?.available ?? null,
@@ -173,7 +184,9 @@ export class BinanceReadOnlyAccount {
   async refresh(product: TerminalProduct, symbol?: string): Promise<BinanceReadOnlyAccountView> {
     if (!this.read || this.shutdown.signal.aborted) throw new Error(this.initial);
     if (symbol !== undefined && !symbolPattern.test(symbol)) throw new Error("Enter a Binance USDT symbol such as BTCUSDT.");
-    if (this.pending || this.now() < this.nextRefresh) throw new Error("A Binance account refresh is in progress or on cooldown. Wait 15 seconds.");
+    if (this.pending) throw new Error("A Binance account refresh is already in progress. Wait for it to finish.");
+    const wait = Math.ceil((this.nextRefresh - this.now()) / 1000);
+    if (wait > 0) throw new Error(`Local account cooldown. Wait ${wait} seconds before refreshing either product.`);
     this.nextRefresh = this.now() + cooldownMs;
     this.pending = this.retrieve(product, symbol);
     try { await this.pending; return this.view(product); }
@@ -182,32 +195,50 @@ export class BinanceReadOnlyAccount {
 
   private async retrieve(product: TerminalProduct, symbol?: string): Promise<void> {
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(16_000)]);
+    let rateLimited = false;
+    const applyBackoff = (error: unknown) => {
+      if (error instanceof BinanceAccountReadError && error.backoffMs > 0) {
+        this.nextRefresh = Math.max(this.nextRefresh, this.now() + error.backoffMs);
+        rateLimited = true;
+      }
+    };
     try {
       const permissions = await this.read!("spot", "/sapi/v1/account/apiRestrictions", signal);
       if (!readOnlyPermissions(permissions)) throw new Error("Permissions do not meet the read-only requirement.");
-    } catch {
+    } catch (error) {
+      applyBackoff(error);
       this.current.clear();
-      this.permissionIssue = "The API key could not be verified as read-only. Check Binance API Management and IP access.";
+      this.permissionIssue = `The API key could not be verified as read-only. Permission check: ${accountFailure(error,
+        "The response did not confirm reading-only permissions. Check Binance API Management and keep all write permissions off.")}`;
       return;
     }
     this.permissionIssue = null;
-    const attempt = async <T>(request: () => Promise<T>): Promise<T | null> => {
-      try { return await request(); } catch { return null; }
+    const notes: string[] = [];
+    const attempt = async <T>(request: () => Promise<T>, unavailable?: string): Promise<T | null> => {
+      if (rateLimited) {
+        if (unavailable) notes.push(`${unavailable} Lookup skipped after Binance rate limited this refresh.`);
+        return null;
+      }
+      try { return await request(); } catch (error) {
+        applyBackoff(error);
+        if (unavailable) notes.push(`${unavailable} ${accountFailure(error, "Response failed validation.")}`);
+        return null;
+      }
     };
     try {
       const raw = await this.read!(product, product === "spot" ? "/api/v3/account" : "/fapi/v3/account", signal);
       const at = this.now();
       const snapshot = product === "spot" ? spotSnapshot(raw) : futuresSnapshot(raw);
-      const notes: string[] = [];
       if (snapshot.product === "spot" && symbol) {
-        const fees = await attempt(async () => spotCommission(await this.read!("spot", "/api/v3/account/commission", signal, symbol), symbol));
+        const fees = await attempt(async () => spotCommission(await this.read!("spot", "/api/v3/account/commission", signal, symbol), symbol),
+          "Symbol commission unavailable. Account rates are shown only if Binance supplied them.");
         if (fees) snapshot.commission = fees;
-        else notes.push("Symbol commission unavailable. Account rates are shown only if Binance supplied them.");
       }
       if (snapshot.product === "usdm") {
         const account = record(raw);
         const mode = typeof account.multiAssetsMargin === "boolean" ? account.multiAssetsMargin :
-          await attempt(async () => record(await this.read!("usdm", "/fapi/v1/multiAssetsMargin", signal)).multiAssetsMargin);
+          await attempt(async () => record(await this.read!("usdm", "/fapi/v1/multiAssetsMargin", signal)).multiAssetsMargin,
+            "Futures margin mode unavailable.");
         snapshot.marginMode = mode === true ? "multi-asset" : mode === false ? "single-asset" : "unknown";
         if (mode === false) {
           const assets = rows(account.assets);
@@ -224,20 +255,23 @@ export class BinanceReadOnlyAccount {
             if (fee.symbol !== symbol) throw new Error("Futures fee scope mismatch.");
             return { symbol, standard: commissionRow({ maker: fee.makerCommissionRate, taker: fee.takerCommissionRate }),
               special: null, tax: null, discount: null };
-          });
-          snapshot.bracket = await attempt(async () => futureBracket(await this.read!("usdm", "/fapi/v1/leverageBracket", signal, symbol), symbol));
-          if (!snapshot.commission) notes.push("Futures symbol commission unavailable.");
-          if (!snapshot.bracket) notes.push("Futures symbol leverage brackets unavailable.");
+          }, "Futures symbol commission unavailable.");
+          snapshot.bracket = await attempt(async () => futureBracket(await this.read!("usdm", "/fapi/v1/leverageBracket", signal, symbol), symbol),
+            "Futures symbol leverage brackets unavailable.");
+        } else {
+          notes.push("Select a USDⓈ-M contract on the Futures page to read symbol commission and leverage brackets.");
         }
       }
       // Optional reads can time out without invalidating a successful account snapshot.
       this.shutdown.signal.throwIfAborted();
       this.current.set(product, { at, snapshot: { ...snapshot, notes }, issue: null });
       this.issues.delete(product);
-    } catch {
+    } catch (error) {
       if (this.shutdown.signal.aborted) return;
-      const issue = product === "spot" ? "Binance Spot account data is unavailable or invalid." :
-        "Binance USDⓈ-M account data is unavailable for this read-only key or account. Keep trading permissions off.";
+      applyBackoff(error);
+      const name = product === "spot" ? "Spot" : "USDⓈ-M";
+      const issue = `Binance ${name} account read failed after the read-only permission check passed. ${accountFailure(error,
+        "The returned account balances or position fields failed validation.")}`;
       const previous = this.current.get(product);
       if (previous) this.current.set(product, { ...previous, issue });
       this.issues.set(product, issue);
