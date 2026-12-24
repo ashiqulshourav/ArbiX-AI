@@ -65,6 +65,15 @@ export interface FuturesRiskInput {
   };
 }
 
+export type GuardedFuturesRiskEvidence = {
+  kind: "guarded-paper-research";
+  version: "guarded-paper-research-v1";
+  observedAt: number;
+  confirmedAt: number;
+  expiresAt: number;
+};
+type FuturesRiskEvaluation = Omit<FuturesRiskInput, "evidence"> & { evidence: FuturesRiskInput["evidence"] | GuardedFuturesRiskEvidence };
+
 function amount(value: string, positive = false): Decimal {
   if (!/^\d+(?:\.\d+)?$/.test(value)) throw new Error("Invalid risk amount.");
   const parsed = new Decimal(value);
@@ -85,7 +94,7 @@ export class FuturesRiskAndLeverageManager {
   private readonly grossLimit: Decimal;
   private readonly policy: FuturesRiskPolicy;
 
-  constructor(policy: FuturesRiskPolicy) {
+  constructor(policy: FuturesRiskPolicy, private readonly guardedResearch = false) {
     this.grossLimit = validateMaximumSafetyCapitalLimit(policy.grossExposureLimit);
     if (!policy.version || ![policy.maxMarketAgeMs, policy.maxRulesAgeMs, policy.maxEvidenceAgeMs].every(positiveInteger) ||
         amount(policy.correlatedExposureLimit, true).gt(this.grossLimit)) throw new Error("Invalid Futures risk policy.");
@@ -114,8 +123,10 @@ export class FuturesRiskAndLeverageManager {
     } };
   }
 
-  evaluate(input: FuturesRiskInput) {
+  evaluate(input: FuturesRiskEvaluation) {
     const requestedTier = input.requestedTier ?? "NORMAL";
+    const evidence = input.evidence;
+    const research = "kind" in evidence;
     const audit = {
       requestedTier, evaluatedAt: input.now, policyVersion: this.policy.version, strategyId: input.strategyId,
       instrumentId: input.instrumentId, marketRevision: input.market.revision, portfolioRevision: input.portfolio.revision,
@@ -124,6 +135,12 @@ export class FuturesRiskAndLeverageManager {
     };
     const reject = (reason: string) => ({ allowed: false as const, reason, audit });
     try {
+      if (research !== this.guardedResearch || research && (requestedTier !== "NORMAL" || input.highApproval ||
+          evidence.kind !== "guarded-paper-research" || evidence.version !== "guarded-paper-research-v1" ||
+          !positiveInteger(evidence.confirmedAt) || evidence.confirmedAt > evidence.observedAt ||
+          !positiveInteger(evidence.expiresAt) || evidence.expiresAt <= input.now)) {
+        return reject("The guarded Futures evidence is expired or outside its isolated NORMAL profile.");
+      }
       if (!/^binance:usdm:[A-Z0-9]{1,24}USDT$/.test(input.instrumentId) || !input.strategyId || !tiers.includes(requestedTier) ||
           (input.side !== "LONG" && input.side !== "SHORT") || !audit.marketRevision || !audit.portfolioRevision ||
           !audit.instrumentRulesVersion || !audit.evidenceVersion) return reject("Futures decision inputs are incomplete.");
@@ -170,11 +187,11 @@ export class FuturesRiskAndLeverageManager {
         Number.isSafeInteger(approval.expiresAt) && approval.expiresAt > input.now;
       const qualifies = (tier: FuturesRiskTier) => {
         const band = this.policy.tiers[tier];
-        return (tier !== "HIGH" || highApproved) &&
-          [input.evidence.backtest, input.evidence.outOfSample, input.evidence.paper].every((sample, i) =>
+        return (tier !== "HIGH" || highApproved) && (research ? tier === "NORMAL" :
+          [evidence.backtest, evidence.outOfSample, evidence.paper].every((sample, i) =>
             positiveInteger(sample.samples) && sample.samples >=
               [band.minBacktestSamples, band.minOutOfSampleSamples, band.minPaperSamples][i]! &&
-            new Decimal(sample.netAfterCosts).isFinite() && new Decimal(sample.netAfterCosts).gt(0)) &&
+            new Decimal(sample.netAfterCosts).isFinite() && new Decimal(sample.netAfterCosts).gt(0))) &&
           amount(input.market.volatilityBps).lte(band.maxVolatilityBps) && amount(input.market.spreadBps).lte(band.maxSpreadBps) &&
           funding.lte(band.maxFundingCost) && amount(input.market.signalScore).gte(band.minSignalScore);
       };
@@ -189,7 +206,8 @@ export class FuturesRiskAndLeverageManager {
       for (const scenario of input.instrument.scenarios) {
         if (!positiveInteger(scenario.leverage) || seen.has(scenario.leverage)) return reject("Invalid or duplicate leverage evidence.");
         seen.add(scenario.leverage);
-        if (scenario.leverage > input.instrument.maxLeverage || (selected && scenario.leverage >= selected.leverage)) continue;
+        if (research && scenario.leverage !== 1 || scenario.leverage > input.instrument.maxLeverage ||
+            (selected && scenario.leverage >= selected.leverage)) continue;
         const tier = tiers.find((name, i) => scenario.leverage <= this.policy.tiers[name].maxLeverage &&
           (i === 0 || scenario.leverage > this.policy.tiers[tiers[i - 1]!].maxLeverage));
         if (!tier || !eligibleTiers.includes(tier)) continue;

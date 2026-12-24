@@ -21,6 +21,13 @@ const future = { totalWalletBalance: "190", availableBalance: "110", totalMargin
   ],
   positions: [{ symbol: "ETHUSDT", positionSide: "SHORT", positionAmt: "-0.2", notional: "-40", initialMargin: "20", maintMargin: "5",
     isolatedWallet: "21", unrealizedProfit: "7" }] };
+const egressLookup = (ip = "203.0.113.10") => vi.fn<typeof fetch>(async (input, init) => {
+  expect(String(input)).toBe("https://api64.ipify.org?format=json");
+  expect(init).toMatchObject({ method: "GET", redirect: "error" });
+  expect(new Headers(init?.headers).get("Accept")).toBe("application/json");
+  expect(new Headers(init?.headers).has("X-MBX-APIKEY")).toBe(false);
+  return Response.json({ ip });
+});
 
 it("uses signed GETs only, erases inherited credentials and projects fresh then stale Spot balances without account identifiers", async () => {
   let time = 1798010000000;
@@ -89,6 +96,7 @@ it("keeps exact Spot dust and separates missing fee evidence from authoritative 
 it.each([
   { status: 400, code: -1021, reason: "Sync the Windows clock" },
   { status: 400, code: -1022, reason: "Signature rejected" },
+  { status: 400, code: -2015, reason: "Binance IP allowlist" },
   { status: 401, code: -2015, reason: "Binance IP allowlist" },
 ])("keeps sanitized Spot rejection metadata after a verified permission read (code $code)", async ({ status, code, reason }) => {
   const dispatch = vi.fn<typeof fetch>(async (input) => {
@@ -96,7 +104,8 @@ it.each([
     return path.endsWith("/apiRestrictions") ? Response.json(restrictions) :
       Response.json({ code, msg: `sensitive ${fakeKey} ${fakeSecret} signature=hidden` }, { status });
   });
-  const account = takeBinanceReadOnlyAccount(options(), true, dispatch);
+  const egress = egressLookup();
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => 1798010000000, egress);
   try {
     const view = await account.refresh("spot");
     expect(view).toMatchObject({ state: "unavailable", snapshot: null, executionEligible: false });
@@ -105,6 +114,14 @@ it.each([
     expect(view.reason).toContain(reason);
     expect(JSON.stringify(view)).not.toMatch(/sensitive|fixture_api|fixture_secret|signature=hidden/);
     expect(dispatch).toHaveBeenCalledTimes(2);
+    if (code === -2015) {
+      expect(egress).toHaveBeenCalledTimes(1);
+      expect(view.connectivity).toMatchObject({ trigger: "binance-2015", egressIp: "203.0.113.10", issue: null,
+        warning: expect.stringMatching(/possible Binance API key, credential, permission or IP allowlist mismatch/i) });
+    } else {
+      expect(egress).not.toHaveBeenCalled();
+      expect(view.connectivity).toBeNull();
+    }
   } finally { await account.close(); }
 });
 
@@ -118,16 +135,21 @@ it("fails closed on invalid Spot account shape and distinguishes permission fail
     }
     return Response.json({ ...spot, balances: [...spot.balances, { ...spot.balances[0] }] });
   });
-  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time);
+  const egress = egressLookup();
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time, egress);
   try {
     expect(await account.refresh("spot")).toMatchObject({ state: "unavailable", snapshot: null,
       reason: expect.stringContaining("returned account balances or position fields failed validation") });
+    expect(egress).not.toHaveBeenCalled();
     failPermissions = true;
     time += 15_000;
     const view = await account.refresh("spot");
     expect(view.reason).toContain("Permission check: HTTP 401, Binance code -2015");
     expect(view.reason).not.toContain("sensitive detail");
     expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(egress).toHaveBeenCalledTimes(1);
+    expect(view.connectivity).toMatchObject({ trigger: "binance-2015", egressIp: "203.0.113.10", issue: null });
+    expect(JSON.stringify(view)).not.toMatch(/sensitive detail|fixture_api|fixture_secret/);
   } finally { await account.close(); }
 });
 
@@ -256,7 +278,8 @@ it("exposes a paper-only standard estimate when Binance denies Futures commissio
     return Response.json({ symbol: "BTCUSDT", brackets: [{ bracket: 1, initialLeverage: 20,
       notionalFloor: 0, notionalCap: 1000, maintMarginRatio: 0.005, cum: 0 }] });
   });
-  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time);
+  const egress = egressLookup();
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time, egress);
   const fees = loadFuturesFees("standard-estimate", (symbol) => account.futuresFee(symbol, time));
   const app = buildApiApp(undefined, undefined, undefined, undefined, undefined, undefined, undefined, account, fees);
   const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json", "x-arbix-account": "read-only" };
@@ -268,12 +291,15 @@ it("exposes a paper-only standard estimate when Binance denies Futures commissio
     const fallback = (await app.inject(request)).json();
     expect(fallback).toMatchObject({ state: "fresh", executionEligible: false, snapshot: {
       commission: null, bracket: { symbol: "BTCUSDT" }, notes: [expect.stringContaining("HTTP 401, Binance code -2015")],
-    }, futuresPaperFee: { kind: "standard-estimate", taker: "0.0005" } });
+    }, futuresPaperFee: { kind: "standard-estimate", taker: "0.0005" },
+      connectivity: { trigger: "binance-2015", egressIp: "203.0.113.10", issue: null } });
+    expect(egress).toHaveBeenCalledTimes(1);
     expect(account.view("spot").snapshot?.commission).not.toBeNull();
     denied = false;
     time += 15_000;
     expect((await app.inject(request)).json()).toMatchObject({ snapshot: { commission: { symbol: "BTCUSDT" } },
       futuresPaperFee: { kind: "account-verified", taker: "0.0004" }, futuresFallbackFee: { kind: "standard-estimate", taker: "0.0005" } });
+    expect(egress).toHaveBeenCalledTimes(1);
   } finally { clock.mockRestore(); await app.close(); }
 });
 
@@ -314,5 +340,113 @@ it("scopes loopback account endpoints and never refreshes from reads, preview or
     expect(dispatch).toHaveBeenCalledTimes(2);
     const preview = buildApiApp();
     try { expect((await preview.inject(request)).statusCode).toBe(409); } finally { await preview.close(); }
+  } finally { await app.close(); }
+});
+
+it("checks the public egress IP only on explicit operator request and applies a local diagnostic cooldown", async () => {
+  let time = 1798010000000;
+  const dispatch = vi.fn<typeof fetch>(async () => { throw new Error("Signed transport must not run for the public lookup."); });
+  const egress = egressLookup();
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time, egress);
+  try {
+    expect(account.view("spot").connectivity).toBeNull();
+    expect(egress).not.toHaveBeenCalled();
+    const view = await account.diagnose("spot");
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(egress).toHaveBeenCalledTimes(1);
+    expect(view).toMatchObject({ state: "unavailable", executionEligible: false, connectivity: {
+      trigger: "operator", egressIp: "203.0.113.10", checkedAt: time, issue: null,
+      warning: expect.stringMatching(/possible Binance API key, credential, permission or IP allowlist mismatch/i) } });
+    expect(view.connectivity?.warning).toMatch(/never changes Binance permissions or IP restrictions automatically/);
+    expect(JSON.stringify(view)).not.toMatch(/fixture_api|fixture_secret|X-MBX-APIKEY|signature/);
+    await expect(account.diagnose("usdm")).rejects.toThrow("Local connectivity cooldown. Wait 15 seconds");
+    expect(egress).toHaveBeenCalledTimes(1);
+    time += 15_000;
+    expect((await account.diagnose("usdm")).connectivity).toMatchObject({ trigger: "operator", egressIp: "203.0.113.10",
+      checkedAt: time });
+    expect(egress).toHaveBeenCalledTimes(2);
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally { await account.close(); }
+});
+
+it("triggers one egress diagnostic on structured -2015 rejection without retrying signed requests", async () => {
+  let time = 1798010000000;
+  const dispatch = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe(url.pathname.startsWith("/api/") || url.pathname.startsWith("/sapi/") ?
+      "https://api.binance.com" : "https://fapi.binance.com");
+    if (url.pathname === "/sapi/v1/account/apiRestrictions") return Response.json(restrictions);
+    if (url.pathname === "/fapi/v3/account") {
+      return Response.json({ code: -2015, msg: `sensitive ${fakeKey} ${fakeSecret}` }, { status: 400 });
+    }
+    throw new Error("A signed TRADE endpoint was requested.");
+  });
+  const egress = egressLookup("2001:db8::10");
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => time, egress);
+  try {
+    const view = await account.refresh("usdm");
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(egress).toHaveBeenCalledTimes(1);
+    expect(view).toMatchObject({ state: "unavailable", snapshot: null, executionEligible: false,
+      reason: expect.stringContaining("HTTP 400, Binance code -2015"), connectivity: {
+        trigger: "binance-2015", egressIp: "2001:db8::10", checkedAt: time, issue: null,
+        warning: expect.stringMatching(/possible Binance API key, credential, permission or IP allowlist mismatch/i) } });
+    expect(JSON.stringify(view)).not.toMatch(/fixture_api|fixture_secret|sensitive/);
+    await expect(account.refresh("spot")).rejects.toThrow(/cooldown/);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(egress).toHaveBeenCalledTimes(1);
+  } finally { await account.close(); }
+});
+
+it.each([
+  { name: "HTTP failure", lookup: async () => new Response(`sensitive ${fakeSecret}`, { status: 503 }),
+    issue: "Public egress IP lookup returned HTTP 503." },
+  { name: "invalid IP", lookup: async () => Response.json({ ip: `sensitive-${fakeKey}` }),
+    issue: "Public egress IP response was not a valid IP address." },
+  { name: "oversized response", lookup: async () => Response.json({ ip: "203.0.113.10", padding: "x".repeat(2000) }),
+    issue: "Public egress IP response was unreadable or exceeded the response limit." },
+  { name: "network failure", lookup: async () => { throw new Error(`sensitive ${fakeSecret}`); },
+    issue: "Public egress IP lookup could not be sent." },
+])("reports a sanitized public egress diagnostic failure for $name without blocking the account view", async ({ lookup, issue }) => {
+  const dispatch = vi.fn<typeof fetch>(async (input) =>
+    Response.json(new URL(String(input)).pathname.endsWith("apiRestrictions") ? restrictions : spot));
+  const egress = vi.fn<typeof fetch>(lookup);
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => 1798010000000, egress);
+  try {
+    expect(await account.refresh("spot")).toMatchObject({ state: "fresh", connectivity: null });
+    const view = await account.diagnose("spot");
+    expect(egress).toHaveBeenCalledTimes(1);
+    expect(view).toMatchObject({ state: "fresh", connectivity: { trigger: "operator", egressIp: null, issue,
+      checkedAt: 1798010000000, warning: expect.stringMatching(/never changes Binance permissions or IP restrictions automatically/) } });
+    expect(JSON.stringify(view)).not.toMatch(/sensitive|fixture_api|fixture_secret/);
+  } finally { await account.close(); }
+});
+
+it("scopes the loopback connectivity diagnostic endpoint and returns only sanitized diagnostic metadata", async () => {
+  const dispatch = vi.fn<typeof fetch>(async () => { throw new Error("Signed transport must not run for the diagnostic endpoint."); });
+  const egress = egressLookup();
+  const account = takeBinanceReadOnlyAccount(options(), true, dispatch, () => 1798010000000, egress);
+  const app = buildApiApp(undefined, undefined, undefined, undefined, undefined, undefined, undefined, account);
+  const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json", "x-arbix-account": "read-only" };
+  const request = { method: "POST" as const, url: "/terminal/binance-account/spot/diagnostic", headers, payload: {} };
+  try {
+    expect((await app.inject({ ...request, headers: { ...headers, host: "remote.example" } })).statusCode).toBe(403);
+    expect((await app.inject({ ...request, headers: { ...headers, origin: "https://remote.example" } })).statusCode).toBe(403);
+    expect((await app.inject({ ...request, headers: { ...headers, "x-arbix-account": "write" } })).statusCode).toBe(403);
+    expect((await app.inject({ ...request, headers: { ...headers, "content-type": "text/plain" }, payload: "{}" })).statusCode).toBe(403);
+    expect((await app.inject({ ...request, payload: { path: "/api/v3/order" } })).statusCode).toBe(400);
+    expect((await app.inject({ ...request, url: "/terminal/binance-account/other/diagnostic" })).statusCode).toBe(400);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(egress).not.toHaveBeenCalled();
+    const result = await app.inject(request);
+    expect(result.statusCode).toBe(200);
+    expect(result.headers["cache-control"]).toBe("no-store, private");
+    expect(result.json()).toMatchObject({ product: "spot", connectivity: { trigger: "operator", egressIp: "203.0.113.10",
+      checkedAt: 1798010000000, issue: null,
+      warning: expect.stringMatching(/possible Binance API key, credential, permission or IP allowlist mismatch/i) } });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(egress).toHaveBeenCalledTimes(1);
+    const empty = buildApiApp();
+    try { expect((await empty.inject(request)).statusCode).toBe(409); } finally { await empty.close(); }
   } finally { await app.close(); }
 });

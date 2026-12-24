@@ -33,7 +33,7 @@ const usdtSymbol = /^[A-Z0-9]{1,24}USDT$/;
 
 /** Only fixed descriptions and bounded numeric response metadata reach the account view. */
 export class BinanceAccountReadError extends Error {
-  constructor(message: string, readonly backoffMs = 0) { super(message); }
+  constructor(message: string, readonly backoffMs = 0, readonly status?: number, readonly code?: number) { super(message); }
 }
 
 async function readBoundedJson(stream: ReadableStream<Uint8Array>, signal: AbortSignal, limit: number): Promise<unknown> {
@@ -71,13 +71,13 @@ async function accountHttpFailure(response: Response, signal: AbortSignal) {
     const retryAfter = response.headers.get("Retry-After");
     const seconds = retryAfter && /^[1-9]\d{0,7}$/.test(retryAfter) ? Number(retryAfter) : 60;
     return new BinanceAccountReadError(`${metadata}Binance rate limit. Wait at least ${seconds} seconds and until the exchange limit clears.`,
-      seconds * 1000);
+      seconds * 1000, status, code);
   } else if (code === -1021) guidance = "Timestamp rejected. Sync the Windows clock and retry once when permitted.";
   else if (code === -1022) guidance = "Signature rejected. Check the local HMAC key and secret pairing.";
   else if (code === -2015 || code === -2014 || status === 401 || status === 403) {
-    guidance = "Access rejected. Check the dedicated read-only key, Binance IP allowlist and current egress IP. Keep trading permissions off.";
+    guidance = "Access rejected. Check the dedicated read-only key, its permissions, the Binance IP allowlist and current egress IP. Keep trading permissions off.";
   } else if (code === -1121) guidance = "Unknown symbol. Select a current Binance contract or pair for this product.";
-  return new BinanceAccountReadError(metadata + guidance);
+  return new BinanceAccountReadError(metadata + guidance, 0, status, code);
 }
 
 /** Execution-fixture transport uses an explicitly injected dispatcher. */
@@ -130,7 +130,7 @@ function privateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch
       throw new Error("Binance private request unavailable. Reconcile unknown order outcomes before retrying.");
     }
     if (!response.ok || !response.body) {
-      if (accountOnly) throw response.ok ? new BinanceAccountReadError(`HTTP ${response.status}. Account response has no body.`)
+      if (accountOnly) throw response.ok ? new BinanceAccountReadError(`HTTP ${response.status}. Account response has no body.`, 0, response.status)
         : await accountHttpFailure(response, deadline);
       await response.body?.cancel().catch(() => {});
       throw new Error(`Binance private request HTTP ${response.status}. Confirm the outcome using order reconciliation.`);
@@ -139,7 +139,7 @@ function privateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch
       return await readBoundedJson(response.body, deadline, 512 * 1024);
     } catch {
       if (accountOnly) throw new BinanceAccountReadError(deadline.aborted ? "Response cancelled or timed out." :
-        `HTTP ${response.status}. Account response was unreadable or exceeded the response limit.`);
+        `HTTP ${response.status}. Account response was unreadable or exceeded the response limit.`, 0, response.status);
       throw new Error("Binance private response is unavailable or invalid. Reconcile the order outcome.");
     }
   };

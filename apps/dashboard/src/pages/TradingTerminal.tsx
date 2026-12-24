@@ -1,3 +1,4 @@
+import { FuturesCapital, FuturesDataIssues } from "./FuturesCapital";
 import { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import {
@@ -284,7 +285,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
   const pageReady = page?.offset === offset;
   const isPaper = projection?.source === "spot-paper" || projection?.source === "portfolio-paper";
   const paper = projection?.paperOverview;
-  const contracts = paper?.watchlist.filter((item) => item.side === "LONG" || item.side === "SHORT")
+  const observation = projection?.futuresControl?.observationSymbol;
+  const contracts = observation ? [observation] : paper?.watchlist.filter((item) => item.side === "LONG" || item.side === "SHORT")
     .map((item) => item.instrumentId.split(":")[2]!) ?? [];
   const demo = projection?.source === "fixture";
   const positions = section === "positions";
@@ -304,7 +306,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         {projection && <span>{projection.session?.research ? "Guarded research ledger" : projection.shadowPositions ? "Shadow workspace" :
           demo ? "Demo" : "Paper ledger"} · {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
       </div>
-      {projection?.session?.research && <p>BTC/USDT · Breakout v1 · Isolated 20 USDT simulated capital · {projection.session.research.closed} guarded research closes · Net <PaperPnl value={projection.session.research.net} /> USDT · Independent review required for approval credit</p>}
+      {projection?.session?.research && <p>{projection.session.research.integrated ? "Spot and Futures · Isolated 20 USDT per product" : "BTC/USDT · Breakout v1 · Isolated 20 USDT simulated capital"} · {projection.session.research.closed} {projection.session.research.integrated ? "guarded Spot closes · Spot net" : "guarded research closes · Net"} <PaperPnl value={projection.session.research.net} /> USDT · Independent review required for approval credit</p>}
       {projection?.shadowPositions && positions && <>
         <ShadowPositions rows={projection.shadowPositions} now={projection.asOf} selected={chartId}
           select={positions ? (id) => { setInterval("1m"); selectChart(id); } : undefined} />
@@ -368,6 +370,11 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         {projection?.futuresControl ? <SectionCard title="Futures paper execution">
           {projection.session ? <p>{projection.futuresControl.mode.toUpperCase()} · {projection.futuresControl.automation ? "Automation opted in" : "Automation off"} · {projection.futuresControl.openPositions} open</p>
             : <SpotEngineControl control={projection.futuresControl} product="usdm" shared={!!projection.spotControl} stale={!!error} />}
+          {observation && <p>Observation · {observation}</p>}
+          {projection.futuresControl.marketDataRecovering && <p role="status">Public market data degraded. New entries are blocked.</p>}
+          {projection.futuresControl.marketDataIssue && <><small>Latest market data issue</small>
+            <FuturesDataIssues items={[projection.futuresControl.marketDataIssue]} /></>}
+          <FuturesCapital screen={projection.futuresCapital} />
         </SectionCard> : <SectionCard title="Futures execution" action={<StatusBadge>Inactive</StatusBadge>}>
           <p>USDⓈ-M paper execution is inactive in this profile.</p>
         </SectionCard>}

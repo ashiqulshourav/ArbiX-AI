@@ -150,3 +150,23 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - On Development base `547b74e`, added a shared fee resolver for same-contract account rates, sourced operator estimates and an explicit versioned Binance standard estimate. Catalogue, modeled opportunities, replay and paper accounting use the selected taker basis. Existing positions retain their recorded fees. New positions pin their fee evidence for durable exits and recovery.
 - Fourteen focused engine cases, three dashboard cases and the final one-case admission regression passed serially. Engine, dashboard and shared types passed typechecking. The latest commission refusal remains unresolved. No authenticated refresh, application launch, build or trading occurred. [Checks and results](TESTING_AND_ACCEPTANCE.md#futures-fee-fallback)
+
+## 2026-12-24 | First supervised Futures observation
+
+- On Development base `6e9ebc2`, added a single-contract observation scope with automation off and no entry plans. Three scoped engine cases and the engine typecheck passed. Verified `build-5FPrTD` after one preparation. The sampled BTCUSDT minimum legal notional exceeded the 50 USDT cap in both directions.
+- The operator manually started BTCUSDT observation. Public market data and analytics were visible. The runtime latched on an unavailable public Futures input before the three-minute timer. Exit code 1 retained the latch while releasing the listener and SQLite writer. Read-only reconciliation confirmed an intact 20 USDT wallet with zero activity or exposure. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#first-supervised-btcusdt-futures-observation-outcome)
+
+## 2026-12-24 | Futures recovery and capital eligibility
+
+- Added bounded observation resampling, sanitized market input diagnostics and a fixed 1× public capital screen with Settings gates. Eleven engine and three dashboard fixture cases and all affected typechecks passed. Prepared and verified one dashboard bundle.
+- Four public market batches and three shortlist candle reads produced an XAUTUSDT observation candidate. A current account bracket still requires the operator's masked read-only workflow. No paper session started. The first ledger checksum and latch remain unchanged. [Verification](TESTING_AND_ACCEPTANCE.md#futures-recovery-and-capital-screen)
+
+## 2026-12-24 | Supervised XAUTUSDT Futures observation
+
+- Verified the operator-refreshed XAUTUSDT commission and applicable bracket locally. The latest public screen passed at 1× under the 20 USDT simulated budget and the 50 USDT exposure cap. Reused the canonical bundle. A focused regression passed for the legal minimum quantity in Futures depth analysis.
+- The operator started one observation. Both directions abstained across the six strategies and ten evaluated snapshots. The RAM guard stopped the session after 145.933 seconds. The launcher closed with code 0 and the isolated ledger reconciled to 20 USDT with zero activity. Natural timed Stop remains pending. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#xautusdt-supervised-observation-outcome)
+
+## 2026-12-24 | Integrated guarded Spot and Futures research
+
+- Added the isolated opt-in profile, shared three-minute and one-entry admission with host resource guards, NORMAL 1× Futures, bounded strategy screening and research fill evidence. Reused prepared Spot rules, the candle cache and sampled Futures marks. Home exposes an on-demand health sample.
+- Focused serial fixtures and sequential affected typechecks passed on the local Development tree. No public or private data was requested. Launch waits for reviewed Futures inputs, stable resource headroom and verification of a new dashboard bundle. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#integrated-guarded-research-and-resource-gates)

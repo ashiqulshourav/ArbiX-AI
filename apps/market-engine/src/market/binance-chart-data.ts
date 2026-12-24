@@ -1,7 +1,8 @@
 import { Decimal } from "decimal.js";
 import { TERMINAL_CANDLE_LIMIT, TERMINAL_CHART_MAX_AGE, type TerminalCandle, type TerminalChart,
-  type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
+  type FuturesDataDiagnostic, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
 import { marketCandleStart } from "./candle-window.js";
+import { FuturesPublicError, futuresDiagnostic, readFuturesPublic } from "./futures-public-data.js";
 
 type Series = { candles: TerminalCandle[]; observedAt: number; marketMark?: TerminalChart["marketMark"] };
 const cacheLimit = 8;
@@ -10,6 +11,7 @@ const decimal = /^\d+(\.\d+)?$/;
 export class BinanceChartData {
   private readonly cache = new Map<string, Series>();
   private pending?: { key: string; task: Promise<Series | undefined> };
+  private readonly issues = new Map<string, FuturesDataDiagnostic>();
 
   constructor(private readonly request: typeof fetch = fetch) {}
 
@@ -43,39 +45,54 @@ export class BinanceChartData {
 
   async drain(): Promise<void> { await this.pending?.task; }
 
+  futuresIssue(symbol: string, interval: TerminalInterval) {
+    return this.issues.get(`${symbol}:${interval}`);
+  }
+
   private async load(symbol: string, interval: TerminalInterval, signal: AbortSignal, product: TerminalProduct,
     includeMark: boolean): Promise<Series | undefined> {
-    const query = new URLSearchParams({ symbol, interval, limit: String(TERMINAL_CANDLE_LIMIT) });
+    const params = { symbol, interval, limit: String(TERMINAL_CANDLE_LIMIT) };
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(3_500)]);
     // The response can arrive after a boundary even when the exchange serialized it before the close.
     const observedAt = Date.now();
+    const issueKey = `${symbol}:${interval}`;
     try {
-      const endpoint = product === "spot" ? "https://data-api.binance.vision/api/v3/klines" : "https://fapi.binance.com/fapi/v1/klines";
-      const response = await this.request(`${endpoint}?${query}`, {
-        signal: requestSignal, redirect: "error",
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return undefined;
+      let raw: unknown;
+      if (product === "usdm") raw = await readFuturesPublic(this.request, "klines", params, signal);
+      else {
+        const response = await this.request(`https://data-api.binance.vision/api/v3/klines?${new URLSearchParams(params)}`,
+          { signal: requestSignal, redirect: "error" });
+        if (!response.ok) { await response.body?.cancel(); return undefined; }
+        raw = await response.json();
       }
-      const raw: unknown = await response.json();
-      if (!Array.isArray(raw) || !raw.length || raw.length > TERMINAL_CANDLE_LIMIT) return undefined;
+      if (!Array.isArray(raw) || !raw.length || raw.length > TERMINAL_CANDLE_LIMIT) throw new FuturesPublicError("klines", "invalid");
       const candles: TerminalCandle[] = [];
       let priorClose = -1;
       for (const row of raw) {
-        if (!Array.isArray(row) || row.length < 7) return undefined;
+        if (!Array.isArray(row) || row.length < 7) throw new FuturesPublicError("klines", "invalid");
         const [time, open, high, low, close, volume, closeTime] = row;
         if (!Number.isSafeInteger(time) || time <= 0 || time <= priorClose || !Number.isSafeInteger(closeTime) || closeTime < time ||
-            closeTime > 8.64e15 || ![open, high, low, close, volume].every((value) => typeof value === "string" && decimal.test(value))) return undefined;
+            closeTime > 8.64e15 || ![open, high, low, close, volume].every((value) => typeof value === "string" && decimal.test(value))) {
+          throw new FuturesPublicError("klines", "invalid");
+        }
         const top = new Decimal(high);
         const bottom = new Decimal(low);
-        if (!bottom.gt(0) || top.lt(bottom) || [open, close].some((value) => new Decimal(value).lt(bottom) || new Decimal(value).gt(top))) return undefined;
+        if (!bottom.gt(0) || top.lt(bottom) || [open, close].some((value) => new Decimal(value).lt(bottom) || new Decimal(value).gt(top))) {
+          throw new FuturesPublicError("klines", "invalid");
+        }
         candles.push({ time, open, high, low, close, volume, closeTime });
         priorClose = closeTime;
       }
+      this.issues.delete(issueKey);
       return product === "spot" || !includeMark ? { candles, observedAt }
         : { candles, observedAt, marketMark: await this.loadMark(symbol, requestSignal) };
-    } catch {
+    } catch (error) {
+      if (product === "usdm" && !signal.aborted) {
+        this.issues.delete(issueKey);
+        this.issues.set(issueKey, futuresDiagnostic(error instanceof FuturesPublicError ? error : new FuturesPublicError("klines", "invalid"),
+          "klines", symbol));
+        if (this.issues.size > cacheLimit) this.issues.delete(this.issues.keys().next().value!);
+      }
       return undefined;
     }
   }

@@ -3,7 +3,7 @@ import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { terminalInstrumentId } from "@arbix/shared-types";
 import { readOnlyPreviewEnabled } from "../api/server-config.js";
-import type { FuturesFeeResolver } from "../config/futures-fees.js";
+import { futuresFeeSymbol, type FuturesFeeResolver } from "../config/futures-fees.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import type { FuturesRiskPolicy } from "../risk/futures-risk-and-leverage-manager.js";
 import { binanceFuturesPaperData, type ReviewedFuturesTerms } from "./futures-paper-data.js";
@@ -62,6 +62,10 @@ function manifest(path: string) {
     root = record(JSON.parse(buffer.toString("utf8", 0, stat.size)));
   } finally { closeSync(handle); }
   if (root.version !== 1 || !Array.isArray(root.terms) || !Array.isArray(root.plans)) throw new Error("Invalid Futures paper manifest version.");
+  const observationSymbol = root.observationSymbol;
+  if (observationSymbol !== undefined && (!futuresFeeSymbol(observationSymbol) || root.terms.length || root.plans.length)) {
+    throw new Error("Futures observation requires one USDT contract and empty terms and plans.");
+  }
   const terms = new Map<string, ReviewedFuturesTerms>();
   for (const input of root.terms) {
     const value = record(input);
@@ -106,7 +110,8 @@ function manifest(path: string) {
         strategyId: label(approval.strategyId), instrumentId: label(approval.instrumentId) as ReturnType<typeof terminalInstrumentId>,
         expiresAt: number(approval.expiresAt, 1, Number.MAX_SAFE_INTEGER) } };
   });
-  return { terms, plans };
+  const guardedFunding = root.guardedMaxFundingRate === undefined ? undefined : decimal(root.guardedMaxFundingRate, 0, 0.0015, true);
+  return { terms, plans, observationSymbol, guardedFunding };
 }
 
 export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBudget: string,
@@ -114,6 +119,7 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
     researchDecision?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchDecision"];
     operatorGuard?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["operatorGuard"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void;
+    integratedResearch?: Pick<NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>, "symbol" | "signal">;
     fee: FuturesFeeResolver }) {
   if (environment.ARBIX_FUTURES_PAPER === undefined || environment.ARBIX_FUTURES_PAPER === "0" || readOnlyPreviewEnabled(environment)) return undefined;
   if (environment.ARBIX_FUTURES_PAPER !== "1") throw new Error("ARBIX_FUTURES_PAPER must be 0 or 1.");
@@ -126,18 +132,32 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
   const { ceiling, correlated, maxLoss } = paperPortfolioLimits(environment);
   const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_FUTURES_PAPER_BUDGET ?? "");
   if (budget.plus(spotBudget).gt(ceiling)) throw new Error("Combined Spot/Futures allocations exceed the paper ceiling.");
-  const { terms, plans } = manifest(config);
-  const database = openFuturesPaperDatabase(path);
+  const { terms, plans, observationSymbol, guardedFunding } = manifest(config);
+  if (observationSymbol && automation !== "0") throw new Error("Futures observation requires automation off.");
+  const integrated = hooks.integratedResearch;
+  if (integrated ? automation !== "1" || observationSymbol || plans.length || terms.size !== 1 ||
+      !terms.has(integrated.symbol) || guardedFunding === undefined : guardedFunding !== undefined) {
+    throw new Error("Guarded Futures requires one reviewed margin/funding scope, an explicit funding risk limit and no approved execution plans.");
+  }
+  const database = openFuturesPaperDatabase(path, !!integrated);
   try {
     const ledger = new FuturesPaperLedger(database, budget.toFixed());
-    for (const position of ledger.openPositions()) {
-      if (!terms.has(position.symbol)) throw new Error("Restore reviewed terms for all retained Futures positions before recovery.");
+    if (integrated && database.connection.prepare("SELECT 1 FROM futures_positions WHERE symbol <> ? LIMIT 1").get(integrated.symbol)) {
+      throw new Error("Restore the original guarded Futures instrument for this ledger.");
     }
+    for (const position of ledger.openPositions()) {
+      if (!terms.has(position.symbol)) {
+        throw new Error("Restore reviewed terms for all retained Futures positions before recovery.");
+      }
+    }
+    const data = binanceFuturesPaperData(terms);
     const runtime = new FuturesPaperRuntime(ledger, {
-      ...hooks, automation: automation === "1", plans, data: binanceFuturesPaperData(terms),
+      ...hooks, automation: automation === "1", plans, data,
+      ...(observationSymbol && { observation: { symbol: observationSymbol, read: data.observe } }),
+      ...(integrated && { guardedResearch: { ...integrated, maxFundingRate: guardedFunding! } }),
       policy: paperRiskPolicy(ceiling, maxLoss, correlated), capacity: () => freemem() >= 1.5 * 1024 ** 3,
     });
-    return { runtime, database, fundingInterval: (symbol: string, now: number) => {
+    return { runtime, database, observationSymbol, fundingInterval: (symbol: string, now: number) => {
       const reviewed = terms.get(symbol);
       return reviewed && reviewed.observedAt <= now && now - reviewed.observedAt <= 86_400_000 ? reviewed.fundingIntervalMs : undefined;
     } };

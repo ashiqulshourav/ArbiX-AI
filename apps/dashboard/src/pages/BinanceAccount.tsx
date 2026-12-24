@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TERMINAL_FUTURES_CHART_SYMBOLS, type BinanceAccountSnapshot, type BinanceReadOnlyAccountView,
   type TerminalProduct } from "../../../../packages/shared-types/src/terminal";
-import { loadBinanceAccount } from "../api";
+import { diagnoseBinanceAccount, loadBinanceAccount } from "../api";
 import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
 import { formatTime } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
@@ -73,7 +73,7 @@ function FuturesPositionRows({ snapshot }: { snapshot: Extract<BinanceAccountSna
 
 export function BinanceAccount({ product, slim = false }: { product: TerminalProduct; slim?: boolean }) {
   const [view, setView] = useState<BinanceReadOnlyAccountView>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"refresh" | "diagnostic" | null>(null);
   const [error, setError] = useState<string>();
   const inFlight = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -84,19 +84,23 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
       });
     return () => { session.abort(); inFlight.current?.abort(); };
   }, [product]);
-  const refresh = async (symbol: string) => {
+  const requestAccount = async (action: "refresh" | "diagnostic", symbol?: string) => {
     if (!view?.refreshEnabled || inFlight.current) return;
     const request = new AbortController();
     inFlight.current = request;
-    setBusy(true); setError(undefined);
+    setBusy(action); setError(undefined);
     try {
-      const account = await loadBinanceAccount(product, AbortSignal.any([request.signal, AbortSignal.timeout(19_000)]),
-        symbol ? { symbol } : {});
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(19_000)]);
+      const account = action === "diagnostic" ? await diagnoseBinanceAccount(product, signal)
+        : await loadBinanceAccount(product, signal, symbol ? { symbol } : {});
       if (!request.signal.aborted) setView(account);
     } catch (problem) {
-      if (!request.signal.aborted) setError(problem instanceof Error ? problem.message : "Binance account refresh unavailable.");
-    } finally { inFlight.current = null; if (!request.signal.aborted) setBusy(false); }
+      if (!request.signal.aborted) setError(problem instanceof Error ? problem.message :
+        action === "diagnostic" ? "Binance connectivity diagnostic unavailable." : "Binance account refresh unavailable.");
+    } finally { inFlight.current = null; if (!request.signal.aborted) setBusy(null); }
   };
+  const refresh = (symbol: string) => requestAccount("refresh", symbol);
+  const diagnose = () => requestAccount("diagnostic");
   const now = useEvidenceTime(view?.expiresAt == null ? undefined : [{ expiresAt: view.expiresAt }]);
   const state = view?.state === "fresh" && view.expiresAt !== null && view.expiresAt <= now ? "stale" : view?.state ?? "unavailable";
   const snapshot = view?.snapshot;
@@ -122,9 +126,21 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
         <datalist id="binance-account-contracts">{TERMINAL_FUTURES_CHART_SYMBOLS.map((symbol) => <option key={symbol} value={symbol} />)}</datalist>
       </> : <label>Symbol for fees<input name="symbol" placeholder="Optional · BTCUSDT" maxLength={28}
         pattern="[A-Za-z0-9]{1,24}[Uu][Ss][Dd][Tt]" /></label>)}
-      <button type="submit" className="refresh-button" disabled={busy}>{busy ? "Reading Binance…" : "Refresh Binance account"}</button>
+      <button type="submit" className="refresh-button" disabled={busy !== null}>{busy === "refresh" ? "Reading Binance…" : "Refresh Binance account"}</button>
     </form>}
+    {view?.refreshEnabled && <div className="terminal-catalogue-filters">
+      <button type="button" className="refresh-button" disabled={busy !== null} onClick={() => void diagnose()}>
+        {busy === "diagnostic" ? "Checking public egress IP…" : "Check public egress IP"}</button>
+      <span>One unauthenticated public lookup. ArbiX never changes Binance permissions or IP restrictions.</span>
+    </div>}
     {error && <ErrorState title="Account request did not complete" message={error} />}
+    {view?.connectivity && <div className="account-connectivity-diagnostic">
+      <p><strong>Binance API connectivity diagnostic</strong> · {view.connectivity.trigger === "binance-2015" ?
+        "Triggered by Binance code -2015" : "Requested by operator"} · Checked {formatTime(view.connectivity.checkedAt)} UTC</p>
+      {view.connectivity.egressIp ? <p>Current public egress IP: <code>{view.connectivity.egressIp}</code></p>
+        : <p>Public egress IP unavailable: {view.connectivity.issue}</p>}
+      <p><strong>Allowlist and permission warning:</strong> {view.connectivity.warning}</p>
+    </div>}
     {state !== "fresh" && <p>{view?.reason ?? (state === "stale" ? "Snapshot expired. Refresh for current balances." : "Binance account snapshot unavailable.")}</p>}
     {view?.observedAt != null && <p>Observed {formatTime(view.observedAt)} UTC{state === "stale" ? " · Stale snapshot" : ""}</p>}
     <dl className="portfolio-summary">

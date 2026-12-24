@@ -6,6 +6,8 @@ These rules govern the Binance-only terminal and opt-in Spot and USDⓈ-M Future
 
 ## Financial and operational boundaries
 
+- **Integrated research boundary.** Both research ledgers are separate from approved paper and keep 20 USDT initial simulated capital each under the existing USD 50 combined cap. NORMAL 1× applies to Futures and supervised research shares one entry after explicit Start. Book evidence accompanies guarded fills. Missing catalogue, fee or funding/margin inputs block admission. The session blocks Start and drains on host RAM below 1.5 GiB or sampled CPU above 85% for ten seconds. Existing recovery preserves unresolved exposure. [Operator procedure](TRADING_SESSION_RUNBOOK.md#integrated-guarded-spot-and-futures-research)
+
 The Binance terminal keeps its opt-in Spot and USDⓈ-M Futures ledgers separate. The central launcher is exclusive through its checkout guard. The fixture preview serves the same application, opens no financial ledger and rejects trading mutations. Session-owned public chart requests are cancelled and drained at Stop. [Terminal architecture](architecture.md#terminal-activity-and-market-charts)
 
 - **Current Spot boundary.** The enabled budget may be lower than the USD 50 paper hard cap. Admission accounts for existing holdings, committed capital, valid rules, fee-inclusive cash, available depth and fresh data. Automation requires explicit opt-in and Start. Emergency Stop, interrupted sessions and unsellable exposure retain the ledger and block unsafe reset or new entries. Recovery exits use the recorded fee and cost basis. [Spot lifecycle](architecture.md#binance-spot-paper-phase-2)

@@ -1,3 +1,4 @@
+import { FuturesDataIssues } from "./FuturesCapital";
 import { useEffect, useState } from "react";
 import type { BinanceCatalogueInstrument } from "../../../../packages/shared-types/src/binance-catalogue";
 import type { MarketIntelligence, MarketObservation } from "../../../../packages/shared-types/src/market-intelligence";
@@ -188,6 +189,7 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
     {!current && <LoadingState label="Loading market intelligence" />}
     {current?.error && <ErrorState title="Market intelligence unavailable" message={current.error} />}
     {value && <>
+      <FuturesDataIssues items={value.futuresDataIssues ?? []} />
       {value.openPosition && <StatusBadge tone="teal">Open position watch</StatusBadge>}
       <div className="terminal-accounts">
         <dl className="terminal-account">

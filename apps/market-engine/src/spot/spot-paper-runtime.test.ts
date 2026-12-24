@@ -156,7 +156,7 @@ it("clears Spot watchlist levels when the supporting evidence expires or the ses
     reason: "Spot engine stopped." });
 });
 
-it("settles guarded research through the same executor, conserves base fees and sub-grid dust, and reopens only in research", async () => {
+it.each(["standalone", "integrated"] as const)("settles %s guarded Spot through recovery with base fees and sub-grid dust", async (scope) => {
   const profile = guardedSpotProfile({ ARBIX_GUARDED_SPOT_RESEARCH_DIR: directory }, false)!;
   expect(() => guardedSpotProfile({ ...profile.environment }, false)).toThrow(/exclusive/);
   expect(() => guardedSpotProfile({ ARBIX_GUARDED_SPOT_RESEARCH_DIR: directory }, true)).toThrow(/Development/);
@@ -164,7 +164,9 @@ it("settles guarded research through the same executor, conserves base fees and 
   database.close();
   expect(() => openSpotPaperDatabase(normalPath, true)).toThrow(/another application/);
   const path = profile.environment.ARBIX_SPOT_PAPER_DB;
-  database = openSpotPaperDatabase(path, true);
+  const application = scope === "integrated" ? "integrated" : true;
+  const strategy = scope === "integrated" ? "smc" : "breakout";
+  database = openSpotPaperDatabase(path, application);
   ledger = new SpotPaperLedger(database, "20");
   const confirmedAt = Date.now();
   const proof = { receipt: "spot-catalogue-2026-12-22T12-00-00-000Z.receipts.json", sha256: "1".repeat(64) };
@@ -174,8 +176,8 @@ it("settles guarded research through the same executor, conserves base fees and 
     sessionEntry: (at) => session.blockEntry(at), onEntry: () => session.entryCommitted(),
     entryGuard: () => gateAllowed ? null : "Portfolio risk denied.",
     guardedResearch: () => proof,
-    researchEntries: (id) => [{ id, price: "101", strategy: "breakout", interval: "1m", confirmedAt,
-      expiresAt: confirmedAt + 60_000, evidence: "Synthetic confirmation-time breakout" }],
+    researchEntries: (id) => [{ id, price: "101", strategy, interval: "1m", confirmedAt,
+      expiresAt: confirmedAt + 60_000, evidence: "Deterministic confirmation-time strategy fixture" }],
   });
   session = new PaperSession(engine, undefined, () => null, async () => {}, Date.now,
     { maxMinutes: 4, maxEntries: 3, prepare: async () => {}, evidenceTotals: () => engine.researchEvidenceTotals() });
@@ -187,7 +189,7 @@ it("settles guarded research through the same executor, conserves base fees and 
     gateAllowed = true;
     await vi.advanceTimersByTimeAsync(1000);
     depth("100.35", "100.40", "1", "0.115");
-    expect(ledger.guardedEvidence(1).position).toMatchObject({ strategyId: "research:breakout@1", guardedResearch: proof });
+    expect(ledger.guardedEvidence(1).position).toMatchObject({ strategyId: `research:${strategy}@1`, guardedResearch: proof });
     expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 1, openPositions: 1 });
     depth("100.35", "100.40", "0.06");
     expect(ledger.openCount).toBe(1);
@@ -197,7 +199,8 @@ it("settles guarded research through the same executor, conserves base fees and 
   } finally { await session.halt(false); }
   database.close();
   expect(() => openSpotPaperDatabase(path)).toThrow(/another application/);
-  database = openSpotPaperDatabase(path, true);
+  expect(() => openSpotPaperDatabase(path, scope === "integrated" ? true : "integrated")).toThrow(/another application/);
+  database = openSpotPaperDatabase(path, application);
   ledger = new SpotPaperLedger(database, "20");
   expect(ledger.openCount).toBe(1);
   const recovery = openRuntime({ feeLookup: () => nativeFee }, { guardedResearch: () => undefined });
@@ -212,7 +215,7 @@ it("settles guarded research through the same executor, conserves base fees and 
   expect(ledger.dailyActivity(Date.now()).realizedNetPnl).toBe(position.realized);
   await recovery.stop(true);
   database.close();
-  database = openSpotPaperDatabase(path, true);
+  database = openSpotPaperDatabase(path, application);
   ledger = new SpotPaperLedger(database, "20");
   expect(ledger.guardedEvidence(1).position).toEqual(position);
   expect(ledger.closedResults()).toEqual({ closed: 1, net: position.realized });

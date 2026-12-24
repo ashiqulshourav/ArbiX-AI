@@ -17,6 +17,8 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     researchManaged?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchManaged"];
     researchDecision?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchDecision"];
     guardedResearch?: ConstructorParameters<typeof SpotPaperRuntime>[1]["guardedResearch"];
+    discover?: ConstructorParameters<typeof SpotPaperRuntime>[1]["discover"];
+    integratedResearch?: boolean;
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
@@ -32,15 +34,18 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   const ceiling = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50");
   const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_SPOT_PAPER_BUDGET ?? ceiling.toFixed()).toFixed();
   if (ceiling.lt(budget)) throw new Error("Spot allocation exceeds the configured hard ceiling.");
-  const database = openSpotPaperDatabase(path, Boolean(hooks.guardedResearch));
+  const database = openSpotPaperDatabase(path, hooks.integratedResearch ? "integrated" : Boolean(hooks.guardedResearch));
   try {
     const ledger = new SpotPaperLedger(database, budget, readOnly);
+    if (hooks.integratedResearch && database.connection.prepare("SELECT 1 FROM spot_positions WHERE symbol <> ? LIMIT 1").get(`${symbols[0]}/USDT`)) {
+      throw new Error("Restore the original guarded Spot instrument for this ledger.");
+    }
     let loop = performance.eventLoopUtilization();
     let checkedAt = -Infinity;
     let capacity = false;
     const spotRuntime = new SpotPaperRuntime(ledger, {
       ...hooks, readOnly, automation: !readOnly && optIn === "1", symbols, fees, strategies: createSpotStrategies(),
-      ...(hooks.guardedResearch && { discover: (signal?: AbortSignal) => fetchBinanceMarkets(signal, "BTCUSDT") }),
+      ...(hooks.guardedResearch && !hooks.discover && { discover: (signal?: AbortSignal) => fetchBinanceMarkets(signal, `${symbols[0]}USDT`) }),
       resourceAvailable: () => {
         const now = performance.now();
         if (now - checkedAt >= 1_000) {

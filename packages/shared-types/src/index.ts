@@ -1,3 +1,4 @@
+export * from "./futures-observation.js";
 export * from "./terminal.js";
 export * from "./binance-catalogue.js";
 export * from "./market-intelligence.js";

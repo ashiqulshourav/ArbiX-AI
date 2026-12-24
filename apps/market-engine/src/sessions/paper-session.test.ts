@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
 import { assertTerminalProductEnvironment } from "../api/server-config.js";
 import { PaperSession } from "./paper-session.js";
+import { minimumPaperMemoryBytes, paperHostGate } from "./host-resource-gate.js";
+import { guardedIntegratedProfile } from "../research/guarded-integrated-profile.js";
+import { resolve } from "node:path";
 
 function product() {
   let open = 0, latched = false, ready = false;
@@ -28,6 +31,69 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("isolates the integrated profile and refuses mixed modes before opening any ledger", () => {
+  const env = { ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR: resolve("fixture-guarded"), ARBIX_GUARDED_RESEARCH_SPOT: "BTC",
+    ARBIX_GUARDED_RESEARCH_FUTURES: "XAUT" };
+  const profile = guardedIntegratedProfile(env, false)!;
+  expect(profile).toMatchObject({ spot: "BTCUSDT", futures: "XAUTUSDT", maxMinutes: 3, maxEntries: 1,
+    environment: { ARBIX_SPOT_PAPER_BUDGET: "20", ARBIX_FUTURES_PAPER_BUDGET: "20" } });
+  expect(profile.environment.ARBIX_SPOT_PAPER_DB).not.toBe(profile.environment.ARBIX_FUTURES_PAPER_DB);
+  expect(() => guardedIntegratedProfile(env, true)).toThrow(/exclusive Development/);
+  for (const extras of [{ ARBIX_SPOT_PAPER_DB: "approved.sqlite" }, { ARBIX_READ_ONLY_PREVIEW: "1" }, { ARBIX_BINANCE_ACCOUNT_READ_ONLY: "1" }]) {
+    expect(() => guardedIntegratedProfile({ ...env, ...extras }, false)).toThrow(/exclusive Development/);
+  }
+});
+
+it("samples resource pressure at most once per second and requires sustained high CPU", () => {
+  let at = 0, available = minimumPaperMemoryBytes, idle = 0;
+  const cpu = vi.fn(() => ({ total: at, idle }));
+  const gate = paperHostGate(() => at, () => available, cpu);
+  expect(gate.snapshot()).toMatchObject({ availableBytes: available, cpuPercent: null, observedAt: 0 });
+  gate.check();
+  expect(cpu).toHaveBeenCalledOnce();
+  for (at = 1000; at <= 10000; at += 1000) expect(gate.check()).toBeNull();
+  expect(gate.check()).toMatch(/85%/);
+  at += 1000;
+  idle = 500;
+  expect(gate.check()).toBeNull();
+  available--;
+  at += 1000;
+  expect(gate.check()).toMatch(/1.5 GiB/);
+});
+
+it("blocks integrated Start under low RAM, rechecks preflight before either product starts, and drains on resource pressure", async () => {
+  const a = product(), b = product();
+  let capacity: string | null = "Low RAM.";
+  let terms: string | null = null;
+  const prepare = vi.fn(async () => { terms = "Fresh bracket expired during Spot preflight."; });
+  const session = new PaperSession(a, b, () => terms, async () => {}, Date.now,
+    { prepare, maxMinutes: 3, maxEntries: 1, integrated: true, evidenceTotals: () => ({ closed: 0, net: "0", dustBtc: "0" }) },
+    { limits: () => ({ maxMinutes: 2, maxEntries: 4 }), risk: () => null }, () => capacity);
+  expect(() => session.start({})).toThrow(/explicit duration and entry limit/);
+  expect(() => session.start({ durationMinutes: 2, maxTrades: 4 })).toThrow(/entry count/);
+  expect(() => session.start({ durationMinutes: 3, maxTrades: 1 })).toThrow(/duration/);
+  expect(() => session.start({ durationMinutes: 2, maxTrades: 1 })).toThrow(/Low RAM/);
+  expect(prepare).not.toHaveBeenCalled();
+  capacity = null;
+  session.start({ durationMinutes: 2, maxTrades: 1 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot()).toMatchObject({ state: "STOPPED", issue: terms, research: { integrated: true } });
+  expect(a.start).not.toHaveBeenCalled();
+  expect(b.start).not.toHaveBeenCalled();
+  terms = null;
+  prepare.mockImplementation(async () => {});
+  a.ready(); b.ready();
+  session.start({ durationMinutes: 2, maxTrades: 1 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot().state).toBe("RUNNING");
+  b.open(1);
+  capacity = "Low RAM.";
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot()).toMatchObject({ state: "DRAINING", openPositions: 1, issue: capacity });
+  b.open(0);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 0 });
+});
 it("requires manual preflight then counts committed entries across products and drains immediately at the limit", async () => {
   const a = product(), b = product(), screen = vi.fn(async () => {});
   const session = new PaperSession(a, b, () => null, screen);

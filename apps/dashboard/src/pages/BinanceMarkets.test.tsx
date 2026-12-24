@@ -17,6 +17,21 @@ import { LiquiditySweepPanel, MarketStructurePanel } from "./MarketStructurePane
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+it("shows the scoped capital rejection separately from existing exchange eligibility", async () => {
+  const now = Date.now();
+  const fixture = binanceCatalogueFixture.find("binance:usdm:SOLUSDT")!;
+  const fetcher = vi.fn(async () => Response.json({ source: "cached", observedAt: { spot: null, usdm: now },
+    ignoredRows: 0, page: 1, total: 1, rows: [{ ...fixture, capital: { state: "rejected", observedAt: now,
+      quantity: "0.002", notional: "93.84", initialMargin: "93.84", requiredCash: "93.95", roundTripFees: "0.094",
+      stressedLoss: "1.04", spreadBps: "0.3", range24hBps: "250", reasonCodes: ["gross-cap-exceeded", "margin-budget-exceeded"] } }] }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<BinanceMarkets />);
+  expect(await screen.findByText("Capital screen rejected")).toBeTruthy();
+  expect(screen.getByText("Minimum gross notional exceeds 50 USDT.")).toBeTruthy();
+  expect(screen.getByText("93.95 USDT")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it("shows ticker provenance and requests only the selected product and timeframe", async () => {
   const demo = new BinanceMarketIntelligence(binanceCatalogueFixture);
   const fetcher = vi.fn(async (path: string) => {

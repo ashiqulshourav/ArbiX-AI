@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Decimal } from "decimal.js";
+import type { ResearchSignal } from "@arbix/shared-types";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
 import { terminalLaunchEnvironment } from "../api/server-config.js";
@@ -16,6 +17,7 @@ import { FuturesPaperRuntime, type PaperPeerRisk } from "./futures-paper-runtime
 import { createFuturesPaperSession, paperRiskPolicy } from "./create-futures-paper-session.js";
 import { PaperSession } from "../sessions/paper-session.js";
 import { loadFuturesFees } from "../config/futures-fees.js";
+import { FuturesPublicError, readFuturesPublic } from "../market/futures-public-data.js";
 
 const start = Date.UTC(2026, 11, 22, 12);
 const interval = 3_600_000;
@@ -89,6 +91,167 @@ async function sample(fresh = true) {
 
 async function warm() { await sample(); await sample(); await sample(); }
 const position = () => [...ledger.openPositions()][0]!;
+
+it.each(["LONG", "SHORT"] as const)("settles isolated guarded %s at NORMAL 1x, deduplicates and reconciles on reopen", async (side) => {
+  database.close();
+  path = join(directory, "guarded.sqlite");
+  database = openFuturesPaperDatabase(path, true);
+  ledger = new FuturesPaperLedger(database, "20");
+  const long = side === "LONG";
+  const signal = (symbol: string, at: number): ResearchSignal => ({ instrumentId: `binance:usdm:${symbol}`, version: "1", at,
+    interval: "1m", strategyId: "trend-following", confirmedAt: start, side, entry: long ? "100" : "99.9",
+    stop: long ? "99" : "100.89", target: long ? "102" : "97.9", decision: "conditional", expiresAt: start + 40_000,
+    reason: "Confirmed fixture", context: [], expectedNet: null, rank: null,
+    analysis: { source: "recorded", support: null, resistance: null, higherTimeframe: "5m", structure: [], scenarios: [],
+      economics: { quantity: "0.1", targetNet: "0.1", stopRisk: "0.25", rewardToRisk: "1", feeSource: "Test estimate",
+        adverseFunding: "0.01", futuresFee: fee(symbol, at)! } } });
+  const { runtime } = engine({ plans: [], guardedResearch: { symbol: "SOLUSDT", maxFundingRate: "0.001", signal } });
+  expect(runtime.sessionInstruments(now)).toEqual(["binance:usdm:SOLUSDT"]);
+  await sample();
+  expect(ledger.count).toBe(0);
+  runtime.start();
+  await warm();
+  expect(position()).toMatchObject({ side, quantity: "0.1", decision: { leverage: 1, tier: "NORMAL" },
+    research: { kind: "guarded-paper-research", confirmedAt: start } });
+  expect(runtime.risk(now).reserved).not.toBe("0");
+  now = fundingAt - 1000;
+  history = [{ time: fundingAt, mark: "100", rate: "0.0001" }];
+  bid = long ? "102" : "97.8";
+  ask = long ? "102.1" : "97.9";
+  mark = long ? bid : ask;
+  if (long) bidSize = "0.04";
+  else askSize = "0.04";
+  await sample();
+  expect(position().quantity).toBe("0.06");
+  expect(ledger.account().funding).toBe(long ? "-0.001" : "0.001");
+  bidSize = askSize = "1";
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.position(1)).toMatchObject({ quantity: "0", exitReason: "take-profit" });
+  await sample();
+  expect(ledger.count).toBe(1);
+  const settled = ledger.account();
+  expect(new Decimal(settled.fees).gt(0)).toBe(true);
+  await runtime.stop();
+  database.close();
+  expect(() => openFuturesPaperDatabase(path)).toThrow(/schema|application/i);
+  database = openFuturesPaperDatabase(path, true);
+  ledger = new FuturesPaperLedger(database, "20");
+  expect(ledger.account()).toEqual({ ...settled, control: "stopped" });
+  expect(ledger.openCount).toBe(0);
+});
+
+it("starts a single public observation without a plan and stops flat on the session timer", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { runtime, market, funding } = engine({ plans: [], automation: false, observation: { symbol: "BTCUSDT",
+    read: async (symbol) => ({
+      market: { symbol, revision: "20", observedAt: now, markAt: now, mark: "47000", indicativeFundingRate: "0.0001",
+        nextFundingAt: fundingAt, bids: [{ price: "46999", quantity: "1" }], asks: [{ price: "47000", quantity: "1" }] },
+      rules: { observedAt: start },
+    }) } });
+  const session = new PaperSession(undefined, runtime, () => null, async () => {}, () => now);
+  try {
+    expect(runtime.status).toMatchObject({ mode: "stopped", automation: false, canStart: true });
+    expect(runtime.sessionInstruments(now)).toEqual(["binance:usdm:BTCUSDT"]);
+    expect(runtime.acceptsContract("ETHUSDT")).toBe(false);
+    await runtime.refresh();
+    expect(runtime.chartMark("BTCUSDT")).toBeNull();
+    session.start({ durationMinutes: 3, maxTrades: 1 });
+    await sample();
+    await vi.advanceTimersByTimeAsync(1000);
+    const running = session.snapshot();
+    expect(running).toMatchObject({ state: "RUNNING", marketReady: true, entries: 0 });
+    expect(running.endsAt! - running.startedAt!).toBe(180_000);
+    expect(runtime.chartMark("BTCUSDT")?.price).toBe("47000");
+    now = running.endsAt!;
+    await runtime.refresh();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 0, openPositions: 0 });
+    expect(ledger.account()).toMatchObject({ wallet: "20", fees: "0", funding: "0", realized: "0", control: "stopped" });
+    expect(market).not.toHaveBeenCalled();
+    expect(funding).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it("rejects observation with automation or entry configuration before opening a ledger", () => {
+  const input = join(directory, "observation.json");
+  const ledgerPath = join(directory, "untouched.sqlite");
+  const environment = { ARBIX_FUTURES_PAPER: "1", ARBIX_FUTURES_PAPER_AUTOMATION: "1", ARBIX_FUTURES_PAPER_DB: ledgerPath,
+    ARBIX_FUTURES_PAPER_MANIFEST: input, ARBIX_FUTURES_PAPER_BUDGET: "20" };
+  const hooks = { portfolio: () => peer, onSample: () => {}, fee };
+  writeFileSync(input, JSON.stringify({ version: 1, observationSymbol: "BTCUSDT", plans: [], terms: [] }));
+  expect(() => createFuturesPaperSession(environment, "0", hooks)).toThrow(/automation off/);
+  writeFileSync(input, JSON.stringify({ version: 1, observationSymbol: "BTCUSDT", plans: [plan()], terms: [] }));
+  expect(() => createFuturesPaperSession({ ...environment, ARBIX_FUTURES_PAPER_AUTOMATION: "0" }, "0", hooks)).toThrow(/empty terms and plans/);
+  expect(existsSync(ledgerPath)).toBe(false);
+});
+
+it.each([true, false])("keeps an observation closed to entry during bounded resampling (timer finishes: %s)", async (timed) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let session: PaperSession;
+  let fault = false;
+  const read = vi.fn(async (symbol: string) => {
+    if (fault) throw new FuturesPublicError("premiumIndex", "timeout");
+    return { market: { symbol, revision: "1", observedAt: now, markAt: now, mark: "100",
+      bids: [{ price: "99.9", quantity: "1" }], asks: [{ price: "100", quantity: "1" }],
+      nextFundingAt: now + interval, indicativeFundingRate: "0.0001" }, rules: { observedAt: now } };
+  });
+  const { runtime } = engine({ plans: [], automation: false, observation: { symbol: "BTCUSDT", read },
+    sessionFault: (reason) => session.disconnected(reason) });
+  session = new PaperSession(undefined, runtime, () => null, async () => {}, () => now);
+  try {
+    session.start({ durationMinutes: 3 });
+    await sample();
+    await vi.advanceTimersByTimeAsync(1000);
+    const endsAt = session.snapshot().endsAt!;
+    fault = true;
+    await sample();
+    expect(runtime.status).toMatchObject({ marketDataRecovering: true, marketDataIssue: { endpoint: "premiumIndex", failure: "timeout" } });
+    expect(session.blockEntry(now)).toMatch(/recovering/);
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketReady: false, entries: 0 });
+    if (timed) {
+      fault = false;
+      await sample();
+      expect(session.snapshot().marketReady).toBe(true);
+      now = endsAt - 2_000;
+      await runtime.refresh();
+      fault = true;
+      await sample();
+      now = endsAt;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 0 });
+      expect(ledger.account().control).toBe("stopped");
+    } else {
+      await sample();
+      await sample();
+      await session.halt(false);
+      await sample();
+      expect(read).toHaveBeenCalledTimes(4);
+      expect(session.snapshot()).toMatchObject({ state: "RECOVERY_REQUIRED", entries: 0, openPositions: 0 });
+      expect(ledger.account().control).toBe("latched");
+    }
+  } finally { vi.useRealTimers(); }
+});
+
+it("classifies sanitized Futures transport failures without returning URL or response contents", async () => {
+  const signal = new AbortController().signal;
+  const transport = vi.fn<typeof fetch>();
+  transport.mockRejectedValueOnce(new Error("private response text"));
+  await expect(readFuturesPublic(transport, "exchangeInfo", {}, signal)).rejects.toMatchObject({
+    endpoint: "exchangeInfo", failure: "network", message: "Binance Futures exchangeInfo: network.",
+  });
+  transport.mockResolvedValueOnce(new Response("private response text", { status: 503 }));
+  await expect(readFuturesPublic(transport, "premiumIndex", {}, signal)).rejects.toMatchObject({
+    endpoint: "premiumIndex", failure: "upstream", status: 503,
+  });
+  transport.mockResolvedValueOnce(new Response("invalid JSON"));
+  await expect(readFuturesPublic(transport, "fundingRate", {}, signal)).rejects.toMatchObject({ endpoint: "fundingRate", failure: "invalid" });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+  try {
+    transport.mockImplementationOnce(async (_url, request) => { request?.signal?.throwIfAborted(); throw new Error("Expected abort"); });
+    await expect(readFuturesPublic(transport, "depth", {}, signal)).rejects.toMatchObject({ endpoint: "depth", failure: "timeout" });
+  } finally { timeout.mockRestore(); }
+});
 
 it("blocks missing Futures fee evidence and pins the published taker estimate on both legs", async () => {
   let selected = loadFuturesFees(undefined);
@@ -399,5 +562,9 @@ it("normalizes public REST depth and mark without private requests and validates
     expect(await data.market("SOLUSDT", signal)).toMatchObject({ market: { mark: "100", revision: "20" }, terms: { step: "0.001" } });
     expect(await data.funding("SOLUSDT", start, signal)).toEqual([{ time: start, rate: "0.001", mark: "99" }]);
     expect(fetcher).toHaveBeenCalledTimes(4);
+    const observation = binanceFuturesPaperData(new Map(), fetcher);
+    await expect(observation.market("SOLUSDT", signal)).rejects.toThrow(/bracket/);
+    expect(await observation.observe("SOLUSDT", signal)).toMatchObject({ market: { mark: "100" }, rules: { minNotional: "5" } });
+    expect(fetcher).toHaveBeenCalledTimes(7);
   } finally { vi.useRealTimers(); }
 });

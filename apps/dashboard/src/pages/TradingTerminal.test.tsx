@@ -12,7 +12,7 @@ import { DashboardRoutes } from "../App";
 import { BinanceAccount } from "./BinanceAccount";
 
 const accountUnavailable = (product: "spot" | "usdm" = "spot") => ({ product, state: "unavailable", refreshEnabled: false,
-  executionEligible: false, snapshot: null, observedAt: null, expiresAt: null, reason: "Binance account access is off." });
+  executionEligible: false, snapshot: null, connectivity: null, observedAt: null, expiresAt: null, reason: "Binance account access is off." });
 
 it("uses one paper session control for optional limits and keeps Emergency Stop available", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -57,6 +57,28 @@ it("labels the isolated research portfolio and routes only the explicit bounded 
   expect(fetcher.mock.calls).toContainEqual(["/api/terminal/session/start", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: '{"durationMinutes":3,"maxTrades":1}',
   }]);
+});
+
+it("renders integrated research with a manual resource sample and no health polling", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const session = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,
+    issue: null, liveEnabled: false, marketReady: false, canRecover: false, canReset: false,
+    research: { maxMinutes: 3, maxEntries: 1, dustBtc: "0", closed: 0, net: "0", integrated: true } };
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === "/api/health") return Response.json({ resources: { availableBytes: 2 * 1024 ** 3, hostTotalBytes: 12 * 1024 ** 3,
+      engineRssBytes: 64 * 1024 ** 2, cpuPercent: null, observedAt: 16_000 } });
+    if (path === "/api/terminal") return Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", session });
+    throw new Error("Unexpected route.");
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
+  expect(control.getByText("Guarded research · Spot and Futures")).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/health")).toHaveLength(0);
+  fireEvent.click(control.getByRole("button", { name: "Read resource usage" }));
+  expect(await control.findByText(/2.00 GiB available.*64.0 MiB.*unavailable/)).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/health")).toHaveLength(1);
+  expect(control.getByText("STOPPED")).toBeTruthy();
 });
 
 afterEach(() => {
@@ -274,6 +296,46 @@ it("shows manual Binance balance refresh and expires account availability withou
     expect(screen.getByText("Verified available USDT for allocation").parentElement?.textContent).toContain("Unavailable");
     expect(fetcher).toHaveBeenCalledTimes(2);
   } finally { cleanup(); vi.useRealTimers(); }
+});
+
+it("checks the public egress IP only on operator action and shows the allowlist and permission warning", async () => {
+  const now = Date.now();
+  const unavailable = { ...accountUnavailable(), refreshEnabled: true };
+  const connectivity = { trigger: "operator" as const, egressIp: "203.0.113.10", checkedAt: now, issue: null,
+    warning: "Possible Binance API key, credential, permission or IP allowlist mismatch. Confirm the key has reading permission only. ArbiX never changes Binance permissions or IP restrictions automatically." };
+  const fetcher = vi.fn(async (path: string) => Response.json(path === "/api/terminal/binance-account/spot/diagnostic" ?
+    { ...unavailable, connectivity } : unavailable));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { render(<BinanceAccount product="spot" />); });
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(screen.queryByText(/Possible Binance API key/)).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check public egress IP" })); });
+  expect(fetcher.mock.calls[1]).toMatchObject(["/api/terminal/binance-account/spot/diagnostic", { method: "POST", body: "{}",
+    headers: { Accept: "application/json", "X-ArbiX-Account": "read-only", "Content-Type": "application/json" } }]);
+  expect(screen.getByText(/Requested by operator/)).toBeTruthy();
+  expect(screen.getByText(/Current public egress IP:/).parentElement?.textContent).toContain("203.0.113.10");
+  expect(screen.getByText(/Allowlist and permission warning:/).parentElement?.textContent)
+    .toContain("Possible Binance API key, credential, permission or IP allowlist mismatch.");
+  expect(screen.getByText(/never changes Binance permissions or IP restrictions automatically/)).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("shows the egress diagnostic warning after a Binance -2015 refresh and when the public lookup fails", async () => {
+  const now = Date.now();
+  const unavailable = { ...accountUnavailable("usdm"), refreshEnabled: true };
+  const denied = { ...unavailable, reason: "Binance USDⓈ-M account read failed. HTTP 400, Binance code -2015.",
+    connectivity: { trigger: "binance-2015" as const, egressIp: null, checkedAt: now,
+      issue: "Public egress IP lookup returned HTTP 503.",
+      warning: "Possible Binance API key, credential, permission or IP allowlist mismatch. ArbiX never changes Binance permissions or IP restrictions automatically." } };
+  const fetcher = vi.fn(async (_path: string, init?: RequestInit) => Response.json(init?.method === "POST" ? denied : unavailable));
+  vi.stubGlobal("fetch", fetcher);
+  await act(async () => { render(<BinanceAccount product="usdm" />); });
+  expect(screen.queryByText(/Triggered by Binance code -2015/)).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refresh Binance account" })); });
+  expect(screen.getByText(/Triggered by Binance code -2015/)).toBeTruthy();
+  expect(screen.getByText(/Public egress IP unavailable: Public egress IP lookup returned HTTP 503\./)).toBeTruthy();
+  expect(screen.getByText(/Possible Binance API key, credential, permission or IP allowlist mismatch\./)).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });
 
 it("looks up Binance Futures commission and brackets for the selected contract without starting a refresh on load", async () => {

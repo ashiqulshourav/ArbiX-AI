@@ -23,6 +23,48 @@ The manifest root has `version: 1`, `terms` and `plans` arrays. It carries revie
 - Each `plans` record contains a unique `id`, `symbol`, `side` (`LONG` or `SHORT`), `strategy`, decimal strings `entry`, `stop`, `takeProfit`, `notional`, `stressBps` and `maxFundingRate`, and integer `maxHoldingMs`. The runtime supports one plan per contract and one open position per contract. A LONG intent sets a maximum entry price and a SHORT sets a minimum entry price. A partial IOC settles its filled portion and consumes the intent ID.
 - `requestedTier` defaults to `NORMAL`. A plan needs `evidence` with a review `version`, `observedAt`, a decimal-string `takerFee` used by the review, and `backtest`, `outOfSample` and `paper` records containing `samples` and decimal-string `netAfterCosts`. Missing, stale or insufficient evidence blocks entry. The reviewed `takerFee` must match the selected rate. `HIGH` also requires a separately approved `highApproval` with `id`, `instrumentId`, `strategyId`, `policyVersion` and `expiresAt`. Runtime still chooses the lowest leverage that qualifies.
 
+## Supervised single-contract observation
+
+Use a separate Development manifest with `version: 1`, an `observationSymbol` containing one USDT perpetual symbol, and empty `terms` and `plans` arrays. This mode refuses automation and requires a flat ledger. The public runtime verifies trading rules, depth and mark freshness before the session becomes RUNNING. It has no entry plans. The regular admission path still requires reviewed brackets, applicable funding terms and strategy evidence.
+
+Start at [Home](http://127.0.0.1:5173/) with Futures automation off, a 20 USDT paper budget and zero exposure. Enter **3** in **Session minutes** and **1** in **Max entries**, then click **Start Session** once. After **RUNNING**, open [Markets](http://127.0.0.1:5173/markets), set eligibility to **All**, and select the reviewed **USDⓈ-M Futures** contract. Use the 1m chart with 5m context where available. Inspect data freshness, candles, Indicators, SMC, Regime and the directional strategy assessments. Check the paper fee model and last public data fault on the [Futures page](http://127.0.0.1:5173/futures). The observed catalogue denies execution enrollment.
+
+Let the timer reach **SAFE TO EXIT** and confirm no entries, positions, reserves, fees or funded P&L. Use **Stop New Entries** if available RAM drops below **1.5 GiB**, sampled host CPU stays above **85% for 10 seconds**, or the operator notices significant lag. Report any recovery state before closing. Press Enter in the original launch terminal to release the listener and SQLite writer. Reconcile the same ledger after closing. Public observation cannot establish liquidation-price or bracket parity when current applicable bracket evidence is unavailable. [Resource Stop evidence](TESTING_AND_ACCEPTANCE.md#xautusdt-supervised-observation-outcome)
+
+### Refresh a capital-screened observation
+
+Run the explicit public collector once into a new ignored Development folder. It batches exchange information, top of book, 24-hour ticker and mark with indicative funding across the market. It reviews closed candles for at most three preliminary matches. Each assessment uses the shared lot grid, market minimum, a 20 USDT budget at **1×**, a 50 USDT gross ceiling, both taker fees, one adverse funding estimate and a 1% adverse move plus spread. The stressed-loss bound is 0.50 USDT. The shortlist requires adequate best-level size, spread at most 25 bps and at least 10 million USDT 24-hour turnover. It ranks by observed 24-hour range, spread and turnover. Settings allowlists and blocklists, lower budgets, exposure and loss limits apply in the dashboard and at manual Start. The report is an observation shortlist. Actual maintenance margin, liquidation and reviewed strategy performance remain separate.
+
+```powershell
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/futures/capture-futures-capital.ts ../../tmp/usdm-reviewed-next
+```
+
+Before using the next supervised manifest, check the chosen symbol and current applicable bracket in the existing account-only viewer. Keep the same approved permissions and enter credentials only at the local masked prompts. Select the exact contract on Futures and refresh once. Verify the tier actually covers the minimum modeled notional. A missing response, wrong symbol or expired account view leaves the bracket unverified. Review the component and margin-mode applicability before claiming parity. Never reuse the old BTCUSDT bracket for another product or refresh its timestamp. [Read-only account workflow](BINANCE_READ_ONLY_ACCOUNT.md#prepare-a-credential-locally) · [Binance bracket API](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account)
+
+After account review and verified viewer shutdown, use fresh collector evidence and an unused SQLite path. Verify the current bundle before launch. From a clean shell set the following and launch the stopped observation profile. If the chosen symbol changes, review its own bracket before using it. Wait for the operator's manual Dashboard Start.
+
+```powershell
+$inputs = (Resolve-Path '.\tmp\usdm-reviewed-next').Path
+$env:ARBIX_SPOT_PAPER = '0'
+$env:ARBIX_SPOT_PAPER_AUTOMATION = '0'
+$env:ARBIX_FUTURES_PAPER = '1'
+$env:ARBIX_FUTURES_PAPER_AUTOMATION = '0'
+$env:ARBIX_FUTURES_PAPER_BUDGET = '20'
+$env:ARBIX_FUTURES_PAPER_DB = Join-Path $inputs 'futures-observation.sqlite'
+$env:ARBIX_FUTURES_PAPER_MANIFEST = Join-Path $inputs 'observation.json'
+$env:ARBIX_BINANCE_CATALOGUE_PATH = Join-Path $inputs 'catalogue.json'
+$env:ARBIX_FUTURES_FEES = 'standard-estimate'
+$env:ARBIX_MARKET_INTELLIGENCE_PUBLIC = '1'
+$env:ARBIX_LIVE_TRADING = '0'
+$env:ARBIX_BINANCE_ACCOUNT_READ_ONLY = '0'
+$env:MAX_SAFETY_CAPITAL_LIMIT = '50'
+.\scripts\Start-Arbix.ps1
+```
+
+### Public market-data interruption
+
+The Futures runtime records the last sanitized endpoint fault with UTC time, category and HTTP status when available. Markets also shows candle, depth, mark and open-interest diagnostics. Raw responses and credential details are excluded. A flat observation can resample twice on its existing scheduler within a 15-second recovery window for a timeout, network error, stale response or upstream 5xx. Screening and entry admission pause while the runtime lacks fresh evidence. The observation timer continues through the recovery window. A malformed or refused response, exhausted recovery or fault in an execution profile retains the existing latched safety response. The launcher never starts or repeats a session automatically.
+
 ## Futures paper and replay fees
 
 The fee resolver prefers a fresh Binance account commission response for the exact contract. Its next choice is a sourced operator estimate for that symbol, followed by the published regular-user estimate when explicitly enabled. Account commission stays **Unavailable** if Binance refuses the read. Credentials and the existing restrictions on combining account access with automation remain in force. Automated paper sessions use the explicitly configured estimate while private account refresh is disabled.

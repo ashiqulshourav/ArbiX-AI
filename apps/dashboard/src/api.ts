@@ -2,7 +2,8 @@ import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
   type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPaperControl, type TerminalPaperOverview,
   TRADING_SESSION_STATES, type BinanceReadOnlyAccountView, type BinanceAccountSnapshot, type BinanceAccountCommission,
-  type BinanceAccountBracket, type BinanceFuturesFee, type PaperOperatorPolicy, type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
+  type BinanceAccountBracket, type BinanceConnectivityDiagnostic, type BinanceFuturesFee, type PaperOperatorPolicy,
+  type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
   type TerminalPosition, type TerminalProduct, type TerminalProjection, type TradingSessionView,
 } from "../../../packages/shared-types/src/terminal";
 import {
@@ -11,6 +12,8 @@ import {
 } from "../../../packages/shared-types/src/binance-catalogue";
 import { MARKET_INTELLIGENCE_VERSION, type MarketBook, type MarketIntelligence, type MarketObservation,
   type MarketTicker } from "../../../packages/shared-types/src/market-intelligence";
+import { FUTURES_CAPITAL_REASONS, FUTURES_DATA_FAILURES, FUTURES_DATA_SOURCES,
+  type FuturesCapitalScreen, type FuturesDataDiagnostic } from "../../../packages/shared-types/src/futures-observation";
 import { DEFAULT_INDICATOR_PERIODS, INDICATOR_PERIOD_LIMIT, type IndicatorPeriods, type TechnicalIndicators } from "../../../packages/shared-types/src/technical-indicators";
 import { MARKET_REGIMES, MARKET_REGIME_VERSION, REGIME_ALIGNMENTS, REGIME_REASONS,
   type MarketRegime, type RegimeFrame, type RegimeOptions } from "../../../packages/shared-types/src/market-regime";
@@ -730,6 +733,7 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
         !Array.isArray(series.candles) || series.candles.length > TERMINAL_CANDLE_LIMIT) throw new Error("Invalid market intelligence response.");
     return { version: MARKET_INTELLIGENCE_VERSION, id, openPosition: requireBoolean(row.openPosition, "position watch"),
       book: decodeMarketBook(row.book), ticker: allowNull(row.ticker, decodeMarketTicker, "market ticker"),
+      ...(row.futuresDataIssues !== undefined && { futuresDataIssues: researchList(row.futuresDataIssues, 4).map(decodeFuturesDiagnostic) }),
       series: { ...decodeObservation(series), interval: frame, candles: series.candles.map(decodeCandle),
         forming: requireBoolean(series.forming, "forming candle"), missingIntervals: allowNull(series.missingIntervals, requireCount, "missing intervals"),
         trend: allowNull(series.trend, (trend) => requireOneOf(trend, ["up", "down", "flat"] as const, "market trend"), "market trend"),
@@ -746,6 +750,26 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
       ...(row.strategySignals === undefined ? {} : { strategySignals: researchList(row.strategySignals, 6).map(decodeResearchSignal) }),
     };
   }, signal);
+}
+
+function decodeFuturesDiagnostic(value: unknown): FuturesDataDiagnostic {
+  const row = requireRecord(value, "Futures market data diagnostic");
+  return { endpoint: requireOneOf(row.endpoint, FUTURES_DATA_SOURCES, "Futures market source"),
+    failure: requireOneOf(row.failure, FUTURES_DATA_FAILURES, "Futures market failure"),
+    symbol: requireNonEmptyString(row.symbol, "contract symbol"), at: requireTimestamp(row.at, "diagnostic time"),
+    ...(row.status !== undefined && { status: requireCount(row.status, "upstream HTTP status") }) };
+}
+
+function decodeFuturesCapital(value: unknown): FuturesCapitalScreen {
+  const row = requireRecord(value, "Futures capital screen");
+  const amount = (field: string) => allowNull(row[field], requireNonNegativeNumericString, field);
+  return { state: requireOneOf(row.state, ["compatible", "rejected", "unavailable"] as const, "Futures capital eligibility"),
+    observedAt: allowNull(row.observedAt, requireTimestamp, "capital screening time"),
+    ...(row.expiresAt !== undefined && { expiresAt: requireTimestamp(row.expiresAt, "capital screen expiry") }),
+    reasonCodes: researchList(row.reasonCodes, FUTURES_CAPITAL_REASONS.length)
+      .map((reason) => requireOneOf(reason, FUTURES_CAPITAL_REASONS, "Futures capital rejection reason")),
+    quantity: amount("quantity"), notional: amount("notional"), initialMargin: amount("initialMargin"), requiredCash: amount("requiredCash"),
+    roundTripFees: amount("roundTripFees"), stressedLoss: amount("stressedLoss"), spreadBps: amount("spreadBps"), range24hBps: amount("range24hBps") };
 }
 
 function decodeBinanceCatalogue(value: unknown): BinanceCataloguePage {
@@ -786,6 +810,7 @@ function decodeBinanceCatalogue(value: unknown): BinanceCataloguePage {
         reasons: row.reasons.map((reason) => requireOneOf(reason, BINANCE_CATALOGUE_REASONS, "eligibility reason")),
         ...(row.market === undefined ? {} : { market: decodeMarketTicker(row.market) }),
         ...(row.regime === undefined ? {} : { regime: decodeRegimeFrame(row.regime, id) }),
+        ...(row.capital === undefined ? {} : { capital: decodeFuturesCapital(row.capital) }),
       };
     }),
   };
@@ -798,6 +823,21 @@ export function loadBinanceCataloguePage(query: BinanceCatalogueQuery, signal: A
 }
 
 const terminalFreshness = ["fresh", "stale", "unavailable"] as const;
+
+export function readPaperResources() {
+  return getApiJson("/health", (payload) => {
+    const result = requireRecord(payload, "health response");
+    const sample = requireRecord(result.resources, "host resource sample");
+    const { cpuPercent } = sample;
+    if (cpuPercent !== null && (typeof cpuPercent !== "number" || !Number.isFinite(cpuPercent) || cpuPercent < 0 || cpuPercent > 100)) {
+      throw new Error("Unexpected host CPU sample.");
+    }
+    return { availableBytes: requireCount(sample.availableBytes, "available host bytes"),
+      hostTotalBytes: requireCount(sample.hostTotalBytes, "total host bytes"),
+      engineRssBytes: requireCount(sample.engineRssBytes, "engine RSS bytes"), cpuPercent,
+      observedAt: requireTimestamp(sample.observedAt, "resource sample time") };
+  });
+}
 
 function decodeTradingSession(value: unknown): TradingSessionView {
   const session = requireRecord(value, "paper session");
@@ -816,7 +856,8 @@ function decodeTradingSession(value: unknown): TradingSessionView {
     ...(research && { research: { maxMinutes: requireCount(research.maxMinutes, "maximum research minutes"),
       maxEntries: requireCount(research.maxEntries, "maximum research entries"),
       closed: requireCount(research.closed, "closed research positions"), net: requireNumericString(research.net, "closed research net"),
-      dustBtc: requireNonNegativeNumericString(research.dustBtc, "non-spendable BTC remainder") } }) };
+      dustBtc: requireNonNegativeNumericString(research.dustBtc, "non-spendable base remainder"),
+      ...(research.integrated !== undefined && { integrated: requireBoolean(research.integrated, "integrated guarded research") }) } }) };
 }
 
 function decodeDaily(input: unknown): TerminalDailyActivity {
@@ -962,6 +1003,9 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   const readControl = (input: unknown): TerminalPaperControl => {
     const control = requireRecord(input, "paper control");
     return { mode: requireOneOf(control.mode, ["stopped", "starting", "running", "recovering"] as const, "paper mode"),
+      ...(control.observationSymbol !== undefined && { observationSymbol: requireNonEmptyString(control.observationSymbol, "observation symbol") }),
+      ...(control.marketDataIssue !== undefined && { marketDataIssue: decodeFuturesDiagnostic(control.marketDataIssue) }),
+      ...(control.marketDataRecovering !== undefined && { marketDataRecovering: requireBoolean(control.marketDataRecovering, "market data recovery") }),
       readOnly: requireBoolean(control.readOnly, "read-only preview"), automation: requireBoolean(control.automation, "automation"),
       latched: requireBoolean(control.latched, "latch"), canStart: requireBoolean(control.canStart, "start"),
       canRecover: requireBoolean(control.canRecover, "recovery"), canReset: requireBoolean(control.canReset, "reset"),
@@ -973,6 +1017,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   const workspace = source !== "fixture" && snapshot.workspace != null ? requireRecord(snapshot.workspace, "product workspace") : null;
   return {
     source, asOf: requireTimestamp(snapshot.asOf, "update time"),
+    ...(snapshot.futuresCapital !== undefined && { futuresCapital: decodeFuturesCapital(snapshot.futuresCapital) }),
     ...(snapshot.research === undefined ? {} : { research: decodeResearchHome(snapshot.research) }),
     ...(snapshot.shadowPositions === undefined ? {} : { shadowPositions: researchList(snapshot.shadowPositions, 48).map(decodeShadowPosition) }),
     ...(source === "fixture" || snapshot.session === undefined ? {} : { session: decodeTradingSession(snapshot.session) }),
@@ -1053,9 +1098,29 @@ function decodeOperatorSettings(value: unknown): PaperOperatorSettingsView | nul
     }) };
 }
 
+function decodeBinanceConnectivity(value: unknown, label = "Binance connectivity diagnostic"): BinanceConnectivityDiagnostic {
+  const row = requireRecord(value, label);
+  const trigger = requireOneOf(row.trigger, ["operator", "binance-2015"] as const, "connectivity trigger");
+  const egressIp = allowNull(row.egressIp, (item, field) => {
+    const ip = requireNonEmptyString(item, field);
+    if (ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) throw new Error("Unexpected egress IP response shape.");
+    return ip;
+  }, "public egress IP");
+  const issue = allowNull(row.issue, (item, field) => {
+    const text = requireNonEmptyString(item, field);
+    if (text.length > 240) throw new Error("Unexpected connectivity issue response shape.");
+    return text;
+  }, "connectivity issue");
+  if ((egressIp === null) === (issue === null)) throw new Error("Invalid Binance connectivity diagnostic.");
+  const warning = requireNonEmptyString(row.warning, "connectivity warning");
+  if (warning.length > 800) throw new Error("Unexpected connectivity warning response shape.");
+  return { trigger, egressIp, checkedAt: requireTimestamp(row.checkedAt, "connectivity check time"), issue, warning };
+}
+
 function decodeBinanceAccount(value: unknown, product: TerminalProduct): BinanceReadOnlyAccountView {
   const view = requireRecord(value, "Binance account view");
   if (view.product !== product || view.executionEligible !== false) throw new Error("Unexpected Binance account scope.");
+  const connectivity = allowNull(view.connectivity, decodeBinanceConnectivity, "Binance connectivity diagnostic");
   const row = allowNull(view.snapshot, requireRecord, "Binance account snapshot");
   const state = requireOneOf(view.state, ["unavailable", "fresh", "stale"] as const, "Binance account availability");
   const observedAt = allowNull(view.observedAt, requireTimestamp, "account observed time");
@@ -1118,7 +1183,7 @@ function decodeBinanceAccount(value: unknown, product: TerminalProduct): Binance
         }) };
     }
   }
-  return { product, state, observedAt, expiresAt, snapshot, executionEligible: false,
+  return { product, state, observedAt, expiresAt, snapshot, connectivity, executionEligible: false,
     ...(product === "usdm" && (view.futuresPaperFee !== undefined || view.futuresFallbackFee !== undefined) && {
       futuresPaperFee: (view.futuresPaperFee == null ? null : decodeFuturesFee(view.futuresPaperFee)),
       futuresFallbackFee: (view.futuresFallbackFee == null ? null : decodeFuturesFee(view.futuresFallbackFee)),
@@ -1130,6 +1195,12 @@ export function loadBinanceAccount(product: TerminalProduct, signal: AbortSignal
   return getApiJson(`/terminal/binance-account/${product}${refresh ? "/refresh" : ""}`, (value) => decodeBinanceAccount(value, product), signal,
     (url, init) => fetch(url, { ...init, ...(refresh && { method: "POST", body: JSON.stringify(refresh) }),
       headers: { Accept: "application/json", "X-ArbiX-Account": "read-only", ...(refresh && { "Content-Type": "application/json" }) } }));
+}
+
+export function diagnoseBinanceAccount(product: TerminalProduct, signal: AbortSignal) {
+  return getApiJson(`/terminal/binance-account/${product}/diagnostic`, (value) => decodeBinanceAccount(value, product), signal,
+    (url, init) => fetch(url, { ...init, method: "POST", body: "{}",
+      headers: { Accept: "application/json", "X-ArbiX-Account": "read-only", "Content-Type": "application/json" } }));
 }
 
 export function loadOperatorSettings(signal: AbortSignal, update?: { revision: number; policy: PaperOperatorPolicy }) {

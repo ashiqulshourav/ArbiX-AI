@@ -1,5 +1,110 @@
 # Testing and acceptance
 
+## Integrated guarded refresh blocked on XAUTUSDT account read
+
+Development base `6e9ebc2` with local changes on 2026-12-24 UTC. The 2026-12-23 integrated preflight was treated as expired; no session was started.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | `pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify` verified `build-vi5xj5`; no rebuild ran. |
+| PASS | PID `3984` was absent, no `node.exe` process was running and port 5173 had no listener. `recover:writer-lock --local` recovered both stale writer locks for absent PID `3984`; recovery sidecars were preserved and the ledger DB/WAL SHA-256 values did not change. |
+| PASS | `node tmp/guarded-integrated-reviewed/Capture-IntegratedRefresh.mjs` saved nine bounded HTTP 200 receipts under `tmp/guarded-integrated-reviewed/public-2026-12-24T18-57-04-773Z`, observed 18:57:05.620–18:57:07.305 UTC. The 300-second public expiry was `2026-12-24T19:02:05.620Z`–`19:02:07.305Z`. |
+| PASS | The existing public Futures collector produced `tmp/usdm-xaut-20261225-preflight/capital-report.json` at 18:57:22.542 UTC. XAUTUSDT remained the candidate with compatible 0.002 at 1×, 7.23922 USDT gross, 7.246709207640728 USDT required cash and 0.079901407640728 USDT stressed loss; screen expiry `2026-12-24T19:02:19.066Z`. |
+| FAIL | Three account-only viewer attempts using the existing masked read-only workflow were each rejected by the Binance permission check with HTTP 400 / code `-2015` for XAUTUSDT. No account snapshot, commission rate or leverage bracket was returned, so no fresh `account-bracket-*.json` receipt exists. |
+| NOT RUN | `Prepare-AlternativeInputs.mts`, input installation, integrated launch on port 5173 and manual Start. The launch directory retains the expired 2026-12-23 inputs; both original ledgers and their financial records were preserved. |
+| BLOCKED | All 300-second public evidence had expired by the final 19:02:39 UTC sample. Port 5173 and Node processes were released, both writer-lock files were absent, and available RAM was 1.67 GiB of 11.68 GiB (below the 2.5 GiB target and above the 1.5 GiB hard gate). |
+
+Commands actually run from the checkout root included:
+
+```powershell
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/persistence/recover-writer-lock-cli.ts --local <absolute-launch-dir>\integrated-spot.sqlite
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/persistence/recover-writer-lock-cli.ts --local <absolute-launch-dir>\integrated-futures.sqlite
+node tmp/guarded-integrated-reviewed/Capture-IntegratedRefresh.mjs
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/futures/capture-futures-capital.ts ../../tmp/usdm-xaut-20261225-preflight
+POST /api/terminal/binance-account/usdm/refresh {"symbol":"XAUTUSDT"} (account-only viewer, three attempts)
+```
+
+## ETH/XAUT integrated guarded preflight refresh and readiness
+
+Development base `6e9ebc2` with local changes. On 2026-12-23 at 19:43:07–19:44:05 UTC, the expired ETHUSDT Spot and XAUTUSDT Futures preflight was refreshed without repeating the Binance-wide Spot screen, rebuilding `build-vi5xj5`, changing safeguards or modifying the ledgers. The bounded local Node capture saved nine HTTP 200 receipts under `tmp/guarded-integrated-reviewed/public-2026-12-23T19-43-07-383Z`; initial Futures requests timed out and were retried successfully. The prior evidence under `public-2026-12-23T19-32-44-659Z` and its Binance-wide screen remain preserved. No product source edits, bundle preparation or tests ran. [Public receipts](../tmp/guarded-integrated-reviewed/public-2026-12-23T19-43-07-383Z/receipts.json) · [Preflight result](../tmp/guarded-integrated-reviewed/public-2026-12-23T19-43-07-383Z/preflight-result.json) · [Launch directory](../tmp/guarded-integrated-eth-20261224)
+
+| Result | Evidence |
+| --- | --- |
+| PASS | The preserved Binance-wide screen still supports ETHUSDT as the only liquid fee-supported Spot alternative under `standard-estimate` (SOLUSDT fee-scope-blocked; XRPUSDT failed stressed loss). The fresh 12 USDT buy filled 0.0079 ETH at 1516.25 for 11.978375 USDT; base buy fee 0.0000079 ETH, net 0.0078921 ETH, legal 0.0001-step exit 0.0078 ETH, remainder 0.0000921 ETH. Current exit fee-net loss 0.16352968 USDT is below 0.30 USDT. |
+| PASS | ETHUSDT strategy-stop checks under the unchanged 0.30 USDT guard: mean-reversion 80 bps = 0.28142566 USDT and momentum 95 bps = 0.29911396 USDT fit; trend-following 100 bps = 0.30503603 USDT, breakout/SMC 120 bps = 0.32864639 USDT and volatility 160 bps = 0.3757892 USDT remain runtime-denied. No safeguard was weakened. |
+| PASS | XAUTUSDT supported 0.002 per direction at NORMAL 1×. Gross was 7.1849217851 USDT; conservative required cash 7.2137764309903 USDT and stressed loss 0.216832199788516 USDT. The reviewed tier from 18:30:53.562 UTC covered the size at 1% maintenance; `fundingInfo` and six regular receipts confirmed a four-hour cadence; standard fees were 0.02% maker / 0.05% taker. Combined modeled exposure 19.1632967851 USDT is under USD 50. |
+| PASS | The refreshed `catalogue.json`, `futures-research.json` and `preflight-result.json` were installed, stale writer locks recovered for absent PID 21560, and the stopped server relaunched with the same integrated profile. The official same-origin `POST /api/terminal/session/reset` cleared the flat recovery latch; both existing ledgers stayed at 20 simulated USDT with zero exposure. Running catalogue observedAt values were Spot 19:43:08.134 UTC and USDⓈ-M 19:44:00.069 UTC. `build-vi5xj5` was preserved. |
+| PASS | Terminal at HTTP 200 returned STOPPED, both controls unlatched and `canStart: true`, exposure 0, balances 20/20, live disabled, integrated true, 3-minute/1-entry defaults, risk budget 40, correlated limit 50 and remaining loss 2. Preflight RAM was 2.833 GiB. The 19:46:46 UTC sample dipped to 2.465 GiB engine-reported / 2.421 GiB Windows, still above the 1.5 GiB hard gate but below the 2.5 GiB target, then recovered to 2.780 GiB engine-reported / 2.782 GiB Windows (2.738 GiB Node) at 19:47:32 UTC, above the 2.5 GiB target. |
+| NOT OBSERVED | Manual operator Start, feeds, entries, fills, fees, exits and graceful Stop. Manual Start was not triggered. Fresh inputs expire at 2026-12-23T19:48:08.134Z; refresh before a later Start. |
+
+Commands actually run from the checkout root:
+
+```powershell
+$dir = (Resolve-Path 'tmp\guarded-integrated-reviewed\public-2026-12-23T19-43-07-383Z').Path
+$bracket = (Resolve-Path 'tmp\usdm-xaut-20261224-preflight\account-bracket-1798050653562.json').Path
+node tmp/guarded-integrated-reviewed/Capture-IntegratedRefresh.mjs
+node tmp/guarded-integrated-reviewed/Retry-AlternativeFutures.mjs $dir
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx ../../tmp/guarded-integrated-reviewed/Prepare-AlternativeInputs.mts $dir $bracket
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine recover:writer-lock --local <absolute-launch-dir>\integrated-spot.sqlite
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine recover:writer-lock --local <absolute-launch-dir>\integrated-futures.sqlite
+```
+
+## ETH/XAUT integrated guarded preflight and prepared launch
+
+Development base `6e9ebc2` with local changes. On 2026-12-23 the local Node transport captured fresh bounded Binance public inputs under `tmp/guarded-integrated-reviewed/public-2026-12-23T19-32-44-659Z`. The initial Futures requests timed out and were retried successfully; all 12 receipts are HTTP 200. The scratch generator reused the existing catalogue, fee, fill, grid, capital-screen and risk calculations. No product source edits, tests or repeated audits ran. [Public receipts](../tmp/guarded-integrated-reviewed/public-2026-12-23T19-32-44-659Z/receipts.json) · [Preflight result](../tmp/guarded-integrated-reviewed/public-2026-12-23T19-32-44-659Z/preflight-result.json) · [Launch directory](../tmp/guarded-integrated-eth-20261224)
+
+| Result | Evidence |
+| --- | --- |
+| PASS | The Binance-wide Spot screen normalized 1,389 markets and evaluated 35 liquid USDT rows. ETHUSDT, SOLUSDT and XRPUSDT were included without a preferred-coin shortcut. ETHUSDT was selected as the liquid fee-supported alternative under the existing `standard-estimate` profile; SOLUSDT is fee-scope-blocked and XRPUSDT failed stressed loss. |
+| PASS | ETHUSDT's 12 USDT strategy-budget buy filled 0.0079 ETH at 1516.67 for 11.981693 USDT. The base buy fee was 0.0000079 ETH; net inventory was 0.0078921 ETH and the legal 0.0001 step exit was 0.0078 ETH, leaving 0.0000921 ETH remainder. Current exit fee-net loss was 0.16357495 USDT, below 0.30 USDT. |
+| PASS | ETHUSDT strategy-stop checks under the unchanged 0.30 USDT guard: mean-reversion 80 bps = 0.28154886 USDT; momentum 95 bps = 0.29923715 USDT. Trend-following 100 bps = 0.3050813, breakout/SMC 120 bps = 0.32869167, and volatility 160 bps = 0.3759124 are runtime-denied for those signals. No safeguard was weakened. |
+| PASS | XAUTUSDT supported 0.002 per direction at NORMAL 1×. Gross was 7.1845977433 USDT; conservative required cash was 7.2134510878379 USDT and stressed loss was 0.216822421502628 USDT. The reviewed tier from 18:30:53.562 UTC covered the size at 1% maintenance; `fundingInfo` and six regular receipts confirmed a four-hour cadence; standard fees were 0.02% maker / 0.05% taker. Combined modeled exposure was 19.1662907433 USDT under USD 50. |
+| PASS | RAM was 2.643 GiB during preflight and 2.747 GiB on Windows / 2.730 GiB Node immediately before launch, above the 2.5 GiB target. The canonical verifier reported changed inputs for `build-e7sGLS`; preparation ran once and published `build-vi5xj5`, then the second verifier pass succeeded. Port 5173 was free. |
+| PASS | The integrated guarded profile launched on `http://127.0.0.1:5173/` with `ARBIX_GUARDED_RESEARCH_SPOT=ETH`, `ARBIX_GUARDED_RESEARCH_FUTURES=XAUT`, `ARBIX_FUTURES_FEES=standard-estimate`, `ARBIX_BINANCE_ACCOUNT_READ_ONLY=0`, `ARBIX_LIVE_TRADING=0`, `MAX_SAFETY_CAPITAL_LIMIT=50`. The terminal returned HTTP 200: STOPPED, zero exposure, 20 simulated USDT on each product, live disabled, combined limit 50, 3-minute/1-entry defaults and `integrated: true`. |
+| NOT OBSERVED | Manual operator Start, running feeds, engine/browser memory during a trial, entries, fills, fees, exits and graceful Stop. Manual Start was not triggered. Reviewed inputs expire at 2026-12-23T19:37:47.498Z; refresh before a later Start. |
+
+Commands actually run from the checkout root:
+
+```powershell
+$dir = (Resolve-Path 'tmp\guarded-integrated-reviewed\public-2026-12-23T19-32-44-659Z').Path
+$bracket = (Resolve-Path 'tmp\usdm-xaut-20261224-preflight\account-bracket-1798050653562.json').Path
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx ../../tmp/guarded-integrated-reviewed/Prepare-AlternativeInputs.mts $dir $bracket
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify
+```
+
+## BTC/XAUT integrated guarded preflight
+
+Development base `6e9ebc2` with local changes. On 2026-12-23 UTC, the local Node transport collected and saved nine unsigned Binance HTTP 200 responses for the BTCUSDT Spot and XAUTUSDT USDⓈ-M scope. A separate curl pass returned three valid Spot responses and six Futures connection timeouts. The capture scripts and both receipts remain under the ignored Development directory. The local generator reused the existing normalized catalogue, fee, sizing and risk calculations and returned exit code 1 on the Spot stress and exit-loss denial. It wrote review files with enrollment denied. No tests or application source edits were needed. [Node public receipts](../tmp/guarded-integrated-reviewed/public-2026-12-23T19-19-49-439Z/receipts.json) · [Sizing report](../tmp/guarded-integrated-reviewed/public-2026-12-23T19-19-49-439Z/preflight-result.json)
+
+| Result | Evidence |
+| --- | --- |
+| PASS | XAUTUSDT was liquid at the sized touch. Public rules, depth and mark supported 0.002 per direction with gross notionals of 7.1816 USDT LONG and 7.18158 USDT SHORT. The mark was 3590.80 and indicative funding was 0.005%. `fundingInfo` and six recent regular receipts showed a four-hour cadence. |
+| PASS | The reviewed XAUTUSDT bracket from 18:30:53.562 UTC was within the 24-hour paper terms window. The first tier covered the modeled size at a 1% maintenance rate. No account refresh ran. The expired live commission status was excluded. The standard estimate is 0.02% maker and 0.05% taker. The model charged taker on each leg. A conservative 1× scenario required 7.2104413056 USDT including both taker fees and adverse funding reserve, with 0.2167319616 USDT stressed loss under the 0.50 USDT limit. |
+| FAIL | BTCUSDT's 0.00025 BTC modeled buy debited 11.75517 USDT. The 0.10% base-denominated buy fee left 0.00024975 BTC, and the exit grid permitted 0.00024 BTC. The current exit loss of 0.48149417 USDT and stressed loss of 0.6840578 USDT exceeded the 0.30 USDT Spot guard. |
+| BLOCKED | Available RAM was 2.162 GiB initially, 2.122 GiB during sizing, and 2.241 GiB at the last check. The requested launch target was 2.5 GiB. The canonical bundle verifier reported changed inputs for `build-e7sGLS`. No replacement bundle was built while launch inputs were blocked. |
+| NOT OBSERVED | Integrated launcher, operator Start, engine RSS, browser memory, running host CPU and RAM, entries, exits, receipts, and graceful runtime Stop. Port 5173 remained free and no integrated ledger was created. |
+
+Funding and fee references remain independent of the model. [Binance Futures market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data#get-funding-rate-info) · [Binance standard fees](https://www.binance.com/en/vip-institutional-services?tab=trader)
+
+## Integrated guarded research and resource gates
+
+Development base `6e9ebc2` with local changes. Checks used Vitest with `run --maxWorkers 1 --no-file-parallelism` and name filters. Each check used mock data, temporary SQLite fixtures or an injected local API. No live ArbiX process was opened.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Cases in `sessions/paper-session.test.ts` cover exclusive profile selection, cached host sampling, 85% CPU for ten seconds, the 1.5 GiB threshold, manual resource-blocked Start, preflight revalidation, bounded shared entry counts, and resource or monthly-limit drain. Existing disconnect recovery passed. |
+| PASS | The guarded LONG and SHORT cases in `futures/futures-paper-runtime.test.ts` admitted NORMAL 1× fills, held collateral, applied a verified fixture funding event, performed partial reduce-only exits, deduplicated admissions and reconciled the same ledger after reopen. The regular schema refused the research ledger. An existing reviewed-plan case passed. |
+| PASS | Both guarded Spot variants in `spot/spot-paper-runtime.test.ts` used the existing IOC, fee and reservation path, retained exposure across interrupted partial exit and reconciled all fills and remainder accounting after reopen. Standard and guarded schema opens remained distinct. |
+| PASS | The focused `research/research.test.ts` and `market/binance-market-intelligence.test.ts` cases covered paginated traversal, priority, one integrated detail per tick, abstention on expiration, coalesced REST, reuse of Futures mark and depth, and scoped Spot discovery without a second metadata request. |
+| PASS | Three `pages/TradingTerminal.test.tsx` cases verified the unified controls and research label, no automatic Start, and one health request only on operator click. Engine, dashboard and shared-types `node ./node_modules/typescript/bin/tsc --noEmit` checks passed sequentially. |
+| BLOCKED | Supervised integrated run preparation needs refreshed and independently reviewed Futures catalogue, applicable maintenance bracket and funding cadence, plus a current verified dashboard bundle and stable host headroom. The prior XAUTUSDT observation sources do not enroll a contract. |
+| NOT OBSERVED | Public integrated startup, trial-session engine and dashboard memory, runtime bandwidth or memory savings, qualifying setups, real-data-driven guarded fills, natural Stop, and real-data ledger reconciliation. No exchange request, application launch, dashboard build, public feed or order ran in this batch. |
+
+The previous XAUTUSDT receipt measured system-wide memory and CPU. It did not capture attributable browser or engine memory. This task sampled closed-session host memory at approximately 0.955 GiB available initially and 2.396 GiB available later out of 11.679 GiB. The resource monitor can now provide an on-demand engine RSS measurement. [Previous resource evidence](#xautusdt-supervised-observation-outcome) · [Operator procedure](TRADING_SESSION_RUNBOOK.md#integrated-guarded-spot-and-futures-research)
+
 Historical run entries retain the exact command names and receipt paths used at their recorded checkpoints. Current operators use the canonical dashboard preparation command. [Current commands](CENTRAL_APPLICATION_RUNBOOK.md#prepare-and-launch)
 
 ## Repository-wide Binance-only migration
@@ -64,6 +169,93 @@ node ./node_modules/typescript/bin/tsc --noEmit
 # packages/shared-types
 node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
 ```
+
+### First supervised BTCUSDT Futures observation preparation
+
+Development base `6e9ebc2`, local date 2026-12-24. An empty Futures plan list previously blocked runtime Start even with automation off. Added an explicit single-contract observation scope that refuses plans, terms and automation, uses the existing synchronized public sampler, and preserves the full execution admission path. The observation market detail channel opens only during the manually started session. Short exchange clock lead is awaited in the observation sampler within 1,500 ms. Standard runtime age and future-time checks still apply.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Port 5173 was free before launch. The existing receipt was stale. One canonical build and separate verification produced `tmp/arbix-dashboard/build-5FPrTD`. The stopped Futures page returned HTTP 200 with matching bundle asset. |
+| PASS | The launch scoped five bounded unsigned Binance REST reads to BTCUSDT evidence. All returned HTTP 200. The mark was 46,925.84178411 USDT at 18:00:38 UTC on 2026-12-23. Funding was +0.0100%, with an eight-hour cadence and next funding at 00:00 UTC. The 0.001 BTC lot and 50 USDT minimum notional required 0.002 BTC at sampled depth in either direction. Executable notionals were 93.8354 USDT LONG and 93.8352 USDT SHORT. Estimated entry fees were 0.0469177 and 0.0469176 USDT. Even at NORMAL's 2× ceiling, nominal margin and entry fee alone would require about 46.96 USDT. The combined 50 USDT gross cap also denies both. |
+| PASS | At 18:01:42 UTC, loopback showed STOPPED, 20 USDT balance and available margin, zero fills, fees, funding, exposure and reservations, Futures automation off, no Spot profile, live disabled and read-only account refresh off. The fee projection showed the sourced Binance standard estimate. Available system RAM was 2.232 GiB. |
+| PASS | Three focused serial fixtures and the engine typecheck passed. Coverage includes manual Start, market readiness, three-minute timer, zero ledger activity, contradictory configuration rejection before ledger creation and strict bracket enforcement on the execution path. |
+| NOT OBSERVED DURING PREPARATION | The prior account bracket expired at 10:35:13 UTC on 2026-12-23. No renewed account read was authorized. Bracket-based liquidation and settled funding remain unavailable. |
+
+No Start request was sent during preparation. The flow used only public REST. No account refresh, new credentials, order, automation or retry of a market session occurred. [Public market endpoints](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data) · [Scoped preflight](../tmp/usdm-observation-20261224-btc-launch/preflight.json) · [Stopped receipt](../tmp/usdm-observation-20261224-btc-launch/stopped-receipt.json)
+
+```powershell
+# apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/futures/futures-paper-runtime.test.ts --maxWorkers=1 --no-file-parallelism -t 'single public observation|rejects observation|normalizes public REST'
+node ./node_modules/typescript/bin/tsc --noEmit
+```
+
+### First supervised BTCUSDT Futures observation outcome
+
+The operator clicked Dashboard Start once. RUNNING began at 18:02:23.815 UTC on 2026-12-23 with a 180-second deadline and one entry slot. The first sampled RECOVERY_REQUIRED state was at 18:04:51.424 UTC, 147.609 seconds after RUNNING began and 32.391 seconds before the timer. The last RUNNING sample was at 18:04:47.016 UTC. No operator or resource Stop was recorded by the monitor. [Session observations](../tmp/usdm-observation-20261224-btc-launch/observed-session.json)
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Real Futures runtime startup, public BTCUSDT market observation and fresh derived fields were observed. Eight of nine detailed samples had fresh live depth. Each detailed sample had 90 fresh candles, ready indicators, ready SMC structure and a LOW_VOLATILITY regime. Seven included public mark, open interest and a funding estimate of +0.0100%. |
+| PASS | The six strategy families returned 54 abstentions across nine samples. In 48 evaluations the technical entry conditions did not qualify. Six cited missing closed candle or executable book evidence. Zero entries, exits or exposure were observed. |
+| PASS | Fifty host resource samples starting around 44 seconds after RUNNING showed a minimum 1.827 GiB available RAM and maximum 52.0% CPU. The resource monitor did not request Stop. |
+| FAIL | The three-minute timer did not complete. The runtime reported **Public Futures mark, depth or rules are unavailable** and latched RECOVERY_REQUIRED. The error path combines transport, shape and synchronization failures. The receipt does not identify the failing endpoint, response status or exact cause. No retry or reset was performed. |
+| PASS WITH LATCH RETAINED | Enter in the original launcher performed teardown. Exit code 1 reported the durable runtime latch. Node PID 3188, port 5173 and the SQLite writer marker released. Read-only SQLite quick check passed and the isolated Futures schema contained a 20 USDT wallet, zero positions, zero fill or funding receipts, zero fees and realized P&L, and persisted `latched` control. The last API view showed zero reservations. [Ledger reconciliation](../tmp/usdm-observation-20261224-btc-launch/reconciled-ledger.json) |
+| NOT OBSERVED | Natural timed Stop, a qualifying directional setup, real execution, actual funding debit or liquidation parity. The sampled decisions were all abstentions and the legal-size rejection applied in both directions during preflight. |
+
+The observation and safety response are evidenced. Supervised timed-session and Futures execution acceptance remain open. The code path reports the failed market input group without a sanitized substage. Add bounded source and error-category evidence before another separately approved observation. Preserve the original ledger and its recovery latch.
+
+### Futures recovery and capital screen
+
+Development base `6e9ebc2` with local changes. The previous generic error only places the failure in the Futures adapter's public market read and normalization path. Candle collection does not call the runtime latch. The source distinguishes the later runtime freshness check. The exact failed historical endpoint, status and data are **UNKNOWN**. No source response or request replay can recover that missing evidence.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Deterministic fixtures verified sanitized network, timeout, HTTP and invalid-response classification, stale capital denial, 1× screening, Settings rejection, recovery after a new fresh sample, timed Stop during a transient outage and latch retention after bounded attempts. Existing funding recovery and public Futures market projection passed. |
+| PASS | Public collection used four universe batches and three shortlist candle reads. From 983 reported USDⓈ-M records the collector evaluated 923 USDT contracts, with 94 capital-compatible, 804 rejected and 25 unavailable. XAUTUSDT, PAXGUSDT and TRXUSDT passed closed-candle checks. XAUTUSDT ranked first. At capture XAUTUSDT required 0.002 quantity, 7.18047450316 USDT gross and initial margin at 1×, 7.18805349399940958 USDT cash including estimated fees and funding reserve, and 0.07940373587100958 USDT stressed loss. The maximum 1m candle range in the 20-candle check was 7.1025 bps. The screen is timestamped and expires. |
+| PASS | Markets and Futures project the read-only screen and rejection details. One canonical build, `build-e7sGLS`, passed independent bundle verification. The original failed-trial ledger hash still matches the read-only reconciliation. |
+| NOT OBSERVED | A new supervised session, successful live public recovery, timed Stop on live data, applicable fresh XAUTUSDT bracket, private margin verification and liquidation parity. The next observation manifest is staged with no entry plans. |
+
+The engine filter passed 11 focused cases and the dashboard filter passed three. The capital and dashboard rendering cases passed again after adding screen expiry. Typechecks passed sequentially for engine, dashboard and shared types. The initial checks identified fixture and funding-recovery compatibility issues that were corrected before the passing run. Public metadata and strategy readiness remain separate from execution eligibility. [Capital report](../tmp/usdm-capital-20261224-review/capital-report.json) · [Official public REST contracts](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)
+
+```powershell
+# apps/market-engine
+node ./node_modules/vitest/vitest.mjs run src/futures/futures-paper-runtime.test.ts src/market/futures-capital-screen.test.ts src/market/binance-market-intelligence.test.ts --maxWorkers=1 --no-file-parallelism -t 'single public observation|rejects observation|bounded resampling|sanitized Futures transport|normalizes public REST|authoritative funding|BTC minimum legal size|executable liquidity, funding|bounded public USDT Futures|independent product ticker'
+node ./node_modules/typescript/bin/tsc --noEmit
+# apps/dashboard
+node ./node_modules/vitest/vitest.mjs run src/pages/BinanceMarkets.test.tsx src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism -t 'capital rejection|ticker provenance|standard estimate independently'
+node ./node_modules/typescript/bin/tsc --noEmit
+# packages/shared-types
+node ../../apps/market-engine/node_modules/typescript/bin/tsc --noEmit
+```
+
+### XAUTUSDT supervised observation preflight
+
+Development base `6e9ebc2` with local changes. The operator refreshed the existing read-only viewer. The scoped loopback account response was fresh at capture. XAUTUSDT maker and taker fractions were `0.0002` and `0.0005`. The first applicable tier spans 0 to 5,000 USDT with a 1% maintenance margin rate, no cumulative adjustment and no account notional coefficient. Actual available USDT was zero. The paper profile reuses the exact observed fractions as a sourced model after the account viewer exits. The account's live freshness label and balances do not transfer into the paper profile.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | The final public screen at 18:32:59 UTC on 2026-12-23 required 0.002 XAUT at the verified market grid, 7.17562 USDT gross and initial margin at 1×, 7.18319386691 USDT modeled fee-inclusive cash, 0.0072114981 USDT estimated round-trip fees and 0.07935006691 USDT stressed loss. The sampled gross is within the first bracket and implies 0.0717562 USDT modeled maintenance margin. |
+| PASS | The public screen confirmed adequate size at the best bid and ask, 0.0279 bps spread and 7.3022 bps maximum closed-candle range in the shortlist window. The public evidence refresh preserved the first capture in a separate directory. |
+| PASS | One focused regression confirmed that the Futures analytics sample uses the legal minimum notional quantity when it exceeds the exchange lot minimum and suppresses the expired screen's sample. This lets eligible advisory setups use the correct depth and fee basis. |
+| PASS | After the operator closed the account-only viewer, the canonical verification accepted existing bundle `build-e7sGLS` without rebuilding. The isolated XAUTUSDT profile reported STOPPED, 20 USDT, zero exposure, reservations and fills, automation off, live disabled, and the 50 USDT cap. Spot was inactive. |
+| NOT OBSERVED DURING PREPARATION | Operator Start, realized market observations, qualifying setups, paper fills, timed Stop and final reconciliation. The profile has no entry plans. There is no authorization to enable execution. |
+
+The prepared window covered a manual Start before 18:34:55 UTC. Public REST supplied market evidence. The account read was initiated by the operator. Preparation did not submit Start, send orders or use account funds. [Bracket receipt](../tmp/usdm-xaut-20261224-preflight/account-bracket-1798050653562.json) · [Latest public screen](../tmp/usdm-xaut-20261224-start-window/capital-report.json) · [Stopped receipt](../tmp/usdm-xaut-20261224-preflight/stopped-receipt.json)
+
+### XAUTUSDT supervised observation outcome
+
+The operator started once at 18:35:02.476 UTC on 2026-12-23. The three-minute timer set a deadline of 18:38:02.476 UTC with a one-entry limit. Start was seven seconds after the conservative buffer for keeping the static capital snapshot valid throughout the window. The snapshot itself remained valid at Start and throughout the observed run. The independent Futures sampler revalidated public rules, depth and mark at Start and continued sampling. [Observation receipt](../tmp/usdm-xaut-20261224-live-observations/observed-session.json)
+
+| Verdict | Evidence |
+| --- | --- |
+| PASS | XAUTUSDT entered RUNNING with market readiness. All ten detailed samples had 90 fresh candles, ready indicators and SMC, LOW_VOLATILITY and indicative funding of +0.005%. Eight showed fresh live depth and two showed stale depth. The book analysis used the legal 0.002 XAUT minimum. No Futures runtime endpoint fault or recovery latch was reported. |
+| PASS | All six strategies were evaluated in ten samples. There were 60 LONG wait and 60 SHORT wait assessments. Forty-eight evaluations did not meet technical entry conditions. Twelve reported unavailable closed-candle or executable-book evidence. |
+| PASS | The resource monitor began 28.673 seconds after RUNNING and sampled 59 times. Available RAM first fell below 1.5 GiB at 18:37:28.409 UTC, when the sample showed 1.4919 GiB. It requested Stop New Entries after 145.933 seconds. SAFE TO EXIT followed about 2.031 seconds later. Minimum sampled RAM was 1.295 GiB and peak sampled CPU was 67.8%. |
+| PASS | Enter closed the API and SQLite with exit code 0. Port 5173 and the writer marker released. Read-only SQLite quick check confirmed a 20 USDT wallet and zero positions, fills, fees, funding, reserves and realized P&L. The new ledger persisted `stopped`. The earlier BTCUSDT ledger checksum was unchanged. [Ledger receipt](../tmp/usdm-xaut-20261224-preflight/reconciled-ledger.json) |
+| NOT OBSERVED | A qualifying setup, fee-inclusive target or stop scenario, simulated fills, settled funding, or natural three-minute Stop. The memory protection ended the run before the timer. |
+
+No private refresh ran from the paper process. The diagnostic sampler requested only the existing Stop action under the agreed resource threshold. This was one resource-limited observation. Full-duration and paper execution acceptance remain pending.
 
 ## Current verification scope
 

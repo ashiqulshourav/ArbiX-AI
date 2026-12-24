@@ -1,7 +1,8 @@
 import { createSecretKey } from "node:crypto";
+import { isIP } from "node:net";
 import { Decimal } from "decimal.js";
-import type { BinanceAccountBracket, BinanceAccountCommission, BinanceAccountSnapshot, BinanceFuturesFee, BinanceReadOnlyAccountView,
-  TerminalProduct } from "@arbix/shared-types";
+import type { BinanceAccountBracket, BinanceAccountCommission, BinanceAccountSnapshot, BinanceConnectivityDiagnostic,
+  BinanceFuturesFee, BinanceReadOnlyAccountView, TerminalProduct } from "@arbix/shared-types";
 import { BinanceAccountReadError, binanceReadOnlyRest, label, quantity, record, rows, walletRows } from "./binance-private-rest.js";
 
 const enabledVariable = "ARBIX_BINANCE_ACCOUNT_READ_ONLY";
@@ -11,24 +12,29 @@ const symbolPattern = /^[A-Z0-9]{1,24}USDT$/;
 const contractPattern = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u;
 const ttlMs = 60_000;
 const cooldownMs = 15_000;
+const egressEndpoint = "https://api64.ipify.org?format=json";
+const egressTimeoutMs = 2_500;
+const egressLimit = 1024;
+const connectivityWarning = "Possible Binance API key, credential, permission or IP allowlist mismatch. Compare this public egress IP with the IP allowlist for the dedicated read-only key in Binance API Management. Confirm the key has reading permission only, with trading, transfer and withdrawal permissions off. ArbiX never changes Binance permissions or IP restrictions automatically.";
 type Reader = ReturnType<typeof binanceReadOnlyRest>;
 type Current = { at: number; snapshot: BinanceAccountSnapshot; issue: string | null };
 
 /** Take process-local credentials before other launch configuration reads the environment. */
-export function takeBinanceReadOnlyAccount(environment: NodeJS.ProcessEnv, allowed: boolean, dispatch: typeof fetch = fetch, now = Date.now) {
+export function takeBinanceReadOnlyAccount(environment: NodeJS.ProcessEnv, allowed: boolean, dispatch: typeof fetch = fetch,
+  now = Date.now, egressFetch: typeof fetch = fetch) {
   const mode = environment[enabledVariable];
   const apiKey = environment[keyVariable];
   const secret = environment[secretVariable];
   delete environment[keyVariable];
   delete environment[secretVariable];
-  if (!allowed) return new BinanceReadOnlyAccount(undefined, "Binance account access is unavailable in this launch profile.", now);
-  if (mode !== undefined && mode !== "0" && mode !== "1") return new BinanceReadOnlyAccount(undefined, "Invalid read-only account opt-in.", now);
-  if (mode !== "1") return new BinanceReadOnlyAccount(undefined, "Binance read-only account access is off.", now);
+  if (!allowed) return new BinanceReadOnlyAccount(undefined, "Binance account access is unavailable in this launch profile.", now, egressFetch);
+  if (mode !== undefined && mode !== "0" && mode !== "1") return new BinanceReadOnlyAccount(undefined, "Invalid read-only account opt-in.", now, egressFetch);
+  if (mode !== "1") return new BinanceReadOnlyAccount(undefined, "Binance read-only account access is off.", now, egressFetch);
   if (environment.ARBIX_SPOT_PAPER_AUTOMATION === "1" || environment.ARBIX_FUTURES_PAPER_AUTOMATION === "1") {
     throw new Error("Binance read-only account access requires both paper automation flags off.");
   }
   if (!apiKey || !/^[\w-]{16,128}$/.test(apiKey) || !secret || !/^[A-Za-z0-9_+/=-]{16,128}$/.test(secret)) {
-    return new BinanceReadOnlyAccount(undefined, "Local Binance read-only HMAC credentials are missing or invalid.", now);
+    return new BinanceReadOnlyAccount(undefined, "Local Binance read-only HMAC credentials are missing or invalid.", now, egressFetch);
   }
   const bytes = Buffer.from(secret, "utf8");
   const signingKey = createSecretKey(bytes);
@@ -38,7 +44,7 @@ export function takeBinanceReadOnlyAccount(environment: NodeJS.ProcessEnv, allow
     if (reference !== "vault:binance-account-read-only") throw new Error("Account credential reference is unavailable.");
     return { apiKey, signingKey };
   } }, dispatch, now);
-  return new BinanceReadOnlyAccount(reader, "Refresh to verify the Binance API key permissions.", now);
+  return new BinanceReadOnlyAccount(reader, "Refresh to verify the Binance API key permissions.", now, egressFetch);
 }
 
 function readOnlyPermissions(input: unknown): boolean {
@@ -79,6 +85,24 @@ function spotCommission(input: unknown, symbol: string): BinanceAccountCommissio
 }
 
 function optional<T>(parse: () => T): T | null { try { return parse(); } catch { return null; } }
+
+async function readEgressJson(stream: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<unknown> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let body = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > egressLimit) throw new Error("Public egress IP response exceeded the response limit.");
+      body += decoder.decode(chunk.value, { stream: true });
+    }
+    signal.throwIfAborted();
+    return JSON.parse(body + decoder.decode()) as unknown;
+  } finally { await reader.cancel().catch(() => {}); }
+}
 
 function accountFailure(error: unknown, invalid: string) {
   return error instanceof BinanceAccountReadError ? error.message : invalid;
@@ -171,10 +195,14 @@ export class BinanceReadOnlyAccount {
   private readonly issues = new Map<TerminalProduct, string>();
   private readonly shutdown = new AbortController();
   private nextRefresh = 0;
+  private nextDiagnostic = 0;
   private pending?: Promise<void>;
+  private diagnostic?: Promise<void>;
   private permissionIssue: string | null = null;
+  private connectivity: BinanceConnectivityDiagnostic | null = null;
 
-  constructor(private readonly read?: Reader, private readonly initial = "Binance read-only account access is off.", private readonly now = Date.now) {}
+  constructor(private readonly read?: Reader, private readonly initial = "Binance read-only account access is off.",
+    private readonly now = Date.now, private readonly egressFetch: typeof fetch = fetch) {}
 
   view(product: TerminalProduct): BinanceReadOnlyAccountView {
     const data = this.current.get(product);
@@ -182,6 +210,7 @@ export class BinanceReadOnlyAccount {
     const fresh = data !== undefined && elapsed >= 0 && elapsed < ttlMs && !data.issue;
     return { product, refreshEnabled: !!this.read && !this.shutdown.signal.aborted, executionEligible: false,
       state: fresh ? "fresh" : data ? "stale" : "unavailable", snapshot: data?.snapshot ?? null,
+      connectivity: this.connectivity,
       observedAt: data?.at ?? null, expiresAt: data ? data.at + ttlMs : null,
       reason: fresh ? null : this.permissionIssue ?? data?.issue ?? this.issues.get(product) ??
         (data ? "Binance account snapshot expired. Refresh before validating an allocation." : this.initial) };
@@ -207,6 +236,7 @@ export class BinanceReadOnlyAccount {
     if (!this.read || this.shutdown.signal.aborted) throw new Error(this.initial);
     if (symbol !== undefined && !symbolPattern.test(symbol)) throw new Error("Enter a Binance USDT symbol such as BTCUSDT.");
     if (this.pending) throw new Error("A Binance account refresh is already in progress. Wait for it to finish.");
+    if (this.diagnostic) throw new Error("A Binance connectivity check is in progress. Wait for it to finish.");
     const wait = Math.ceil((this.nextRefresh - this.now()) / 1000);
     if (wait > 0) throw new Error(`Local account cooldown. Wait ${wait} seconds before refreshing either product.`);
     this.nextRefresh = this.now() + cooldownMs;
@@ -215,96 +245,153 @@ export class BinanceReadOnlyAccount {
     finally { this.pending = undefined; }
   }
 
+  async diagnose(product: TerminalProduct): Promise<BinanceReadOnlyAccountView> {
+    if (!this.read) throw new Error(this.initial);
+    if (this.shutdown.signal.aborted) throw new Error("Binance account access is closed.");
+    if (this.diagnostic) throw new Error("A Binance connectivity check is already in progress. Wait for it to finish.");
+    if (this.pending) throw new Error("A Binance account refresh is in progress. Wait for it to finish.");
+    const wait = Math.ceil((this.nextDiagnostic - this.now()) / 1000);
+    if (wait > 0) throw new Error(`Local connectivity cooldown. Wait ${wait} seconds before checking the public egress IP again.`);
+    this.diagnostic = this.detectEgress("operator");
+    try { await this.diagnostic; return this.view(product); }
+    finally { this.diagnostic = undefined; }
+  }
+
+  private async detectEgress(trigger: BinanceConnectivityDiagnostic["trigger"]): Promise<void> {
+    const checkedAt = this.now();
+    this.nextDiagnostic = Math.max(this.nextDiagnostic, checkedAt + cooldownMs);
+    let egressIp: string | null = null;
+    let issue: string | null = null;
+    const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(egressTimeoutMs)]);
+    try {
+      const response = await this.egressFetch(egressEndpoint, { method: "GET", redirect: "error", signal,
+        headers: { Accept: "application/json" } });
+      if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => {});
+        const status = Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? response.status : 0;
+        throw new Error(status > 0 ? `Public egress IP lookup returned HTTP ${status}.` : "Public egress IP lookup returned an invalid response.");
+      }
+      let value: unknown;
+      try { value = await readEgressJson(response.body, signal); }
+      catch {
+        if (signal.aborted) throw new Error("Public egress IP lookup timed out or was cancelled.");
+        throw new Error("Public egress IP response was unreadable or exceeded the response limit.");
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value) || typeof (value as Record<string, unknown>).ip !== "string") {
+        throw new Error("Public egress IP response did not contain an IP address.");
+      }
+      const candidate = (value as Record<string, unknown>).ip as string;
+      if (candidate.length > 45 || !/^[0-9a-fA-F:.]+$/.test(candidate) || !isIP(candidate)) {
+        throw new Error("Public egress IP response was not a valid IP address.");
+      }
+      egressIp = candidate;
+    } catch (error) {
+      if (this.shutdown.signal.aborted) return;
+      egressIp = null;
+      issue = error instanceof Error && error.message.startsWith("Public egress IP ")
+        ? error.message : signal.aborted ? "Public egress IP lookup timed out or was cancelled." : "Public egress IP lookup could not be sent.";
+    }
+    if (this.shutdown.signal.aborted) return;
+    this.connectivity = { trigger, egressIp, checkedAt, issue, warning: connectivityWarning };
+  }
+
   private async retrieve(product: TerminalProduct, symbol?: string): Promise<void> {
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(16_000)]);
     let rateLimited = false;
+    let egressRejected = false;
     const applyBackoff = (error: unknown) => {
+      if (error instanceof BinanceAccountReadError && error.code === -2015) egressRejected = true;
       if (error instanceof BinanceAccountReadError && error.backoffMs > 0) {
         this.nextRefresh = Math.max(this.nextRefresh, this.now() + error.backoffMs);
         rateLimited = true;
       }
     };
     try {
-      const permissions = await this.read!("spot", "/sapi/v1/account/apiRestrictions", signal);
-      if (!readOnlyPermissions(permissions)) throw new Error("Permissions do not meet the read-only requirement.");
-    } catch (error) {
-      applyBackoff(error);
-      this.current.clear();
-      this.permissionIssue = `The API key could not be verified as read-only. Permission check: ${accountFailure(error,
-        "The response did not confirm reading-only permissions. Check Binance API Management and keep all write permissions off.")}`;
-      return;
-    }
-    this.permissionIssue = null;
-    const notes: string[] = [];
-    const attempt = async <T>(request: () => Promise<T>, unavailable?: string): Promise<T | null> => {
-      if (rateLimited) {
-        if (unavailable) notes.push(`${unavailable} Lookup skipped after Binance rate limited this refresh.`);
-        return null;
-      }
-      try { return await request(); } catch (error) {
+      try {
+        const permissions = await this.read!("spot", "/sapi/v1/account/apiRestrictions", signal);
+        if (!readOnlyPermissions(permissions)) throw new Error("Permissions do not meet the read-only requirement.");
+      } catch (error) {
         applyBackoff(error);
-        if (unavailable) notes.push(`${unavailable} ${accountFailure(error, "Response failed validation.")}`);
-        return null;
+        this.current.clear();
+        this.permissionIssue = `The API key could not be verified as read-only. Permission check: ${accountFailure(error,
+          "The response did not confirm reading-only permissions. Check Binance API Management and keep all write permissions off.")}`;
+        return;
       }
-    };
-    try {
-      const raw = await this.read!(product, product === "spot" ? "/api/v3/account" : "/fapi/v3/account", signal);
-      const at = this.now();
-      const snapshot = product === "spot" ? spotSnapshot(raw) : futuresSnapshot(raw);
-      notes.push(...snapshot.notes);
-      if (snapshot.product === "spot" && symbol) {
-        const fees = await attempt(async () => spotCommission(await this.read!("spot", "/api/v3/account/commission", signal, symbol), symbol),
-          "Symbol commission unavailable. Account rates are shown only if Binance supplied them.");
-        if (fees) snapshot.commission = fees;
-      }
-      if (snapshot.product === "usdm") {
-        const account = record(raw);
-        const mode = typeof account.multiAssetsMargin === "boolean" ? account.multiAssetsMargin :
-          await attempt(async () => record(await this.read!("usdm", "/fapi/v1/multiAssetsMargin", signal)).multiAssetsMargin,
-            "Futures margin mode unavailable.");
-        snapshot.marginMode = mode === true ? "multi-asset" : mode === false ? "single-asset" : "unknown";
-        if (mode === false) {
-          const assets = rows(account.assets);
-          const usdt = assets.filter((row) => row.asset === "USDT");
-          if (usdt.length === 1) {
-            const spendable = Decimal.min(quantity(usdt[0]!.availableBalance, true), quantity(snapshot.availableMargin, true));
-            snapshot.availableUsdt = spendable.gte(0) ? spendable.toFixed() : null;
+      this.permissionIssue = null;
+      const notes: string[] = [];
+      const attempt = async <T>(request: () => Promise<T>, unavailable?: string): Promise<T | null> => {
+        if (rateLimited) {
+          if (unavailable) notes.push(`${unavailable} Lookup skipped after Binance rate limited this refresh.`);
+          return null;
+        }
+        try { return await request(); } catch (error) {
+          applyBackoff(error);
+          if (unavailable) notes.push(`${unavailable} ${accountFailure(error, "Response failed validation.")}`);
+          return null;
+        }
+      };
+      try {
+        const raw = await this.read!(product, product === "spot" ? "/api/v3/account" : "/fapi/v3/account", signal);
+        const at = this.now();
+        const snapshot = product === "spot" ? spotSnapshot(raw) : futuresSnapshot(raw);
+        notes.push(...snapshot.notes);
+        if (snapshot.product === "spot" && symbol) {
+          const fees = await attempt(async () => spotCommission(await this.read!("spot", "/api/v3/account/commission", signal, symbol), symbol),
+            "Symbol commission unavailable. Account rates are shown only if Binance supplied them.");
+          if (fees) snapshot.commission = fees;
+        }
+        if (snapshot.product === "usdm") {
+          const account = record(raw);
+          const mode = typeof account.multiAssetsMargin === "boolean" ? account.multiAssetsMargin :
+            await attempt(async () => record(await this.read!("usdm", "/fapi/v1/multiAssetsMargin", signal)).multiAssetsMargin,
+              "Futures margin mode unavailable.");
+          snapshot.marginMode = mode === true ? "multi-asset" : mode === false ? "single-asset" : "unknown";
+          if (mode === false) {
+            const assets = rows(account.assets);
+            const usdt = assets.filter((row) => row.asset === "USDT");
+            if (usdt.length === 1) {
+              const spendable = Decimal.min(quantity(usdt[0]!.availableBalance, true), quantity(snapshot.availableMargin, true));
+              snapshot.availableUsdt = spendable.gte(0) ? spendable.toFixed() : null;
+            }
+          }
+          if (snapshot.availableUsdt === null) notes.push("A separate available USDT allocation could not be verified for this margin mode or balance.");
+          if (symbol) {
+            snapshot.commission = await attempt(async () => {
+              const fee = record(await this.read!("usdm", "/fapi/v1/commissionRate", signal, symbol));
+              if (fee.symbol !== symbol) throw new Error("Futures fee scope mismatch.");
+              return { symbol, standard: commissionRow({ maker: fee.makerCommissionRate, taker: fee.takerCommissionRate }),
+                special: null, tax: null, discount: null };
+            }, "Futures symbol commission unavailable.");
+            snapshot.bracket = await attempt(async () => futureBracket(await this.read!("usdm", "/fapi/v1/leverageBracket", signal, symbol), symbol),
+              "Futures symbol leverage brackets unavailable.");
+          } else {
+            notes.push("Select a USDⓈ-M contract on the Futures page to read symbol commission and leverage brackets.");
           }
         }
-        if (snapshot.availableUsdt === null) notes.push("A separate available USDT allocation could not be verified for this margin mode or balance.");
-        if (symbol) {
-          snapshot.commission = await attempt(async () => {
-            const fee = record(await this.read!("usdm", "/fapi/v1/commissionRate", signal, symbol));
-            if (fee.symbol !== symbol) throw new Error("Futures fee scope mismatch.");
-            return { symbol, standard: commissionRow({ maker: fee.makerCommissionRate, taker: fee.takerCommissionRate }),
-              special: null, tax: null, discount: null };
-          }, "Futures symbol commission unavailable.");
-          snapshot.bracket = await attempt(async () => futureBracket(await this.read!("usdm", "/fapi/v1/leverageBracket", signal, symbol), symbol),
-            "Futures symbol leverage brackets unavailable.");
-        } else {
-          notes.push("Select a USDⓈ-M contract on the Futures page to read symbol commission and leverage brackets.");
-        }
+        // Optional reads can time out without invalidating a successful account snapshot.
+        this.shutdown.signal.throwIfAborted();
+        this.current.set(product, { at, snapshot: { ...snapshot, notes }, issue: null });
+        this.issues.delete(product);
+      } catch (error) {
+        if (this.shutdown.signal.aborted) return;
+        applyBackoff(error);
+        const name = product === "spot" ? "Spot" : "USDⓈ-M";
+        const issue = `Binance ${name} account read failed after the read-only permission check passed. ${accountFailure(error,
+          "The returned account balances or position fields failed validation.")}`;
+        const previous = this.current.get(product);
+        if (previous) this.current.set(product, { ...previous, issue });
+        this.issues.set(product, issue);
       }
-      // Optional reads can time out without invalidating a successful account snapshot.
-      this.shutdown.signal.throwIfAborted();
-      this.current.set(product, { at, snapshot: { ...snapshot, notes }, issue: null });
-      this.issues.delete(product);
-    } catch (error) {
-      if (this.shutdown.signal.aborted) return;
-      applyBackoff(error);
-      const name = product === "spot" ? "Spot" : "USDⓈ-M";
-      const issue = `Binance ${name} account read failed after the read-only permission check passed. ${accountFailure(error,
-        "The returned account balances or position fields failed validation.")}`;
-      const previous = this.current.get(product);
-      if (previous) this.current.set(product, { ...previous, issue });
-      this.issues.set(product, issue);
+    } finally {
+      if (egressRejected && !this.shutdown.signal.aborted) await this.detectEgress("binance-2015");
     }
   }
 
   async close() {
     this.shutdown.abort();
-    await this.pending;
+    await Promise.allSettled([this.pending, this.diagnostic]);
     this.current.clear();
     this.issues.clear();
+    this.connectivity = null;
   }
 }

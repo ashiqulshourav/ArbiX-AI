@@ -1,7 +1,8 @@
 import { Decimal } from "decimal.js";
 import type { BinanceFuturesFee, TerminalInstrumentId } from "@arbix/shared-types";
 import type { PriceLevel } from "../orderbook/order-book.js";
-import type { FuturesRiskAndLeverageManager, FuturesRiskInput, FuturesRiskTier } from "../risk/futures-risk-and-leverage-manager.js";
+import type { FuturesRiskAndLeverageManager, FuturesRiskInput, FuturesRiskTier,
+  GuardedFuturesRiskEvidence } from "../risk/futures-risk-and-leverage-manager.js";
 
 export type FuturesSide = "LONG" | "SHORT";
 type Decision = Extract<ReturnType<FuturesRiskAndLeverageManager["evaluate"]>, { allowed: true }>;
@@ -35,6 +36,7 @@ export interface FuturesPlan {
   maxFundingRate: string;
   maxHoldingMs: number;
   evidence?: NonNullable<FuturesRiskInput["evidence"]> & { takerFee?: string };
+  research?: GuardedFuturesRiskEvidence & { quantityLimit: string; takerFee: string; targetNet: string };
   highApproval?: FuturesRiskInput["highApproval"];
 }
 export interface FuturesMarket {
@@ -70,6 +72,7 @@ export interface FuturesPosition {
   closedAt: number | null;
   nextFundingAt: number;
   exitReason: string | null;
+  research?: FuturesPlan["research"];
   terms: FuturesTerms;
   decision: Decision;
 }

@@ -1,10 +1,11 @@
 import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { MARKET_INTELLIGENCE_VERSION, regimeFrameAt, type BinanceCatalogueInstrument, type BinanceCataloguePage,
-  type BinanceInstrumentId, type IndicatorPeriods, type MarketCandles, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
+  type BinanceInstrumentId, type FuturesDataDiagnostic, type IndicatorPeriods, type MarketCandles, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
   type StructureOptions, type TerminalCandle, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
 import { OrderBook, type OrderBookSnapshot } from "../orderbook/order-book.js";
 import { BinanceChartData } from "./binance-chart-data.js";
+import { FuturesPublicError, futuresDiagnostic, readFuturesPublic } from "./futures-public-data.js";
 import { marketCandleIndex } from "./candle-window.js";
 import { classifyMarketRegime } from "./market-regime.js";
 import { summarizeMarketStructure } from "./market-structure.js";
@@ -16,10 +17,13 @@ import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 interface Options {
   publicReads?: boolean;
+  publicReadSignal?: () => AbortSignal | undefined;
   shadowReads?: boolean;
   request?: typeof fetch;
   charts?: BinanceChartData;
   sharedBook?: (instrument: BinanceCatalogueInstrument) => OrderBook | undefined;
+  sharedFunding?: (symbol: string) => Omit<NonNullable<MarketIntelligence["derivatives"]>, "openInterest"> | undefined;
+  guardedSpotSymbol?: string;
   openPositions?: () => readonly BinanceInstrumentId[];
   hasCapacity?: () => boolean;
 }
@@ -69,7 +73,7 @@ function demoTicker(row: BinanceCatalogueInstrument, now: number): MarketTicker 
 
 type Depth = { snapshot: OrderBookSnapshot | null; observedAt: number };
 
-function executableSample(row: BinanceCatalogueInstrument, snapshot: OrderBookSnapshot | null): string | null {
+function executableSample(row: BinanceCatalogueInstrument, snapshot: OrderBookSnapshot | null, budget = "20"): string | null {
   const { rules, fee } = row;
   const bid = snapshot?.bids[0]?.price, ask = snapshot?.asks[0]?.price;
   if (!bid || !ask || row.quoteAsset !== "USDT" || !fee || !rules.marketMinNotional) return null;
@@ -79,7 +83,7 @@ function executableSample(row: BinanceCatalogueInstrument, snapshot: OrderBookSn
     marketMaxQuantity: rules.marketMaxQuantity ?? undefined }]);
   if (!grid) return null;
   const cost = new Decimal(ask).mul("1.0003").mul(new Decimal(1).plus(fee.buyTaker));
-  const quantity = new Decimal(20).div(cost).div(grid.step).floor().mul(grid.step);
+  const quantity = new Decimal(budget).div(cost).div(grid.step).floor().mul(grid.step);
   return quantity.gte(grid.minimum) && (!grid.maximum || quantity.lte(grid.maximum)) &&
     quantity.mul(bid).gte(rules.marketMinNotional) &&
     (!rules.marketMaxNotional || quantity.mul(ask).lte(rules.marketMaxNotional)) ? quantity.toFixed() : null;
@@ -101,6 +105,7 @@ export class BinanceMarketIntelligence {
   private readonly attemptedTicker = new Map<TerminalProduct, number>();
   private readonly depth = new Map<BinanceInstrumentId, Depth>();
   private readonly derivatives = new Map<BinanceInstrumentId, NonNullable<MarketIntelligence["derivatives"]>>();
+  private readonly futuresIssues = new Map<string, FuturesDataDiagnostic>();
   private derivativesAllowedAt = 0;
   private readonly regimeOverview = new Map<BinanceInstrumentId, RegimeFrame>();
   private readonly request;
@@ -117,7 +122,8 @@ export class BinanceMarketIntelligence {
 
   private canRead(): boolean {
     return this.options.publicReads === true && this.catalogue.source === "cached" &&
-      !this.shutdown.signal.aborted && this.hasCapacity();
+      !this.shutdown.signal.aborted && (!this.options.publicReadSignal || this.options.publicReadSignal()?.aborted === false) &&
+      this.hasCapacity();
   }
 
   private run(key: string, work: () => Promise<void>, allowed = this.canRead()): Promise<void> {
@@ -247,9 +253,10 @@ export class BinanceMarketIntelligence {
         newDepth = depth;
       }
       if (this.canRead()) {
-        await this.charts.get(row.symbol, interval, Date.now(), this.shutdown.signal, row.product, false);
+        const signal = this.options.publicReadSignal?.() ?? this.shutdown.signal;
+        await this.charts.get(row.symbol, interval, Date.now(), signal, row.product, false);
         if (context && context !== interval && this.canRead()) {
-          await this.charts.get(row.symbol, context, Date.now(), this.shutdown.signal, row.product, false);
+          await this.charts.get(row.symbol, context, Date.now(), signal, row.product, false);
         }
         if (this.canRead()) await this.refreshDerivatives(row, Date.now());
       }
@@ -259,7 +266,10 @@ export class BinanceMarketIntelligence {
     const shared = this.options.sharedBook?.(row);
     const cachedDepth = this.depth.get(row.id);
     const snapshot = shared?.getSnapshot(MARKET_DEPTH_LEVELS) ?? cachedDepth?.snapshot ?? null;
-    const sample = quantity ?? executableSample(row, snapshot);
+    // The exchange lot minimum can be below the notional minimum for a screened contract.
+    const sample = row.capital ? row.capital.state === "compatible" ? row.capital.quantity : null :
+      row.product === "spot" && row.symbol === this.options.guardedSpotSymbol ? executableSample(row, snapshot, "12") :
+        quantity ?? executableSample(row, snapshot);
     const book = shared ? summarizeBook(snapshot, shared.getLastUpdatedAt() || asOf, asOf,
       "live", sample, SHARED_BOOK_MAX_AGE_MS)
       : summarizeBook(cachedDepth?.snapshot ?? null, cachedDepth?.observedAt ?? null, asOf,
@@ -268,10 +278,15 @@ export class BinanceMarketIntelligence {
     const higher = context ? summarizeCandles(contextCandles ? contextCandles.candles : [], context, asOf,
       contextCandles ? contextCandles.observedAt : null, contextCandles ? "cached" : "unavailable", periods) : undefined;
     const derivatives = this.derivatives.get(row.id);
+    const series = summarizeCandles(candles?.candles ?? [], interval, asOf, candles?.observedAt ?? null,
+      !candles ? "unavailable" : candles.candles === previous?.candles ? "cached" : "live", periods);
+    const candleIssue = this.charts.futuresIssue(row.symbol, interval) ??
+      (series.freshness === "stale" ? futuresDiagnostic(new FuturesPublicError("klines", "stale"), "klines", row.symbol, asOf) : undefined);
     return this.withAnalysis({ version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: this.ticker(row, asOf, false), book, openPosition,
       ...(derivatives && asOf - derivatives.observedAt < derivativesMaxAge && { derivatives }),
-      series: summarizeCandles(candles?.candles ?? [], interval, asOf, candles?.observedAt ?? null,
-        !candles ? "unavailable" : candles.candles === previous?.candles ? "cached" : "live", periods) }, asOf, regimeOptions, higher, structureSettings);
+      ...(row.product === "usdm" && { futuresDataIssues: [candleIssue, ...this.futuresIssues.values()]
+        .filter((issue): issue is FuturesDataDiagnostic => issue !== undefined && issue.symbol === row.symbol) }),
+      series }, asOf, regimeOptions, higher, structureSettings);
   }
 
   private withAnalysis(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: MarketCandles,
@@ -300,6 +315,11 @@ export class BinanceMarketIntelligence {
   }
 
   private async json(url: string, signal = this.shutdown.signal): Promise<unknown> {
+    if (this.options.publicReadSignal) {
+      const session = this.options.publicReadSignal();
+      if (!session || session.aborted) return null;
+      signal = AbortSignal.any([signal, session]);
+    }
     try {
       const response = await this.request(url, { redirect: "error",
         signal: AbortSignal.any([this.shutdown.signal, signal, AbortSignal.timeout(3_500)]) });
@@ -347,7 +367,8 @@ export class BinanceMarketIntelligence {
 
   private async readDepth(row: BinanceCatalogueInstrument, now: number, signal?: AbortSignal): Promise<Depth> {
     const params = new URLSearchParams({ symbol: row.symbol, limit: String(MARKET_DEPTH_LEVELS) });
-    const raw = data(await this.json(`${host(row.product)}/depth?${params}`, signal));
+    const raw = data(row.product === "usdm" ? await this.readMarketFutures("depth", row.symbol) :
+      await this.json(`${host(row.product)}/depth?${params}`, signal));
     const levels = (side: unknown) => Array.isArray(side) && side.length <= MARKET_DEPTH_LEVELS ? side.flatMap((level: unknown) =>
       Array.isArray(level) && positive(level[0]) && positive(level[1]) ? [{ price: level[0], quantity: level[1] }] : []) : undefined;
     const bids = levels(raw?.bids);
@@ -357,31 +378,78 @@ export class BinanceMarketIntelligence {
         asks.length !== (raw?.asks as unknown[]).length || typeof updateId !== "number" || !Number.isSafeInteger(updateId) || updateId < 0) {
       return { observedAt: now, snapshot: null };
     }
+    const observedAt = row.product === "usdm" ? raw?.T : now;
+    const checkedAt = Date.now();
+    if (typeof observedAt !== "number" || !Number.isSafeInteger(observedAt) || observedAt <= 0) {
+      this.recordFuturesIssue("depth", row.symbol, "invalid");
+      return { observedAt: now, snapshot: null };
+    }
+    if (row.product === "usdm" && (observedAt > checkedAt || checkedAt - observedAt >= REST_BOOK_MAX_AGE_MS)) {
+      this.recordFuturesIssue("depth", row.symbol, "stale");
+      return { observedAt: now, snapshot: null };
+    }
     const book = new OrderBook();
-    book.loadSnapshot({ updateId, bids, asks }, now);
-    return { observedAt: now, snapshot: book.getSnapshot(MARKET_DEPTH_LEVELS) };
+    book.loadSnapshot({ updateId, bids, asks }, observedAt);
+    return { observedAt, snapshot: book.getSnapshot(MARKET_DEPTH_LEVELS) };
   }
 
   private async refreshDerivatives(row: BinanceCatalogueInstrument, at: number) {
     if (row.product !== "usdm" || row.quoteAsset !== "USDT" || at < this.derivativesAllowedAt ||
         at - (this.derivatives.get(row.id)?.observedAt ?? -Infinity) < derivativesMaxAge) return;
     this.derivativesAllowedAt = at + 10_000;
-    const query = new URLSearchParams({ symbol: row.symbol });
-    const mark = data(await this.json(`${host("usdm")}/premiumIndex?${query}`));
+    const shared = this.options.sharedFunding?.(row.symbol);
+    const mark = shared && shared.observedAt <= at && at - shared.observedAt < derivativesMaxAge
+      ? { symbol: row.symbol, markPrice: shared.markPrice, lastFundingRate: shared.fundingRate,
+        nextFundingTime: shared.nextFundingAt, time: shared.observedAt }
+      : data(await this.readMarketFutures("premiumIndex", row.symbol));
     if (!mark || mark.symbol !== row.symbol || !positive(mark.markPrice) || typeof mark.lastFundingRate !== "string" ||
         !signedDecimal.test(mark.lastFundingRate) || new Decimal(mark.lastFundingRate).abs().gte(1) ||
         typeof mark.time !== "number" || !Number.isSafeInteger(mark.time) || mark.time <= 0 ||
         typeof mark.nextFundingTime !== "number" || !Number.isSafeInteger(mark.nextFundingTime) ||
-        mark.nextFundingTime <= at || this.shutdown.signal.aborted) return;
-    const interest = data(await this.json(`${host("usdm")}/openInterest?${query}`));
+        mark.nextFundingTime <= at || this.shutdown.signal.aborted) {
+      if (mark && !this.shutdown.signal.aborted) this.recordFuturesIssue("premiumIndex", row.symbol, "invalid");
+      return;
+    }
+    const interest = data(await this.readMarketFutures("openInterest", row.symbol));
     const now = Date.now();
     if (!interest || interest.symbol !== row.symbol || !positive(interest.openInterest) || typeof interest.time !== "number" ||
-        !Number.isSafeInteger(interest.time) || interest.time <= 0 || mark.time > now || interest.time > now || mark.nextFundingTime <= now) return;
+        !Number.isSafeInteger(interest.time) || interest.time <= 0) {
+      if (interest && !this.shutdown.signal.aborted) this.recordFuturesIssue("openInterest", row.symbol, "invalid");
+      return;
+    }
     const observedAt = Math.min(mark.time, interest.time);
-    if (now - observedAt >= derivativesMaxAge) return;
+    if (mark.time > now || now - mark.time >= derivativesMaxAge || mark.nextFundingTime <= now) {
+      this.recordFuturesIssue("premiumIndex", row.symbol, "stale"); return;
+    }
+    if (interest.time > now || now - interest.time >= derivativesMaxAge) {
+      this.recordFuturesIssue("openInterest", row.symbol, "stale"); return;
+    }
     if (!this.derivatives.has(row.id) && this.derivatives.size >= depthCacheLimit) this.derivatives.delete(this.derivatives.keys().next().value!);
     this.derivatives.set(row.id, { markPrice: mark.markPrice, fundingRate: mark.lastFundingRate,
       nextFundingAt: mark.nextFundingTime, openInterest: interest.openInterest, observedAt });
+  }
+
+  private recordFuturesIssue(endpoint: "depth" | "premiumIndex" | "openInterest", symbol: string, failure: FuturesDataDiagnostic["failure"],
+    error = new FuturesPublicError(endpoint, failure)) {
+    const key = `${endpoint}:${symbol}`;
+    this.futuresIssues.delete(key);
+    this.futuresIssues.set(key, futuresDiagnostic(error, endpoint, symbol));
+    if (this.futuresIssues.size > 3 * depthCacheLimit) this.futuresIssues.delete(this.futuresIssues.keys().next().value!);
+  }
+
+  private async readMarketFutures(endpoint: "depth" | "premiumIndex" | "openInterest", symbol: string) {
+    const session = this.options.publicReadSignal?.();
+    if (this.options.publicReadSignal && !session) return undefined;
+    const signal = session ? AbortSignal.any([session, this.shutdown.signal]) : this.shutdown.signal;
+    try {
+      const response = await readFuturesPublic(this.request, endpoint, endpoint === "depth" ? { symbol, limit: String(MARKET_DEPTH_LEVELS) } : { symbol }, signal);
+      this.futuresIssues.delete(`${endpoint}:${symbol}`);
+      if (!data(response)) this.recordFuturesIssue(endpoint, symbol, "invalid");
+      return response;
+    } catch (error) {
+      if (!signal.aborted && error instanceof FuturesPublicError) this.recordFuturesIssue(endpoint, symbol, error.failure, error);
+      return undefined;
+    }
   }
 
   private demoCandles(row: BinanceCatalogueInstrument, interval: TerminalInterval, now: number) {

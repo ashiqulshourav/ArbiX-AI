@@ -45,6 +45,7 @@ interface SpotOptions {
   onSample?: (now: number) => void;
   researchEntries?: ResearchWorkspace["approvedSpot"];
   guardedResearch?: () => { receipt: string; sha256: string } | undefined;
+  integratedResearch?: boolean;
   researchManaged?: ResearchWorkspace["managesSpot"];
   researchDecision?: (key: string, id: BinanceInstrumentId, now: number, interval: TerminalInterval) => ReturnType<ResearchWorkspace["paperDecision"]>;
   sessionEntry?: (now: number) => string | null;
@@ -278,7 +279,8 @@ export class SpotPaperRuntime {
       }
       if (!features || !market || this.mode !== "running" || this.draining || !this.options.automation ||
           !this.options.resourceAvailable?.() || performance.now() - this.rulesAt > MARKET_METADATA_MAX_AGE_MS) return;
-      const strategyLabel = this.options.guardedResearch ? "Breakout v1" : "Spot trend following";
+      const strategyLabel = this.options.integratedResearch ? "Integrated guarded research" :
+        this.options.guardedResearch ? "Breakout v1" : "Spot trend following";
       watch("BUY", null, strategyLabel, null, "No configured strategy accepted this observation.");
       const fee = this.options.fees("binance", symbol);
       if (!fee) {

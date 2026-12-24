@@ -7,10 +7,12 @@ import { futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
 import { closePnl, paperAmount, positionCollateral, sideSign, type FundingReceipt, type FuturesFill, type FuturesPosition } from "./futures-paper-model.js";
 
 const applicationId = 1_095_918_170;
-export function openFuturesPaperDatabase(path: string) {
-  return new EngineDatabase({ path, schema: { applicationId, migrations: [{
+const guardedApplicationId = 1_095_918_173;
+export function openFuturesPaperDatabase(path: string, guardedResearch = false) {
+  const id = guardedResearch ? guardedApplicationId : applicationId;
+  return new EngineDatabase({ path, schema: { applicationId: id, migrations: [{
     version: 1, name: "isolated_futures_paper", up(db) {
-      db.pragma(`application_id = ${applicationId}`);
+      db.pragma(`application_id = ${id}`);
       db.exec(`
         CREATE TABLE futures_account (id INTEGER PRIMARY KEY CHECK(id = 1), payload TEXT NOT NULL CHECK(json_valid(payload))) STRICT;
         CREATE TABLE futures_positions (
@@ -44,8 +46,11 @@ type Receipt = {
 };
 
 export class FuturesPaperLedger {
+  private readonly guardedResearch: boolean;
   constructor(readonly database: EngineDatabase, budget: string) {
     const verified = validateMaximumSafetyCapitalLimit(budget).toFixed();
+    this.guardedResearch = this.db.pragma("application_id", { simple: true }) === guardedApplicationId;
+    if (this.guardedResearch && verified !== "20") throw new Error("Guarded Futures ledger requires exactly 20 USDT.");
     const initial: Account = { budget: verified, wallet: verified, realized: "0", fees: "0", funding: "0", control: "stopped" };
     this.db.prepare("INSERT OR IGNORE INTO futures_account VALUES(1, ?)").run(JSON.stringify(initial));
     const state = this.account();
@@ -56,6 +61,7 @@ export class FuturesPaperLedger {
     this.reconcileReceipts(state);
     let reserved = new Decimal(0);
     for (const position of this.openPositions()) {
+      this.verifyResearch(position);
       if (paperAmount(position.quantity).lte(0) || paperAmount(position.initialMargin).lte(0) ||
           paperAmount(position.exitReserve).lt(0) || position.closedAt !== null ||
           position.decision.audit.stopProtectionId !== position.planId || position.decision.audit.stopPrice !== position.stop ||
@@ -77,8 +83,10 @@ export class FuturesPaperLedger {
     type Totals = { quantity: Decimal; entry: boolean; net: Decimal; fees: Decimal; fundingAt: number | null };
     const totals = new Map<number, Totals>();
     let realized = new Decimal(0), fees = new Decimal(0), funding = new Decimal(0);
-    for (const row of this.db.prepare("SELECT position_id,at,kind,quantity,net,fee FROM futures_receipts ORDER BY rowid")
-      .iterate() as Iterable<{ position_id: number; at: number; kind: Receipt["kind"]; quantity: string; net: string; fee: string }>) {
+    const evidence = this.guardedResearch ? "evidence" : "NULL AS evidence";
+    for (const row of this.db.prepare(`SELECT position_id,at,kind,quantity,net,fee,${evidence} FROM futures_receipts ORDER BY rowid`)
+      .iterate() as Iterable<{ position_id: number; at: number; kind: Receipt["kind"]; quantity: string; net: string; fee: string; evidence: string | null }>) {
+      if (row.kind !== "funding") this.verifyDepthEvidence(row.evidence, row.at);
       const sum = totals.get(row.position_id) ?? { quantity: new Decimal(0), entry: false,
         net: new Decimal(0), fees: new Decimal(0), fundingAt: null };
       const quantity = paperAmount(row.quantity);
@@ -104,6 +112,7 @@ export class FuturesPaperLedger {
     }
     for (const row of this.db.prepare("SELECT id,payload,open FROM futures_positions").iterate() as Iterable<{ id: number; payload: string; open: number }>) {
       const position = this.unpack(row);
+      this.verifyResearch(position);
       const sum = totals.get(row.id);
       if (!sum || !sum.quantity.eq(position.quantity) || !sum.net.eq(position.realized) || !sum.fees.eq(position.fees) ||
           !!row.open !== sum.quantity.gt(0) || (position.closedAt === null) !== !!row.open ||
@@ -183,7 +192,29 @@ export class FuturesPaperLedger {
       funding: new Decimal(account.funding).plus(funding).toFixed() });
   }
 
-  enter(next: Omit<FuturesPosition, "id">, fill: FuturesFill, fee: Decimal): FuturesPosition {
+  private verifyResearch(position: Omit<FuturesPosition, "id">) {
+    const research = position.research;
+    if (this.guardedResearch !== !!research || research && (!position.planId.startsWith("guarded:") ||
+      position.decision.leverage !== 1 || position.decision.tier !== "NORMAL" || !position.terms.feeEvidence ||
+      research.kind !== "guarded-paper-research" || research.version !== "guarded-paper-research-v1" || research.takerFee !== position.terms.fee ||
+      research.confirmedAt > research.observedAt || research.observedAt > position.enteredAt ||
+      research.expiresAt <= position.enteredAt || !paperAmount(research.targetNet).gt(0))) {
+      throw new Error("Futures research evidence does not match its ledger profile.");
+    }
+  }
+
+  private verifyDepthEvidence(evidence: string | null | undefined, at: number) {
+    if (!this.guardedResearch) return;
+    const depth = evidence && evidence.length <= 16_384 ? JSON.parse(evidence) as { depthAt?: number; mark?: string; levels?: unknown[] } : null;
+    if (!depth || !Number.isSafeInteger(depth.depthAt) || depth.depthAt! > at || at - depth.depthAt! > 5_000 ||
+        !Array.isArray(depth.levels) || !depth.levels.length || depth.levels.length > 20 || !paperAmount(depth.mark).gt(0)) {
+      throw new Error("Guarded Futures fill requires timely executable book evidence.");
+    }
+  }
+
+  enter(next: Omit<FuturesPosition, "id">, fill: FuturesFill, fee: Decimal, evidence?: string): FuturesPosition {
+    this.verifyResearch(next);
+    this.verifyDepthEvidence(evidence, next.enteredAt);
     return this.db.transaction(() => {
       const account = this.account();
       if (account.control !== "armed") throw new Error("Futures entry requires an armed session.");
@@ -195,7 +226,7 @@ export class FuturesPaperLedger {
         .run(next.planId, next.symbol, JSON.stringify(next));
       const id = Number(inserted.lastInsertRowid);
       this.writeReceipt(id, { key: `entry:${next.planId}`, at: next.enteredAt, kind: "entry", quantity: next.quantity,
-        price: fill.price.toFixed(), fee: fee.toFixed(), net: fee.neg().toFixed() });
+        price: fill.price.toFixed(), fee: fee.toFixed(), net: fee.neg().toFixed(), evidence });
       this.accountDelta(account, fee.neg(), fee);
       return { ...next, id };
     }).immediate();
@@ -231,7 +262,8 @@ export class FuturesPaperLedger {
     }).immediate();
   }
 
-  reduce(id: number, fill: FuturesFill, at: number, revision: string, liquidation: boolean): FuturesPosition {
+  reduce(id: number, fill: FuturesFill, at: number, revision: string, liquidation: boolean, evidence?: string): FuturesPosition {
+    this.verifyDepthEvidence(evidence, at);
     return this.db.transaction(() => {
       const position = this.position(id);
       if (!position || position.closedAt !== null || !position.exitReason || at >= position.nextFundingAt ||
@@ -252,7 +284,7 @@ export class FuturesPaperLedger {
         fees: new Decimal(position.fees).plus(fee).toFixed(), realized: new Decimal(position.realized).plus(net).toFixed() };
       this.writeReceipt(id, { key: `reduce:${id}:${revision}`, at, kind: liquidation ? "liquidation" : "exit",
         quantity: fill.quantity.toFixed(), net: net.toFixed(), fee: fee.toFixed(), price: fill.price.toFixed(),
-        closedPnl: remaining.isZero() ? next.realized : undefined, evidence: position.exitReason });
+        closedPnl: remaining.isZero() ? next.realized : undefined, evidence: evidence ?? position.exitReason });
       this.replace(next);
       this.accountDelta(this.account(), net, fee);
       return next;

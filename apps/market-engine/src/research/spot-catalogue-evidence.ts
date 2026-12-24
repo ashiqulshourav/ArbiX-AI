@@ -7,6 +7,7 @@ import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
 import { paperTakerRate } from "../config/trading-fees.js";
 import { createBinanceCatalogue } from "../market/binance-catalogue.js";
 import { MARKET_METADATA_MAX_AGE_MS } from "../market/market-rule-metadata.js";
+import { normalizeBinanceSpotMarkets } from "../market/market-discovery.js";
 import { REST_BOOK_MAX_AGE_MS, spreadMetrics } from "../market/market-features.js";
 import { amount, integer, limited, object } from "./research-input.js";
 
@@ -103,6 +104,6 @@ export async function captureSpotCatalogue(directory: string, signal: AbortSigna
   await writeFile(snapshotPath, JSON.stringify(snapshot, null, 2), { flag: "wx" });
   signal.throwIfAborted();
   const expiresAt = rules.observedAt + MARKET_METADATA_MAX_AGE_MS;
-  return { catalogue, snapshotPath, receiptPath, expiresAt, results,
+  return { catalogue, snapshotPath, receiptPath, expiresAt, results, markets: normalizeBinanceSpotMarkets(rules.body),
     evidence: { receipt: basename(receiptPath), sha256: createHash("sha256").update(raw).digest("hex") } };
 }

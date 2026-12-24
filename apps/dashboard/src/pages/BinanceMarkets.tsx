@@ -1,3 +1,4 @@
+import { FuturesCapital } from "./FuturesCapital";
 import { useCallback, useEffect, useState } from "react";
 import {
   BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_SEARCH_LIMIT,
@@ -59,7 +60,7 @@ export function BinanceMarkets({ catalogueRevision = 0 }: { catalogueRevision?: 
   }, [query, refreshQuery, catalogueRevision]);
   const data = result?.query === query ? result.data : undefined;
   const error = result?.query === query ? result.error : undefined;
-  const regimeNow = useMarketEvidenceClock(data?.rows.map((row) => row.regime) ?? []);
+  const regimeNow = useMarketEvidenceClock(data?.rows.flatMap((row) => [row.regime, { expiresAt: row.capital?.expiresAt ?? null }]) ?? []);
   const setFilter = (filter: Partial<BinanceCatalogueQuery>) => setQuery((previous) => ({ ...previous, ...filter, page: 1 }));
   const lastPage = Math.max(1, Math.ceil((data?.total ?? 0) / BINANCE_CATALOGUE_PAGE_SIZE));
   const selected = data?.rows.find(({ id }) => id === selectedId);
@@ -100,7 +101,7 @@ export function BinanceMarkets({ catalogueRevision = 0 }: { catalogueRevision?: 
             <th>Regime</th><th>Trading status</th><th>Price tick</th><th>Quantity step</th>
             <th>Market minimum</th><th>Fee evidence</th><th>Eligibility</th></tr></thead>
           <tbody>{data.rows.map(({ id, product, symbol, baseAsset, quoteAsset, tradingStatus, contractType, marginAsset, orderTypes,
-            rules, fee, market, regime, reasons: rejection }) => <tr key={id}>
+            rules, fee, market, regime, capital, reasons: rejection }) => <tr key={id}>
             <td><button type="button" className="terminal-instrument" onClick={() => setSelectedId(id)} aria-pressed={id === selectedId}
               aria-label={`${symbol} ${productLabel[product]} market details`}><strong>{symbol}</strong></button>
               <small>{productLabel[product]} · {baseAsset}/{quoteAsset}</small>
@@ -128,6 +129,7 @@ export function BinanceMarkets({ catalogueRevision = 0 }: { catalogueRevision?: 
             <td>{fee ? <><span>{fee.source}</span><small>Buy {fee.buyTaker} / Sell {fee.sellTaker} taker rate</small></> : "Unavailable"}</td>
             <td><StatusBadge tone={rejection.length ? "warning" : "positive"}>{rejection.length ? "Rejected" : "Eligible"}</StatusBadge>
               {!!rejection.length && <ul>{rejection.map((reason) => <li key={reason}>{reasons[reason]}</li>)}</ul>}
+              {product === "usdm" && <FuturesCapital screen={capital} now={regimeNow} />}
             </td>
           </tr>)}</tbody>
         </table></div>}

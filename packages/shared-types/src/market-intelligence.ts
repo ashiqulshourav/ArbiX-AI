@@ -1,3 +1,4 @@
+import type { FuturesDataDiagnostic } from "./futures-observation.js";
 import type { BinanceInstrumentId } from "./binance-catalogue.js";
 import type { TerminalCandle, TerminalInterval } from "./terminal.js";
 import type { TechnicalIndicators } from "./technical-indicators.js";
@@ -48,6 +49,7 @@ export interface MarketCandles extends MarketObservation {
 }
 
 export interface MarketIntelligence {
+  futuresDataIssues?: readonly FuturesDataDiagnostic[];
   version: typeof MARKET_INTELLIGENCE_VERSION;
   id: BinanceInstrumentId;
   ticker: MarketTicker | null;

@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalInterval, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
+import { RESEARCH_STRATEGIES, TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalInterval, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
 import { fillPage, paperPerformance, utcDayStart } from "../portfolio/paper-performance.js";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
@@ -11,6 +11,7 @@ import { guardedSpotScope } from "../research/guarded-spot-profile.js";
 
 const applicationId = 1_095_918_169;
 const researchApplicationId = 1_095_918_171;
+const integratedApplicationId = 1_095_918_172;
 const spotSchema = (applicationId: number) => ({ applicationId, migrations: [{
   version: 1, name: "spot_paper_positions", up(database: EngineDatabase["connection"]) {
     database.pragma(`application_id = ${applicationId}`);
@@ -53,6 +54,8 @@ researchSchema.migrations.push({ version: 4, name: "guarded_spot_fill_evidence",
     payload TEXT NOT NULL CHECK(json_valid(payload))
   ) STRICT;`);
 } });
+const integratedSchema = spotSchema(integratedApplicationId);
+integratedSchema.migrations.push(researchSchema.migrations.at(-1)!);
 
 export interface SpotPosition {
   id: number;
@@ -103,9 +106,9 @@ function exitAmounts(base: string, before: Decimal, basis: Decimal, fill: Pick<S
   return { remaining, proceeds, basisUsed };
 }
 
-export function openSpotPaperDatabase(path: string, research = false): EngineDatabase {
+export function openSpotPaperDatabase(path: string, research: boolean | "integrated" = false): EngineDatabase {
   if (!path.trim() || path.trim() === ":memory:") throw new Error("Spot paper requires an isolated file-backed ledger.");
-  return new EngineDatabase({ path, schema: research ? researchSchema : schema });
+  return new EngineDatabase({ path, schema: research === "integrated" ? integratedSchema : research ? researchSchema : schema });
 }
 
 export class SpotPaperLedger {
@@ -117,10 +120,13 @@ export class SpotPaperLedger {
   private closedCount = 0;
   private closedNet = new Decimal(0);
   private readonly research: boolean;
+  private readonly integrated: boolean;
 
   constructor(private readonly database: EngineDatabase, budget: string, readOnly = false) {
     const amount = validateMaximumSafetyCapitalLimit(budget).toFixed();
-    this.research = database.connection.pragma("application_id", { simple: true }) === researchApplicationId;
+    const identity = database.connection.pragma("application_id", { simple: true });
+    this.integrated = identity === integratedApplicationId;
+    this.research = this.integrated || identity === researchApplicationId;
     if (this.research && amount !== guardedSpotScope.budget) throw new Error("Guarded research ledger requires exactly 20 USDT.");
     const existing = database.connection.prepare("SELECT budget, cash, realized, fees, control FROM spot_account").get() as SpotState | undefined;
     if (!existing && readOnly) throw new Error("Spot paper ledger has no existing account to preview.");
@@ -239,8 +245,11 @@ export class SpotPaperLedger {
 
   private verifyResearchPosition(position: Omit<SpotPosition, "id">): void {
     const evidence = position.guardedResearch;
+    const scoped = this.integrated ? /^[A-Z0-9]{1,16}\/USDT$/.test(position.symbol) &&
+      RESEARCH_STRATEGIES.some((strategy) => position.strategyId === `research:${strategy}@1`) :
+      position.symbol === guardedSpotScope.symbol && position.strategyId === "research:breakout@1";
     if (this.research !== Boolean(evidence) || (!this.research && position.dust) || (this.research && (
-      position.symbol !== guardedSpotScope.symbol || position.strategyId !== "research:breakout@1" ||
+      !scoped ||
       position.strategyVersion !== "1" || position.researchInterval !== "1m" ||
       !Number.isSafeInteger(position.researchAt) || position.researchAt! > position.enteredAt || position.researchAt! <= 0 ||
       !evidence || !/^spot-catalogue-[\dTZ-]+\.receipts\.json$/.test(evidence.receipt) ||

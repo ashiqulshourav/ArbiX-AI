@@ -7,6 +7,7 @@ import { BinanceChartData } from "./binance-chart-data.js";
 import { BinanceMarketIntelligence, marketDepthSelection } from "./binance-market-intelligence.js";
 import { marketCandleStart, summarizeBook, summarizeCandles } from "./market-features.js";
 import { OrderBook } from "../orderbook/order-book.js";
+import { loadFuturesFees } from "../config/futures-fees.js";
 
 const now = Date.UTC(2026, 11, 22, 12, 0, 1);
 const base = { symbol: "LTCUSDC", baseAsset: "LTC", quoteAsset: "USDC", status: "TRADING" };
@@ -28,6 +29,55 @@ function candle(interval: TerminalInterval, offset: number, close: string) {
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("uses the shared Futures mark and depth without requesting their REST endpoints again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const symbol = "SOLUSDT", id = "binance:usdm:SOLUSDT";
+  const futures = createBinanceCatalogue({ source: "cached", snapshot: { usdm: { observedAt: now, exchangeInfo: {
+    symbols: [{ symbol, baseAsset: "SOL", quoteAsset: "USDT", marginAsset: "USDT", status: "TRADING", contractType: "PERPETUAL" }],
+  } } } });
+  const book = new OrderBook();
+  book.loadSnapshot({ updateId: 1, bids, asks }, now);
+  const request = vi.fn<typeof fetch>(async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/openInterest")) return Response.json({ symbol, time: now, openInterest: "15000" });
+    if (!path.endsWith("/klines")) throw new Error(`Unexpected request ${path}`);
+    const bar = candle("1m", -1, "100");
+    return Response.json([[bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime]]);
+  });
+  const service = new BinanceMarketIntelligence(futures, { publicReads: true, request, sharedBook: () => book,
+    hasCapacity: () => true, sharedFunding: () => ({ markPrice: "100", fundingRate: "0.0001", nextFundingAt: now + 60_000, observedAt: now }) });
+  try {
+    expect(await service.detail(id, "1m")).toMatchObject({ book: { bestBid: "99" },
+      derivatives: { markPrice: "100", fundingRate: "0.0001", openInterest: "15000", observedAt: now } });
+    expect(request.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(["/fapi/v1/klines", "/fapi/v1/openInterest"]);
+  } finally { await service.close(); }
+});
+it("uses the screened legal Futures quantity when the minimum lot is below minimum notional", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const symbol = "XAUTUSDT";
+  const id = "binance:usdm:XAUTUSDT";
+  const snapshot = { usdm: { observedAt: now, exchangeInfo: { symbols: [{
+    symbol, baseAsset: "XAUT", quoteAsset: "USDT", marginAsset: "USDT", status: "TRADING", contractType: "PERPETUAL",
+    orderTypes: ["MARKET"], filters: [{ filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "200000", tickSize: "0.01" },
+      ...["LOT_SIZE", "MARKET_LOT_SIZE"].map((filterType) => ({ filterType, minQty: "0.001", maxQty: "200", stepSize: "0.001" })),
+      { filterType: "MIN_NOTIONAL", notional: "5" }],
+  }] } }, futuresCapital: { [symbol]: { observedAt: now, bookAt: now, markAt: now, tickerAt: now, nextFundingAt: now + 600_000,
+    bid: "3590.19", ask: "3590.20", bidQty: "1", askQty: "1", mark: "3590.20", funding: "0.00005",
+    quoteVolume: "23800000", high: "3599.20", low: "3555.71" } } };
+  const catalogue = createBinanceCatalogue({ source: "cached", snapshot }, loadFuturesFees("standard-estimate"));
+  const shared = new OrderBook();
+  shared.loadSnapshot({ updateId: 1, bids: [{ price: "3590.19", quantity: "1" }],
+    asks: [{ price: "3590.20", quantity: "1" }] }, now);
+  const service = new BinanceMarketIntelligence(catalogue, { sharedBook: () => shared });
+  try {
+    expect(await service.detail(id, "1m")).toMatchObject({ book: { sampleQuantity: "0.002", freshness: "fresh" } });
+    vi.setSystemTime(now + 300_001);
+    expect(await service.detail(id, "1m")).toMatchObject({ book: { sampleQuantity: null, freshness: "stale" } });
+  } finally { await service.close(); }
+});
 
 it("tracks forming candles, UTC weeks and calendar months in all timeframes", () => {
   for (const interval of TERMINAL_INTERVALS) {
@@ -69,7 +119,7 @@ it("uses two independent product ticker batches, bounds selected reads and reuse
     const futures = url.pathname.startsWith("/fapi");
     if (url.pathname.endsWith("/ticker/24hr")) return Response.json([{ symbol: "LTCUSDC",
       lastPrice: futures ? "101" : "100", quoteVolume: "55", priceChangePercent: "-1.2", closeTime: now }]);
-    if (url.pathname.endsWith("/depth")) return Response.json({ lastUpdateId: 2, bids: rawBids, asks: rawAsks });
+    if (url.pathname.endsWith("/depth")) return Response.json({ lastUpdateId: 2, T: Date.now(), bids: rawBids, asks: rawAsks });
     const bars = [-2, -1, 0].map((offset) => candle("1h", offset, "100"));
     return Response.json(bars.map((bar) => [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime]));
   });

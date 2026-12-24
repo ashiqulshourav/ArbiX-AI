@@ -9,6 +9,11 @@ export function terminalLaunchEnvironment(environment: NodeJS.ProcessEnv, fixtur
     ARBIX_BINANCE_CATALOGUE_PATH: undefined, ARBIX_MARKET_INTELLIGENCE_PUBLIC: "0" };
 }
 
+export function binanceAccountReadAllowed(environment: NodeJS.ProcessEnv, packaged: boolean): boolean {
+  return !packaged && !readOnlyPreviewEnabled(environment) && !environment.ARBIX_GUARDED_SPOT_RESEARCH_DIR &&
+    !environment.ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR && !environment.ARBIX_RESEARCH_SHADOW_DIR;
+}
+
 export function assertTerminalProductEnvironment(environment: NodeJS.ProcessEnv): void {
   if (environment.ARBIX_LIVE_TRADING !== undefined && environment.ARBIX_LIVE_TRADING !== "0") {
     throw new Error("Live trading is locked in this build. Use paper profiles only.");

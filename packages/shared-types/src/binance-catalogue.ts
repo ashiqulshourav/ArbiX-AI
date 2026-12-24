@@ -1,6 +1,7 @@
 import type { TerminalProduct } from "./terminal.js";
 import type { MarketTicker } from "./market-intelligence.js";
 import type { RegimeFrame } from "./market-regime.js";
+import type { FuturesCapitalScreen } from "./futures-observation.js";
 
 export type BinanceInstrumentId = `binance:${TerminalProduct}:${string}`;
 
@@ -48,6 +49,7 @@ export interface BinanceCatalogueInstrument {
   reasons: readonly BinanceCatalogueReason[];
   market?: MarketTicker;
   regime?: RegimeFrame;
+  capital?: FuturesCapitalScreen;
 }
 
 export interface BinanceCataloguePage {

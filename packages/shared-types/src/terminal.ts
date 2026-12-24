@@ -1,3 +1,4 @@
+import type { FuturesCapitalScreen, FuturesDataDiagnostic } from "./futures-observation.js";
 import type { TechnicalIndicators } from "./technical-indicators.js";
 import type { ResearchHomeSummary, ShadowPosition } from "./strategy-research.js";
 
@@ -159,6 +160,14 @@ export type BinanceAccountSnapshot = ({ product: "spot"; assets: readonly { asse
       initialMargin: string; maintenanceMargin: string; isolatedWallet: string; unrealizedPnl: string }[];
     bracket: BinanceAccountBracket | null }) & { availableUsdt: string | null; commission: BinanceAccountCommission | null; notes: readonly string[] };
 
+export interface BinanceConnectivityDiagnostic {
+  trigger: "operator" | "binance-2015";
+  egressIp: string | null;
+  checkedAt: number;
+  issue: string | null;
+  warning: string;
+}
+
 export interface BinanceReadOnlyAccountView {
   product: TerminalProduct;
   refreshEnabled: boolean;
@@ -167,6 +176,7 @@ export interface BinanceReadOnlyAccountView {
   observedAt: number | null;
   expiresAt: number | null;
   snapshot: BinanceAccountSnapshot | null;
+  connectivity: BinanceConnectivityDiagnostic | null;
   executionEligible: false;
   futuresPaperFee?: BinanceFuturesFee | null;
   futuresFallbackFee?: BinanceFuturesFee | null;
@@ -185,6 +195,9 @@ export interface PaperOperatorSettingsView {
 }
 
 export interface TerminalPaperControl {
+  observationSymbol?: string;
+  marketDataIssue?: FuturesDataDiagnostic;
+  marketDataRecovering?: boolean;
   mode: "stopped" | "starting" | "running" | "recovering";
   readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;
   canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
@@ -205,7 +218,7 @@ export interface TradingSessionView {
   canRecover: boolean;
   canReset: boolean;
   limits?: { maxMinutes: number | null; maxEntries: number | null };
-  research?: { maxMinutes: number; maxEntries: number; closed: number; net: string; dustBtc: string };
+  research?: { maxMinutes: number; maxEntries: number; closed: number; net: string; dustBtc: string; integrated?: boolean };
 }
 
 export interface TerminalOpportunity {
@@ -233,6 +246,7 @@ export interface TerminalPaperOverview {
 }
 
 export interface TerminalProjection {
+  futuresCapital?: FuturesCapitalScreen;
   source: "fixture" | "spot-paper" | "portfolio-paper";
   asOf: number;
   spot: TerminalAccountProjection | null;

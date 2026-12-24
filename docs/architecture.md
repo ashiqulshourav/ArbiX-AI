@@ -4,6 +4,8 @@ ArbiX-AI is a Binance-only Spot and USDⓈ-M Futures trading ecosystem under dev
 
 ## Workspace and process boundaries
 
+The integrated Development profile gives guarded Spot and Futures distinct SQLite identities. The existing `PaperSession` owns the shared deadline, entry quota and resource guard. The research workspace traverses reviewed catalogue pages and details one scoped or shortlisted instrument per screen tick, prioritizing open positions. Shared books and the portfolio candle cache feed strategy and dashboard projections. Market detail consumes a fresh sampled Futures mark when available and uses the captured Spot rules for guarded preflight discovery. The single on-demand health projection reports engine RSS and host RAM and CPU. [Integrated workflow](TRADING_SESSION_RUNBOOK.md#integrated-guarded-spot-and-futures-research)
+
 | Package | Technology and responsibility | Entry points |
 | --- | --- | --- |
 | `apps/market-engine` | Node.js, TypeScript, tsx, Fastify, ws, Decimal.js, and better-sqlite3. It owns public data ingestion, paper execution, accounting, and runtime controls. | [API server](../apps/market-engine/src/api/server.ts) · [Package scripts](../apps/market-engine/package.json) |

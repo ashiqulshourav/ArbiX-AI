@@ -1,5 +1,42 @@
 # Unified trading session
 
+## Integrated guarded Spot and Futures research
+
+This Development-only profile requires a dedicated input directory and explicit manual Start. It opens `integrated-spot.sqlite` and `integrated-futures.sqlite` with independent schema identities and 20 simulated USDT each. The USD 50 combined exposure cap, lower operator limits, fee-inclusive reservations, SL/TP and recovery all apply. The initial scope enrolls one supported Spot USDT pair and one USDⓈ-M USDT perpetual, with Futures at NORMAL and 1×. The two products share a maximum of **one entry** and at most **three minutes** of admission. After the entry limit or deadline, the existing drain manages remaining exposure. Spot SELL is an inventory exit. Neither ledger creates strategy approval or live authorization.
+
+### Review inputs before launching
+
+1. Confirm the original launcher has closed and the host has stable headroom above 1.5 GiB. The previous XAUTUSDT observation reached the RAM threshold. Check Windows Task Manager and use **Read resource usage** on Home for an on-demand host and engine sample after launch. Use the browser task manager for the ArbiX tab's memory footprint, with browser overhead understood as shared. The API does not report browser RAM. Stop New Entries for sustained CPU above 85% for ten seconds, available RAM below 1.5 GiB, or noticeable PC lag. The runtime uses the existing session cadence for RAM and CPU guards.
+2. In a new Development folder, refresh the public Futures capital shortlist and select a liquid contract that fits fee-inclusive 1× sizing under a 20 USDT budget. For XAUTUSDT or any alternative, use a fresh source for the specific contract's margin tier and funding cadence. Confirm the tier covers the modeled notional and review its applicability to the paper calculation. Keep account inspection separate and close the viewer. Prior account observations and published standard fee estimates have different provenance. [Capital shortlist and account review](FUTURES_PAPER_RUNBOOK.md#refresh-a-capital-screened-observation) · [Fee provenance](FUTURES_PAPER_RUNBOOK.md#futures-paper-and-replay-fees)
+3. Place `catalogue.json` and `futures-research.json` in the dedicated directory. The catalogue contains fresh authoritative exchange rules, capital screening data and independently reviewed liquidity, fee and resource evidence for eligible research instruments. A raw observation export intentionally denies enrollment. The selected Futures contract must pass the existing catalogue and operator policy checks. The Futures manifest uses `version: 1`, `plans: []`, exactly one matching `terms` row with `symbol`, `source`, `observedAt`, `maxNotional`, `maintenance`, `maxLeverage` and `fundingIntervalHours`, and an explicit `guardedMaxFundingRate` decimal from zero through `0.0015`. Record the source and review date for the actual bracket and cadence. Keep the session parked when evidence is missing, stale or inapplicable. Use the same scope and files for an existing session's reduce-only recovery. [Futures terms schema](FUTURES_PAPER_RUNBOOK.md#configuration)
+4. Spot uses the existing explicitly selected regular fee estimate. Select a pair covered by that configuration, initially BTC or ETH. On manual Start the runtime captures the Spot rules, depth and turnover receipt before opening product feeds and checks the remaining Futures preflight. An optional existing `ARBIX_RESEARCH_CONFIG` supplies verified local news evidence. Remote news refresh is off in this profile.
+
+### Launch and supervise
+
+After the inputs pass review, start in a clean PowerShell at the Development checkout. The example uses BTC and XAUT only if both pass the current checks. Run the dashboard preparation command without `--verify` once if verification reports a stale or missing bundle, then verify it again. Keep both existing ledger paths untouched.
+
+```powershell
+$dir = (Resolve-Path '.\tmp\guarded-integrated-reviewed').Path
+foreach ($name in 'catalogue.json', 'futures-research.json') {
+    if (-not (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)) { throw "Missing reviewed input $name" }
+}
+if ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory * 1KB -lt 1.5GB) { throw 'Available RAM is below 1.5 GiB' }
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify
+if ($LASTEXITCODE -ne 0) { throw 'Prepare the dashboard once, verify it, then run the launch steps again.' }
+$env:ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR = $dir
+$env:ARBIX_GUARDED_RESEARCH_SPOT = 'BTC'
+$env:ARBIX_GUARDED_RESEARCH_FUTURES = 'XAUT'
+$env:ARBIX_FUTURES_FEES = 'standard-estimate'
+$env:ARBIX_BINANCE_ACCOUNT_READ_ONLY = '0'
+$env:ARBIX_LIVE_TRADING = '0'
+$env:MAX_SAFETY_CAPITAL_LIMIT = '50'
+.\scripts\Start-Arbix.ps1
+```
+
+Open [Home](http://127.0.0.1:5173/) and verify **Guarded research · Spot and Futures**, **STOPPED**, zero exposure, and 20 simulated USDT on each product page for a fresh trial. Check the reviewed Futures fee source. Enter **3** in **Session minutes** and **1** in **Max entries**. Click **Start Research Session** once. Monitor screened counts and abstentions in [Strategies](http://127.0.0.1:5173/strategies), charts in [Markets](http://127.0.0.1:5173/markets), and ledger-backed positions, fees, funding and net P&L on the [Spot](http://127.0.0.1:5173/spot), [Futures](http://127.0.0.1:5173/futures) and [Positions](http://127.0.0.1:5173/positions) pages. Breadth scans cover the reviewed catalogue incrementally. A short run only details a subset. Report zero entries if every setup abstains.
+
+Use the normal timer or **Stop New Entries**, wait for **SAFE TO EXIT**, then press Enter in the original terminal. If recovery is required, preserve both files and any reserves, then follow the existing reduce-only reconciliation procedure. Reopen the same scope and files with the engine stopped to reconcile fills, fees, funding, retained exposure and net results. A funding charge only exists if a simulated position was open across a verified funding event. The integrated profile is specific to this run and should be cleared from the shell before any standard paper or account launch.
+
 Use the canonical Development checkout and dashboard on `127.0.0.1:5173`. Both paper profiles and both automation flags default to off. The preview rejects session mutations. Live trading is build-locked and the launcher rejects `ARBIX_LIVE_TRADING=1`. [Canonical launcher](CENTRAL_APPLICATION_RUNBOOK.md)
 
 ## Prepare and start

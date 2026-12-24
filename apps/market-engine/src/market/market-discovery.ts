@@ -91,12 +91,15 @@ export async function fetchBinanceMarkets(signal?: AbortSignal, symbol?: string)
     `https://api.binance.com/api/v3/exchangeInfo?${symbol ? `symbol=${symbol}` : "symbolStatus=TRADING"}&showPermissionSets=false`,
     signal,
   );
+  return normalizeBinanceSpotMarkets(data);
+}
 
-  if (!Array.isArray(data.symbols)) {
+export function normalizeBinanceSpotMarkets(data: unknown): SpotMarket[] {
+  if (!data || typeof data !== "object" || !("symbols" in data) || !Array.isArray(data.symbols)) {
     throw new Error("Invalid Binance exchange information");
   }
 
-  return data.symbols
+  return (data as BinanceExchangeInfo).symbols
     .filter(
       (item) => item.status === "TRADING" && item.isSpotTradingAllowed === true,
     )

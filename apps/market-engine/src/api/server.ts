@@ -1,11 +1,12 @@
 import { createInterface, type Interface } from "node:readline";
+import { terminalInstrumentId } from "@arbix/shared-types";
 import { isAbsolute, join } from "node:path";
 import { existsSync } from "node:fs";
 import { buildApiApp } from "./app.js";
 import { loadLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
-import { assertTerminalProductEnvironment, DEFAULT_API_HOST, readOnlyPreviewEnabled, terminalLaunchEnvironment } from "./server-config.js";
+import { assertTerminalProductEnvironment, binanceAccountReadAllowed, DEFAULT_API_HOST, readOnlyPreviewEnabled, terminalLaunchEnvironment } from "./server-config.js";
 import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
 import { createReloadableBinanceCatalogue, loadBinanceCatalogue } from "../market/load-binance-catalogue.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
@@ -18,19 +19,22 @@ import { ShadowResearchSession } from "../research/shadow-session.js";
 import { PaperSession } from "../sessions/paper-session.js";
 import { guardedSpotProfile, guardedSpotScope } from "../research/guarded-spot-profile.js";
 import { guardedSpotCatalogue } from "../research/guarded-spot-catalogue.js";
+import { guardedIntegratedProfile } from "../research/guarded-integrated-profile.js";
+import { paperHostGate } from "../sessions/host-resource-gate.js";
 import { takeBinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
 import { loadFuturesFees } from "../config/futures-fees.js";
+import { applyCapitalPolicy } from "../market/futures-capital-screen.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
 const fixturePreview = process.argv.includes("--preview");
 const packaged = existsSync(new URL("../../../../production-release.json", import.meta.url));
-const binanceAccount = takeBinanceReadOnlyAccount(process.env, !fixturePreview && !packaged && !readOnlyPreviewEnabled(process.env) &&
-  !process.env.ARBIX_GUARDED_SPOT_RESEARCH_DIR && !process.env.ARBIX_RESEARCH_SHADOW_DIR);
+const binanceAccount = takeBinanceReadOnlyAccount(process.env, !fixturePreview && binanceAccountReadAllowed(process.env, packaged));
 const environment = terminalLaunchEnvironment(process.env, fixturePreview);
 assertTerminalProductEnvironment(environment);
 const futuresFee = loadFuturesFees(fixturePreview ? undefined : environment.ARBIX_FUTURES_FEES,
   (symbol, now) => binanceAccount.futuresFee(symbol, now));
+const resource = paperHostGate();
 
 let session: ReturnType<typeof acquireLocalSession> | undefined;
 type SpotSession = NonNullable<ReturnType<typeof createSpotPaperSession>>;
@@ -94,8 +98,12 @@ if (process.send) {
 }
 
 try {
+  const integrated = guardedIntegratedProfile(environment, packaged);
   const guarded = guardedSpotProfile(environment, packaged);
-  const researchCatalogue = guarded && guardedSpotCatalogue(guarded.directory);
+  const profile = integrated ?? guarded;
+  const researchCatalogue = profile && guardedSpotCatalogue(profile.directory, fetch, integrated?.spot);
+  const spotId = integrated && terminalInstrumentId("spot", integrated.spot);
+  const futuresId = integrated && terminalInstrumentId("usdm", integrated.futures);
   if (!shutdownTask) {
     const state = environment.ARBIX_PRODUCTION_STATE;
     if (state && (!isAbsolute(state) || !packaged)) {
@@ -124,24 +132,27 @@ try {
       onEntry: () => tradingSession?.entryCommitted(),
       operatorGuard: (input: Parameters<PaperTerminalPortfolio["guardOperator"]>[0]) => portfolio?.guardOperator(input) ?? null,
     };
-    const spot = createSpotPaperSession(guarded?.environment ?? environment, {
+    const spot = createSpotPaperSession(profile?.environment ?? environment, {
       ...control,
       entryGuard: (gross, loss, now) => portfolio?.guardSpot(gross, loss, now) ?? null,
       exitProtection: (now) => portfolio?.lossLimitReached(now) ?? false,
       onSample: (now) => portfolio?.observe(now),
-      researchEntries: (id, now) => (guarded ? research?.guardedSpotEntries(id, now) : research?.approvedSpot(id, now)) ?? [],
-      ...(researchCatalogue && { guardedResearch: researchCatalogue.evidence }),
+      researchEntries: (id, now) => (integrated ? research?.integratedSpotEntries(id, now) :
+        guarded ? research?.guardedSpotEntries(id, now) : research?.approvedSpot(id, now)) ?? [],
+      ...(researchCatalogue && { guardedResearch: researchCatalogue.evidence, discover: researchCatalogue.discover }),
+      integratedResearch: Boolean(integrated),
       researchManaged: (id) => research?.managesSpot(id) ?? false,
       researchDecision: (key, id, now, interval) => research?.paperDecision(key, id, "LONG", now, true, interval) ?? "unavailable",
     });
     if (spot) ({ spotRuntime, engineDatabase } = spot);
-    futuresSession = createFuturesPaperSession(environment, spotRuntime?.journal(Date.now()).budget ?? "0", {
+    futuresSession = createFuturesPaperSession(integrated?.environment ?? environment, spotRuntime?.journal(Date.now()).budget ?? "0", {
       ...control,
       fee: futuresFee,
       portfolio: () => portfolio?.forFutures(Date.now()) ??
         { gross: null, loss: null, equity: null, realized: "0", blocked: true, drawdown: null },
       onSample: (now) => portfolio?.observe(now),
       researchDecision: (key, id, side, now, entered) => research?.paperDecision(key, id, side, now, entered) ?? "unavailable",
+      ...(integrated && futuresId && { integratedResearch: { symbol: integrated.futures, signal: (_symbol, now) => research?.guardedSignal(futuresId, now) } }),
     });
     const productDatabase = futuresSession?.database ?? engineDatabase;
     if (productDatabase) {
@@ -149,15 +160,25 @@ try {
       portfolio = new PaperTerminalPortfolio(spotRuntime, futuresSession?.runtime, productDatabase,
         limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && !packaged);
     }
-    const cataloguePath = environment.ARBIX_BINANCE_CATALOGUE_PATH;
-    const catalogue = researchCatalogue?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath, futuresFee)
-      : portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture);
+    const cataloguePath = (integrated?.environment ?? environment).ARBIX_BINANCE_CATALOGUE_PATH;
+    const overview = cataloguePath ? createReloadableBinanceCatalogue(cataloguePath, futuresFee) :
+      portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture;
+    const catalogue = integrated && researchCatalogue ? Object.assign((query: Parameters<typeof overview>[0], now?: number) => overview(query, now), {
+      source: overview.source,
+      find: (id: string, now?: number) => id === spotId ? researchCatalogue.catalogue.find(id) ?? overview.find(id, now) : overview.find(id, now),
+      isEligible: (id: string, now?: number) => id === spotId ? researchCatalogue.catalogue.isEligible(id, now) : overview.isEligible(id, now),
+    }) : researchCatalogue?.catalogue ?? overview;
+    if (integrated) Object.defineProperty(catalogue, "source", { get: () => overview.source });
     const openPositions = () => [...(spotRuntime?.marketWatchPositions() ?? []),
       ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
     const intelligence = new BinanceMarketIntelligence(catalogue, {
-      publicReads: (Boolean(guarded) || !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1") && interactive,
+      publicReads: (Boolean(profile) || !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1") && interactive,
+      ...((futuresSession?.observationSymbol || integrated) && { publicReadSignal: () =>
+        tradingSession?.snapshot().marketReady ? futuresSession?.runtime.chartSignal : undefined }),
       shadowReads: interactive && Boolean(shadowDirectory),
-      charts: spotRuntime?.marketChartCache(),
+      charts: portfolio?.marketChartCache() ?? spotRuntime?.marketChartCache(),
+      sharedFunding: (symbol) => futuresSession?.runtime.marketFunding(symbol),
+      guardedSpotSymbol: integrated?.spot,
       sharedBook: (row) => row.product === "spot" ? spotRuntime?.marketBook(`${row.baseAsset}/${row.quoteAsset}`)
         : futuresSession?.runtime.marketBook(row.symbol),
       openPositions,
@@ -170,28 +191,47 @@ try {
     research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection,
       futuresFee, futuresFundingInterval: futuresSession?.fundingInterval,
       shadow, guardedSpot: Boolean(guarded),
+      ...(integrated && spotId && futuresId && { guardedIntegrated: new Set([spotId, futuresId]), approvals: [],
+        guardedOpenPositions: openPositions, allowRemoteNews: false, refreshNewsOnScreen: Boolean(configuration?.news?.length) }),
       instrumentAllowed: (id) => portfolio?.operator?.permits(id, catalogue.find(id)?.baseAsset) ?? true,
       newsSourceAllowed: (id) => !portfolio?.operator?.policy.mutedNewsSources.includes(id),
       strategyAllowed: (key) => portfolio?.operator?.strategyEnabled(key) ?? true,
-      ...(guarded && { guardedSessionRunning: () => tradingSession?.snapshot().state === "RUNNING" }) });
+      ...(profile && { guardedSessionRunning: () => tradingSession?.snapshot().state === "RUNNING" }) });
     if (portfolio && interactive) {
       tradingSession = new PaperSession(spotRuntime, futuresSession?.runtime, (now) => {
-        if (!guarded && spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
+        if (futuresSession?.observationSymbol) {
+          const instrument = catalogue.find(`binance:usdm:${futuresSession.observationSymbol}`, now);
+          const allowed = instrument && (portfolio!.operator?.permits(instrument.id, instrument.baseAsset) ?? true);
+          if (!allowed) return "The observation instrument is outside the reviewed catalogue or operator policy.";
+          if (instrument.capital && applyCapitalPolicy(instrument.capital, true, portfolio!.operator?.policy).state !== "compatible") {
+            return "The Futures observation capital screen is stale or incompatible. Refresh reviewed inputs before Start.";
+          }
+        }
+        if (integrated && futuresId && spotId) {
+          const contract = catalogue.find(futuresId, now);
+          if (!contract?.capital || applyCapitalPolicy(contract.capital, research!.instrumentAllowed(futuresId), portfolio!.operator?.policy).state !== "compatible" ||
+              !research!.instrumentAllowed(spotId) || !research!.isEligible(futuresId) ||
+              !futuresSession?.fundingInterval(integrated.futures, now)) {
+            return "Guarded research needs fresh eligible Futures rules, fee, capital, margin and funding evidence and a permitted Spot scope.";
+          }
+        }
+        if (!profile && spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
           return "Spot automation needs a current reviewed strategy approval for an enrolled instrument.";
         }
-        if (futuresSession?.runtime.status.automation && !futuresSession.runtime.sessionInstruments(now).some((id) => research?.isEligible(id))) {
+        if (!integrated && futuresSession?.runtime.status.automation && !futuresSession.runtime.sessionInstruments(now).some((id) => research?.isEligible(id))) {
           return "Futures automation needs an unconsumed eligible reviewed strategy plan.";
         }
         const blocker = portfolio!.sessionPreflight(now) ?? portfolio!.monthlyBlock(now);
         if (!blocker) research?.clearSessionFrames();
         return blocker;
-      }, () => research!.screen(), Date.now, researchCatalogue && { ...guardedSpotScope, prepare: researchCatalogue.prepare,
+      }, () => research!.screen(), Date.now, researchCatalogue && { ...(integrated ?? guardedSpotScope), integrated: Boolean(integrated),
+        prepare: researchCatalogue.prepare,
         evidenceTotals: () => spotRuntime!.researchEvidenceTotals() }, portfolio.operator ? {
         limits: () => ({ maxMinutes: portfolio!.operator!.policy.maxMinutes, maxEntries: portfolio!.operator!.policy.maxEntries }),
         risk: (now) => portfolio!.monthlyBlock(now),
-      } : undefined);
+      } : undefined, resource.check);
     }
-    app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount, futuresFee);
+    app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount, futuresFee, resource.snapshot);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

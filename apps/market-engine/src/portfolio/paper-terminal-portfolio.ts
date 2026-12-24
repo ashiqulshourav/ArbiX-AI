@@ -19,6 +19,7 @@ export class PaperTerminalPortfolio {
   private history: Point[] = [];
   private historyIssue: string | null = null;
   private readonly charts: BinanceChartData;
+  marketChartCache() { return this.charts; }
   private readonly profile: string;
   private readonly productHistory: Record<TerminalProduct, Point[]> = { spot: [], usdm: [] };
   readonly operator?: PaperOperatorSettings;

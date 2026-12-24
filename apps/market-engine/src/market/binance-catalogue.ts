@@ -1,3 +1,4 @@
+import { futuresCapitalScreen } from "./futures-capital-screen.js";
 import { Decimal } from "decimal.js";
 import {
   BINANCE_CATALOGUE_PAGE_SIZE, BINANCE_CATALOGUE_SEARCH_LIMIT, binanceInstrumentId,
@@ -169,6 +170,7 @@ export function readBinanceCatalogueQuery(params: URLSearchParams): BinanceCatal
 export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; snapshot: unknown }, futuresFee?: FuturesFeeResolver) {
   const data = record(input?.snapshot);
   const evidence = record(data?.evidence);
+  const capital = record(data?.futuresCapital);
   const observedAt: BinanceCataloguePage["observedAt"] = { spot: null, usdm: null };
   const entries = new Map<string, Entry>();
   let ignoredRows = 0;
@@ -204,6 +206,8 @@ export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; s
     }
     return row.fee === null ? row : { ...row, fee: null, reasons: [...row.reasons, "fee-unavailable"] };
   };
+  const screen = (row: BinanceCatalogueInstrument, now: number) => row.product === "usdm" && source === "cached" && capital ?
+    { ...row, capital: futuresCapitalScreen(row, Object.hasOwn(capital, row.symbol) ? capital[row.symbol] : undefined, observedAt.usdm!, now) } : row;
   const page = (query: BinanceCatalogueQuery, now = Date.now()): BinanceCataloguePage => {
     const search = query.search.toUpperCase();
     const start = (query.page - 1) * BINANCE_CATALOGUE_PAGE_SIZE;
@@ -217,15 +221,16 @@ export function createBinanceCatalogue(input?: { source: "fixture" | "cached"; s
       const eligible = !row.reasons.length && !staleRules && !staleLiquidity;
       if (query.eligibility !== "all" && (query.eligibility === "eligible") !== eligible) continue;
       if (total++ >= start && rows.length < BINANCE_CATALOGUE_PAGE_SIZE) {
-        rows.push(staleRules || staleLiquidity ? { ...row, reasons: [...row.reasons, ...(staleRules ? ["stale-rules"] as const : []),
-          ...(staleLiquidity ? ["stale-liquidity"] as const : [])] } : row);
+        const projected = screen(row, now);
+        rows.push(staleRules || staleLiquidity ? { ...projected, reasons: [...row.reasons, ...(staleRules ? ["stale-rules"] as const : []),
+          ...(staleLiquidity ? ["stale-liquidity"] as const : [])] } : projected);
       }
     }
     return { source, observedAt, ignoredRows, page: query.page, total, rows };
   };
   return Object.assign(page, { source, find: (id: string, now = Date.now()) => {
       const entry = entries.get(id);
-      return entry && withFees(entry.instrument, now);
+      return entry && screen(withFees(entry.instrument, now), now);
     },
     isEligible: (id: string, now = Date.now()) => {
       const entry = entries.get(id);

@@ -1,11 +1,13 @@
 import Fastify, { type FastifyInstance } from "fastify";
-import { binanceInstrumentId, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS, type BinanceReadOnlyAccountView } from "@arbix/shared-types";
+import { binanceInstrumentId, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS,
+  type BinanceCatalogueInstrument, type BinanceReadOnlyAccountView } from "@arbix/shared-types";
 import { mountLocalDashboard } from "./local-dashboard.js";
 import { terminalFixture } from "./terminal-fixture.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
 import { createBinanceCatalogue, readBinanceCatalogueQuery } from "../market/binance-catalogue.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
 import { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
+import { applyCapitalPolicy } from "../market/futures-capital-screen.js";
 import { readIndicatorPeriods } from "../market/technical-indicators.js";
 import { readRegimeContext, readRegimeThresholds } from "../market/market-regime.js";
 import { readStructureSettings } from "../market/market-structure.js";
@@ -14,6 +16,7 @@ import { ResearchWorkspace } from "../research/research-workspace.js";
 import type { PaperSession } from "../sessions/paper-session.js";
 import { BinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
 import type { loadFuturesFees } from "../config/futures-fees.js";
+import type { paperHostGate } from "../sessions/host-resource-gate.js";
 
 export function buildApiApp(
   dashboardDirectory?: string,
@@ -25,11 +28,14 @@ export function buildApiApp(
   tradingSession?: PaperSession,
   binanceAccount = new BinanceReadOnlyAccount(),
   futuresFee?: ReturnType<typeof loadFuturesFees>,
+  resources?: ReturnType<typeof paperHostGate>["snapshot"],
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
   });
   const prefix = dashboardDirectory === undefined ? "" : "/api";
+  const scopedCapital = (row: BinanceCatalogueInstrument | undefined) => row?.capital &&
+    applyCapitalPolicy(row.capital, paper?.operator?.permits(row.id, row.baseAsset) ?? true, paper?.operator?.policy);
   const withPaperFee = (view: BinanceReadOnlyAccountView, symbol?: string): BinanceReadOnlyAccountView => {
     if (!futuresFee || view.product !== "usdm") return view;
     const snapshot = view.snapshot?.product === "usdm" ? view.snapshot : null;
@@ -64,6 +70,20 @@ export function buildApiApp(
     try { return withPaperFee(await binanceAccount.refresh(product, body.symbol), body.symbol); }
     catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message : "Binance account refresh failed." }); }
   });
+  app.post<{ Params: { product: string } }>(`${prefix}/terminal/binance-account/:product/diagnostic`, { bodyLimit: 512 }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store, private").header("Cross-Origin-Resource-Policy", "same-origin");
+    if (!accountRequest(request.headers, true) || request.headers["content-type"] !== "application/json") {
+      return reply.code(403).send({ error: "Binance connectivity diagnostic requires a same-origin loopback JSON request." });
+    }
+    const { product } = request.params;
+    const body = request.body as Record<string, unknown> | undefined;
+    if ((product !== "spot" && product !== "usdm") || !body || typeof body !== "object" || Array.isArray(body) ||
+        Object.keys(body).length !== 0) {
+      return reply.code(400).send({ error: "Invalid Binance connectivity diagnostic request." });
+    }
+    try { return withPaperFee(await binanceAccount.diagnose(product)); }
+    catch (error) { return reply.code(409).send({ error: error instanceof Error ? error.message : "Binance connectivity diagnostic failed." }); }
+  });
 
   app.get<{ Querystring: { offset?: string; chart?: string; interval?: string; product?: string } }>(`${prefix}/terminal`, async (request, reply) => {
     const { offset, chart, interval, product } = request.query;
@@ -71,7 +91,9 @@ export function buildApiApp(
     const frame = TERMINAL_INTERVALS.find((value) => value === (interval ?? "1m"));
     const shadowPositions = research.shadowPositions();
     const isShadowChart = shadowPositions !== undefined && typeof chart === "string" && /^shadow-[A-Z0-9]{6,19}-[a-z-]{3,24}$/.test(chart);
-    const futures = TERMINAL_FUTURES_CHART_SYMBOLS.some((symbol) => chart === `usdm-${symbol}`) ||
+    const observation = paper?.futures?.status.observationSymbol;
+    const futures = observation ? chart === `usdm-${observation}` :
+      TERMINAL_FUTURES_CHART_SYMBOLS.some((symbol) => chart === `usdm-${symbol}`) ||
       typeof chart === "string" && chart.startsWith("usdm-") && paper?.futures?.acceptsContract(chart.slice(5));
     if ((offset !== undefined && (!/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset)))) ||
         !frame || (chart !== undefined && (typeof chart !== "string" ||
@@ -84,6 +106,8 @@ export function buildApiApp(
     if (periods === null) return reply.code(400).send({ error: "Invalid indicator periods." });
     const selected = chart && (paper || spot) ? await (paper ?? spot)!.chart(chart, frame, periods) : undefined;
     const now = Date.now();
+    const capitalSymbol = observation ?? (chart?.startsWith("usdm-") ? chart.slice(5) : undefined);
+    const capital = product === "usdm" && capitalSymbol ? scopedCapital(catalogue.find(`binance:usdm:${capitalSymbol}`, now)) : undefined;
     const paperProjection = paper ? paper.projection(now, page, product) : spot?.projection(now, product === "usdm" ? undefined : page);
     const projection = paperProjection
       ? { ...paperProjection, ...(selected !== undefined && { chart: selected }),
@@ -93,6 +117,7 @@ export function buildApiApp(
           open: paperProjection.paperOverview.open.map((row) => research.positionGuidance(row, now)) } }) }
       : terminalFixture(now, page, isShadowChart ? undefined : chart, frame, periods, product);
     return reply.header("Cache-Control", "no-store").send({ ...projection,
+      ...(capital && { futuresCapital: capital }),
       ...(shadowPositions !== undefined && { shadowPositions }),
       ...(isShadowChart && chart && { chart: research.shadowChart(chart) }),
       ...(page === undefined && chart === undefined && { research: research.home() }),
@@ -182,6 +207,7 @@ export function buildApiApp(
     uptimeSeconds: Math.floor(process.uptime()),
     mode: "paper-only",
     executionReady: false,
+    ...(resources && { resources: resources() }),
   }));
 
   const catalogueRefresh = new AbortController();
@@ -242,9 +268,10 @@ export function buildApiApp(
   app.get(`${prefix}/terminal/catalogue`, async (request, reply) => {
     const params = new URL(request.url, "http://localhost").searchParams;
     const query = readBinanceCatalogueQuery(params);
-    return reply.header("Cache-Control", "no-store").code(query ? 200 : 400)
-      .send(query ? await intelligence.screen(catalogue(query), query.product, params.get("refresh") === "1")
-        : { error: "Invalid catalogue page or filters." });
+    reply.header("Cache-Control", "no-store");
+    if (!query) return reply.code(400).send({ error: "Invalid catalogue page or filters." });
+    const page = await intelligence.screen(catalogue(query), query.product, params.get("refresh") === "1");
+    return { ...page, rows: page.rows.map((row) => row.capital ? { ...row, capital: scopedCapital(row) } : row) };
   });
   app.get(`${prefix}/terminal/intelligence`, async (request, reply) => {
     const params = new URL(request.url, "http://localhost").searchParams;
@@ -259,7 +286,10 @@ export function buildApiApp(
     try { if (product === "spot" || product === "usdm") key = binanceInstrumentId(product, symbol ?? ""); }
     catch { /* Invalid catalogue identity. */ }
     if (!key || key !== id) return reply.code(400).send({ error: "Invalid instrument or timeframe." });
-    if (!research.instrumentAllowed(key)) return reply.code(403).send({ error: "Operator policy blocks this instrument from new analysis." });
+    if (!research.instrumentAllowed(key) || key.startsWith("binance:usdm:") &&
+        paper?.futures?.status.observationSymbol && !paper.futures.acceptsContract(symbol!)) {
+      return reply.code(403).send({ error: "Operator policy or the active Futures observation scope blocks this instrument from new analysis." });
+    }
     const periods = readIndicatorPeriods(params);
     if (!periods) return reply.code(400).send({ error: "Invalid indicator periods." });
     const context = readRegimeContext(params, interval);

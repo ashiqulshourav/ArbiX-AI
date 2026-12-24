@@ -13,6 +13,8 @@ Only the operator may approve increases, reductions or reallocations. Changes mu
 
 ## Product and operating model
 
+The optional Development integrated research profile uses the same executors with dedicated Spot and Futures ledgers. Bounded symbol screening and current strategy evidence can supply guarded fills for independent review. Manual Start, one shared entry and NORMAL 1× Futures apply. Strategy promotion and real-market acceptance remain separate. [Integrated research](TRADING_SESSION_RUNBOOK.md#integrated-guarded-spot-and-futures-research)
+
 ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under development. The operator uses one local dashboard and API on `127.0.0.1:5173` for research, supervised paper trading and portfolio oversight. The launcher supports a read-only fixture profile and separately enabled Binance Spot and isolated Futures paper profiles. Explicit Start, default-off automation, durable reconciliation and the combined USD 50 paper hard cap apply. [Futures paper procedure](FUTURES_PAPER_RUNBOOK.md) · [Safety invariants](SAFETY_INVARIANTS.md)
 
 The Development launcher and Production stager use the canonical bundle verifier. Every paper database open supplies an explicit path and the corresponding product schema. Historical schema definitions, inspection exports and rollback checkpoints remain in the archive. [Central application](CENTRAL_APPLICATION_RUNBOOK.md) · [Repository migration](archive/REPOSITORY_MIGRATION.md)

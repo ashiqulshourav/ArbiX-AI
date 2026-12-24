@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Decimal } from "decimal.js";
@@ -18,6 +18,7 @@ import { observeNewsReaction } from "./news-reaction.js";
 import { explainSetup, reviewProtection } from "./unified-decision.js";
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
 import { loadFuturesFees } from "../config/futures-fees.js";
+import { guardedSpotCatalogue } from "./guarded-spot-catalogue.js";
 import type { BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalPosition } from "@arbix/shared-types";
 
 const start = Date.UTC(2026, 0, 1, 12);
@@ -31,6 +32,31 @@ const frame: StrategyFrame = { id, interval: "1m", at: start, confirmedAt: start
   book: { bid: number("99.9"), ask: number(100), spread: number(10), imbalance: number("0.4"), bidDepth: number(10), askDepth: number(5) },
   news: [], validUntil: start + 1000 };
 
+it("reuses scoped Spot preflight rules for the guarded executor without another metadata request", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "arbix-guarded-rules-"));
+  const metadata = { symbols: [{ symbol: "ETHUSDT", status: "TRADING", baseAsset: "ETH", quoteAsset: "USDT",
+    orderTypes: ["MARKET"], isSpotTradingAllowed: true, filters: [
+      { filterType: "PRICE_FILTER", minPrice: "0.01", maxPrice: "1000000", tickSize: "0.01" },
+      { filterType: "LOT_SIZE", minQty: "0.001", maxQty: "100", stepSize: "0.001" },
+      { filterType: "MARKET_LOT_SIZE", minQty: "0", maxQty: "100", stepSize: "0" },
+      { filterType: "MIN_NOTIONAL", minNotional: "5", applyToMarket: true },
+    ] }] };
+  const request = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/exchangeInfo")) return Response.json(metadata);
+    if (url.pathname.endsWith("/ticker/24hr")) return Response.json([{ symbol: "ETHUSDT", quoteVolume: "20000000", closeTime: Date.now() }]);
+    if (url.pathname.endsWith("/depth")) return Response.json({ lastUpdateId: 1, bids: [["1999.9", "1"]], asks: [["2000", "1"]] });
+    throw new Error("Unexpected endpoint.");
+  });
+  const market = guardedSpotCatalogue(dir, request, "ETHUSDT");
+  try {
+    await market.prepare(new AbortController().signal);
+    expect(market.catalogue.isEligible("binance:spot:ETHUSDT")).toBe(true);
+    expect(market.catalogue.isEligible("binance:spot:BTCUSDT")).toBe(false);
+    expect(await market.discover()).toMatchObject([{ symbol: "ETH/USDT", quantityStepSize: "0.001", minNotional: "5" }]);
+    expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(["/api/v3/exchangeInfo", "/api/v3/ticker/24hr", "/api/v3/depth"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 it("evaluates the six fixed rule families with real market fields and independent product directions", () => {
   expect(researchStrategies).toHaveLength(6);
   for (const { id: strategy } of researchStrategies) {
@@ -191,6 +217,36 @@ it("traverses every eligible catalogue row with bounded detail and preserves ope
     expect(workspace.isEligible("binance:usdm:T0USDT")).toBe(false);
     expect(detail.mock.calls[0]?.[0]).toBe(rows[0]!.id);
     expect(detail.mock.calls[1]?.[0]).toBe(rows[26]!.id);
+  } finally { await workspace.close(); }
+});
+
+it("shares a broad screen page while alternating enrolled detail with the shortlist and preferring open exposure", async () => {
+  const query = { product: "spot", eligibility: "all", search: "", page: 1 } as const;
+  const base = binanceCatalogueFixture(query);
+  const template = base.rows[0]!;
+  const spot = { ...template, id: "binance:spot:BTCUSDT" as const, symbol: "BTCUSDT", quoteAsset: "USDT" };
+  const futureId = "binance:usdm:XAUTUSDT" as const;
+  const rows = [spot, { ...template, quoteAsset: "USDT", id: futureId, product: "usdm" as const, contractType: "PERPETUAL", marginAsset: "USDT" },
+    { ...spot, id: "binance:spot:SOLUSDT" as const, symbol: "SOLUSDT" },
+    { ...spot, id: "binance:spot:XRPUSDT" as const, symbol: "XRPUSDT" }];
+  const result = { ...base, rows, total: rows.length };
+  const catalogue = Object.assign(() => result, { source: "cached" as const, find: (id: string) => rows.find((row) => row.id === id),
+    isEligible: (id: string) => rows.some((row) => row.id === id) });
+  const market = { detail: vi.fn(async (_id: string) => null), screen: vi.fn(async () => result) };
+  let now = start;
+  let held: typeof spot | undefined;
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue, market, clock: () => now,
+    prioritized: () => [spot.id, futureId], guardedIntegrated: new Set([spot.id, futureId]),
+    guardedOpenPositions: () => held ? [held.id] : [] });
+  try {
+    const tick = async () => { now += 5_000; await workspace.screen(); };
+    await tick(); await tick(); await tick();
+    expect(market.screen).toHaveBeenCalledOnce();
+    expect(market.detail.mock.calls.map(([id]) => id)).toEqual([spot.id, futureId, "binance:spot:XRPUSDT"]);
+    held = spot;
+    await tick();
+    expect(market.detail.mock.calls[3]?.[0]).toBe(spot.id);
+    expect(workspace.snapshot().screen?.detailed).toBe(1);
   } finally { await workspace.close(); }
 });
 
