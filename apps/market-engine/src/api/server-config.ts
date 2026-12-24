@@ -6,12 +6,28 @@ export function terminalLaunchEnvironment(environment: NodeJS.ProcessEnv, fixtur
   if (!fixturePreview) return environment;
   return { ...environment, [READ_ONLY_PREVIEW_ENV]: "1", ARBIX_SPOT_PAPER: "0",
     ARBIX_SPOT_PAPER_AUTOMATION: "0", ARBIX_FUTURES_PAPER: "0", ARBIX_FUTURES_PAPER_AUTOMATION: "0",
-    ARBIX_BINANCE_CATALOGUE_PATH: undefined, ARBIX_MARKET_INTELLIGENCE_PUBLIC: "0" };
+    ARBIX_BINANCE_CATALOGUE_PATH: undefined, ARBIX_MARKET_INTELLIGENCE_PUBLIC: "0", ARBIX_CONTINUOUS_PAPER: "0",
+    ARBIX_CONTINUOUS_RESEARCH_DIR: undefined };
 }
 
 export function binanceAccountReadAllowed(environment: NodeJS.ProcessEnv, packaged: boolean): boolean {
   return !packaged && !readOnlyPreviewEnabled(environment) && !environment.ARBIX_GUARDED_SPOT_RESEARCH_DIR &&
-    !environment.ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR && !environment.ARBIX_RESEARCH_SHADOW_DIR;
+    !environment.ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR && !environment.ARBIX_RESEARCH_SHADOW_DIR &&
+    environment.ARBIX_CONTINUOUS_RESEARCH_DIR === undefined && environment.ARBIX_CONTINUOUS_PAPER !== "1";
+}
+
+export function continuousPaperEnabled(environment: NodeJS.ProcessEnv, packaged: boolean): boolean {
+  const value = environment.ARBIX_CONTINUOUS_PAPER ?? "0";
+  if (value === "0") return false;
+  if (value !== "1") throw new Error("ARBIX_CONTINUOUS_PAPER must be 0 or 1.");
+  const automatedPaper = (environment.ARBIX_SPOT_PAPER === "1" && environment.ARBIX_SPOT_PAPER_AUTOMATION === "1") ||
+    (environment.ARBIX_FUTURES_PAPER === "1" && environment.ARBIX_FUTURES_PAPER_AUTOMATION === "1");
+  if (packaged || readOnlyPreviewEnabled(environment) || !automatedPaper || environment.ARBIX_BINANCE_ACCOUNT_READ_ONLY === "1" ||
+      ["ARBIX_GUARDED_SPOT_RESEARCH_DIR", "ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR", "ARBIX_RESEARCH_SHADOW_DIR",
+        "ARBIX_RESEARCH_SHADOW_PREVIEW_DIR", "ARBIX_CONTINUOUS_RESEARCH_DIR"].some((key) => environment[key] !== undefined)) {
+    throw new Error("Continuous paper is Development-only and requires an explicit approved-paper opt-in with no account reader or research profile.");
+  }
+  return true;
 }
 
 export function assertTerminalProductEnvironment(environment: NodeJS.ProcessEnv): void {

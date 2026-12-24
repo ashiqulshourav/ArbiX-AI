@@ -64,19 +64,26 @@ export class FuturesPaperLedger {
       this.verifyResearch(position);
       if (paperAmount(position.quantity).lte(0) || paperAmount(position.initialMargin).lte(0) ||
           paperAmount(position.exitReserve).lt(0) || position.closedAt !== null ||
-          position.decision.audit.stopProtectionId !== position.planId || position.decision.audit.stopPrice !== position.stop ||
+          position.decision.audit.stopProtectionId !== position.planId || !this.validProtection(position) ||
           !Number.isSafeInteger(position.nextFundingAt) || position.nextFundingAt <= position.enteredAt ||
           position.instrumentId !== `binance:usdm:${position.symbol}` ||
           position.terms.feeEvidence !== undefined && (!usableFuturesFee(position.terms.feeEvidence, position.symbol, position.enteredAt) ||
             position.terms.fee !== position.terms.feeEvidence.taker) ||
-          !["LONG", "SHORT"].includes(position.side) ||
-          position.side === "LONG" && !(new Decimal(position.stop).lt(position.entry) && new Decimal(position.takeProfit).gt(position.entry)) ||
-          position.side === "SHORT" && !(new Decimal(position.stop).gt(position.entry) && new Decimal(position.takeProfit).lt(position.entry))) {
+          !["LONG", "SHORT"].includes(position.side)) {
         throw new Error("Futures ledger position or durable protection is inconsistent.");
       }
       reserved = reserved.plus(positionCollateral(position)).plus(position.exitReserve);
     }
     if (reserved.gt(state.wallet)) throw new Error("Futures ledger reservations exceed the wallet.");
+  }
+
+  private validProtection(position: FuturesPosition): boolean {
+    const direction = sideSign(position.side), original = position.decision.audit.stopPrice;
+    return paperAmount(original).minus(position.entry).mul(direction).lt(0) &&
+      paperAmount(position.takeProfit).minus(position.stop).mul(direction).gt(0) &&
+      paperAmount(position.takeProfit).minus(position.entry).mul(direction).gt(0) &&
+      (position.trailing ? !!position.research && Number.isSafeInteger(position.trailing.at) && position.trailing.at >= position.enteredAt &&
+        paperAmount(position.stop).minus(original).mul(direction).gt(0) : position.stop === original);
   }
 
   private reconcileReceipts(state: Account): void {
@@ -239,6 +246,13 @@ export class FuturesPaperLedger {
     return next;
   }
 
+  tightenStop(position: FuturesPosition, stop: string, at: number): FuturesPosition {
+    const next = { ...position, stop, trailing: { at } };
+    if (position.exitReason || !paperAmount(stop).minus(position.stop).mul(sideSign(position.side)).gt(0) || !this.validProtection(next)) return position;
+    this.replace(next);
+    return next;
+  }
+
   private replace(next: FuturesPosition): void {
     const result = this.db.prepare("UPDATE futures_positions SET open=?,payload=? WHERE id=? AND open=1")
       .run(next.closedAt === null ? 1 : 0, JSON.stringify(next), next.id);
@@ -302,6 +316,12 @@ export class FuturesPaperLedger {
 
   dailyActivity(now: number): TerminalDailyActivity {
     return this.performance(now).days[0]!;
+  }
+
+  *sessionCloses(start: number): Iterable<string> {
+    const rows = this.db.prepare("SELECT closed_pnl FROM futures_receipts WHERE at>=? AND closed_pnl IS NOT NULL").iterate(start) as
+      Iterable<{ closed_pnl: string }>;
+    for (const row of rows) yield row.closed_pnl;
   }
 
   performance(now: number) {

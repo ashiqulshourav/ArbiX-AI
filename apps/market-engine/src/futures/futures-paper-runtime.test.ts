@@ -92,20 +92,22 @@ async function sample(fresh = true) {
 async function warm() { await sample(); await sample(); await sample(); }
 const position = () => [...ledger.openPositions()][0]!;
 
-it.each(["LONG", "SHORT"] as const)("settles isolated guarded %s at NORMAL 1x, deduplicates and reconciles on reopen", async (side) => {
+it.each([["LONG", false], ["SHORT", false], ["LONG", true], ["SHORT", true]] as const)(
+  "settles isolated guarded %s at NORMAL 1x and reconciles on reopen (continuous %s)", async (side, continuous) => {
   database.close();
   path = join(directory, "guarded.sqlite");
   database = openFuturesPaperDatabase(path, true);
   ledger = new FuturesPaperLedger(database, "20");
   const long = side === "LONG";
   const signal = (symbol: string, at: number): ResearchSignal => ({ instrumentId: `binance:usdm:${symbol}`, version: "1", at,
-    interval: "1m", strategyId: "trend-following", confirmedAt: start, side, entry: long ? "100" : "99.9",
+    interval: continuous ? "15m" : "1m", strategyId: "trend-following", confirmedAt: start, side, entry: long ? "100" : "99.9",
     stop: long ? "99" : "100.89", target: long ? "102" : "97.9", decision: "conditional", expiresAt: start + 40_000,
     reason: "Confirmed fixture", context: [], expectedNet: null, rank: null,
     analysis: { source: "recorded", support: null, resistance: null, higherTimeframe: "5m", structure: [], scenarios: [],
       economics: { quantity: "0.1", targetNet: "0.1", stopRisk: "0.25", rewardToRisk: "1", feeSource: "Test estimate",
         adverseFunding: "0.01", futuresFee: fee(symbol, at)! } } });
-  const { runtime } = engine({ plans: [], guardedResearch: { symbol: "SOLUSDT", maxFundingRate: "0.001", signal } });
+  const { runtime } = engine({ plans: [], guardedResearch: { ...(continuous ? { symbols: () => ["SOLUSDT"] } : { symbol: "SOLUSDT" }),
+    maxFundingRate: "0.001", signal }, ...(continuous && { trailingStop: () => long ? "100.5" : "99.4" }) });
   expect(runtime.sessionInstruments(now)).toEqual(["binance:usdm:SOLUSDT"]);
   await sample();
   expect(ledger.count).toBe(0);
@@ -114,6 +116,14 @@ it.each(["LONG", "SHORT"] as const)("settles isolated guarded %s at NORMAL 1x, d
   expect(position()).toMatchObject({ side, quantity: "0.1", decision: { leverage: 1, tier: "NORMAL" },
     research: { kind: "guarded-paper-research", confirmedAt: start } });
   expect(runtime.risk(now).reserved).not.toBe("0");
+  let trailedAt: number | undefined;
+  if (continuous) {
+    bid = long ? "101" : "98.8"; ask = long ? "101.1" : "98.9"; mark = long ? bid : ask;
+    await sample();
+    trailedAt = now;
+    expect(position()).toMatchObject({ stop: long ? "100.5" : "99.4", trailing: { at: now } });
+    expect(position().decision.audit.stopPrice).toBe(long ? "99" : "100.89");
+  }
   now = fundingAt - 1000;
   history = [{ time: fundingAt, mark: "100", rate: "0.0001" }];
   bid = long ? "102" : "97.8";
@@ -131,6 +141,7 @@ it.each(["LONG", "SHORT"] as const)("settles isolated guarded %s at NORMAL 1x, d
   await sample();
   expect(ledger.count).toBe(1);
   const settled = ledger.account();
+  expect([...ledger.sessionCloses(start)]).toEqual([settled.realized]);
   expect(new Decimal(settled.fees).gt(0)).toBe(true);
   await runtime.stop();
   database.close();
@@ -139,6 +150,7 @@ it.each(["LONG", "SHORT"] as const)("settles isolated guarded %s at NORMAL 1x, d
   ledger = new FuturesPaperLedger(database, "20");
   expect(ledger.account()).toEqual({ ...settled, control: "stopped" });
   expect(ledger.openCount).toBe(0);
+  if (continuous) expect(ledger.position(1)?.trailing?.at).toBe(trailedAt);
 });
 
 it("starts a single public observation without a plan and stops flat on the session timer", async () => {
@@ -305,6 +317,53 @@ it("uses the Futures research, risk and durable reduce-only paths inside a bound
     await session.halt(false);
     vi.useRealTimers();
   }
+});
+
+it("continues approved Futures after settlement and admits each confirmed setup at most once", async () => {
+  const reviewed = { ...plan(), strategy: "research:trend-following@1", stop: "99", takeProfit: "102" };
+  let confirmation = start - 1, exit = false, eligible = true;
+  const { runtime } = engine({ plans: [reviewed], continuousEligible: () => eligible, sessionEntry: () => null,
+    researchDecision: (_strategy, instrumentId, side, at, entered) => entered ? exit ? "exit" : "hold" : {
+      instrumentId, side, at, interval: "1m", strategyId: "trend-following", version: "1", confirmedAt: confirmation,
+      decision: "conditional", entry: "100", stop: "99", target: "102", reason: "Reviewed fixture", context: [], expectedNet: null, rank: null,
+    },
+  });
+  runtime.start();
+  await warm();
+  expect(ledger.openCount).toBe(1);
+  exit = true;
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(runtime.sessionInstruments(now)).toEqual(["binance:usdm:SOLUSDT"]);
+  await sample();
+  expect(ledger.count).toBe(1);
+  confirmation = now;
+  eligible = false;
+  await sample();
+  expect(ledger.count).toBe(1);
+  eligible = true;
+  await sample();
+  expect(ledger.count).toBe(2);
+  expect(ledger.openCount).toBe(1);
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(new Decimal(ledger.account().fees).gt(0)).toBe(true);
+});
+
+it("opens only a flat parked continuous Futures ledger when its reviewed manifest is absent", () => {
+  const input = join(directory, "parked.sqlite");
+  const environment = { ARBIX_FUTURES_PAPER: "1", ARBIX_FUTURES_PAPER_AUTOMATION: "1", ARBIX_FUTURES_PAPER_DB: input,
+    ARBIX_FUTURES_PAPER_BUDGET: "20" };
+  const hooks = { continuousEligible: () => false, portfolio: () => peer, onSample: () => {}, fee };
+  expect(() => createFuturesPaperSession({ ...environment, ARBIX_FUTURES_PAPER_BUDGET: "40" }, "20", hooks)).toThrow(/exceed/);
+  expect(existsSync(input)).toBe(false);
+  const parked = createFuturesPaperSession(environment, "20", hooks)!;
+  try {
+    expect(parked.runtime.status).toMatchObject({ mode: "stopped", canStart: false, openPositions: 0, latched: false });
+    expect(parked.fundingInterval("SOLUSDT", now)).toBeUndefined();
+    expect(parked.runtime.ledger.account().budget).toBe("20");
+    expect(parked.runtime.risk(now)).toMatchObject({ gross: "0", loss: "0", equity: "20" });
+  } finally { parked.database.close(); }
 });
 
 it("requires current versioned research evidence for enrolled Futures plans and retains protection on invalidation", async () => {

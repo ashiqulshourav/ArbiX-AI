@@ -7,6 +7,7 @@ import { sharedQuantityGrid } from "../market/quantity-grid.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
 
 export const minimumSpotNet = new Decimal("0.01");
+export const maximumSpotEntryLoss = new Decimal("0.30");
 
 export function spotFee(side: "buy" | "sell", market: SpotMarket, model: ExchangeFee, quantity: Decimal, notional: Decimal) {
   return calculatePaperTakerFee({ exchange: "binance", feeInfo: model, side,

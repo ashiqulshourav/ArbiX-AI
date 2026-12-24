@@ -19,7 +19,10 @@ import { explainSetup, reviewProtection } from "./unified-decision.js";
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
 import { loadFuturesFees } from "../config/futures-fees.js";
 import { guardedSpotCatalogue } from "./guarded-spot-catalogue.js";
-import type { BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalPosition } from "@arbix/shared-types";
+import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
+import { priceAction } from "./price-action.js";
+import { invalidatesNews, replayDetail } from "./strategy-evidence.js";
+import type { BinanceCatalogueInstrument, BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalInterval, TerminalPosition } from "@arbix/shared-types";
 
 const start = Date.UTC(2026, 0, 1, 12);
 const id = "binance:spot:BTCUSDT";
@@ -171,6 +174,95 @@ it("bounds Global Crypto & Technology news acquisition and measures contiguous o
     await news.refresh(cancel, true, start + 300_000);
     expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get("If-None-Match")).toBe('"revision-1"');
   } finally { vi.useRealTimers(); }
+});
+
+it("keeps previous-day levels causal and rejects a gap in the price-action baseline", () => {
+  const day = 86_400_000, today = Math.floor(start / day) * day;
+  const bars = Array.from({ length: 9 }, (_, i) => ({ time: today + (i - 8) * day,
+    closeTime: today + (i - 7) * day - 1, open: "101", high: i === 8 ? "900" : `${107 + i}`, low: "100", close: "105", volume: "10" }));
+  const series = summarizeCandles(bars, "1d", start, start, "live");
+  expect(priceAction(id, series, start)).toMatchObject({ interval: "1d", confirmedAt: today,
+    previousDay: { high: "114", low: "100", close: "105", time: today - day } });
+  expect(priceAction(id, { ...series, candles: bars.filter((_, i) => i !== 6) }, start)).toBeNull();
+  expect(priceAction(id, { ...series, observedAt: start + 1 }, start)).toBeNull();
+  expect(priceAction(id, { ...series, source: "demo" }, start)).toBeNull();
+});
+
+it("requires causal multi-timeframe evidence in the actual continuous guarded scanner", async () => {
+  const template = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 }).rows[0]!;
+  const row: BinanceCatalogueInstrument = { ...template, id, symbol: "BTCUSDT", baseAsset: "BTC", quoteAsset: "USDT", reasons: [],
+    fee: { source: "Fixture fee", buyTaker: "0.001", sellTaker: "0.001" }, rules: { ...template.rules,
+      quantityStep: "0.001", marketQuantityStep: "0.001", minQuantity: "0.001", marketMinQuantity: "0.001",
+      maxQuantity: "100", marketMaxQuantity: "100", marketMinNotional: "5", marketMaxNotional: null, priceTick: "0.01" } };
+  const catalogue = Object.assign(() => ({ source: "cached" as const, rows: [row], total: 1, page: 1, ignoredRows: 0, observedAt: { spot: start, usdm: null } }),
+    { source: "cached" as const, find: () => row, isEligible: () => true });
+  const bars = (interval: number) => Array.from({ length: 48 }, (_, index) => {
+    const time = start - (48 - index) * interval;
+    const close = new Decimal("100").plus(index * 0.1);
+    return { time, closeTime: time + interval - 1, open: close.minus("0.02").toFixed(), close: close.toFixed(),
+      low: close.minus("0.03").toFixed(), high: close.plus("0.01").toFixed(), volume: index === 47 ? "120" : "100" };
+  });
+  let now = start;
+  let running = false;
+  let higher = false;
+  const controller = new AbortController();
+  const market = { screen: async (page: BinanceCataloguePage) => page,
+    detail: vi.fn(async (_id: string, interval: TerminalInterval) => ({ ...replayDetail(id, interval, bars(900_000), {
+      observedAt: now, source: "live", freshness: "fresh", bestBid: "104.69", bestAsk: "104.7", spread: "0.01", spreadBps: "1",
+      bidDepth: "5", askDepth: "5", imbalance: "0", sampleQuantity: "0.1", buySlippageBps: "0", sellSlippageBps: "0", liquidity: "sufficient",
+    }, now), version: 1 as const, ticker: null, openPosition: false })),
+    strategyContext: vi.fn(async () => ({ frames: higher ? [priceAction(id, summarizeCandles(bars(3_600_000), "1h", now, now, "cached"), now)!] : [] })),
+  };
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue, market, clock: () => now, prioritized: () => [id],
+    continuous: { experimental: true, open: () => [], signal: () => running ? controller.signal : undefined } });
+  try {
+    await workspace.screen();
+    expect(market.detail).not.toHaveBeenCalled();
+    running = true;
+    await workspace.screen();
+    expect(workspace.guardedSignal(id, now)).toBeUndefined();
+    higher = true; now += 5_000;
+    await workspace.screen();
+    const signal = workspace.guardedSignal(id, now)!;
+    expect(signal).toMatchObject({ interval: "15m", side: "BUY", confirmedAt: start, analysis: { source: "recorded" } });
+    expect(signal.analysis?.structure.some((item) => item.startsWith("1h ·"))).toBe(true);
+    expect(workspace.integratedSpotEntries(id, now)).toHaveLength(1);
+    expect(workspace.guardedSignal(id, now + 15_001)).toBeUndefined();
+  } finally { await workspace.close(); }
+});
+
+it("persists attributed news and measured windows, and only uses adverse reactions after confirmation", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(start);
+  const dir = mkdtempSync(join(tmpdir(), "arbix-continuous-news-"));
+  let db = openSpotPaperDatabase(join(dir, "news-fixture.sqlite"), "integrated");
+  const [source] = parseNewsSources(globalNewsSources({ sources: ["sec"] }));
+  const publishedAt = start - 65 * 60_000;
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(`<rss><channel><item><title>Bitcoin policy update</title>
+    <link>https://www.sec.gov/news/bitcoin-policy</link><pubDate>${new Date(publishedAt).toUTCString()}</pubDate></item></channel></rss>`));
+  try {
+    const sources = new NewsEvidence([source!], fetcher, undefined, db);
+    await sources.refresh(new AbortController().signal, true, start, 1);
+    const bars = Array.from({ length: 85 }, (_, index) => {
+      const time = publishedAt + (index - 20) * 60_000;
+      return { time, closeTime: time + 59_999, open: "100", high: "100", low: "98", close: time < publishedAt ? "100" : "98",
+        volume: time < publishedAt ? "10" : "20" };
+    });
+    const series = summarizeCandles(bars, "1m", start, start, "cached");
+    sources.observe({ id, series }, start);
+    sources.flush();
+    expect(sources.view(start).events[0]?.reactions?.map(({ minutes }) => minutes)).toEqual([1, 5, 15, 60]);
+    expect(sources.view(start).events[0]?.reactions?.[0]).toMatchObject({ returnBps: "-200", realizedVolatilityBps: "200", volumeChangePercent: "100" });
+    expect(sources.view(start).events[0]?.reactions?.at(-1)?.volumeChangePercent).toBeNull();
+    db.close(); db = openSpotPaperDatabase(join(dir, "news-fixture.sqlite"), "integrated");
+    const restored = new NewsEvidence([source!], fetcher, undefined, db);
+    expect(restored.view(start).events).toEqual(sources.view(start).events);
+    expect(restored.forDecision(id, start - 1)).toEqual([]);
+    const [event] = restored.forDecision(id, start);
+    const reaction = event!.reactions![0]!;
+    const current = { ...event!, reactions: [{ ...reaction, beforeAt: start - 120_001, throughAt: start - 60_001 }] };
+    expect(invalidatesNews({ ...frame, at: start - 1, news: [current] }, 1)).toBe(false);
+    expect(invalidatesNews({ ...frame, at: start, news: [current] }, 1)).toBe(true);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); vi.useRealTimers(); }
 });
 
 it("piggybacks the bounded news refresh only on an opted-in manual dashboard screen", async () => {

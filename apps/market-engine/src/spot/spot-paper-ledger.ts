@@ -250,7 +250,7 @@ export class SpotPaperLedger {
       position.symbol === guardedSpotScope.symbol && position.strategyId === "research:breakout@1";
     if (this.research !== Boolean(evidence) || (!this.research && position.dust) || (this.research && (
       !scoped ||
-      position.strategyVersion !== "1" || position.researchInterval !== "1m" ||
+      position.strategyVersion !== "1" || (position.researchInterval !== "1m" && !(this.integrated && position.researchInterval === "15m")) ||
       !Number.isSafeInteger(position.researchAt) || position.researchAt! > position.enteredAt || position.researchAt! <= 0 ||
       !evidence || !/^spot-catalogue-[\dTZ-]+\.receipts\.json$/.test(evidence.receipt) ||
       !/^[a-f0-9]{64}$/.test(evidence.sha256) || !new Decimal(evidence.conditionalPrice).gt(0) || !evidence.evidence))) {
@@ -269,6 +269,16 @@ export class SpotPaperLedger {
     const next = { ...position, exitReason: reason };
     this.database.connection.prepare("UPDATE spot_positions SET payload = ? WHERE id = ? AND open = 1")
       .run(JSON.stringify(next), position.id);
+    this.active.set(next.symbol, next);
+    return next;
+  }
+
+  tightenStop(position: SpotPosition, stopLoss: string): SpotPosition {
+    if (position.exitReason || !new Decimal(stopLoss).gt(position.stopLoss) || !new Decimal(stopLoss).lt(position.takeProfit)) return position;
+    const next = { ...position, stopLoss };
+    const changed = this.database.connection.prepare("UPDATE spot_positions SET payload=? WHERE id=? AND open=1")
+      .run(JSON.stringify(next), position.id);
+    if (changed.changes !== 1) throw new Error("Cannot update protection for a closed Spot position.");
     this.active.set(next.symbol, next);
     return next;
   }
@@ -308,6 +318,17 @@ export class SpotPaperLedger {
 
   dailyActivity(now: number): TerminalDailyActivity {
     return this.performance(now).days[0]!;
+  }
+
+  sessionCloses(start: number): Iterable<string> {
+    const rows = this.database.connection.prepare(`SELECT payload FROM spot_positions WHERE open=0 AND id IN
+      (SELECT position_id FROM spot_fills WHERE side='sell' AND observed_at>=?)`).iterate(start) as Iterable<{ payload: string }>;
+    return (function* () {
+      for (const { payload } of rows) {
+        const position = JSON.parse(payload) as SpotPosition;
+        if (position.exitedAt !== null && position.exitedAt >= start) yield position.realized;
+      }
+    })();
   }
 
   performance(now: number) {

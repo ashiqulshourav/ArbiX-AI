@@ -234,7 +234,10 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
             onChange={(event) => setLayers({ ...layers, [key]: event.target.checked })} />{smcLayerLabels[key]}
         </label>)}
       </fieldset>}
-      <CandleChart structureEvents={layers.structure && !structureExpired ? structure?.events : undefined}
+      {value.priceLevels?.length ? <ul aria-label="Confirmed price levels" className="terminal-chart-key">
+        {value.priceLevels.map((level) => <li key={level.name}>{level.name} {display(level.price)} · {formatTime(level.confirmedAt)} UTC</li>)}
+      </ul> : null}
+      <CandleChart priceLevels={value.priceLevels} structureEvents={layers.structure && !structureExpired ? structure?.events : undefined}
         sweeps={layers.sweeps && !structureExpired ? structure?.sweeps?.confirmed : undefined} bands={bands}
         now={current.receivedAt ?? Date.now()} staleSnapshot={value.series.freshness !== "fresh"} chart={{
         instrumentId: id, positionId: id, interval, candles: value.series.candles, observedAt: value.series.observedAt, overlays: [],

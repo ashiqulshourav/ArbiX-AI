@@ -5,14 +5,14 @@ import { join, resolve } from "node:path";
 import { openSpotPaperDatabase, SpotPaperLedger } from "../spot/spot-paper-ledger.js";
 
 async function main() {
-  const [directory, number, ...extra] = process.argv.slice(2);
-  if (!directory || !number || !/^[1-9][0-9]{0,11}$/.test(number) || extra.length) {
-    throw new Error("Supply <guarded-research-directory> <position-id>.");
+  const [directory, number, mode, ...extra] = process.argv.slice(2);
+  if (!directory || !number || !/^[1-9][0-9]{0,11}$/.test(number) || mode !== undefined && mode !== "--continuous" || extra.length) {
+    throw new Error("Supply <guarded-research-directory> <position-id> [--continuous].");
   }
   const path = resolve(directory);
-  const databasePath = join(path, "spot-research.sqlite");
+  const databasePath = join(path, mode ? "continuous-research-spot.sqlite" : "spot-research.sqlite");
   if (!existsSync(databasePath)) throw new Error("The guarded research ledger does not exist.");
-  const database = openSpotPaperDatabase(databasePath, true);
+  const database = openSpotPaperDatabase(databasePath, mode ? "integrated" : true);
   try {
     const report = new SpotPaperLedger(database, "20", true).guardedEvidence(Number(number));
     const proof = report.position.guardedResearch!;

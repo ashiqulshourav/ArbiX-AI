@@ -1,7 +1,8 @@
 import { GLOBAL_NEWS_CATEGORIES, type BinanceInstrumentId, type GlobalNewsCategory, type MarketIntelligence,
   type ResearchNewsEvent, type ResearchNewsReaction, type ResearchWorkspaceView } from "@arbix/shared-types";
 import { instrument, integer, limited, object, readResearchFile, text } from "./research-input.js";
-import { observeNewsReaction } from "./news-reaction.js";
+import { observeNewsReaction, reactionHorizons } from "./news-reaction.js";
+import type { EngineDatabase } from "../persistence/database.js";
 
 const maximumBytes = 384 * 1024;
 const maximumEvents = 1000;
@@ -154,21 +155,41 @@ function firstPartyFeed(body: string, source: NewsSource, observedAt: number): u
 export class NewsEvidence {
   private readonly sources: ResearchWorkspaceView["news"]["sources"];
   private readonly validators = new Map<string, FeedValidators>();
-  private readonly reactions = new Map<string, Map<BinanceInstrumentId, ResearchNewsReaction>>();
+  private readonly reactions = new Map<string, Map<string, ResearchNewsReaction>>();
+  private dirty = false;
   private cursor = 0;
   private records: ResearchNewsEvent[] = [];
 
   constructor(private readonly configured: readonly NewsSource[], private readonly request: typeof fetch = fetch,
-    private readonly enabled: (id: string) => boolean = () => true) {
+    private readonly enabled: (id: string) => boolean = () => true, private readonly storage?: EngineDatabase) {
     this.sources = configured.map(({ id, category, publisher }) => ({ id, status: "unavailable", reason: "Awaiting refresh.",
       ...(category && { category, publisher }) }));
+    if (!storage) return;
+    storage.connection.exec("CREATE TABLE IF NOT EXISTS continuous_news (slot INTEGER PRIMARY KEY CHECK(slot=1), payload TEXT NOT NULL CHECK(json_valid(payload))) STRICT");
+    const saved = storage.connection.prepare("SELECT payload FROM continuous_news WHERE slot=1 AND length(payload)<=524288").get() as
+      { payload: string } | undefined;
+    const loaded = saved && JSON.parse(saved.payload) as ResearchNewsEvent[];
+    if (loaded && Array.isArray(loaded)) for (const event of loaded.slice(-96)) {
+      const source = configured.find((item) => item.publisher === event.source);
+      if (!source) continue;
+      try {
+        const item = parseEvent({ ...event, verified: true, observedAt: event.publishedAt, verifiedAt: event.availableAt,
+          verificationRef: event.provenance?.reference ?? "Reviewed local receipt", likelyImpact: event.provenance?.likelyImpact }, source, event.availableAt);
+        this.records.push(item);
+        const reactions = (event.reactions ?? []).slice(0, 16).filter((reaction) => item.instruments.includes(reaction.instrumentId) &&
+          reaction.sampledAt >= reaction.throughAt && reaction.throughAt >= reaction.beforeAt && reactionHorizons.includes(reaction.minutes!) &&
+          [reaction.returnBps, reaction.realizedVolatilityBps, reaction.volumeChangePercent].every((value) => value == null ||
+            typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value)));
+        if (reactions.length) this.reactions.set(item.id, new Map(reactions.map((reaction) => [`${reaction.instrumentId}:${reaction.minutes}`, reaction])));
+      } catch { /* Discard invalid persisted evidence. */ }
+    }
   }
 
-  async refresh(signal: AbortSignal, allowRemote: boolean, now = Date.now()): Promise<void> {
+  async refresh(signal: AbortSignal, allowRemote: boolean, now = Date.now(), budget = refreshBudget): Promise<void> {
     const accepted = new Map<string, ResearchNewsEvent>(this.records.map((event) => [event.id, event]));
     let checked = 0;
     const offset = this.cursor;
-    for (let i = 0; i < this.configured.length && checked < refreshBudget; i++) {
+    for (let i = 0; i < this.configured.length && checked < budget; i++) {
       const index = (offset + i) % this.configured.length;
       const source = this.configured[index]!;
       signal.throwIfAborted();
@@ -212,7 +233,19 @@ export class NewsEvidence {
       const key = `${title || event.id}:${Math.floor(event.publishedAt / 86_400_000)}:${[...event.instruments].sort().join(",")}`;
       if (!dedup.has(key)) dedup.set(key, event);
     }
-    this.records = [...dedup.values()].slice(-maximumEvents);
+    const next = [...dedup.values()].slice(-(this.storage ? 96 : maximumEvents));
+    this.dirty ||= next.length !== this.records.length || next.some((event, index) => event.id !== this.records[index]?.id);
+    this.records = next;
+    this.flush();
+  }
+
+  flush() {
+    if (!this.storage || !this.dirty) return;
+    const records = this.records.map((event) => ({ ...event, reactions: [...(this.reactions.get(event.id)?.values() ?? [])] }));
+    let payload = JSON.stringify(records);
+    while (Buffer.byteLength(payload) > 512 * 1024 && records.length) { records.shift(); payload = JSON.stringify(records); }
+    this.storage.connection.prepare("INSERT INTO continuous_news VALUES(1,?) ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload").run(payload);
+    this.dirty = false;
   }
 
   history(): readonly ResearchNewsEvent[] {
@@ -226,14 +259,24 @@ export class NewsEvidence {
       const event = this.records[i]!;
       if (!event.provenance || !event.instruments.includes(detail.id) || now - event.publishedAt > newsLifetime) continue;
       const stored = this.reactions.get(event.id);
-      if (stored?.has(detail.id) || (stored?.size ?? 0) >= 8) continue;
-      const result = observeNewsReaction(event, detail, now);
-      if (!result) continue;
-      if (!stored && this.reactions.size >= 64) this.reactions.delete(this.reactions.keys().next().value!);
-      const reactions = stored ?? new Map<BinanceInstrumentId, ResearchNewsReaction>();
-      reactions.set(detail.id, result);
-      this.reactions.set(event.id, reactions);
+      const reactions = stored ?? new Map<string, ResearchNewsReaction>();
+      for (const minutes of this.storage ? reactionHorizons : [5] as const) {
+        const key = `${detail.id}:${minutes}`;
+        if (reactions.has(key) || reactions.size >= 16) continue;
+        const result = observeNewsReaction(event, detail, now, minutes);
+        if (!result) continue;
+        if (!stored && this.reactions.size >= 64) this.reactions.delete(this.reactions.keys().next().value!);
+        reactions.set(key, result);
+        this.reactions.set(event.id, reactions);
+        this.dirty = true;
+      }
     }
+  }
+
+  forDecision(id: BinanceInstrumentId, now: number): readonly ResearchNewsEvent[] {
+    return this.history().filter((event) => event.instruments.includes(id) && event.availableAt <= now &&
+      now - event.publishedAt <= newsLifetime).slice(-8).map((event) => ({ ...event,
+        reactions: [...(this.reactions.get(event.id)?.values() ?? [])].filter((reaction) => reaction.instrumentId === id && reaction.sampledAt <= now) }));
   }
 
   view(now: number): ResearchWorkspaceView["news"] {

@@ -56,6 +56,9 @@ export interface ResearchNewsReaction {
   throughAt: number;
   sampledAt: number;
   returnBps: string;
+  minutes?: 1 | 5 | 15 | 60;
+  volumeChangePercent?: string | null;
+  realizedVolatilityBps?: string;
 }
 
 export interface ResearchNewsEvent {

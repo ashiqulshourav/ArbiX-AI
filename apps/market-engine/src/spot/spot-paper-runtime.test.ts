@@ -5,7 +5,7 @@ import Database from "better-sqlite3";
 import { Decimal } from "decimal.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
-import { assertTerminalProductEnvironment } from "../api/server-config.js";
+import { assertTerminalProductEnvironment, binanceAccountReadAllowed } from "../api/server-config.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
 import { OrderBook } from "../orderbook/order-book.js";
 import { MultiCoinOrderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
@@ -89,6 +89,37 @@ async function rising(lastAskSize = "1") {
 
 function current() { return runtime!.projection(Date.now(), 0); }
 function fills() { return database.connection.prepare("SELECT side, reason, quantity FROM spot_fills ORDER BY id").all(); }
+
+it("rotates a flat Spot subscription on the same runtime and rejects rotation with retained inventory", async () => {
+  let next = ["BTC"];
+  const opened: string[] = [], closed: string[] = [];
+  const lookup = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([nativeFee.record, { ...nativeFee.record, symbol: "ADA/USDT" }]) });
+  const engine = openRuntime({ feeLookup: lookup }, {
+    selectSymbols: () => next,
+    researchEntries: (id, at) => [{ id, price: "101", strategy: "trend-following", interval: "15m", confirmedAt: at - 1,
+      expiresAt: at + 15_000, evidence: "Closed-candle fixture" }],
+    feed: ([rule]) => {
+      const symbol = rule!.symbol;
+      manager.register("binance", symbol, new OrderBook());
+      return { start: () => { opened.push(symbol); manager.setConnectionState("binance", symbol, "connected"); },
+        stop: async () => { closed.push(symbol); manager.remove("binance", symbol); } };
+    },
+  });
+  await engine.start();
+  next = ["ADA"];
+  await engine.rotateFlat(next);
+  expect(opened).toEqual(["BTC/USDT", "ADA/USDT"]);
+  expect(closed).toEqual(["BTC/USDT"]);
+  expect(ledger.account().control).toBe("armed");
+  next = ["BTC"];
+  await engine.rotateFlat(next);
+  await rising();
+  expect(ledger.openCount).toBe(1);
+  next = ["ADA"];
+  await engine.rotateFlat(next);
+  expect(engine.sessionInstruments()).toEqual(["binance:spot:BTCUSDT"]);
+  expect(opened).toHaveLength(3);
+});
 
 it("commits one reviewed Spot entry through the session and drains it with the existing fee-aware executor", async () => {
   const confirmedAt = Date.now();
@@ -219,6 +250,22 @@ it.each(["standalone", "integrated"] as const)("settles %s guarded Spot through 
   ledger = new SpotPaperLedger(database, "20");
   expect(ledger.guardedEvidence(1).position).toEqual(position);
   expect(ledger.closedResults()).toEqual({ closed: 1, net: position.realized });
+});
+
+it("keeps independent guarded Spot research runnable without private Futures account evidence", () => {
+  const profile = guardedSpotProfile({ ARBIX_GUARDED_SPOT_RESEARCH_DIR: directory }, false)!;
+  const guardedEnvironment: NodeJS.ProcessEnv = profile.environment;
+  expect(guardedEnvironment).toMatchObject({ ARBIX_SPOT_PAPER: "1", ARBIX_SPOT_PAPER_AUTOMATION: "1",
+    ARBIX_SPOT_PAPER_DB: join(directory, "spot-research.sqlite"), ARBIX_MARKET_SYMBOLS: "BTC",
+    ARBIX_SPOT_PAPER_BUDGET: "20", ARBIX_SPOT_FEES: "standard-estimate" });
+  expect(guardedEnvironment.ARBIX_FUTURES_PAPER).toBeUndefined();
+  expect(guardedEnvironment.ARBIX_BINANCE_ACCOUNT_READ_ONLY).toBeUndefined();
+  expect(binanceAccountReadAllowed(guardedEnvironment, false)).toBe(false);
+  const spot = openRuntime();
+  const portfolio = new PaperTerminalPortfolio(spot, undefined, database, "50", "2", database, "50", true);
+  expect(portfolio.paperBalances(Date.now())).toEqual({ spot: "50", usdm: null });
+  expect(portfolio.sessionPreflight(Date.now())).toBeNull();
+  expect(portfolio.guardSpot("1", "0.1", Date.now())).toBeNull();
 });
 
 it("sizes fee-inclusive IOC fills on the legal grid and leaves any buy base fee out of inventory", () => {

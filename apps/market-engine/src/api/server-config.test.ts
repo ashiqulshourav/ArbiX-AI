@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildApiApp } from "./app.js";
-import { assertTerminalProductEnvironment, DEFAULT_API_HOST, resolveApiHost, resolveMarketSymbols } from "./server-config.js";
+import { assertTerminalProductEnvironment, binanceAccountReadAllowed, continuousPaperEnabled, DEFAULT_API_HOST,
+  resolveApiHost, resolveMarketSymbols, terminalLaunchEnvironment } from "./server-config.js";
 
 describe("API server binding", () => {
   it("defaults to IPv4 loopback", () => {
@@ -44,6 +45,28 @@ describe("local market workload configuration", () => {
       expect(() => resolveMarketSymbols(value)).toThrow(/ARBIX_MARKET_SYMBOLS/);
     },
   );
+});
+
+it("disables read-only account access for preview, packaged and guarded research profiles", () => {
+  expect(binanceAccountReadAllowed({}, false)).toBe(true);
+  expect(binanceAccountReadAllowed({ ARBIX_READ_ONLY_PREVIEW: "1" }, false)).toBe(false);
+  expect(binanceAccountReadAllowed({ ARBIX_GUARDED_SPOT_RESEARCH_DIR: "C:/tmp/guarded-spot" }, false)).toBe(false);
+  expect(binanceAccountReadAllowed({ ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR: "C:/tmp/guarded-integrated" }, false)).toBe(false);
+  expect(binanceAccountReadAllowed({ ARBIX_RESEARCH_SHADOW_DIR: "C:/tmp/shadow" }, false)).toBe(false);
+  expect(binanceAccountReadAllowed({}, true)).toBe(false);
+});
+
+it("requires explicit continuous paper opt-ins and separates preview, research, account and Production modes", () => {
+  const continuous = { ARBIX_CONTINUOUS_PAPER: "1", ARBIX_SPOT_PAPER: "1", ARBIX_SPOT_PAPER_AUTOMATION: "1" };
+  expect(continuousPaperEnabled({}, false)).toBe(false);
+  expect(continuousPaperEnabled(continuous, false)).toBe(true);
+  expect(continuousPaperEnabled(terminalLaunchEnvironment(continuous, true), false)).toBe(false);
+  expect(binanceAccountReadAllowed(continuous, false)).toBe(false);
+  expect(() => continuousPaperEnabled(continuous, true)).toThrow(/Development-only/);
+  for (const config of [{ ARBIX_SPOT_PAPER_AUTOMATION: "0" }, { ARBIX_BINANCE_ACCOUNT_READ_ONLY: "1" },
+    { ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR: "C:/tmp/guarded" }, { ARBIX_RESEARCH_SHADOW_DIR: "C:/tmp/shadow" }]) {
+    expect(() => continuousPaperEnabled({ ...continuous, ...config }, false)).toThrow(/Development-only/);
+  }
 });
 
 it("refuses archived trading configuration and live opt-in before canonical startup", () => {

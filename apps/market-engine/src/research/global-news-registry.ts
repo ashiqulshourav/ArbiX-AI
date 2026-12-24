@@ -38,7 +38,8 @@ const registry: readonly SourceDefinition[] = [
   { id: "binance", publisher: "Binance Announcements", origin: "https://www.binance.com", category: "exchange",
     publicationPath: "/en/support/announcement/" },
   { id: "coinbase", publisher: "Coinbase", origin: "https://www.coinbase.com", category: "exchange" },
-  { id: "ethereum", publisher: "Ethereum Foundation", origin: "https://blog.ethereum.org", category: "protocol" },
+  { id: "ethereum", publisher: "Ethereum Foundation", origin: "https://blog.ethereum.org", category: "protocol",
+    feed: "/feed.xml", topics: [...cryptoTopics, { phrase: "mainnet", instruments: eth }, { phrase: "protocol", instruments: eth }] },
   { id: "solana", publisher: "Solana", origin: "https://solana.com", category: "protocol" },
   { id: "apple", publisher: "Apple Newsroom", origin: "https://www.apple.com", category: "technology", publicationPath: "/newsroom/" },
   { id: "microsoft", publisher: "Microsoft News Center", origin: "https://news.microsoft.com", category: "technology" },
@@ -86,4 +87,8 @@ export function globalNewsSources(input: unknown) {
     kind: source.speaker ? "statement" : source.category === "journalism" ? "news" : "announcement",
     ...(source.feed ? { feed: new URL(source.feed, source.origin).href, rssTopics: source.topics }
       : { file: join(directory!, `${source.id}.json`) }) }));
+}
+
+export function defaultContinuousNews() {
+  return globalNewsSources({ sources: registry.filter((source) => source.feed).map(({ id }) => id) });
 }

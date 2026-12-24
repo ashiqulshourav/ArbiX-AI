@@ -37,6 +37,41 @@ it("uses one paper session control for optional limits and keeps Emergency Stop 
   expect(screen.queryByRole("button", { name: "Start Spot" })).toBeNull();
 });
 
+it("shows the continuous duration presets and submits manual Stop with no fixed count only on Start", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const session = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,
+    issue: null, liveEnabled: false, marketReady: false, canRecover: false, canReset: false, continuous: true };
+  const fetcher = vi.fn(async (path: string, input?: RequestInit) => input?.method === "POST" ? Response.json(session)
+    : path === "/api/terminal" ? Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", session }) : Response.json({}));
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
+  expect(control.getByText("Continuous approved paper")).toBeTruthy();
+  expect(control.getAllByRole("option").map((option) => option.textContent)).toEqual(["30 minutes", "60 minutes", "120 minutes", "Manual Stop"]);
+  expect(fetcher.mock.calls.some(([, request]) => request?.method === "POST")).toBe(false);
+  fireEvent.change(control.getByRole("combobox", { name: "Session duration" }), { target: { value: "" } });
+  await act(async () => { fireEvent.click(control.getByRole("button", { name: "Start Session" })); });
+  expect(fetcher.mock.calls).toContainEqual(["/api/terminal/session/start", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+  }]);
+});
+
+it("labels continuous guarded research and renders recorded session settlements", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const session = { state: "RUNNING", startedAt: 15_000, endsAt: null, entries: 2, maxTrades: null, openPositions: 0,
+    issue: null, liveEnabled: false, marketReady: true, canRecover: false, canReset: false, continuous: true, experimental: true,
+    settled: { completed: 2, wins: 1, losses: 1, net: "0.15" } };
+  const fetcher = vi.fn(async (path: string) => path === "/api/terminal"
+    ? Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", session }) : Response.json({}));
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
+  expect(control.getByText("Continuous guarded research")).toBeTruthy();
+  expect(control.getByText(/2 settled · 1 wins · 1 losses/)).toBeTruthy();
+  expect(control.getByText("0.15")).toBeTruthy();
+  expect(control.getByRole("button", { name: "Stop New Entries" })).toBeTruthy();
+});
+
 it("labels the isolated research portfolio and routes only the explicit bounded Start", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const session = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,

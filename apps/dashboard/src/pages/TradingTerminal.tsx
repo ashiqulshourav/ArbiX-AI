@@ -303,7 +303,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
   return <div className="overview-page">
       <div className="terminal-title">
         <div><p>BINANCE / SPOT + USDⓈ-M</p><h1>{sectionTitles[section]}</h1></div>
-        {projection && <span>{projection.session?.research ? "Guarded research ledger" : projection.shadowPositions ? "Shadow workspace" :
+        {projection && <span>{projection.session?.experimental ? "Isolated guarded research ledgers" : projection.session?.research ? "Guarded research ledger" : projection.shadowPositions ? "Shadow workspace" :
           demo ? "Demo" : "Paper ledger"} · {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
       </div>
       {projection?.session?.research && <p>{projection.session.research.integrated ? "Spot and Futures · Isolated 20 USDT per product" : "BTC/USDT · Breakout v1 · Isolated 20 USDT simulated capital"} · {projection.session.research.closed} {projection.session.research.integrated ? "guarded Spot closes · Spot net" : "guarded research closes · Net"} <PaperPnl value={projection.session.research.net} /> USDT · Independent review required for approval credit</p>}

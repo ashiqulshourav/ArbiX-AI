@@ -11,6 +11,7 @@ import { classifyMarketRegime } from "./market-regime.js";
 import { summarizeMarketStructure } from "./market-structure.js";
 import { createBinanceCatalogue } from "./binance-catalogue.js";
 import { sharedQuantityGrid } from "./quantity-grid.js";
+import { priceAction, type PriceActionEvidence } from "../research/price-action.js";
 import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK_MAX_AGE_MS,
   SHARED_BOOK_MAX_AGE_MS, spreadMetrics, summarizeBook, summarizeCandles } from "./market-features.js";
 
@@ -24,6 +25,7 @@ interface Options {
   sharedBook?: (instrument: BinanceCatalogueInstrument) => OrderBook | undefined;
   sharedFunding?: (symbol: string) => Omit<NonNullable<MarketIntelligence["derivatives"]>, "openInterest"> | undefined;
   guardedSpotSymbol?: string;
+  continuous?: boolean;
   openPositions?: () => readonly BinanceInstrumentId[];
   hasCapacity?: () => boolean;
 }
@@ -32,6 +34,7 @@ const tickerCooldown = 60_000;
 const tickerMaxAge = 2 * tickerCooldown;
 const depthCacheLimit = 8;
 const regimeOverviewLimit = 8;
+const strategyContextLimit = 48;
 const demoMoves = [0, 1, 3, 1, 0, -2, 0, 3, 4, 5, 4, 2, 0, -3, -4, -5, -3, 0, 6, 7, 6] as const;
 const demoEpoch = Date.UTC(2026, 11, 22, 12);
 const maxTickerRows = 10_000;
@@ -100,6 +103,7 @@ interface ShadowMarketScope {
 }
 
 export class BinanceMarketIntelligence {
+  private readonly decisionFrames = new Map<string, { through: number; attemptedAt: number; evidence: PriceActionEvidence | null }>();
   private readonly shutdown = new AbortController();
   private readonly tickers = new Map<TerminalProduct, ReadonlyMap<string, MarketTicker>>();
   private readonly attemptedTicker = new Map<TerminalProduct, number>();
@@ -268,7 +272,7 @@ export class BinanceMarketIntelligence {
     const snapshot = shared?.getSnapshot(MARKET_DEPTH_LEVELS) ?? cachedDepth?.snapshot ?? null;
     // The exchange lot minimum can be below the notional minimum for a screened contract.
     const sample = row.capital ? row.capital.state === "compatible" ? row.capital.quantity : null :
-      row.product === "spot" && row.symbol === this.options.guardedSpotSymbol ? executableSample(row, snapshot, "12") :
+      row.product === "spot" && (this.options.continuous || row.symbol === this.options.guardedSpotSymbol) ? executableSample(row, snapshot, "12") :
         quantity ?? executableSample(row, snapshot);
     const book = shared ? summarizeBook(snapshot, shared.getLastUpdatedAt() || asOf, asOf,
       "live", sample, SHARED_BOOK_MAX_AGE_MS)
@@ -280,13 +284,52 @@ export class BinanceMarketIntelligence {
     const derivatives = this.derivatives.get(row.id);
     const series = summarizeCandles(candles?.candles ?? [], interval, asOf, candles?.observedAt ?? null,
       !candles ? "unavailable" : candles.candles === previous?.candles ? "cached" : "live", periods);
+    const action = this.options.continuous ? priceAction(row.id, series, asOf) : null;
+    const daily = this.options.continuous && this.charts.peek(row.symbol, "1d", row.product);
+    const day = daily ? priceAction(row.id, summarizeCandles(daily.candles, "1d", asOf, daily.observedAt, "cached"), asOf) : null;
+    const priceLevels = [
+      ...(action ? [{ name: "Confirmed support", price: action.support, confirmedAt: action.confirmedAt },
+        { name: "Confirmed resistance", price: action.resistance, confirmedAt: action.confirmedAt },
+        ...(action.supportLine ? [{ name: "Trendline support", price: action.supportLine.projected, confirmedAt: action.confirmedAt }] : []),
+        ...(action.resistanceLine ? [{ name: "Trendline resistance", price: action.resistanceLine.projected, confirmedAt: action.confirmedAt }] : [])] : []),
+      ...(day?.previousDay ? [{ name: "Previous UTC day high", price: day.previousDay.high, confirmedAt: day.confirmedAt },
+        { name: "Previous UTC day low", price: day.previousDay.low, confirmedAt: day.confirmedAt }] : []),
+    ];
     const candleIssue = this.charts.futuresIssue(row.symbol, interval) ??
       (series.freshness === "stale" ? futuresDiagnostic(new FuturesPublicError("klines", "stale"), "klines", row.symbol, asOf) : undefined);
     return this.withAnalysis({ version: MARKET_INTELLIGENCE_VERSION, id: row.id, ticker: this.ticker(row, asOf, false), book, openPosition,
       ...(derivatives && asOf - derivatives.observedAt < derivativesMaxAge && { derivatives }),
       ...(row.product === "usdm" && { futuresDataIssues: [candleIssue, ...this.futuresIssues.values()]
         .filter((issue): issue is FuturesDataDiagnostic => issue !== undefined && issue.symbol === row.symbol) }),
-      series }, asOf, regimeOptions, higher, structureSettings);
+      series, ...(priceLevels.length && { priceLevels }) }, asOf, regimeOptions, higher, structureSettings);
+  }
+
+  async strategyContext(id: BinanceInstrumentId, primary: TerminalInterval, signal?: AbortSignal):
+    Promise<{ frames: PriceActionEvidence[]; minute?: MarketCandles }> {
+    const row = this.catalogue.find(id);
+    if (!row || !signal || !this.canRead()) return { frames: [] };
+    const intervals = (["1d", "4h", "1h", "15m", "5m", "1m"] as const).filter((interval) => interval !== primary);
+    const now = Date.now();
+    const needsClose = intervals.find((interval) => {
+      const stored = this.decisionFrames.get(`${id}/${interval}`);
+      return !stored || (!stored.evidence || stored.through !== marketCandleStart(now, interval)) && now - stored.attemptedAt >= 30_000;
+    });
+    if (needsClose) {
+      const result = await this.charts.get(row.symbol, needsClose, now, signal, row.product, false);
+      if (!signal.aborted) {
+        const key = `${id}/${needsClose}`;
+        this.decisionFrames.delete(key);
+        this.decisionFrames.set(key, { through: marketCandleStart(now, needsClose), attemptedAt: now, evidence: result ?
+          priceAction(id, summarizeCandles(result.candles, needsClose, Date.now(), result.observedAt, "cached"), Date.now()) : null });
+        if (this.decisionFrames.size > strategyContextLimit) this.decisionFrames.delete(this.decisionFrames.keys().next().value!);
+      }
+    }
+    const frames = intervals.flatMap((interval) => {
+      const stored = this.decisionFrames.get(`${id}/${interval}`);
+      return stored?.evidence && stored.through === marketCandleStart(Date.now(), interval) ? [stored.evidence] : [];
+    });
+    const minute = this.charts.peek(row.symbol, "1m", row.product);
+    return { frames, minute: minute && summarizeCandles(minute.candles, "1m", Date.now(), minute.observedAt, "cached") };
   }
 
   private withAnalysis(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: MarketCandles,

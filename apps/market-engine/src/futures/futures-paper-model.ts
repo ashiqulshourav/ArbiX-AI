@@ -36,7 +36,7 @@ export interface FuturesPlan {
   maxFundingRate: string;
   maxHoldingMs: number;
   evidence?: NonNullable<FuturesRiskInput["evidence"]> & { takerFee?: string };
-  research?: GuardedFuturesRiskEvidence & { quantityLimit: string; takerFee: string; targetNet: string };
+  research?: GuardedFuturesRiskEvidence & { quantityLimit: string; takerFee: string; targetNet: string; context?: readonly string[] };
   highApproval?: FuturesRiskInput["highApproval"];
 }
 export interface FuturesMarket {
@@ -73,6 +73,7 @@ export interface FuturesPosition {
   nextFundingAt: number;
   exitReason: string | null;
   research?: FuturesPlan["research"];
+  trailing?: { at: number };
   terms: FuturesTerms;
   decision: Decision;
 }

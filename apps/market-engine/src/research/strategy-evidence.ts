@@ -26,6 +26,7 @@ export interface StrategyFrame {
   regime: MarketRegime["primary"]["regime"];
   higher: MarketRegime["alignment"];
   higherDirection: MarketRegime["primary"]["direction"];
+  higherObserved?: boolean;
   structure: "bullish" | "bearish" | "undetermined" | null;
   smcSide: "bullish" | "bearish" | null;
   smcEvidence: string | null;
@@ -104,6 +105,9 @@ export function replayDetail(id: BinanceInstrumentId, interval: TerminalInterval
 
 export function invalidatesNews(frame: StrategyFrame, direction: 1 | -1): boolean {
   const adverse = direction === 1 ? "negative" : "positive";
-  return frame.news.some((event) => !event.provenance && event.sentiment === adverse &&
-    event.uncertainty !== "high" && event.uncertainty !== "unknown");
+  return frame.news.some((event) => ((!event.provenance || event.provenance.authenticity === "reviewed-receipt") && event.sentiment === adverse &&
+    event.uncertainty !== "high" && event.uncertainty !== "unknown") || event.provenance?.authenticity === "first-party" &&
+    event.reactions?.some((reaction) => reaction.sampledAt <= frame.at && frame.at - reaction.throughAt <= 15 * 60_000 &&
+      reaction.minutes !== undefined && reaction.minutes <= 15 && new Decimal(reaction.returnBps).mul(direction).lte(-100) &&
+      new Decimal(reaction.realizedVolatilityBps ?? 0).gte(50)));
 }

@@ -1,5 +1,78 @@
 # Unified trading session
 
+## Continuous guarded paper research
+
+Use a separate Development directory per cohort. This profile opens `continuous-research-spot.sqlite` and `continuous-research-futures.sqlite` with the existing guarded schemas and 20 simulated USDT each. Start remains manual. The shared USD 50 cap, existing loss guards and resource Stop apply. Research may take simulated positions from eligible technical setups without strategy approval. The fills remain research evidence and require independent review. The approved-paper profile and the earlier bounded research profiles retain their own requirements.
+
+From a clean PowerShell at the Development checkout, use the following settings. The 20 USDT Futures wallet is parked if there is no applicable reviewed contract. The example explicitly selects Binance regular published Futures rates as a paper estimate. Spot uses the existing BTCUSDT and ETHUSDT estimate by default. Add sourced, symbol-scoped Spot fees only after review if other instruments should be eligible for entries.
+
+```powershell
+$dir = Join-Path $PWD.Path 'tmp\continuous-guarded-first'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+$env:ARBIX_CONTINUOUS_RESEARCH_DIR = $dir
+$env:ARBIX_CONTINUOUS_PAPER = '0'
+$env:ARBIX_SPOT_FEES = 'standard-estimate'
+$env:ARBIX_FUTURES_FEES = 'standard-estimate'
+$env:ARBIX_BINANCE_ACCOUNT_READ_ONLY = '0'
+$env:ARBIX_LIVE_TRADING = '0'
+$env:MAX_SAFETY_CAPITAL_LIMIT = '50'
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify
+if ($LASTEXITCODE -ne 0) { throw 'Prepare the changed dashboard once, then verify and launch.' }
+.\scripts\Start-Arbix.ps1
+```
+
+If bundle verification reports stale or missing assets, run its command once without `--verify`, then verify. Recheck available RAM before launch. Leave room above the 1.5 GiB runtime Stop threshold. Open [Home](http://127.0.0.1:5173/) and confirm **Continuous guarded research**, **STOPPED**, and the two 20 USDT simulated wallets. For first supervision select **30 minutes** and **2 max entries**, then select **Start Research Session** once. The longer selections and **Manual Stop** are also supported within saved operator caps. If both products lack an admissible instrument, preflight keeps the session stopped. An abstention is a valid outcome. Verify the decision, fill, fee, funding and close evidence in the existing terminal. Use **Stop New Entries** and wait for **SAFE TO EXIT** before pressing Enter. Keep the same directory and reviewed terms for reduce-only recovery. Sample host RAM, CPU and engine RSS from Home during the trial. The runtime retains the same 1.5 GiB RAM threshold and sustained 85% CPU threshold.
+
+For Futures, place `futures-research.json` inside the directory with `version: 1`, `plans: []`, an explicit `guardedMaxFundingRate`, and up to 24 current, reviewed contract `terms` records in the existing format. Each contract needs applicable margin, leverage, funding cadence and a selected fee source. The runtime independently checks public rules, capital, freshness, executable depth and NORMAL 1× sizing. A revoked or expired bracket cannot be refreshed with unsigned data. Flat Futures can park without changing the Spot wallet. Unresolved exposure requires recovery. [Futures terms](FUTURES_PAPER_RUNBOOK.md#configuration)
+
+The session acquires default public publisher feeds after explicit Start. To select configured sources and instrument mappings, provide a local `ARBIX_RESEARCH_CONFIG` with `version: 1`, `allowRemoteNews: true` and either `globalNews` or `newsSources`. First-party feeds use HTTPS, bounded reads and source diagnostics. Sources without a confirmed feed use the configured local reviewed-receipt inbox. Do not include credentials. The News page shows the publisher, availability, measured reaction windows and relevant decisions. Volume is unavailable when the preceding comparison window is incomplete. [Source registry and configuration](RESEARCH_WORKSPACE.md)
+
+The experimental primary setup uses 15m with at least one closed higher-timeframe frame. A single opposing higher timeframe does not veto admission. Technical evidence, the executable book, isolated fees and size, protection, news risk and portfolio admission still decide whether each proposed trade can execute. The existing 1m approval evidence remains scoped separately from these 15m research records. Retain the ledgers and the checksummed `catalogue` receipts for independent review. [Verification](TESTING_AND_ACCEPTANCE.md#continuous-guarded-research-and-trading-intelligence)
+
+After graceful shutdown, export the Spot evidence from the engine checkout using the actual position ID shown in its paper journal. The command reconciles the guarded ledger and verifies the public receipt hash.
+
+```powershell
+$positionId = 1  # Replace with the actual Spot position ID.
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/research/guarded-spot-evidence-cli.ts $dir $positionId --continuous
+```
+
+## Continuous approved paper
+
+This Development-only mode refreshes public Binance market evidence after manual Start. It uses separately approved paper strategies, the ordinary paper ledger schemas and the existing combined USD 50 exposure cap. The experimental guarded research profile retains its own ledger identities and short-session limits. Keep the account reader and live trading off in this shell.
+
+### Inputs and launch
+
+Review the Spot strategy approvals and scoped fees before opting in. The standard Spot fee estimate covers only BTCUSDT and ETHUSDT. Other eligible pairs need explicit symbol-specific fee records. The Spot runtime selects up to two approved, funded pairs for the session using the current book touch, venue rules, estimated fees and the existing loss ceiling. An optional `ARBIX_MARKET_SYMBOLS` allowlist and the operator Settings narrow selection. Final sizing and execution still use synchronized Spot depth. [Spot configuration](../README.md#binance-spot-paper-profile) · [Strategy approvals](RESEARCH_WORKSPACE.md#paper-review-boundary)
+
+From a clean PowerShell at the Development checkout, use an isolated directory containing the separately reviewed `research.json` and `spot-fees.json`. Verify the canonical bundle and prepare it once if needed. Use the Spot-only example when the reviewed Futures inputs are unavailable.
+
+```powershell
+$dir = (Resolve-Path '.\tmp\continuous-paper-reviewed').Path
+$env:ARBIX_CONTINUOUS_PAPER = '1'
+$env:ARBIX_RESEARCH_CONFIG = (Resolve-Path (Join-Path $dir 'research.json')).Path
+$env:ARBIX_SPOT_FEES = Get-Content -Raw -LiteralPath (Join-Path $dir 'spot-fees.json')
+$env:ARBIX_SPOT_PAPER = '1'
+$env:ARBIX_SPOT_PAPER_AUTOMATION = '1'
+$env:ARBIX_SPOT_PAPER_DB = Join-Path $dir 'continuous-spot.sqlite'
+$env:ARBIX_SPOT_PAPER_BUDGET = '20'
+$env:ARBIX_FUTURES_PAPER = '0'
+$env:ARBIX_FUTURES_PAPER_AUTOMATION = '0'
+$env:ARBIX_BINANCE_ACCOUNT_READ_ONLY = '0'
+$env:ARBIX_LIVE_TRADING = '0'
+$env:MAX_SAFETY_CAPITAL_LIMIT = '50'
+pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine exec node --import tsx src/api/prepare-dashboard.ts --verify
+if ($LASTEXITCODE -ne 0) { throw 'Prepare and verify the changed dashboard before launching.' }
+.\scripts\Start-Arbix.ps1
+```
+
+For a reviewed combined run, set both Futures flags to `1` before the launcher. Set `ARBIX_FUTURES_PAPER_DB` to `Join-Path $dir 'continuous-futures.sqlite'`, `ARBIX_FUTURES_PAPER_BUDGET` to `20`, and `ARBIX_FUTURES_PAPER_MANIFEST` to the reviewed Futures manifest path. Set `ARBIX_FUTURES_FEES` to the approved source, such as the documented `standard-estimate`. Futures needs instrument-specific reviewed margin and funding cadence plus positive backtest, out-of-sample and paper evidence for its strategy plan. The public refresh cannot issue private evidence or approve a plan. An unavailable healthy, flat Futures product stays parked. A retained or latched Futures ledger still requires reconciliation, and parking never transfers its capital to Spot. [Futures terms and fees](FUTURES_PAPER_RUNBOOK.md#configuration)
+
+### Operate and reconcile
+
+Open [Home](http://127.0.0.1:5173/), confirm **Continuous approved paper** and **STOPPED**, and select **30**, **60**, **120 minutes**, or **Manual Stop**. Leave **Max entries** blank for no fixed count when there is no saved cap. Saved operator caps still apply. Confirm the intended wallets, then click **Start Session** once. If no product has current approvals and admissible funding, the session stays stopped. Use **Stop New Entries**, wait for **SAFE TO EXIT**, and press Enter in the original PowerShell window. If the session reports **RECOVERY REQUIRED**, preserve the same ledger and use reduce-only recovery before any further entries.
+
+The active session refreshes public rules, liquidity and capital evidence approximately every four minutes. Public data expires after five minutes. Each product refreshes independently and retains valid last-good evidence until expiry. The screen walks eligible catalogue pages with one detailed 1m/5m analysis per tick and prioritizes open positions. Spot's bounded subscriptions stay fixed for the session. Futures rotates among approved, capital-compatible plans and deduplicates re-entry by confirmed signal. The host guards remain 1.5 GiB available RAM and sustained CPU above 85% for ten seconds. Use a supervised **30-minute** run with a small entry limit for first acceptance. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#continuous-approved-paper-runtime)
+
 ## Integrated guarded Spot and Futures research
 
 This Development-only profile requires a dedicated input directory and explicit manual Start. It opens `integrated-spot.sqlite` and `integrated-futures.sqlite` with independent schema identities and 20 simulated USDT each. The USD 50 combined exposure cap, lower operator limits, fee-inclusive reservations, SL/TP and recovery all apply. The initial scope enrolls one supported Spot USDT pair and one USDⓈ-M USDT perpetual, with Futures at NORMAL and 1×. The two products share a maximum of **one entry** and at most **three minutes** of admission. After the entry limit or deadline, the existing drain manages remaining exposure. Spot SELL is an inventory exit. Neither ledger creates strategy approval or live authorization.

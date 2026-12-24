@@ -9,7 +9,7 @@ import { fetchBinanceMarkets, type SpotMarket } from "../market/market-discovery
 import { canReplaceMarketRules, MARKET_METADATA_MAX_AGE_MS, MARKET_METADATA_REFRESH_MS } from "../market/market-rule-metadata.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
-import { minimumSpotNet, priceSpotFill, spotFee } from "./spot-paper-pricing.js";
+import { maximumSpotEntryLoss as maximumEntryLoss, minimumSpotNet, priceSpotFill, spotFee } from "./spot-paper-pricing.js";
 import { sharedQuantityGrid } from "../market/quantity-grid.js";
 import { type SpotPaperLedger, type SpotPosition } from "./spot-paper-ledger.js";
 import { spotRegime, type SpotStrategyRegistry } from "./strategies.js";
@@ -25,7 +25,6 @@ const bookAge = 2_000;
 const sampleInterval = 1_000;
 const sampleWindow = 12;
 const minimumSamples = 8;
-const maximumEntryLoss = new Decimal("0.30");
 
 interface SpotFeed { start(): void; stop(): Promise<void> }
 interface SpotOptions {
@@ -36,6 +35,7 @@ interface SpotOptions {
   strategies: SpotStrategyRegistry;
   manager?: typeof orderBookManager;
   discover?: typeof fetchBinanceMarkets;
+  selectSymbols?: () => readonly string[];
   feed?: (markets: readonly SpotMarket[]) => SpotFeed;
   resourceAvailable?: () => boolean;
   chartData?: BinanceChartData;
@@ -51,6 +51,7 @@ interface SpotOptions {
   sessionEntry?: (now: number) => string | null;
   sessionFault?: (reason: string) => void;
   onEntry?: () => void;
+  trailingStop?: (position: TerminalPosition, now: number) => string | null;
 }
 interface MarketState {
   samples: Decimal[];
@@ -78,6 +79,9 @@ export class SpotPaperRuntime {
   private writeFailed = false;
   private teardownFailed = false;
   private draining = false;
+  private enrolled: readonly string[] = [];
+  private rotating?: Promise<void>;
+  private rotationDeadline = 0;
   private readonly exitBlocked = new Map<string, string>();
   private readonly watch = new Map<string, TerminalOpportunity>();
 
@@ -103,6 +107,7 @@ export class SpotPaperRuntime {
       openPositions: this.ledger.openCount };
   }
   researchEvidenceTotals() { return { ...this.ledger.closedResults(), dustBtc: this.ledger.researchDust }; }
+  sessionCloses(start: number) { return this.ledger.sessionCloses(start); }
 
   start(recover = false): Promise<void> {
     const status = this.status;
@@ -121,8 +126,10 @@ export class SpotPaperRuntime {
       const { signal } = controller;
       const catalog = await (this.options.discover ?? fetchBinanceMarkets)(signal);
       signal.throwIfAborted();
+      if (this.rotating && this.draining) return;
+      this.enrolled = this.options.selectSymbols?.() ?? this.options.symbols;
       const wanted = recover ? new Set([...this.ledger.openPositions()].map(({ symbol }) => symbol))
-        : new Set(this.options.symbols.map((asset) => `${asset}/USDT`));
+        : new Set(this.enrolled.map((asset) => `${asset}/USDT`));
       const selected = catalog.filter((market) => wanted.has(market.symbol) && market.exchange === "binance" &&
         market.quoteAsset === "USDT" && market.symbol === `${market.baseAsset}/USDT` && market.exchangeSymbol === `${market.baseAsset}USDT` &&
         market.priceTickSize && market.minNotional && market.minQuantity && market.quantityStepSize && canReplaceMarketRules(market, market) &&
@@ -133,6 +140,7 @@ export class SpotPaperRuntime {
       }
       this.rulesAt = performance.now();
       this.sessionId = randomUUID();
+      this.markets.clear(); this.states.clear(); this.watch.clear(); this.exitBlocked.clear();
       for (const market of selected) {
         this.markets.set(market.symbol, market);
         this.states.set(market.symbol, { samples: [], sampled: 0, processed: null });
@@ -198,7 +206,7 @@ export class SpotPaperRuntime {
     const now = Date.now();
     const observed = book.getLastUpdatedAt();
     if (observed > now || now - observed > bookAge) return;
-    const position = this.ledger.get(symbol);
+    let position = this.ledger.get(symbol);
     const sample = now - state.sampled >= sampleInterval;
     if (!sample && !position) return;
     const bestBid = book.getBestBid();
@@ -237,6 +245,13 @@ export class SpotPaperRuntime {
         }
       }
       if (position) {
+        if (sample && !position.exitReason && !this.draining && this.mode === "running" && market &&
+            performance.now() - this.rulesAt <= MARKET_METADATA_MAX_AGE_MS) {
+          const proposal = this.options.trailingStop?.(this.value(position, now), now);
+          if (proposal && bid.gt(proposal) && new Decimal(proposal).mod(market.priceTickSize!).isZero()) {
+            position = this.ledger.tightenStop(position, proposal);
+          }
+        }
         if (sample || !this.watch.has(symbol)) watch("SELL", position.stopLoss, position.strategyName, "Persisted stop-loss",
           position.exitReason ?? "Waiting for a protected exit.", position.stopLoss, position.takeProfit);
         const strategy = this.options.strategies.get(position.strategyId, position.strategyVersion);
@@ -302,6 +317,7 @@ export class SpotPaperRuntime {
         const rule = strategyDefinition(item.strategy);
         return { id: `research:${item.strategy}@${rule.version}`, version: rule.version, name: rule.label, limit: item.price,
           researchAt: item.confirmedAt, researchInterval: item.interval, signalEvidence: item.evidence, signalExpiry: item.expiresAt,
+          structuralStop: item.structuralStop,
           risk: { budget: "12", stopBps: rule.stopBps, targetBps: rule.targetBps,
             maxHoldMs: (marketCandleStart(now, item.interval, 1) - marketCandleStart(now, item.interval)) * rule.maxBars } };
       });
@@ -318,7 +334,9 @@ export class SpotPaperRuntime {
         const fill = priceSpotFill("buy", market, fee, levels, available);
         if (!fill) continue;
         const quantity = fill.quantity.minus(fill.fee.asset === market.baseAsset ? fill.fee.amount : "0");
-        const stop = fill.average.mul(new Decimal(1).minus(new Decimal(strategy.risk.stopBps).div(10_000)));
+        const baselineStop = fill.average.mul(new Decimal(1).minus(new Decimal(strategy.risk.stopBps).div(10_000)));
+        const stop = "structuralStop" in strategy && strategy.structuralStop && bid.gt(strategy.structuralStop) &&
+          fill.average.gt(strategy.structuralStop) ? Decimal.max(baselineStop, strategy.structuralStop) : baselineStop;
         const target = fill.average.mul(new Decimal(1).plus(new Decimal(strategy.risk.targetBps).div(10_000)));
         const conditional = "limit" in strategy ? strategy.limit : ask.toFixed();
         watch("BUY", conditional, strategy.name, evidence, "Checking exit depth, fees and loss allowance.", stop.toFixed(), target.toFixed(), signalExpiry);
@@ -411,11 +429,12 @@ export class SpotPaperRuntime {
   }
 
   sessionInstruments(): BinanceInstrumentId[] {
-    return this.options.symbols.map((symbol) => binanceInstrumentId("spot", `${symbol}USDT`));
+    const symbols = this.mode === "stopped" ? this.options.symbols : this.enrolled;
+    return symbols.map((symbol) => binanceInstrumentId("spot", `${symbol}USDT`));
   }
 
   sessionReady(now: number): boolean {
-    return this.mode === "running" && !this.writeFailed && this.markets.size === this.options.symbols.length &&
+    return this.mode === "running" && !this.writeFailed && this.markets.size === this.enrolled.length &&
       performance.now() - this.rulesAt <= MARKET_METADATA_MAX_AGE_MS && [...this.markets.keys()].every((symbol) => {
         const book = this.manager.get("binance", symbol);
         const observed = book?.getLastUpdatedAt() ?? 0;
@@ -425,6 +444,30 @@ export class SpotPaperRuntime {
   }
 
   sessionDrain(): void { this.draining = true; }
+
+  observationRecovering(now: number): boolean {
+    return now < this.rotationDeadline && !this.ledger.openCount && !this.status.latched && !this.teardownFailed;
+  }
+
+  rotateFlat(next: readonly string[]): Promise<void> {
+    const controller = this.controller;
+    if (!controller || controller.signal.aborted || this.mode !== "running" || this.draining || this.rotating || this.ledger.openCount ||
+        !next.length || next.length > watchLimit || next.join() === this.enrolled.join()) return Promise.resolve();
+    this.rotationDeadline = Date.now() + 15_000;
+    this.mode = "starting";
+    clearTimeout(this.refreshTimer);
+    return this.rotating = (async () => {
+      await this.metadataTask;
+      await this.stopFeed();
+      controller.signal.throwIfAborted();
+      if (!this.draining) await this.open(controller, false);
+    })().catch((error) => {
+      if (controller.signal.aborted) return;
+      this.rotationDeadline = 0;
+      this.latch();
+      this.options.sessionFault?.(error instanceof Error ? error.message : "Spot rotation could not be reconciled.");
+    }).finally(() => { this.rotating = undefined; });
+  }
 
   private latch(): void {
     try { this.ledger.saveControl("latched"); } catch { this.writeFailed = true; }
@@ -441,11 +484,13 @@ export class SpotPaperRuntime {
     if (emergency) this.latch();
     if (this.stopping) return this.stopping;
     this.mode = "stopped";
+    this.rotationDeadline = 0;
     this.controller?.abort();
     clearTimeout(this.refreshTimer);
     this.stopping = Promise.resolve().then(async () => {
       await this.charts.drain();
       await this.startup?.catch(() => undefined);
+      await this.rotating;
       await this.metadataTask;
       try { await this.stopFeed(); } catch (error) {
         this.teardownFailed = true;

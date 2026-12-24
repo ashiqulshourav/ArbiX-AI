@@ -127,6 +127,7 @@
 .terminal-time-axis { justify-content: space-between; }
 .terminal-chart-key { flex-wrap: wrap; margin-top: 12px; }
 .terminal-chart-key strong { color: var(--text); }
+.terminal-chart-level { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed var(--muted); pointer-events: none; opacity: 0.55; }
 .terminal-indicators { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
 .terminal-indicators h3 { margin: 0 0 8px; font-size: var(--font-subtitle); }
 .terminal-catalogue-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }

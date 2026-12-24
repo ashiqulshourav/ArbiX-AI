@@ -512,11 +512,16 @@ function decodeNewsEvent(value: unknown): ResearchNewsEvent {
       reference: requireNonEmptyString(provenance.reference, "source reference"),
       likelyImpact: allowNull(provenance.likelyImpact, requireString, "likely impact"),
     } }),
-    ...(row.reactions !== undefined && { reactions: researchList(row.reactions, 8).map((item) => {
+    ...(row.reactions !== undefined && { reactions: researchList(row.reactions, 16).map((item) => {
       const sample = requireRecord(item, "observed market reaction");
+      const minutes = ([1, 5, 15, 60] as const).find((value) => value === sample.minutes);
+      if (sample.minutes !== undefined && minutes === undefined) throw new Error("Unexpected news reaction window.");
       return { instrumentId: researchInstrument(sample.instrumentId), beforeAt: requireTimestamp(sample.beforeAt, "before time"),
         throughAt: requireTimestamp(sample.throughAt, "through time"), sampledAt: requireTimestamp(sample.sampledAt, "observed time"),
-        returnBps: requireNumericString(sample.returnBps, "observed market return") };
+        returnBps: requireNumericString(sample.returnBps, "observed market return"),
+        ...(minutes !== undefined && { minutes }),
+        ...(sample.volumeChangePercent !== undefined && { volumeChangePercent: allowNull(sample.volumeChangePercent, requireNumericString, "relative volume") }),
+        ...(sample.realizedVolatilityBps !== undefined && { realizedVolatilityBps: requireNonNegativeNumericString(sample.realizedVolatilityBps, "realized volatility") }) };
     }) }) };
 }
 
@@ -742,6 +747,11 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
         ...(series.indicators === undefined ? {} : { indicators: decodeTechnicalIndicators(series.indicators) }) },
       ...(row.regime === undefined ? {} : { regime: decodeMarketRegime(row.regime, id, interval) }),
       ...(row.structure === undefined ? {} : { structure: decodeMarketStructure(row.structure, id, interval) }),
+      ...(row.priceLevels === undefined ? {} : { priceLevels: researchList(row.priceLevels, 6).map((value) => {
+        const level = requireRecord(value, "confirmed price level");
+        return { name: requireNonEmptyString(level.name, "level name"), price: requirePositiveNumericString(level.price, "level price"),
+          confirmedAt: requireTimestamp(level.confirmedAt, "level confirmation") };
+      }) }),
       ...(derivatives && { derivatives: { markPrice: requirePositiveNumericString(derivatives.markPrice, "Futures mark"),
         fundingRate: requireNumericString(derivatives.fundingRate, "indicative Futures funding rate"),
         nextFundingAt: requireTimestamp(derivatives.nextFundingAt, "next funding time"),
@@ -844,7 +854,12 @@ function decodeTradingSession(value: unknown): TradingSessionView {
   if (session.liveEnabled !== false) throw new Error("Unexpected live trading gate state.");
   const research = session.research === undefined ? undefined : requireRecord(session.research, "guarded research profile");
   const limits = session.limits === undefined ? undefined : requireRecord(session.limits, "operator session limits");
+  const settled = session.settled === undefined ? undefined : requireRecord(session.settled, "session settlements");
   return { state: requireOneOf(session.state, TRADING_SESSION_STATES, "session state"),
+    ...(session.continuous !== undefined && { continuous: requireBoolean(session.continuous, "continuous paper session") }),
+    ...(session.experimental !== undefined && { experimental: requireBoolean(session.experimental, "guarded research session") }),
+    ...(settled && { settled: { completed: requireCount(settled.completed, "session closes"), wins: requireCount(settled.wins, "session wins"),
+      losses: requireCount(settled.losses, "session losses"), net: requireNumericString(settled.net, "session settled net") } }),
     entries: requireCount(session.entries, "filled entries"), openPositions: requireCount(session.openPositions, "open positions"),
     startedAt: allowNull(session.startedAt, requireTimestamp, "session start"), endsAt: allowNull(session.endsAt, requireTimestamp, "session deadline"),
     maxTrades: allowNull(session.maxTrades, requireCount, "entry limit"), issue: allowNull(session.issue, requireString, "session issue"),

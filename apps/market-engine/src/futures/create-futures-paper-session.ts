@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
 import { terminalInstrumentId } from "@arbix/shared-types";
@@ -119,27 +119,36 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
     researchDecision?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchDecision"];
     operatorGuard?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["operatorGuard"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void;
+    continuousEligible?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["continuousEligible"];
+    onMarketUnavailable?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["onMarketUnavailable"];
+    trailingStop?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["trailingStop"];
     integratedResearch?: Pick<NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>, "symbol" | "signal">;
+    continuousResearch?: { select: (symbols: readonly string[], at: number) => readonly string[];
+      signal: NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>["signal"] };
     fee: FuturesFeeResolver }) {
   if (environment.ARBIX_FUTURES_PAPER === undefined || environment.ARBIX_FUTURES_PAPER === "0" || readOnlyPreviewEnabled(environment)) return undefined;
   if (environment.ARBIX_FUTURES_PAPER !== "1") throw new Error("ARBIX_FUTURES_PAPER must be 0 or 1.");
   const path = environment.ARBIX_FUTURES_PAPER_DB;
   const config = environment.ARBIX_FUTURES_PAPER_MANIFEST;
   const automation = environment.ARBIX_FUTURES_PAPER_AUTOMATION ?? "0";
-  if (!path?.trim() || path.trim() === ":memory:" || !config || !["0", "1"].includes(automation)) {
+  if (!path?.trim() || path.trim() === ":memory:" || !config && !hooks.continuousEligible || !["0", "1"].includes(automation)) {
     throw new Error("Futures paper requires an isolated ledger, reviewed manifest and explicit automation setting.");
   }
   const { ceiling, correlated, maxLoss } = paperPortfolioLimits(environment);
   const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_FUTURES_PAPER_BUDGET ?? "");
   if (budget.plus(spotBudget).gt(ceiling)) throw new Error("Combined Spot/Futures allocations exceed the paper ceiling.");
-  const { terms, plans, observationSymbol, guardedFunding } = manifest(config);
+  const { terms, plans, observationSymbol, guardedFunding } = hooks.continuousEligible && (!config || !existsSync(config))
+    ? { terms: new Map<string, ReviewedFuturesTerms>(), plans: [], observationSymbol: undefined, guardedFunding: undefined } : manifest(config!);
+  if (hooks.continuousEligible && observationSymbol) throw new Error("Continuous paper requires reviewed Futures plans, not observation settings.");
   if (observationSymbol && automation !== "0") throw new Error("Futures observation requires automation off.");
   const integrated = hooks.integratedResearch;
+  const research = hooks.continuousResearch;
   if (integrated ? automation !== "1" || observationSymbol || plans.length || terms.size !== 1 ||
-      !terms.has(integrated.symbol) || guardedFunding === undefined : guardedFunding !== undefined) {
+      !terms.has(integrated.symbol!) || guardedFunding === undefined : research ? automation !== "1" || observationSymbol || plans.length ||
+      terms.size > 24 || terms.size > 0 && guardedFunding === undefined : guardedFunding !== undefined) {
     throw new Error("Guarded Futures requires one reviewed margin/funding scope, an explicit funding risk limit and no approved execution plans.");
   }
-  const database = openFuturesPaperDatabase(path, !!integrated);
+  const database = openFuturesPaperDatabase(path, !!(integrated || research));
   try {
     const ledger = new FuturesPaperLedger(database, budget.toFixed());
     if (integrated && database.connection.prepare("SELECT 1 FROM futures_positions WHERE symbol <> ? LIMIT 1").get(integrated.symbol)) {
@@ -155,6 +164,9 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
       ...hooks, automation: automation === "1", plans, data,
       ...(observationSymbol && { observation: { symbol: observationSymbol, read: data.observe } }),
       ...(integrated && { guardedResearch: { ...integrated, maxFundingRate: guardedFunding! } }),
+      ...(research && { guardedResearch: { signal: research.signal, maxFundingRate: guardedFunding ?? "0",
+        symbols: (at: number) => research.select([...terms].filter(([, entry]) => entry.observedAt <= at &&
+          at - entry.observedAt <= 86_400_000).map(([symbol]) => symbol), at) } }),
       policy: paperRiskPolicy(ceiling, maxLoss, correlated), capacity: () => freemem() >= 1.5 * 1024 ** 3,
     });
     return { runtime, database, observationSymbol, fundingInterval: (symbol: string, now: number) => {

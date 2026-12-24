@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { TradingSessionView } from "../../../../packages/shared-types/src/terminal";
 import { postTradingSession, readPaperResources } from "../api";
+import { PaperPnl } from "./PaperEvidence";
 
 const label: Record<TradingSessionView["state"], string> = {
   STOPPED: "STOPPED", PREFLIGHT: "PREFLIGHT", RUNNING: "RUNNING", DRAINING: "DRAINING",
@@ -34,11 +35,12 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
   };
   return <section className="engine-control" aria-label="Paper trading session">
     <div className="engine-control__summary">
-      <div className="engine-control__state"><span className="engine-control__label">{research?.integrated ? "Guarded research · Spot and Futures" : research ? "Guarded research · BTC/USDT Breakout v1" : "Paper session"}</span>
+      <div className="engine-control__state"><span className="engine-control__label">{current.experimental ? "Continuous guarded research" : current.continuous ? "Continuous approved paper" : research?.integrated ? "Guarded research · Spot and Futures" : research ? "Guarded research · BTC/USDT Breakout v1" : "Paper session"}</span>
         <strong role="status">{label[current.state]}</strong></div>
       <div className="engine-control__metrics">
         <span>{current.entries}{current.maxTrades === null ? "" : ` / ${current.maxTrades}`} entries</span>
         <span>{current.openPositions} open</span>
+        {current.settled && <span>{current.settled.completed} settled · {current.settled.wins} wins · {current.settled.losses} losses · Net <PaperPnl value={current.settled.net} /> USDT</span>}
         {current.endsAt !== null && <span>Entry deadline {new Date(current.endsAt).toISOString().slice(11, 19)} UTC</span>}
         {current.state === "PREFLIGHT" && <span>Waiting for synchronized market data</span>}
         {research && research.dustBtc !== "0" && <span>{research.dustBtc} {research.integrated ? "base units" : "BTC"} fee remainder segregated · valued at zero</span>}
@@ -58,11 +60,14 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         const max = fields.get("max");
         void send("start", { durationMinutes: duration ? Number(duration) : undefined, maxTrades: max ? Number(max) : undefined });
       }}>
-        <label>Session minutes <input name="duration" type="number" min={1} max={maxMinutes}
-          required={Boolean(research)} defaultValue={research ? Math.min(3, maxMinutes) : undefined} placeholder={research ? undefined : current.limits?.maxMinutes?.toString() ?? "Optional"} /></label>
+        {current.continuous ? <label>Session duration <select name="duration" defaultValue={maxMinutes >= 30 ? "30" : ""}>
+          {[30, 60, 120].filter((minutes) => minutes <= maxMinutes).map((minutes) => <option key={minutes} value={minutes}>{minutes} minutes</option>)}
+          <option value="">{current.limits?.maxMinutes ? `Saved cap (${current.limits.maxMinutes} min)` : "Manual Stop"}</option>
+        </select></label> : <label>Session minutes <input name="duration" type="number" min={1} max={maxMinutes}
+          required={Boolean(research)} defaultValue={research ? Math.min(3, maxMinutes) : undefined} placeholder={research ? undefined : current.limits?.maxMinutes?.toString() ?? "Optional"} /></label>}
         <label>Max entries <input name="max" type="number" min={1} max={maxEntries}
-          required={Boolean(research)} defaultValue={research ? 1 : undefined} placeholder={research ? undefined : current.limits?.maxEntries?.toString() ?? "Optional"} /></label>
-        <button className="engine-control__button engine-control__button--start" type="submit" disabled={stale || pending}>{research ? "Start Research Session" : "Start Session"}</button>
+          required={Boolean(research)} defaultValue={research ? 1 : undefined} placeholder={research ? undefined : current.limits?.maxEntries?.toString() ?? (current.continuous ? "No fixed entry limit" : "Optional")} /></label>
+        <button className="engine-control__button engine-control__button--start" type="submit" disabled={stale || pending}>{research || current.experimental ? "Start Research Session" : "Start Session"}</button>
       </form>}
       {canStop && <button type="button" className="engine-control__button engine-control__button--stop"
         onClick={() => void send("stop")}>Stop New Entries</button>}

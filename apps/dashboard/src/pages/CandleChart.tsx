@@ -8,12 +8,13 @@ import { display, formatTime } from "./terminal-format";
 
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
-export function CandleChart({ chart, position, now, staleSnapshot, structureEvents, sweeps, bands, shadow }: {
+export function CandleChart({ chart, position, now, staleSnapshot, structureEvents, sweeps, bands, shadow, priceLevels }: {
   chart: TerminalChart; position?: TerminalPosition; now: number; staleSnapshot: boolean;
   structureEvents?: readonly StructureEvent[];
   sweeps?: readonly ConfirmedLiquiditySweep[];
   bands?: readonly SmcChartBand[];
   shadow?: boolean;
+  priceLevels?: readonly { name: string; price: string; confirmedAt: number }[];
 }) {
   const bars = chart.candles;
   const endTime = Math.max(bars.at(-1)?.closeTime ?? 0, shadow ? chart.observedAt ?? 0 : 0);
@@ -55,6 +56,9 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
       <span>Last traded price {display(last.close)}</span><span>Executable price unavailable</span>
     </div>}
     <div className="terminal-plot" role="img" aria-label={`${chart.source === "fixture" ? "Fixture" : `Binance ${market}`} candlestick chart for ${chart.instrumentId}`}>
+      {!stale && priceLevels?.filter((level) => level.confirmedAt <= now && Number(level.price) >= min && Number(level.price) <= max)
+        .map((level) => <div key={level.name} className="terminal-chart-level" style={{ top: `${y(level.price)}%` }}
+          title={`${level.name} · ${display(level.price)} · ${formatTime(level.confirmedAt)} UTC`} />)}
       {!staleSnapshot && bands?.map((band) => {
         if (Number(band.lower) > max || Number(band.upper) < min) return null;
         const first = bars.findIndex((bar) => bar.time >= band.from);

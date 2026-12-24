@@ -18,7 +18,10 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     researchDecision?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchDecision"];
     guardedResearch?: ConstructorParameters<typeof SpotPaperRuntime>[1]["guardedResearch"];
     discover?: ConstructorParameters<typeof SpotPaperRuntime>[1]["discover"];
+    selectSymbols?: ConstructorParameters<typeof SpotPaperRuntime>[1]["selectSymbols"];
     integratedResearch?: boolean;
+    continuousResearch?: boolean;
+    trailingStop?: ConstructorParameters<typeof SpotPaperRuntime>[1]["trailingStop"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");
@@ -29,12 +32,13 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   const optIn = environment.ARBIX_SPOT_PAPER_AUTOMATION;
   if (optIn !== undefined && optIn !== "0" && optIn !== "1") throw new Error("ARBIX_SPOT_PAPER_AUTOMATION must be 0 or 1.");
   const fees = loadSpotFeeConfig(environment);
-  const symbols = resolveMarketSymbols(environment.ARBIX_MARKET_SYMBOLS) ?? ["BTC"];
+  const configured = resolveMarketSymbols(environment.ARBIX_MARKET_SYMBOLS) ?? ["BTC"];
+  const symbols = hooks.selectSymbols ? configured.slice(0, 2) : configured;
   if (symbols.length > 2) throw new Error("The initial Spot paper session supports up to two enrolled instruments.");
   const ceiling = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50");
   const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_SPOT_PAPER_BUDGET ?? ceiling.toFixed()).toFixed();
   if (ceiling.lt(budget)) throw new Error("Spot allocation exceeds the configured hard ceiling.");
-  const database = openSpotPaperDatabase(path, hooks.integratedResearch ? "integrated" : Boolean(hooks.guardedResearch));
+  const database = openSpotPaperDatabase(path, hooks.integratedResearch || hooks.continuousResearch ? "integrated" : Boolean(hooks.guardedResearch));
   try {
     const ledger = new SpotPaperLedger(database, budget, readOnly);
     if (hooks.integratedResearch && database.connection.prepare("SELECT 1 FROM spot_positions WHERE symbol <> ? LIMIT 1").get(`${symbols[0]}/USDT`)) {

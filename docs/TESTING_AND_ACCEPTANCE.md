@@ -1,5 +1,66 @@
 # Testing and acceptance
 
+## Continuous guarded research and trading intelligence
+
+Development base `0566a55` plus the preserved Task 1 working tree. Thirteen distinct engine cases and five dashboard cases passed in focused serial runs. Fixtures used temporary isolated SQLite ledgers, injected clocks, deterministic books and mocked public feeds. Public documentation was checked for publisher endpoints. No Binance market session, private request, real order, dashboard build or supervised paper run was started.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | The actual continuous scanner waits for one causal higher-timeframe frame before guarded 15m entry, retains the timestamped context, and discards expired setups. Previous UTC day levels exclude forming and future candles and reject gapped history. |
+| PASS | Publisher intake is bounded and deduplicated. SQLite reopen preserves validated attribution and measured 1m, 5m, 15m and 1H reactions. Incomplete volume windows stay unavailable. A verified adverse reaction becomes usable only at its observation time. |
+| PASS | Flat Spot rotation closes the old feed before opening a replacement. With retained inventory, rotation leaves the feed in place. Manual experimental admission, session count and settled P&L use the existing session and portfolio boundaries. |
+| PASS | Isolated LONG and SHORT fixtures use the existing Futures risk, fill and settlement path at NORMAL 1×. Continuous fixtures persist a tightened stop, charge the fixture funding event, handle partial reductions and verify the same ledger on reopen. |
+| PASS | Dashboard fixture checks cover the continuous controls, recorded session closes and source-attributed evidence. All affected package typechecks pass. |
+| NOT OBSERVED | Supervised publisher coverage, Binance-wide cadence and host resource use, live-data guarded fills, continuous profitability, independent approval credit and Production readiness. Sources without verified feed access still use the reviewed receipt inbox. |
+
+Focused commands ran from the corresponding app directories. Shared types, engine and dashboard ran `node ./node_modules/typescript/bin/tsc --noEmit` serially.
+
+```powershell
+# apps/market-engine
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/research/research.test.ts src/sessions/paper-session.test.ts src/spot/spot-paper-runtime.test.ts src/futures/futures-paper-runtime.test.ts src/market/continuous-catalogue.test.ts -t 'previous-day levels|persists attributed news|bounds Global Crypto|continuous experimental|rotates a flat Spot|settles isolated guarded|refreshes independent'
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/research/research.test.ts -t 'actual continuous guarded scanner'
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/research/research.test.ts src/spot/spot-paper-runtime.test.ts src/futures/futures-paper-runtime.test.ts -t 'actual continuous guarded scanner|settles isolated guarded|settles .*guarded Spot'
+# apps/dashboard
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/pages/TradingTerminal.test.tsx src/pages/StrategyResearch.test.tsx -t 'continuous duration|continuous guarded research|renders|attributes'
+```
+
+The 15m experimental evidence remains a separate cohort from approvals scoped to 1m. Start with an isolated, operator-controlled 30-minute acceptance run and review any fills before assigning approval credit. [Operator instructions](TRADING_SESSION_RUNBOOK.md#continuous-guarded-paper-research) · [Federal Reserve publisher feeds](https://www.federalreserve.gov/feeds/feeds.htm) · [SEC publisher feeds](https://www.sec.gov/files/about/secrss.shtml)
+
+## Continuous approved paper runtime
+
+Development base `0566a55` with local changes. Eight distinct focused engine cases and three dashboard cases passed serially. Shared types, engine and dashboard `node ./node_modules/typescript/bin/tsc --noEmit` passed. The checks used temporary SQLite fixtures, injected product stubs and mock public responses. No exchange requests, real session, authenticated access, dashboard build or prior ledger writes were performed.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Mocked Binance batches refresh at four minutes, coalesce concurrent calls and expire after five minutes. A Futures request failure leaves current Spot evidence usable. Explicit, funded Spot scopes are selected and unapproved or unfunded ones are excluded. |
+| PASS | The session waits for manual Start, keeps the saved entry cap, uses the chosen deadline, preserves Spot when healthy flat Futures is parked, and retains the existing recovery block for exposure. Scope checks keep approved paper, experimental research, account-only, preview and Production separate. |
+| PASS | A revised approved Futures setup settles through the existing executor, may enter again on a distinct confirmed candle, rejects a duplicate and remains closed when eligibility is unavailable. This is fixture evidence. |
+| PASS | Dashboard controls show the 30, 60 and 120-minute choices and Manual Stop when allowed, and leave the fixed count blank when no cap is selected. Existing bounded research controls still pass. |
+| NOT OBSERVED | Production-sized live catalogue coverage, runtime feed stability or resource use over a full window, supervised fills, realized profitability and readiness for live trading. |
+
+Focused commands ran from the respective package directories.
+
+```powershell
+# apps/market-engine
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/market/continuous-catalogue.test.ts src/sessions/paper-session.test.ts src/futures/futures-paper-runtime.test.ts -t 'refreshes independent|continuous Spot|parks only flat|continues approved Futures|counts committed|locks both products'
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/market/continuous-catalogue.test.ts src/api/server-config.test.ts -t 'refreshes independent|requires explicit continuous'
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/futures/futures-paper-runtime.test.ts -t 'opens only a flat parked'
+# apps/dashboard
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/pages/TradingTerminal.test.tsx -t 'continuous duration|labels the isolated|one paper session control'
+```
+
+## Binance connectivity egress-IP diagnostic
+
+Development HEAD `0566a55` with uncommitted test and documentation updates on 2026-12-25 UTC. This batch added only read-only account connectivity diagnostics and focused offline tests; no authenticated Binance request, build, launch or ledger write ran.
+
+| Result | Evidence |
+| --- | --- |
+| PASS | Engine typecheck: `pnpm --config.verify-deps-before-run=false --filter @arbix/market-engine typecheck`; shared types typecheck: `pnpm --config.verify-deps-before-run=false --filter @arbix/shared-types typecheck`. |
+| PASS | Dashboard typecheck: `pnpm --config.verify-deps-before-run=false --filter @arbix/dashboard typecheck`. |
+| PASS | Focused serial engine command `node ./node_modules/vitest/vitest.mjs run src/sessions/binance-read-only-account.test.ts src/sessions/binance-private-rest.test.ts src/api/server-config.test.ts src/portfolio/paper-operator-settings.test.ts src/spot/spot-paper-runtime.test.ts src/sessions/paper-session.test.ts --maxWorkers=1 --no-file-parallelism` from `apps/market-engine` passed 76 cases in 6 files. Coverage includes explicit operator lookup, automatic structured `-2015` detection with fixed sanitized diagnostics and no signed retry, diagnostic cooldown, failure sanitization, loopback endpoint scope, independent guarded Spot research without private Futures account evidence, and unchanged account refresh/cooldown behavior. |
+| PASS | Dashboard command `node ./node_modules/vitest/vitest.mjs run src/pages/TradingTerminal.test.tsx --maxWorkers=1 --no-file-parallelism` from `apps/dashboard` passed 20 cases, including the explicit public egress action, automatic `-2015` display, fixed lookup-failure display and allowlist/credential/permission warning. |
+| NOT RUN | Real public-IP lookup, authenticated Binance account refresh, browser visual review, dashboard bundle preparation, application launch and live allowlist comparison. The diagnostic was verified with injected fetch stubs only; credentials and financial ledgers were untouched. |
+
 ## Integrated guarded refresh blocked on XAUTUSDT account read
 
 Development base `6e9ebc2` with local changes on 2026-12-24 UTC. The 2026-12-23 integrated preflight was treated as expired; no session was started.

@@ -62,8 +62,10 @@ export function NewsEvents({ events }: { events?: readonly ResearchNewsEvent[] }
         {" · "}{event.sentiment ?? "Sentiment unavailable"} · Uncertainty {event.uncertainty}</small>
       {event.provenance && <small>{event.provenance.category.replaceAll("-", " ")} · {event.provenance.authenticity}
         {" · "}{event.provenance.confidence} · {event.provenance.likelyImpact ?? "Likely impact unavailable"}</small>}
-      {event.reactions?.length ? event.reactions.map((reaction) => <small key={reaction.instrumentId}>
-        {instrumentLabel(reaction.instrumentId)} · Observed return {display(reaction.returnBps)} bps
+      {event.reactions?.length ? event.reactions.map((reaction) => <small key={`${reaction.instrumentId}:${reaction.minutes ?? 5}`}>
+        {instrumentLabel(reaction.instrumentId)} · {reaction.minutes ?? 5}m · Observed return {display(reaction.returnBps)} bps
+        {reaction.realizedVolatilityBps !== undefined && ` · Volatility ${display(reaction.realizedVolatilityBps)} bps`}
+        {reaction.volumeChangePercent !== undefined && ` · Volume ${reaction.volumeChangePercent === null ? "unavailable" : `${display(reaction.volumeChangePercent)}% vs prior window`}`}
         {" · "}{formatTime(reaction.beforeAt)}–{formatTime(reaction.throughAt)} UTC · Attribution undetermined
       </small>) : <small>Observed market reaction unavailable.</small>}
     </li>)}
@@ -335,6 +337,9 @@ export function ResearchSection({ page, onCatalogueReload }: {
         {source.checkedAt !== undefined && <small>Checked {formatTime(source.checkedAt)} UTC</small>}
       </li>)}</ul> : <p>No news sources are configured.</p>}
       <NewsEvents events={value?.news.events} />
+      <h3>Latest decisions for affected instruments</h3>
+      <StrategyDecisions entries={value?.screen?.signals.filter((signal) => value.news.events.some((event) =>
+        event.availableAt <= signal.at && event.instruments.includes(signal.instrumentId))).slice(0, 6)} />
     </SectionCard>}
     {page === "backtesting" && <>
       <SectionCard title="Confirmation-time replay" subtitle="One bounded job using configured observations, fees, depth and funding.">

@@ -12,7 +12,7 @@ interface SpotSideFees {
 
 export interface SpotFeeRecord {
   readonly venue: "binance";
-  readonly symbol: (typeof symbols)[number];
+  readonly symbol: string;
   readonly status: "estimated" | "account-verified";
   readonly source: string;
   readonly version: string;
@@ -60,7 +60,7 @@ function readObservationTime(value: unknown, required: boolean): string | null {
 function readFee(value: unknown): ConfiguredSpotFee {
   const entry = objectWithKeys(value, ["venue", "symbol", "status", "source", "version", "observedAt", "buy", "sell"], "fee entry");
   const { venue, symbol, status, source, version, observedAt } = entry;
-  if (venue !== "binance" || (symbol !== "BTC/USDT" && symbol !== "ETH/USDT") ||
+  if (venue !== "binance" || typeof symbol !== "string" || !/^[A-Z0-9]{1,16}\/USDT$/.test(symbol) ||
       (status !== "estimated" && status !== "account-verified") ||
       typeof source !== "string" || source.trim().length === 0 || source.length > 200 || /[\x00-\x1f\x7f]/.test(source) ||
       typeof version !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(version)) {
@@ -92,13 +92,13 @@ export function loadSpotFeeConfig(environment: NodeJS.ProcessEnv): SpotFeeLookup
     }));
   } else {
     try {
-      if (input.length > 8_192) throw new Error();
+      if (input.length > 24_576) throw new Error();
       entries = JSON.parse(input);
     } catch {
       throw new Error(`${SPOT_FEES_ENV} must be standard-estimate or a JSON array of spot fee entries.`);
     }
   }
-  if (!Array.isArray(entries) || entries.length > symbols.length) throw new Error("Expected at most two spot fee entries.");
+  if (!Array.isArray(entries) || entries.length > 24) throw new Error("Expected at most 24 explicitly scoped Spot fee entries.");
   for (const entry of entries) {
     const fee = readFee(entry);
     const key = `${fee.record.venue} ${fee.record.symbol}`;

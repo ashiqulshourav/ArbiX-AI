@@ -4,6 +4,7 @@ import { assertTerminalProductEnvironment } from "../api/server-config.js";
 import { PaperSession } from "./paper-session.js";
 import { minimumPaperMemoryBytes, paperHostGate } from "./host-resource-gate.js";
 import { guardedIntegratedProfile } from "../research/guarded-integrated-profile.js";
+import { continuousResearchProfile } from "../research/continuous-research-profile.js";
 import { resolve } from "node:path";
 
 function product() {
@@ -30,6 +31,34 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
 });
 afterEach(() => vi.useRealTimers());
+
+it("opens continuous experimental admission only after manual Start and counts durable settlement separately", async () => {
+  const root = resolve("experimental-fixture");
+  const env = { ARBIX_CONTINUOUS_RESEARCH_DIR: root };
+  const profile = continuousResearchProfile(env, false)!;
+  expect(profile.environment.ARBIX_SPOT_PAPER_DB).toMatch(/continuous-research-spot\.sqlite$/);
+  expect(profile.environment.ARBIX_FUTURES_PAPER_DB).toMatch(/continuous-research-futures\.sqlite$/);
+  expect(() => continuousResearchProfile({ ...env, ARBIX_CONTINUOUS_PAPER: "1" }, false)).toThrow(/exclusive/);
+  expect(() => continuousResearchProfile(env, true)).toThrow(/Development/);
+  const a = product(); a.ready();
+  const settled: string[] = [];
+  const cycle = vi.fn(async () => {});
+  const session = new PaperSession(a, undefined, () => null, cycle, Date.now, undefined, undefined, undefined, {
+    experimental: true, settled: () => settled, refresh: async () => {}, select: () => ({ spot: true, futures: false }),
+  });
+  expect(a.start).not.toHaveBeenCalled();
+  session.start({ durationMinutes: 60 });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(session.snapshot()).toMatchObject({ state: "RUNNING", experimental: true, entries: 0, settled: { completed: 0 } });
+  a.open(1); session.entryCommitted();
+  expect(session.snapshot().settled?.completed).toBe(0);
+  settled.push("0.25"); a.open(0);
+  expect(session.snapshot().settled).toEqual({ completed: 1, wins: 1, losses: 0, net: "0.25" });
+  a.open(1); session.entryCommitted();
+  settled.push("-0.1"); a.open(0);
+  expect(session.snapshot()).toMatchObject({ state: "RUNNING", entries: 2, settled: { completed: 2, wins: 1, losses: 1, net: "0.15" } });
+  await session.halt(false);
+});
 
 it("isolates the integrated profile and refuses mixed modes before opening any ledger", () => {
   const env = { ARBIX_GUARDED_INTEGRATED_RESEARCH_DIR: resolve("fixture-guarded"), ARBIX_GUARDED_RESEARCH_SPOT: "BTC",
@@ -117,6 +146,55 @@ it("requires manual preflight then counts committed entries across products and 
   await vi.advanceTimersByTimeAsync(1000);
   expect(a.stop).not.toHaveBeenCalled();
   a.open(0);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+});
+
+it("keeps continuous Spot on its existing limits when flat Futures has no mandatory evidence", async () => {
+  const spot = product(), futures = product();
+  spot.ready();
+  const refresh = vi.fn(async (_signal: AbortSignal) => {}), screen = vi.fn(async () => {});
+  const session = new PaperSession(spot, futures, () => null, screen, Date.now, undefined, undefined, undefined, {
+    refresh, select: () => ({ spot: true, futures: false, issue: "Futures parked." }),
+  });
+  expect(refresh).not.toHaveBeenCalled();
+  expect(() => session.start({ durationMinutes: 15 })).toThrow(/30, 60, 120/);
+  session.start({ durationMinutes: 30 });
+  await vi.advanceTimersByTimeAsync(3000);
+  const state = session.snapshot();
+  expect(state).toMatchObject({ state: "RUNNING", continuous: true, maxTrades: null, issue: "Futures parked." });
+  expect(state.endsAt! - state.startedAt!).toBe(1_800_000);
+  expect(futures.start).not.toHaveBeenCalled();
+  session.entryCommitted();
+  session.entryCommitted();
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(session.blockEntry(Date.now())).toBeNull();
+  expect(screen.mock.calls.length).toBeGreaterThan(1);
+  const signal = session.publicSignal!;
+  expect(session.blockEntry(state.endsAt!)).toMatch(/duration/);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(signal.aborted).toBe(true);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+});
+
+it("parks only flat Futures and retains the existing shared caps and recovery for exposure", async () => {
+  const spot = product(), futures = product();
+  spot.ready(); futures.ready();
+  const session = new PaperSession(spot, futures, () => null, async () => {}, Date.now, undefined,
+    { limits: () => ({ maxMinutes: null, maxEntries: 1 }), risk: () => null }, undefined,
+    { refresh: async () => {}, select: () => ({ spot: true, futures: true }) });
+  expect(() => session.start({ maxTrades: 2 })).toThrow(/entry count/);
+  session.start({});
+  await vi.advanceTimersByTimeAsync(2000);
+  futures.open(1);
+  expect(session.futuresUnavailable("Missing reviewed bracket.")).toBe(false);
+  futures.open(0);
+  expect(session.futuresUnavailable("Missing reviewed bracket.")).toBe(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(futures.stop).toHaveBeenCalledWith(false);
+  expect(session.blockEntry(Date.now())).toBeNull();
+  session.entryCommitted();
+  expect(session.snapshot().state).toBe("DRAINING");
   await vi.advanceTimersByTimeAsync(1000);
   expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
 });

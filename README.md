@@ -59,6 +59,10 @@ Only a separately supervised Spot session should set `ARBIX_SPOT_PAPER_AUTOMATIO
 
 ## Acceptance and historical evidence
 
+The separate continuous guarded research profile uses existing paper execution with confirmed price action, source-attributed news and separate Development ledgers. It has focused offline verification. [Continuous guarded research](docs/TRADING_SESSION_RUNBOOK.md#continuous-guarded-paper-research)
+
+The opt-in continuous approved-paper profile refreshes Binance public evidence during an operator-started session. It supports timed or manual Stop and runs through the existing approved executors and USD 50 combined cap. Supervised acceptance is pending. [Continuous paper procedure](docs/TRADING_SESSION_RUNBOOK.md#continuous-approved-paper)
+
 Development has an opt-in integrated guarded research profile with separate Spot and Futures ledgers, the existing combined USD 50 ceiling, one shared entry and resource-aware Stop. The profile is offline verified. Follow the reviewed input and manual Start procedure for a supervised run. [Integrated research runbook](docs/TRADING_SESSION_RUNBOOK.md#integrated-guarded-spot-and-futures-research)
 
 The verified dashboard shows demo equity history, positions and scenario levels explicitly labeled **DEMO DATA**. Paper mode uses recorded equity, persisted UTC statistics and guarded position decisions. A self-contained Windows release candidate has a verified manifest and a read-only browser smoke test. Supervised paper, live exchange acceptance and a populated-state rollback drill remain open. [Production procedure](docs/PRODUCTION_RELEASE_RUNBOOK.md) · [Supervised paper procedure](docs/TRADING_SESSION_RUNBOOK.md#bounded-supervised-paper-validation)

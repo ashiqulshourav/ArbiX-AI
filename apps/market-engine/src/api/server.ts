@@ -6,7 +6,8 @@ import { buildApiApp } from "./app.js";
 import { loadLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
 import { acquireLocalSession } from "./local-session-lock.js";
 import { createServerShutdown } from "./server-shutdown.js";
-import { assertTerminalProductEnvironment, binanceAccountReadAllowed, DEFAULT_API_HOST, readOnlyPreviewEnabled, terminalLaunchEnvironment } from "./server-config.js";
+import { assertTerminalProductEnvironment, binanceAccountReadAllowed, continuousPaperEnabled, DEFAULT_API_HOST,
+  readOnlyPreviewEnabled, resolveMarketSymbols, terminalLaunchEnvironment } from "./server-config.js";
 import { createSpotPaperSession } from "../spot/create-spot-paper-session.js";
 import { createReloadableBinanceCatalogue, loadBinanceCatalogue } from "../market/load-binance-catalogue.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
@@ -24,6 +25,11 @@ import { paperHostGate } from "../sessions/host-resource-gate.js";
 import { takeBinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
 import { loadFuturesFees } from "../config/futures-fees.js";
 import { applyCapitalPolicy } from "../market/futures-capital-screen.js";
+import { createContinuousCatalogue } from "../market/continuous-catalogue.js";
+import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
+import { continuousResearchProfile } from "../research/continuous-research-profile.js";
+import { defaultContinuousNews } from "../research/global-news-registry.js";
+import { parseNewsSources } from "../research/news-evidence.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
@@ -101,6 +107,15 @@ try {
   const integrated = guardedIntegratedProfile(environment, packaged);
   const guarded = guardedSpotProfile(environment, packaged);
   const profile = integrated ?? guarded;
+  const experimental = continuousResearchProfile(environment, packaged);
+  const paperEnvironment: NodeJS.ProcessEnv = experimental?.environment ?? profile?.environment ?? environment;
+  const continuous = continuousPaperEnabled(environment, packaged) || experimental ? createContinuousCatalogue([
+    ...(paperEnvironment.ARBIX_SPOT_PAPER === "1" ? ["spot" as const] : []),
+    ...(paperEnvironment.ARBIX_FUTURES_PAPER === "1" ? ["usdm" as const] : []),
+  ], loadSpotFeeConfig(paperEnvironment), futuresFee, fetch, Date.now, experimental?.directory) : undefined;
+  const spotAllowlist = continuous && resolveMarketSymbols(environment.ARBIX_MARKET_SYMBOLS);
+  let selectedSpot: readonly string[] = [];
+  let rotateAfter = 0;
   const researchCatalogue = profile && guardedSpotCatalogue(profile.directory, fetch, integrated?.spot);
   const spotId = integrated && terminalInstrumentId("spot", integrated.spot);
   const futuresId = integrated && terminalInstrumentId("usdm", integrated.futures);
@@ -132,27 +147,46 @@ try {
       onEntry: () => tradingSession?.entryCommitted(),
       operatorGuard: (input: Parameters<PaperTerminalPortfolio["guardOperator"]>[0]) => portfolio?.guardOperator(input) ?? null,
     };
-    const spot = createSpotPaperSession(profile?.environment ?? environment, {
+    const spot = createSpotPaperSession(paperEnvironment, {
       ...control,
       entryGuard: (gross, loss, now) => portfolio?.guardSpot(gross, loss, now) ?? null,
       exitProtection: (now) => portfolio?.lossLimitReached(now) ?? false,
       onSample: (now) => portfolio?.observe(now),
-      researchEntries: (id, now) => (integrated ? research?.integratedSpotEntries(id, now) :
+      researchEntries: (id, now) => (integrated || experimental ? research?.integratedSpotEntries(id, now) :
         guarded ? research?.guardedSpotEntries(id, now) : research?.approvedSpot(id, now)) ?? [],
       ...(researchCatalogue && { guardedResearch: researchCatalogue.evidence, discover: researchCatalogue.discover }),
+      ...(continuous && { selectSymbols: () => selectedSpot, discover: continuous.discoverSpot }),
+      ...(experimental && continuous && { continuousResearch: true, guardedResearch: continuous.evidence,
+        trailingStop: (position, now) => research?.positionGuidance(position, now).researchGuidance?.stop ?? null }),
       integratedResearch: Boolean(integrated),
       researchManaged: (id) => research?.managesSpot(id) ?? false,
       researchDecision: (key, id, now, interval) => research?.paperDecision(key, id, "LONG", now, true, interval) ?? "unavailable",
     });
     if (spot) ({ spotRuntime, engineDatabase } = spot);
-    futuresSession = createFuturesPaperSession(integrated?.environment ?? environment, spotRuntime?.journal(Date.now()).budget ?? "0", {
+    const futuresEligible = (symbol: string, now: number) => {
+      const id = terminalInstrumentId("usdm", symbol);
+      const instrument = continuous?.catalogue.find(id, now);
+      return !!instrument?.capital && research?.isEligible(id) === true &&
+        applyCapitalPolicy(instrument.capital, true, portfolio?.operator?.policy).state === "compatible" && !!futuresSession?.fundingInterval(symbol, now);
+    };
+    futuresSession = createFuturesPaperSession(paperEnvironment, spotRuntime?.journal(Date.now()).budget ?? "0", {
       ...control,
       fee: futuresFee,
       portfolio: () => portfolio?.forFutures(Date.now()) ??
         { gross: null, loss: null, equity: null, realized: "0", blocked: true, drawdown: null },
       onSample: (now) => portfolio?.observe(now),
-      researchDecision: (key, id, side, now, entered) => research?.paperDecision(key, id, side, now, entered) ?? "unavailable",
+      researchDecision: (key, id, side, now, entered) => research?.paperDecision(key, id, side, now, entered, experimental ? "15m" : "1m") ?? "unavailable",
       ...(integrated && futuresId && { integratedResearch: { symbol: integrated.futures, signal: (_symbol, now) => research?.guardedSignal(futuresId, now) } }),
+      ...(continuous && { onMarketUnavailable: (reason: string) => tradingSession?.futuresUnavailable(reason) ?? false, continuousEligible: futuresEligible }),
+      ...(experimental && { trailingStop: (position: Parameters<ResearchWorkspace["positionGuidance"]>[0], now: number) =>
+        research?.positionGuidance(position, now).researchGuidance?.stop ?? null,
+        continuousResearch: {
+          select: (symbols: readonly string[], at: number) => {
+            const preferred = research?.shortlist("usdm", at) ?? [];
+            const available = symbols.filter((symbol) => futuresEligible(symbol, at));
+            return [...new Set([...preferred.map((id) => id.split(":")[2]!).filter((symbol) => available.includes(symbol)), ...available])];
+          }, signal: (symbol: string, now: number) => research?.guardedSignal(terminalInstrumentId("usdm", symbol), now),
+        } }),
     });
     const productDatabase = futuresSession?.database ?? engineDatabase;
     if (productDatabase) {
@@ -161,8 +195,8 @@ try {
         limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && !packaged);
     }
     const cataloguePath = (integrated?.environment ?? environment).ARBIX_BINANCE_CATALOGUE_PATH;
-    const overview = cataloguePath ? createReloadableBinanceCatalogue(cataloguePath, futuresFee) :
-      portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture;
+    const overview = continuous?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath, futuresFee) :
+      portfolio ? loadBinanceCatalogue(undefined) : binanceCatalogueFixture);
     const catalogue = integrated && researchCatalogue ? Object.assign((query: Parameters<typeof overview>[0], now?: number) => overview(query, now), {
       source: overview.source,
       find: (id: string, now?: number) => id === spotId ? researchCatalogue.catalogue.find(id) ?? overview.find(id, now) : overview.find(id, now),
@@ -172,9 +206,11 @@ try {
     const openPositions = () => [...(spotRuntime?.marketWatchPositions() ?? []),
       ...[...(futuresSession?.runtime.ledger.openPositions() ?? [])].map((row) => row.instrumentId)];
     const intelligence = new BinanceMarketIntelligence(catalogue, {
-      publicReads: (Boolean(profile) || !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1") && interactive,
+      publicReads: (Boolean(profile || continuous) || !shadowDirectory && environment.ARBIX_MARKET_INTELLIGENCE_PUBLIC === "1") && interactive,
+      continuous: Boolean(continuous),
       ...((futuresSession?.observationSymbol || integrated) && { publicReadSignal: () =>
         tradingSession?.snapshot().marketReady ? futuresSession?.runtime.chartSignal : undefined }),
+      ...(continuous && { publicReadSignal: () => tradingSession?.publicSignal }),
       shadowReads: interactive && Boolean(shadowDirectory),
       charts: portfolio?.marketChartCache() ?? spotRuntime?.marketChartCache(),
       sharedFunding: (symbol) => futuresSession?.runtime.marketFunding(symbol),
@@ -191,13 +227,23 @@ try {
     research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection,
       futuresFee, futuresFundingInterval: futuresSession?.fundingInterval,
       shadow, guardedSpot: Boolean(guarded),
+      ...(continuous && { continuous: { open: openPositions, signal: () => tradingSession?.publicSignal, experimental: !!experimental,
+        storage: productDatabase }, news: configuration?.news.length ? configuration.news : parseNewsSources(defaultContinuousNews()),
+        allowRemoteNews: configuration?.allowRemoteNews ?? true, refreshNewsOnScreen: false }),
+      ...(experimental && { approvals: [], approvalProjection: [], paperReviews: [] }),
       ...(integrated && spotId && futuresId && { guardedIntegrated: new Set([spotId, futuresId]), approvals: [],
         guardedOpenPositions: openPositions, allowRemoteNews: false, refreshNewsOnScreen: Boolean(configuration?.news?.length) }),
       instrumentAllowed: (id) => portfolio?.operator?.permits(id, catalogue.find(id)?.baseAsset) ?? true,
       newsSourceAllowed: (id) => !portfolio?.operator?.policy.mutedNewsSources.includes(id),
       strategyAllowed: (key) => portfolio?.operator?.strategyEnabled(key) ?? true,
-      ...(profile && { guardedSessionRunning: () => tradingSession?.snapshot().state === "RUNNING" }) });
+      ...((profile || continuous) && { guardedSessionRunning: () => continuous ? !!tradingSession?.publicSignal : tradingSession?.snapshot().state === "RUNNING" }) });
     if (portfolio && interactive) {
+      const selectSpot = (now: number, preferred: readonly string[] = []) => {
+        if (!continuous || !spotRuntime?.status.automation) return [];
+        return continuous.spotSymbols(experimental ? null : research!.approvedSpotInstruments(now), spotRuntime.availableCash(), now,
+          (id) => research!.instrumentAllowed(terminalInstrumentId("spot", id.split(":")[2]!)) &&
+            (!spotAllowlist || spotAllowlist.some((symbol) => id === terminalInstrumentId("spot", `${symbol}USDT`))), preferred);
+      };
       tradingSession = new PaperSession(spotRuntime, futuresSession?.runtime, (now) => {
         if (futuresSession?.observationSymbol) {
           const instrument = catalogue.find(`binance:usdm:${futuresSession.observationSymbol}`, now);
@@ -215,21 +261,48 @@ try {
             return "Guarded research needs fresh eligible Futures rules, fee, capital, margin and funding evidence and a permitted Spot scope.";
           }
         }
-        if (!profile && spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
+        if (!profile && !continuous && spotRuntime?.status.automation && !spotRuntime.sessionInstruments().some((id) => research?.hasSpotApproval(id, now))) {
           return "Spot automation needs a current reviewed strategy approval for an enrolled instrument.";
         }
-        if (!integrated && futuresSession?.runtime.status.automation && !futuresSession.runtime.sessionInstruments(now).some((id) => research?.isEligible(id))) {
+        if (!integrated && !continuous && futuresSession?.runtime.status.automation && !futuresSession.runtime.sessionInstruments(now).some((id) => research?.isEligible(id))) {
           return "Futures automation needs an unconsumed eligible reviewed strategy plan.";
         }
         const blocker = portfolio!.sessionPreflight(now) ?? portfolio!.monthlyBlock(now);
         if (!blocker) research?.clearSessionFrames();
         return blocker;
-      }, () => research!.screen(), Date.now, researchCatalogue && { ...(integrated ?? guardedSpotScope), integrated: Boolean(integrated),
+      }, async () => {
+        await research!.screen();
+        const now = Date.now();
+        if (!continuous || !spotRuntime || spotRuntime.status.mode !== "running" || spotRuntime.status.openPositions ||
+            now < rotateAfter || !tradingSession?.publicSignal || tradingSession.blockEntry(now)) return;
+        const preferred = research!.shortlist("spot", now);
+        if (!preferred.length) return;
+        const next = selectSpot(now, preferred);
+        if (!next.length || next.every((symbol) => selectedSpot.includes(symbol))) return;
+        selectedSpot = next;
+        rotateAfter = now + 30_000;
+        await spotRuntime.rotateFlat(next);
+      }, Date.now, researchCatalogue && { ...(integrated ?? guardedSpotScope), integrated: Boolean(integrated),
         prepare: researchCatalogue.prepare,
         evidenceTotals: () => spotRuntime!.researchEvidenceTotals() }, portfolio.operator ? {
         limits: () => ({ maxMinutes: portfolio!.operator!.policy.maxMinutes, maxEntries: portfolio!.operator!.policy.maxEntries }),
         risk: (now) => portfolio!.monthlyBlock(now),
-      } : undefined, resource.check);
+      } : undefined, resource.check, continuous && {
+        experimental: Boolean(experimental),
+        settled: function* (start) {
+          yield* spotRuntime?.sessionCloses(start) ?? [];
+          yield* futuresSession?.runtime.ledger.sessionCloses(start) ?? [];
+        },
+        refresh: async (signal) => { if (await continuous.refresh(signal)) research!.clearSessionFrames(); },
+        select: (now) => {
+          selectedSpot = selectSpot(now);
+          rotateAfter = now + 30_000;
+          const spot = selectedSpot.length > 0;
+          const futures = !!futuresSession?.runtime.status.automation && futuresSession.runtime.sessionInstruments(now).length > 0;
+          return { spot, futures, issue: !spot && !futures ? "No permitted and funded paper instrument has current evidence." :
+            spot && futuresSession && !futures ? "Futures parked. Spot is using the existing combined portfolio guard." : undefined };
+        },
+      });
     }
     app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount, futuresFee, resource.snapshot);
     await app.listen({ port, host });

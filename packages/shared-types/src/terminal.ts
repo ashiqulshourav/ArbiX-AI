@@ -219,6 +219,9 @@ export interface TradingSessionView {
   canReset: boolean;
   limits?: { maxMinutes: number | null; maxEntries: number | null };
   research?: { maxMinutes: number; maxEntries: number; closed: number; net: string; dustBtc: string; integrated?: boolean };
+  continuous?: boolean;
+  experimental?: boolean;
+  settled?: { completed: number; wins: number; losses: number; net: string };
 }
 
 export interface TerminalOpportunity {

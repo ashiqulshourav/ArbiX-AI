@@ -13,6 +13,8 @@ Only the operator may approve increases, reductions or reallocations. Changes mu
 
 ## Product and operating model
 
+Continuous guarded paper research uses isolated Development wallets and the existing paper executors. The closed-candle decision pipeline combines a 15m experimental setup, objective price action and bounded higher-timeframe context. Attributed news and measured market reactions can constrain admission. Evidence from this profile requires independent review, and the approved strategy thresholds and live lock remain in force. [Operator procedure](TRADING_SESSION_RUNBOOK.md#continuous-guarded-paper-research)
+
 The optional Development integrated research profile uses the same executors with dedicated Spot and Futures ledgers. Bounded symbol screening and current strategy evidence can supply guarded fills for independent review. Manual Start, one shared entry and NORMAL 1× Futures apply. Strategy promotion and real-market acceptance remain separate. [Integrated research](TRADING_SESSION_RUNBOOK.md#integrated-guarded-spot-and-futures-research)
 
 ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under development. The operator uses one local dashboard and API on `127.0.0.1:5173` for research, supervised paper trading and portfolio oversight. The launcher supports a read-only fixture profile and separately enabled Binance Spot and isolated Futures paper profiles. Explicit Start, default-off automation, durable reconciliation and the combined USD 50 paper hard cap apply. [Futures paper procedure](FUTURES_PAPER_RUNBOOK.md) · [Safety invariants](SAFETY_INVARIANTS.md)

@@ -170,3 +170,19 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added the isolated opt-in profile, shared three-minute and one-entry admission with host resource guards, NORMAL 1× Futures, bounded strategy screening and research fill evidence. Reused prepared Spot rules, the candle cache and sampled Futures marks. Home exposes an on-demand health sample.
 - Focused serial fixtures and sequential affected typechecks passed on the local Development tree. No public or private data was requested. Launch waits for reviewed Futures inputs, stable resource headroom and verification of a new dashboard bundle. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#integrated-guarded-research-and-resource-gates)
+
+## 2026-12-25 | Binance connectivity egress-IP diagnostic
+
+- On Development HEAD `0566a55` with uncommitted test and documentation updates, added structured numeric HTTP status and Binance error-code metadata to account read failures and a bounded public egress-IP diagnostic in the existing account reader. The diagnostic runs once on explicit operator request or Binance `-2015`, uses a separate unauthenticated fetch with a 2.5-second timeout, 1 KiB response cap and no redirects, applies a 15-second local cooldown, returns only a validated IP or fixed failure text, and displays an allowlist/credential/permission warning in the dashboard. It never changes Binance permissions or IP restrictions, retries signed requests, polls continuously or starts a background service.
+- Preserved permission-first signed GETs, the shared 15-second refresh cooldown, 60-second snapshots, request bounds, rate-limit backoff and combined USD 50 safeguards. Added focused tests proving independent guarded Spot research continues on its Spot-only ledger and public data without private Futures account evidence, while combined integrated guards remain unchanged.
+- Shared types, engine and dashboard typechecks passed. Focused serial engine command passed 76 cases across 6 files; `TradingTerminal.test.tsx` passed 20 dashboard cases. No authenticated Binance request, build, launch, ledger write or real public-IP lookup ran. [Checks and commands](TESTING_AND_ACCEPTANCE.md#binance-connectivity-egress-ip-diagnostic)
+
+## 2026-12-25 | Continuous approved paper runtime
+
+- Added a manual-start, Development-only profile with an in-memory public catalogue refresh, bounded selection and analysis, timed or manual sessions, and configurable entry quotas. The approved executors and the USD 50 combined cap remain authoritative. Flat healthy Futures can be parked without reassigning its allocation.
+- Eight distinct focused engine cases, three dashboard cases and the affected typechecks passed. The supervised operation and profitability gates remain open. [Acceptance](TESTING_AND_ACCEPTANCE.md#continuous-approved-paper-runtime)
+
+## 2026-12-25 | Trading intelligence and continuous guarded research
+
+- Wired causal price action and multi-timeframe context into the continuous scanner, bounded publisher acquisition and paper risk. Added isolated guarded research, flat Spot rotation, NORMAL 1× Futures, monotonic durable stop updates and settled session reporting in the existing terminal.
+- Ran focused serial fixtures and affected typechecks. Supervised publisher coverage, real-market fills, independent approval credit and Production remain open. [Verification](TESTING_AND_ACCEPTANCE.md#continuous-guarded-research-and-trading-intelligence)
