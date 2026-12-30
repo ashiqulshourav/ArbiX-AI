@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { Decimal } from "decimal.js";
 import type { BinanceAccountBracket, BinanceAccountCommission, BinanceAccountSnapshot, BinanceConnectivityDiagnostic,
   BinanceFuturesFee, BinanceReadOnlyAccountView, TerminalProduct } from "@arbix/shared-types";
-import { BinanceAccountReadError, binanceReadOnlyRest, label, quantity, record, rows, walletRows } from "./binance-private-rest.js";
+import { BinanceAccountReadError, binanceReadOnlyRest, label, quantity, record, rows, spotAsset, walletRows } from "./binance-private-rest.js";
 
 const enabledVariable = "ARBIX_BINANCE_ACCOUNT_READ_ONLY";
 const keyVariable = "ARBIX_BINANCE_READ_ONLY_API_KEY";
@@ -106,13 +106,6 @@ async function readEgressJson(stream: ReadableStream<Uint8Array>, signal: AbortS
 
 function accountFailure(error: unknown, invalid: string) {
   return error instanceof BinanceAccountReadError ? error.message : invalid;
-}
-
-function spotAsset(value: unknown): string {
-  if (typeof value !== "string" || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N}]{0,23}$/u.test(value)) {
-    throw new Error("Invalid Spot balance asset identity.");
-  }
-  return value;
 }
 
 function futureBracket(input: unknown, symbol: string): BinanceAccountBracket {

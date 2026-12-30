@@ -33,6 +33,24 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("blocks a new paper session if its audit ID cannot persist but keeps recovery available", async () => {
+  const spot = product();
+  const record = vi.fn(() => { throw new Error("Audit unavailable."); });
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const session = new PaperSession(spot, undefined, () => null, async () => {}, Date.now, undefined, undefined, undefined, undefined, record);
+  try {
+    expect(() => session.start({})).toThrow(/Audit unavailable/);
+    expect(spot.start).not.toHaveBeenCalled();
+    spot.open(1);
+    await session.halt(true);
+    session.resumeMonitoring();
+    expect(session.auditId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(spot.resumeMonitoring).toHaveBeenCalledOnce();
+    expect(record.mock.calls).toHaveLength(2);
+    expect(warning).toHaveBeenCalledOnce();
+  } finally { await session.halt(false); warning.mockRestore(); }
+});
+
 it("cuts off new entries, refreshes only open positions, and latches a bounded management drain without safe depth", async () => {
   const spot = Object.assign(product(), { managePositions: vi.fn(), resyncMarket: vi.fn(), protectingOpenPositions: () => spot.status.openPositions > 0 });
   const screen = vi.fn(async () => {});

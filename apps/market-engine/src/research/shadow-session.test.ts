@@ -73,6 +73,8 @@ it("persists unique observations, resumes stopped and rejects duplicate or overl
     expect(() => before.start({ symbols: [symbol], minutes: 1 })).toThrow(/already/);
     await vi.waitFor(() => expect(before.view()).toMatchObject({ state: "stopped", saved: 1 }), { interval: 5 });
     await before.close();
+    const firstId = before.view().sessionId!;
+    expect(JSON.parse(await readFile(join(folder, "sessions", `${firstId}.json`), "utf8"))).toMatchObject({ sessionId: firstId, saved: 1 });
 
     const reopened = new ShadowResearchSession(folder, market, () => now, wait);
     await reopened.restore(new AbortController().signal);
@@ -82,6 +84,7 @@ it("persists unique observations, resumes stopped and rejects duplicate or overl
     slot += 5 * minute;
     now = slot + 1000;
     reopened.start({ symbols: [symbol], minutes: 1 });
+    const skippedId = reopened.view().sessionId!;
     await vi.waitFor(() => expect(reopened.view()).toMatchObject({ state: "stopped", saved: 0 }), { interval: 5 });
     expect(reopened.view().instruments[0]?.reason).toMatch(/Repeated/);
     slot += minute;
@@ -93,6 +96,10 @@ it("persists unique observations, resumes stopped and rejects duplicate or overl
     expect(tape.bars.map((bar: { book: { updateId: number }; newSession: boolean }) => [bar.book.updateId, bar.newSession]))
       .toEqual([[20, true], [21, true]]);
     await reopened.close();
+    const lastId = reopened.view().sessionId!;
+    expect(new Set([firstId, skippedId, lastId]).size).toBe(3);
+    expect(tape.bars.map((bar: { sessionId: string }) => bar.sessionId)).toEqual([firstId, lastId]);
+    expect(JSON.parse(await readFile(join(folder, "sessions", `${skippedId}.json`), "utf8"))).toMatchObject({ saved: 0 });
   } finally { await rm(folder, { recursive: true }); }
 });
 

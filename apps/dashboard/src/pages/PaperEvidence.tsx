@@ -1,8 +1,9 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import type { TerminalPaperOverview } from "../../../../packages/shared-types/src/terminal";
 import { SectionCard } from "../components/ui";
-import { display, formatTime } from "./terminal-format";
+import { display } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 
 export function PaperPnl({ value }: { value?: string | null }) {
@@ -44,8 +45,8 @@ export function PaperEquity({ points, demo, title = "Portfolio equity history", 
       <polygon points={`4,74 ${coordinates} 316,74`} className="portfolio-equity-fill" />
       <polyline points={coordinates} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
     </svg>
-    <div className="terminal-time-axis"><span>{formatTime(first.at)} UTC · {display(first.value)} USDT</span>
-      <span>{formatTime(last.at)} UTC · {display(last.value)} USDT</span></div>
+    <div className="terminal-time-axis"><span><OperatorTimestamp at={first.at} /> · {display(first.value)} USDT</span>
+      <span><OperatorTimestamp at={last.at} /> · {display(last.value)} USDT</span></div>
   </SectionCard>;
 }
 
@@ -68,7 +69,7 @@ export function PaperWatchlist({ entries, futuresOnly = false, demo = false }: {
             <td>{display(level === null ? null : item.stopLoss)}</td><td>{display(level === null ? null : item.takeProfit)}</td>
             <td>{item.strategy}<br />{item.evidence ?? "Evidence unavailable"}</td>
             <td>{expired && item.entryLevel !== null ? "Market evidence expired." : item.reason}
-              {item.observedAt !== null && <small> · {formatTime(item.observedAt)} UTC</small>}</td>
+              {item.observedAt !== null && <small> · <OperatorTimestamp at={item.observedAt} /></small>}</td>
           </tr>;
         })}</tbody>
       </table></div>}
@@ -87,7 +88,7 @@ export function PaperActivity({ overview, demo }: { overview?: TerminalPaperOver
       {!overview?.recent.length ? <p>No durable paper fills or funding receipts.</p> : <ul className="terminal-structure-events">
         {overview.recent.slice(0, 8).map((row, index) => <li key={`${row.positionId}:${row.at}:${index}`}>
           <strong>{row.instrumentId.split(":")[2]}</strong> · {row.kind} · {row.quantity}
-          <small>{formatTime(row.at)} UTC{row.net !== null && <> · <PaperPnl value={row.net} /> USDT</>}</small></li>)}
+          <small><OperatorTimestamp at={row.at} />{row.net !== null && <> · <PaperPnl value={row.net} /> USDT</>}</small></li>)}
       </ul>}
     </SectionCard>
   </div>;

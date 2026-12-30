@@ -246,3 +246,29 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Traced the generic signed probe failure to discarded transport and parsing diagnostics. Added the endpoint, failure stage, safe category, HTTP status and numeric Binance code to the Development launcher. Spot Testnet GET scope and signing parameters remain unchanged.
 - Market Engine typecheck, 16 focused transport cases and a mocked masked PowerShell-to-Node launch passed. The operator's authenticated response is still needed to determine the exchange-side failure. No build or release was prepared. [Verification](TESTING_AND_ACCEPTANCE.md#spot-testnet-signed-inventory-diagnostics)
+
+## 2026-12-30 | Spot Testnet parsing and operator time
+
+- Reproduced the Spot Testnet inventory failure with Binance's documented Unicode faucet asset. The shared Spot identity reader preserves valid UTF-8 names and exact amounts. The launcher displays schema-level failure metadata without private values.
+- Added browser-local date and time preferences, shared timestamp formatting and local-calendar performance on the existing terminal read. Financial risk retains UTC. Focused serial tests and both typechecks passed on the Development worktree. Authenticated retry and a prepared dashboard bundle remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#spot-testnet-inventory-parsing-and-operator-time)
+- The operator's authenticated Spot Testnet inventory retry passed with 550 asset rows and zero open orders or positions. Verified `build-R9kHuC` in Chromium, including all 11 routes and persisted date and time preferences. The read-only launcher closed cleanly and released port 5173. [Acceptance](TESTING_AND_ACCEPTANCE.md#spot-testnet-inventory-parsing-and-operator-time)
+
+## 2026-12-30 | Spot Testnet native protection preflight
+
+- Added a Spot-only GET preflight to the existing masked probe for scoped virtual balances and ETHUSDT commission. Public Testnet rules and the operator's virtual balances supported an indicative one-entry scenario. The current fixture-only execution and Spot baseline ownership gaps still block exchange acceptance. [Preflight evidence](TESTING_AND_ACCEPTANCE.md#spot-testnet-native-protection-preflight)
+- Added an isolated Spot Testnet transport and a dedicated journal for one ETHUSDT entry and its native OCO. Verified fixture behavior for partial fills, protected shutdown, durable ownership, unknown outcomes and restart. The operator passed the authenticated GET-only plan after launcher-path and account identity corrections. Exchange order acceptance remains pending. [Transport evidence](TESTING_AND_ACCEPTANCE.md#isolated-spot-testnet-execution-transport)
+
+## 2026-12-30 | Spot Production source and product-specific decisions
+
+- Staged the Spot account and candidate cycle in `sessions/spot-production-*` under an immutable live lock. Reused scoped signing and the native journal, fill and OCO validators. Added owned cash and fill reconciliation, combined reservation and concentration checks, and bounded local exit observation for the Decision Timeline. Production credentials and the isolated account journal have no operator launch path in this build.
+- Extended the existing Futures market mark cache, shared market intelligence and Markets display with optional index basis. Preserved separate instruments, directional signals, funding and margin requirements, plus shared research computations and news.
+- On base `bd8cf0b`, ten selected engine tests, one selected dashboard case and both typechecks passed. No builds, launches, production requests, credentials or exchange orders. Futures Demo is deferred. [Evidence](TESTING_AND_ACCEPTANCE.md#spot-production-source-preparation-and-product-isolation)
+
+## 2026-12-31 | Decision Timeline and recorded validation snapshot
+
+- Persisted UUIDs for unified paper, guarded research, shadow and configured replay starts. The Timeline links new admissions and receipts, preserves historical timestamps and projects exact entry and exit evidence. Existing Spot and Futures protection and accounting still own settlement. Added per-strategy net P&L, expectancy, settled drawdown and sample counts. The UI reuses the Dhaka/UTC formatter and existing on-demand fetch.
+- Froze 13 declared historical windows from the existing depth-backed campaign and verified the file through the normal workspace loader. No new observations or simulated results were created. Current source passed 12 focused engine tests, one dashboard test and both package typechecks. Updated standalone packaging and future supervised acceptance remain open. [Evidence](TESTING_AND_ACCEPTANCE.md#decision-timeline-sessions-evidence-and-held-out-snapshot)
+
+## 2026-12-31 | Standalone rc.10 Timeline packaging
+
+- Prepared one canonical dashboard, `build-1ePJb1`, and published `0.1.0-rc.10` beside rc.9. The native SQLite and 1,439-file verification passed. An isolated packaged API and Chromium check verified historical fills, distinct session IDs after reopen, strategy settlements and Dhaka/UTC display. The current listener, ledgers and backup inventory were preserved. First use against operator state and supervised market validation remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc10-timeline-and-history)

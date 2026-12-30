@@ -1,5 +1,5 @@
 import Fastify, { type FastifyInstance } from "fastify";
-import { binanceInstrumentId, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS,
+import { binanceInstrumentId, reportingTimeZone, TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS,
   type BinanceCatalogueInstrument, type BinanceReadOnlyAccountView } from "@arbix/shared-types";
 import { mountLocalDashboard } from "./local-dashboard.js";
 import { terminalFixture } from "./terminal-fixture.js";
@@ -95,6 +95,8 @@ export function buildApiApp(
 
   app.get<{ Querystring: { offset?: string; chart?: string; interval?: string; product?: string } }>(`${prefix}/terminal`, async (request, reply) => {
     const { offset, chart, interval, product } = request.query;
+    const timeZone = reportingTimeZone(request.headers["x-arbix-reporting-timezone"] ?? "UTC");
+    if (timeZone === null) return reply.code(400).send({ error: "Invalid reporting timezone." });
     if (product !== undefined && product !== "spot" && product !== "usdm") return reply.code(400).send({ error: "Unknown paper workspace." });
     const frame = TERMINAL_INTERVALS.find((value) => value === (interval ?? "1m"));
     const shadowPositions = research.shadowPositions();
@@ -116,7 +118,8 @@ export function buildApiApp(
     const now = Date.now();
     const capitalSymbol = observation ?? (chart?.startsWith("usdm-") ? chart.slice(5) : undefined);
     const capital = product === "usdm" && capitalSymbol ? scopedCapital(catalogue.find(`binance:usdm:${capitalSymbol}`, now)) : undefined;
-    const paperProjection = paper ? paper.projection(now, page, product) : spot?.projection(now, product === "usdm" ? undefined : page);
+    const paperProjection = paper ? paper.projection(now, page, product, timeZone) :
+      spot?.projection(now, product === "usdm" ? undefined : page, timeZone);
     const projection = paperProjection
       ? { ...paperProjection, ...(selected !== undefined && { chart: selected }),
         ...(paperProjection.positions && { positions: { ...paperProjection.positions,

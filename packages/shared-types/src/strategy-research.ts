@@ -10,17 +10,30 @@ export interface TradingDecisionEvent {
   kind: typeof TRADING_DECISION_KINDS[number];
   at: number;
   session: number | null;
+  sessionId?: string | null;
   instrument: string | null;
   strategy: string | null;
   timeframe: TerminalInterval | null;
   summary: string;
   detail: unknown;
+  exitCategory?: import("./terminal.js").PaperExitCategory;
+}
+export interface DecisionSessionIdentity { id: string; startedAt: number; mode: "paper" | "guarded-research" | "recovery" }
+export interface StrategySettlement {
+  product: "spot" | "usdm";
+  strategy: string | null;
+  sampleSize: number;
+  net: string;
+  expectancy: string;
+  drawdown: string;
 }
 export interface TradingDecisionPage {
   available: boolean;
   rows: TradingDecisionEvent[];
   next: string | null;
   sessions: number[];
+  sessionIdentities?: DecisionSessionIdentity[];
+  settlements?: { rows: StrategySettlement[]; limited: boolean };
   dropped: number;
 }
 export interface ResearchStrategy {
@@ -127,6 +140,7 @@ export interface DirectionalResearchMetrics {
 
 export interface ResearchRun {
   id: number;
+  sessionId?: string;
   state: "running" | "completed" | "cancelled" | "failed";
   instrumentId: BinanceInstrumentId;
   interval: TerminalInterval;
@@ -226,6 +240,7 @@ export interface ShadowStrategyResult {
 }
 
 export interface ShadowResearchView {
+  sessionId?: string;
   state: "idle" | "running" | "stopping" | "stopped" | "failed";
   startedAt: number | null;
   endsAt: number | null;

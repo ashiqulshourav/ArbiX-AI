@@ -1,3 +1,4 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { useId, useState } from "react";
 import type { TradingSessionView } from "../../../../packages/shared-types/src/terminal";
 import { postTradingSession, readPaperResources } from "../api";
@@ -45,13 +46,13 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         <span>{current.entries}{current.maxTrades === null ? "" : ` / ${current.maxTrades}`} entries</span>
         <span>{current.openPositions} open</span>
         {current.settled && <span>{current.settled.completed} settled · {current.settled.wins} wins · {current.settled.losses} losses · Net <PaperPnl value={current.settled.net} /> USDT</span>}
-        {current.entryCutoffAt !== undefined ? <span>Entries closed {new Date(current.entryCutoffAt).toISOString().slice(11, 19)} UTC</span>
-          : current.endsAt !== null && <span>Entry deadline {new Date(current.endsAt).toISOString().slice(11, 19)} UTC</span>}
-        {current.managementEndsAt !== undefined && <span>Management deadline {new Date(current.managementEndsAt).toISOString().slice(11, 19)} UTC</span>}
+        {current.entryCutoffAt !== undefined ? <span>Entries closed <OperatorTimestamp at={current.entryCutoffAt} /></span>
+          : current.endsAt !== null && <span>Entry deadline <OperatorTimestamp at={current.endsAt} /></span>}
+        {current.managementEndsAt !== undefined && <span>Management deadline <OperatorTimestamp at={current.managementEndsAt} /></span>}
         {current.state === "PREFLIGHT" && <span>Waiting for synchronized market data</span>}
         {research && research.dustBtc !== "0" && <span>{research.dustBtc} {research.integrated ? "base units" : "BTC"} fee remainder segregated · valued at zero</span>}
         {resource && <span>{(resource.availableBytes / 1024 ** 3).toFixed(2)} GiB available of {(resource.hostTotalBytes / 1024 ** 3).toFixed(2)} GiB ·
-          Engine RSS {(resource.engineRssBytes / 1024 ** 2).toFixed(1)} MiB · Host CPU {resource.cpuPercent === null ? "unavailable" : `${resource.cpuPercent.toFixed(1)}%`} · {new Date(resource.observedAt).toISOString().slice(11, 19)} UTC</span>}
+          Engine RSS {(resource.engineRssBytes / 1024 ** 2).toFixed(1)} MiB · Host CPU {resource.cpuPercent === null ? "unavailable" : `${resource.cpuPercent.toFixed(1)}%`} · <OperatorTimestamp at={resource.observedAt} style="clock" /></span>}
         {resourceIssue && <span role="status">{resourceIssue}</span>}
       </div>
       {(issue ?? current.issue) && <span className="engine-control__error" role="alert">{issue ?? current.issue}</span>}

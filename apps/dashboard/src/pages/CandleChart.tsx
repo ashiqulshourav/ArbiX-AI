@@ -1,10 +1,11 @@
+import { OperatorTimestamp, useOperatorTime } from "../components/operator-time";
 import { TERMINAL_CHART_MAX_AGE, type TerminalChart, type TerminalPosition } from "../../../../packages/shared-types/src/terminal";
 import type { ConfirmedLiquiditySweep, StructureEvent } from "../../../../packages/shared-types/src/market-structure";
 import { StatusBadge } from "../components/ui";
 import { IndicatorPanel } from "./IndicatorPanel";
 import { liquiditySweepLabel, structureEventLabel } from "./MarketStructurePanel";
 import type { SmcChartBand } from "./SmcZonePanel";
-import { display, formatTime } from "./terminal-format";
+import { display } from "./terminal-format";
 
 const overlayLabels = { entry: "Entry", exit: "Exit", sl: "Stop-loss", tp: "Take-profit" } as const;
 
@@ -16,6 +17,7 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
   shadow?: boolean;
   priceLevels?: readonly { name: string; price: string; confirmedAt: number }[];
 }) {
+  const { formatTime } = useOperatorTime();
   const bars = chart.candles;
   const endTime = Math.max(bars.at(-1)?.closeTime ?? 0, shadow ? chart.observedAt ?? 0 : 0);
   const last = bars.at(-1);
@@ -38,7 +40,7 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
   const maxVolume = Math.max(1, ...bars.map((bar) => Number(bar.volume)));
   const market = chart.instrumentId.startsWith("binance:usdm:") ? "USDⓈ-M Futures" : "Spot";
   const markerKey = <div className="terminal-chart-key">{chart.overlays.map((overlay, index) =>
-    <span key={index}><strong>{overlayLabels[overlay.kind]}</strong> {display(overlay.price)} · {formatTime(overlay.time)} UTC</span>)}</div>;
+    <span key={index}><strong>{overlayLabels[overlay.kind]}</strong> {display(overlay.price)} · <OperatorTimestamp at={overlay.time} /></span>)}</div>;
   const indicators = chart.indicators && <IndicatorPanel indicators={chart.indicators} now={now} staleSnapshot={staleSnapshot} />;
   if (!last) return <><p>Candles unavailable.</p>{markerKey}{indicators}</>;
 
@@ -47,18 +49,18 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
       <StatusBadge tone={stale ? "warning" : "teal"}>{stale ? "Stale candles" : "Fresh candles"}</StatusBadge>
       <span>{stale ? "Last snapshot close" : forming ? "Forming candle" : "Last closed candle"} · {display(last.close)}</span>
       <span>Volume {display(last.volume)}</span>
-      <span>Fetched {formatTime(chart.observedAt)} UTC</span>
+      <span>Fetched <OperatorTimestamp at={chart.observedAt} /></span>
     </div>
     {chart.marketMark !== undefined && <div className="terminal-chart-key">
       <span>Futures mark price {display(chart.marketMark?.price)}
         {chart.marketMark && (staleSnapshot || now - chart.marketMark.time >= TERMINAL_CHART_MAX_AGE ? " · Stale" : " · Fresh")}</span>
-      {chart.marketMark && <span>{formatTime(chart.marketMark.time)} UTC</span>}
+      {chart.marketMark && <span><OperatorTimestamp at={chart.marketMark.time} /></span>}
       <span>Last traded price {display(last.close)}</span><span>Executable price unavailable</span>
     </div>}
     <div className="terminal-plot" role="img" aria-label={`${chart.source === "fixture" ? "Fixture" : `Binance ${market}`} candlestick chart for ${chart.instrumentId}`}>
       {!stale && priceLevels?.filter((level) => level.confirmedAt <= now && Number(level.price) >= min && Number(level.price) <= max)
         .map((level) => <div key={level.name} className="terminal-chart-level" style={{ top: `${y(level.price)}%` }}
-          title={`${level.name} · ${display(level.price)} · ${formatTime(level.confirmedAt)} UTC`} />)}
+          title={`${level.name} · ${display(level.price)} · ${formatTime(level.confirmedAt)}`} />)}
       {!staleSnapshot && bands?.map((band) => {
         if (Number(band.lower) > max || Number(band.upper) < min) return null;
         const first = bars.findIndex((bar) => bar.time >= band.from);
@@ -66,7 +68,7 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
         const top = Math.max(6, y(band.upper));
         const bottom = Math.min(94, y(band.lower));
         return <div key={band.id} className={`terminal-smc-band terminal-smc-band--${band.tone}`}
-          title={`${band.label} · ${band.lower}–${band.upper} · Confirmed ${formatTime(band.from)} UTC`}
+          title={`${band.label} · ${band.lower}–${band.upper} · Confirmed ${formatTime(band.from)}`}
           style={{ left: `${x(first)}%`, top: `${top}%`, height: `${Math.max(0, bottom - top)}%` }} />;
       })}
       {bars.map((bar, index) => <div className={`terminal-candle ${Number(bar.close) >= Number(bar.open) ? "terminal-candle--up" : "terminal-candle--down"}`}
@@ -91,7 +93,7 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
         const side = "direction" in event ? event.direction : event.kind === "SWING_HIGH" ? "bullish" : "bearish";
         return <div key={`${event.kind}:${event.eventTime}:${event.price}`}
           className={`terminal-overlay terminal-overlay--marker terminal-structure-marker terminal-structure-marker--${side}`}
-          title={`${label} · Event ${formatTime(event.eventTime)} UTC · Confirmed ${formatTime(event.confirmedAt)} UTC`}
+          title={`${label} · Event ${formatTime(event.eventTime)} · Confirmed ${formatTime(event.confirmedAt)}`}
           style={{ top: `${y(event.price)}%`, left: `${x(candle)}%` }}>
           <span>{event.kind === "SWING_HIGH" ? "SH" : event.kind === "SWING_LOW" ? "SL" : event.kind}</span>
         </div>;
@@ -100,7 +102,7 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
         const candle = bars.findIndex((bar) => bar.time === event.eventTime);
         if (candle < 0) return null;
         return <div key={`${event.side}:${event.eventTime}`} className="terminal-overlay terminal-overlay--marker terminal-sweep-marker"
-          title={`${liquiditySweepLabel(event.side)} · Level ${event.reference.price} · ${event.penetrationBps} bps · Confirmed ${formatTime(event.confirmedAt)} UTC`}
+          title={`${liquiditySweepLabel(event.side)} · Level ${event.reference.price} · ${event.penetrationBps} bps · Confirmed ${formatTime(event.confirmedAt)}`}
           style={{ top: `${y(event.wickPrice)}%`, left: `${x(candle)}%` }}>
           <span>{event.side === "upper" ? "↑ Sweep" : "↓ Sweep"}</span>
         </div>;
@@ -111,7 +113,7 @@ export function CandleChart({ chart, position, now, staleSnapshot, structureEven
     </div>
     <div className="terminal-volume" aria-hidden="true">{bars.map((bar, index) =>
       <i key={bar.time} style={{ left: `${x(index)}%`, height: `${100 * Number(bar.volume) / maxVolume}%` }} />)}</div>
-    <div className="terminal-time-axis"><span>{formatTime(start)} UTC</span><span>{formatTime(end)} UTC</span></div>
+    <div className="terminal-time-axis"><span><OperatorTimestamp at={start} /></span><span><OperatorTimestamp at={end} /></span></div>
     {markerKey}
     {indicators}
   </div>;

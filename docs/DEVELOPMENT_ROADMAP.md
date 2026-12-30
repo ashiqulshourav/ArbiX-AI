@@ -4,7 +4,9 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 
 ## Binance product roadmap
 
-RC.9 is verified as a standalone guarded paper candidate on a populated copy. The next gates are supervised paper management and separate Testnet authorization. Start with the isolated read-only Testnet inventory run, then verify native protection and offline recovery under a separately approved non-production order test. Live Production integration and acceptance remain open. [Current handoff](CURRENT_HANDOFF.md#standalone-rc9-and-testnet-readiness)
+Standalone rc.10 packages the enhanced Trading Decision Timeline. Packaged browser and copied-ledger checks verified UUID-scoped history, settled strategy reporting and operator time preferences. The independent frozen depth-backed validation snapshot still has insufficient samples for strategy approval. The first launch against operator state and supervised market acceptance remain pending. [Current handoff](CURRENT_HANDOFF.md#trading-decision-timeline-and-held-out-snapshot)
+
+RC.9 is verified as a standalone guarded paper candidate on a populated copy. The isolated Spot Testnet scenario passed entry, native protection, exchange-side stop and idempotent settlement. Spot Production source preparation is staged under the live lock. Next review independent held-out and settled paper results, then separately approve the remaining Spot safety and account-integration verification. USDⓈ-M Demo is deferred. [Current handoff](CURRENT_HANDOFF.md#spot-production-readiness-and-shared-market-intelligence)
 
 The opt-in post-cutoff management window and combined paper admission pacing have focused offline evidence. Next review a matching bundle in a stopped Development profile and separately approve any supervised paper run. Production is continuous under explicit operator entry enablement, with acknowledged Binance-native protection and reconciliation as release gates. Verify authorized exchange behavior and populated-state recovery before any live approval. [Current handoff](CURRENT_HANDOFF.md#post-entry-management-admission-pacing-and-native-protection)
 

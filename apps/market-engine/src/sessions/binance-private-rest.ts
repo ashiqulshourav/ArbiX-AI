@@ -1,5 +1,6 @@
 import { createHmac, type KeyObject } from "node:crypto";
 import { Decimal } from "decimal.js";
+import { requireSpotProductionOrders, spotProductionReference } from "./spot-production-lock.js";
 
 type Product = "spot" | "usdm";
 type Method = "GET" | "POST" | "DELETE";
@@ -24,24 +25,45 @@ const endpoints = {
   },
 } as const;
 
-const testnetOrigins = { spot: "https://testnet.binance.vision", usdm: "https://demo-fapi.binance.com" } as const;
+export const spotTestnetOrigin = "https://testnet.binance.vision";
+const testnetOrigins = { spot: spotTestnetOrigin, usdm: "https://demo-fapi.binance.com" } as const;
 const testnetInventoryPaths = {
   spot: ["/api/v3/account", "/api/v3/openOrders"],
   usdm: ["/fapi/v3/account", "/fapi/v3/positionRisk", "/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders", "/fapi/v1/multiAssetsMargin"],
 } as const;
 type TestnetInventoryPath = typeof testnetInventoryPaths[Product][number];
+const spotTestnetCommissionPath = "/api/v3/account/commission";
+export const spotTestnetProtectionSymbol = "ETHUSDT";
+const spotExecutionGets = ["/api/v3/account", "/api/v3/openOrders", "/api/v3/order", "/api/v3/orderList", "/api/v3/myTrades",
+  "/api/v3/myFilters", spotTestnetCommissionPath] as const;
+const spotExecutionPosts = ["/api/v3/order", "/api/v3/orderList/oco"] as const;
+export type NativeSpotPath = typeof spotExecutionGets[number] | typeof spotExecutionPosts[number] | "/sapi/v1/account/apiRestrictions";
+type TestnetReadPath = TestnetInventoryPath | typeof spotExecutionGets[number] | typeof spotExecutionPosts[number];
+export const spotTestnetReference = "vault:binance-testnet/spot";
 type TestnetFailureStage = "configuration" | "credentials" | "timestamp" | "request" | "http" | "response" | "inventory";
 type TestnetFailureCategory = "scope" | "credentials" | "clock" | "connectivity" | "timeout" | "authentication" |
   "permission" | "key-ip-or-permission" | "rate-limit" | "parsing" | "missing-quote-balance" | "exchange" | "unexpected";
 
-export class BinanceTestnetInventoryError extends Error {
-  readonly diagnostic: { endpoint: TestnetInventoryPath | null; stage: TestnetFailureStage; category: TestnetFailureCategory;
-    httpStatus: number | null; binanceCode: number | null };
+type InventoryFieldDiagnostic = { field: string; issue: "missing" | "invalid" | "duplicate" };
 
-  constructor(endpoint: TestnetInventoryPath | null, stage: TestnetFailureStage, category: TestnetFailureCategory,
-    httpStatus: number | null = null, binanceCode: number | null = null) {
+class InventoryFieldError extends Error {
+  constructor(readonly detail: InventoryFieldDiagnostic) { super("Invalid Binance Testnet inventory field."); }
+}
+
+type InventoryFieldReader = <T>(field: string, input: unknown, decode: (value: unknown) => T) => T;
+const testnetField: InventoryFieldReader = (field, input, decode) => {
+  try { return decode(input); }
+  catch { throw new InventoryFieldError({ field, issue: input == null ? "missing" : "invalid" }); }
+};
+
+export class BinanceTestnetInventoryError extends Error {
+  readonly diagnostic: { endpoint: TestnetReadPath | null; stage: TestnetFailureStage; category: TestnetFailureCategory;
+    httpStatus: number | null; binanceCode: number | null } & Partial<InventoryFieldDiagnostic>;
+
+  constructor(endpoint: TestnetReadPath | null, stage: TestnetFailureStage, category: TestnetFailureCategory,
+    httpStatus: number | null = null, binanceCode: number | null = null, field?: InventoryFieldDiagnostic) {
     super(`Binance Testnet ${stage} failure (${category}).`);
-    this.diagnostic = { endpoint, stage, category, httpStatus, binanceCode };
+    this.diagnostic = { endpoint, stage, category, httpStatus, binanceCode, ...field };
   }
 }
 
@@ -57,7 +79,8 @@ export class BinanceAccountReadError extends Error {
   constructor(message: string, readonly backoffMs = 0, readonly status?: number, readonly code?: number) { super(message); }
 }
 
-async function readBoundedJson(stream: ReadableStream<Uint8Array>, signal: AbortSignal, limit: number): Promise<unknown> {
+export async function readBoundedJson(stream: ReadableStream<Uint8Array>, signal: AbortSignal, limit: number,
+  preserveTestnetOrderIds = false): Promise<unknown> {
   const reader = stream.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let bytes = 0;
@@ -71,7 +94,11 @@ async function readBoundedJson(stream: ReadableStream<Uint8Array>, signal: Abort
       body += decoder.decode(chunk.value, { stream: true });
     }
     signal.throwIfAborted();
-    return JSON.parse(body + decoder.decode()) as unknown;
+    return JSON.parse(body + decoder.decode(), preserveTestnetOrderIds ? (key: string, value: unknown, context?: { source?: string }) => {
+      if ((key === "orderId" || key === "orderListId" || key === "id") && typeof value === "number" &&
+          !Number.isSafeInteger(value) && context?.source && /^\d{1,20}$/.test(context.source)) return context.source;
+      return value;
+    } : undefined) as unknown;
   } finally { await reader.cancel().catch(() => {}); }
 }
 
@@ -101,7 +128,7 @@ async function accountHttpFailure(response: Response, signal: AbortSignal) {
   return new BinanceAccountReadError(metadata + guidance, 0, status, code);
 }
 
-function testnetHttpFailure(endpoint: TestnetInventoryPath, status: number, code: number | null) {
+function testnetHttpFailure(endpoint: TestnetReadPath, status: number, code: number | null) {
   let category: TestnetFailureCategory = "exchange";
   if (code === -1021) category = "clock";
   else if (code === -1022 || code === -2014) category = "authentication";
@@ -133,15 +160,53 @@ export function binanceTestnetInventoryRest(provider: BinanceCredentialProvider,
   return privateRest(provider, dispatch, now, "testnet-inventory");
 }
 
+export function binanceSpotTestnetPreflightRest(provider: BinanceCredentialProvider, dispatch: typeof fetch, now = Date.now) {
+  return privateRest(provider, dispatch, now, "testnet-spot-preflight");
+}
+
+export function binanceSpotTestnetExecutionRest(provider: BinanceCredentialProvider, dispatch: typeof fetch, allowWrites: () => boolean, now = Date.now) {
+  const request = privateRest(provider, dispatch, now, "testnet-spot-execution");
+  return async (method: "GET" | "POST", path: typeof spotExecutionGets[number] | typeof spotExecutionPosts[number],
+    params: Parameters, signal: AbortSignal) => {
+    if (method !== "GET" && !allowWrites()) throw new BinanceTestnetInventoryError(null, "configuration", "scope");
+    return (await request("spot", method, path, params, spotTestnetReference, signal)).body;
+  };
+}
+
+/** Production account reads require separate operator authorisation. Writes also require a reviewed build. */
+export function binanceSpotProductionRest(provider: BinanceCredentialProvider, accountReadAuthorized: () => boolean, now = Date.now) {
+  const request = privateRest(provider, fetch, now, "spot-production");
+  return async (method: "GET" | "POST", path: NativeSpotPath, params: Parameters, signal: AbortSignal) => {
+    if (!accountReadAuthorized()) throw new Error("Production account access requires separate approval.");
+    if (method !== "GET") requireSpotProductionOrders();
+    return (await request("spot", method, path, params, spotProductionReference, signal)).body;
+  };
+}
+
 function privateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch, now: () => number,
-  scope: "fixture" | "account" | "testnet-inventory") {
+  scope: "fixture" | "account" | "testnet-inventory" | "testnet-spot-preflight" | "testnet-spot-execution" | "spot-production") {
   const accountOnly = scope !== "fixture";
-  const testnet = scope === "testnet-inventory";
+  const spotExecution = scope === "testnet-spot-execution";
+  const testnet = spotExecution || scope === "testnet-inventory" || scope === "testnet-spot-preflight";
+  const spotPreflight = scope === "testnet-spot-preflight";
   return async (product: Product, method: Method, path: string, params: Parameters, reference: string,
     signal: AbortSignal): Promise<{ body: unknown; status: number }> => {
     const bound = endpoints[product];
-    const allowed = testnet ? method === "GET" && (testnetInventoryPaths[product] as readonly string[] | undefined)?.includes(path) &&
-      reference === `vault:binance-testnet/${product}` && !Object.keys(params).length
+    const production = scope === "spot-production";
+    const allowed = production ? product === "spot" && reference === spotProductionReference &&
+      (method === "GET" ? (spotExecutionGets as readonly string[]).includes(path) || path === "/sapi/v1/account/apiRestrictions" :
+        method === "POST" && (spotExecutionPosts as readonly string[]).includes(path)) &&
+      (params.symbol === undefined ? ["/api/v3/account", "/api/v3/openOrders", "/api/v3/orderList", "/sapi/v1/account/apiRestrictions"].includes(path) :
+        usdtSymbol.test(params.symbol))
+      : spotExecution ? product === "spot" && reference === spotTestnetReference &&
+      (method === "GET" ? (spotExecutionGets as readonly string[]).includes(path) :
+        method === "POST" && (spotExecutionPosts as readonly string[]).includes(path)) &&
+      (params.symbol === spotTestnetProtectionSymbol || params.symbol === undefined &&
+        (path === "/api/v3/account" || path === "/api/v3/openOrders" || path === "/api/v3/orderList"))
+      : testnet ? method === "GET" && (!spotPreflight || product === "spot") &&
+      reference === `vault:binance-testnet/${product}` &&
+      (path === spotTestnetCommissionPath ? spotPreflight && Object.keys(params).length === 1 && params.symbol === spotTestnetProtectionSymbol
+        : (testnetInventoryPaths[product] as readonly string[] | undefined)?.includes(path) && !Object.keys(params).length)
       : accountOnly ? method === "GET" && (accountPaths[product] as readonly string[] | undefined)?.includes(path)
       : (bound?.[method] as readonly string[] | undefined)?.includes(path);
     if (!bound || !allowed ||
@@ -150,7 +215,7 @@ function privateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch
       if (testnet) throw new BinanceTestnetInventoryError(null, "configuration", "scope");
       throw new Error("Binance private request is outside the allowed scope.");
     }
-    const endpoint = path as TestnetInventoryPath;
+    const endpoint = path as TestnetReadPath;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
     if (testnet && deadline.aborted) throw new BinanceTestnetInventoryError(endpoint, "request", "timeout");
     deadline.throwIfAborted();
@@ -194,7 +259,7 @@ function privateRest(provider: BinanceCredentialProvider, dispatch: typeof fetch
       throw new Error(`Binance private request HTTP ${response.status}. Confirm the outcome using order reconciliation.`);
     }
     try {
-      return { body: await readBoundedJson(response.body, deadline, 512 * 1024), status: response.status };
+      return { body: await readBoundedJson(response.body, deadline, 512 * 1024, spotExecution || production), status: response.status };
     } catch {
       if (testnet) throw new BinanceTestnetInventoryError(endpoint, "response", deadline.aborted ? "timeout" : "parsing", response.status);
       if (accountOnly) throw new BinanceAccountReadError(deadline.aborted ? "Response cancelled or timed out." :
@@ -214,28 +279,38 @@ export async function readBinanceAccountInventory(request: ReturnType<typeof bin
     try { return parse(body, status); }
     catch (error) {
       if (error instanceof BinanceTestnetInventoryError) throw error;
-      throw new BinanceTestnetInventoryError(path, "inventory", "parsing", status);
+      throw new BinanceTestnetInventoryError(path, "inventory", "parsing", status, null,
+        error instanceof InventoryFieldError ? error.detail : undefined);
     }
   };
   const accountPath = product === "spot" ? "/api/v3/account" : "/fapi/v3/account";
-  const { balances, quote } = await get(accountPath, (body, status) => {
-    const account = record(body);
-    const balances = walletRows(account, product);
+  const { balances, quote, canTrade } = await get(accountPath, (body, status) => {
+    const account = testnetField("account", body, record);
+    const balances = walletRows(account, product, product === "spot" ? spotAsset : label, testnetField);
     const usdt = balances.find(({ asset }) => asset === "USDT");
-    if (!usdt) throw new BinanceTestnetInventoryError(accountPath, "inventory", "missing-quote-balance", status);
+    if (!usdt) throw new BinanceTestnetInventoryError(accountPath, "inventory", "missing-quote-balance", status, null,
+      { field: product === "spot" ? "balances.USDT" : "assets.USDT", issue: "missing" });
     const quote = quantity(usdt.available);
-    return { balances, quote: product === "usdm" ? Decimal.min(quote, quantity(account.availableBalance)) : quote };
+    return { balances, quote: product === "usdm" ? Decimal.min(quote, quantity(account.availableBalance)) : quote,
+      canTrade: typeof account.canTrade === "boolean" ? account.canTrade : null };
   });
-  const normalize = (item: Record<string, unknown>, conditional: boolean) => {
-    const clientId = item[conditional ? "clientAlgoId" : "clientOrderId"];
-    if (typeof clientId !== "string" || !/^[A-Za-z0-9_:./-]{1,64}$/.test(clientId)) throw new Error("Unverified Binance client order identity.");
-    return { symbol: label(item.symbol), clientId, exchangeId: identifier(item[conditional ? "algoId" : "orderId"]), conditional };
+  const normalize = (input: unknown, conditional: boolean, index: number) => {
+    const path = `${conditional ? "openAlgoOrders" : "openOrders"}[${index}]`;
+    const item = testnetField(path, input, record);
+    const clientKey = conditional ? "clientAlgoId" : "clientOrderId";
+    const orderKey = conditional ? "algoId" : "orderId";
+    const clientId = testnetField(`${path}.${clientKey}`, item[clientKey], (value) => {
+      if (typeof value !== "string" || !/^[A-Za-z0-9_:./-]{1,64}$/.test(value)) throw new Error("Invalid client ID.");
+      return value;
+    });
+    return { symbol: testnetField(`${path}.symbol`, item.symbol, product === "spot" ? spotAsset : label), clientId,
+      exchangeId: testnetField(`${path}.${orderKey}`, item[orderKey], identifier), conditional };
   };
   const openOrders = await get(product === "spot" ? "/api/v3/openOrders" : "/fapi/v1/openOrders",
     (body) => {
-      const orders = rows(body).map((order) => normalize(order, false));
+      const orders = testnetField("openOrders", body, boundedRows).map((order, index) => normalize(order, false, index));
       if (new Set(orders.map(({ clientId }) => clientId)).size !== orders.length) {
-        throw new Error("Duplicate Binance open orders.");
+        throw new InventoryFieldError({ field: "openOrders", issue: "duplicate" });
       }
       return orders;
     });
@@ -262,7 +337,7 @@ export async function readBinanceAccountInventory(request: ReturnType<typeof bin
       }
     });
     await get("/fapi/v1/openAlgoOrders", (body) => {
-      openOrders.push(...rows(body).map((item) => normalize(item, true)));
+      openOrders.push(...testnetField("openAlgoOrders", body, boundedRows).map((item, index) => normalize(item, true, index)));
       if (openOrders.length > 2_000 || new Set(openOrders.map(({ clientId }) => clientId)).size !== openOrders.length) {
         throw new Error("Duplicate or unbounded Binance open order evidence.");
       }
@@ -271,19 +346,29 @@ export async function readBinanceAccountInventory(request: ReturnType<typeof bin
   const elapsed = now() - observedAt;
   if (scoped.aborted || elapsed > 5_000) throw new BinanceTestnetInventoryError(null, "inventory", "timeout");
   if (elapsed < 0) throw new BinanceTestnetInventoryError(null, "inventory", "clock");
-  return { product, observedAt, availableUsdt: quote.toFixed(), balances, openOrders, positions };
+  return { product, observedAt, availableUsdt: quote.toFixed(), balances, openOrders, positions, canTrade };
 }
 
-export function walletRows(value: unknown, product: Product, assetLabel = label) {
+export function walletRows(value: unknown, product: Product, assetLabel = label, readField?: InventoryFieldReader) {
   const account = record(value);
-  const balances = rows(product === "spot" ? account.balances : account.assets);
+  const balanceKey = product === "spot" ? "balances" : "assets";
+  const availableKey = product === "spot" ? "free" : "availableBalance";
+  const heldKey = product === "spot" ? "locked" : "walletBalance";
+  const read: InventoryFieldReader = readField ?? ((_field, input, decode) => decode(input));
+  const balances = read(balanceKey, account[balanceKey], boundedRows);
   const seen = new Set<string>();
-  return balances.map((item) => {
-    const asset = assetLabel(item.asset);
-    if (seen.has(asset)) throw new Error("Ambiguous Binance balance.");
+  return balances.map((input, index) => {
+    const path = `${balanceKey}[${index}]`;
+    const item = read(path, input, record);
+    const asset = read(`${path}.asset`, item.asset, assetLabel);
+    if (seen.has(asset)) {
+      if (readField) throw new InventoryFieldError({ field: `${path}.asset`, issue: "duplicate" });
+      throw new Error("Ambiguous Binance balance.");
+    }
     seen.add(asset);
-    const available = quantity(product === "spot" ? item.free : item.availableBalance);
-    const held = product === "spot" ? quantity(item.locked) : quantity(item.walletBalance, true).minus(available);
+    const available = read(`${path}.${availableKey}`, item[availableKey], quantity);
+    const heldOrTotal = read(`${path}.${heldKey}`, item[heldKey], (amount) => quantity(amount, product === "usdm"));
+    const held = product === "spot" ? heldOrTotal : heldOrTotal.minus(available);
     return { asset, available: available.toFixed(), total: new walletDecimal(available.toFixed()).plus(held).toFixed() };
   });
 }
@@ -416,10 +501,12 @@ export async function readBinancePrivateSnapshot(request: ReturnType<typeof bina
   return { balances, normalOrders, protective, position, reconciled };
 }
 
-export function rows(input: unknown): Record<string, unknown>[] {
+function boundedRows(input: unknown): unknown[] {
   if (!Array.isArray(input) || input.length > 2000) throw new Error("Binance account evidence exceeds request scope.");
-  return input.map(record);
+  return input;
 }
+
+export function rows(input: unknown): Record<string, unknown>[] { return boundedRows(input).map(record); }
 
 export function record(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid Binance account evidence.");
@@ -436,6 +523,13 @@ export function quantity(input: unknown, signed = false): Decimal {
 export function label(input: unknown): string {
   if (typeof input !== "string" || !/^[A-Z0-9]{1,24}$/.test(input)) throw new Error("Invalid Binance account asset.");
   return input;
+}
+
+export function spotAsset(value: unknown): string {
+  if (typeof value !== "string" || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N}]{0,23}$/u.test(value)) {
+    throw new Error("Invalid Spot balance asset identity.");
+  }
+  return value;
 }
 
 function identifier(input: unknown): string {

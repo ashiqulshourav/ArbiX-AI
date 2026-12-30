@@ -219,6 +219,85 @@ it("blocks pending orders, insufficient funds and concurrent fixture signals bef
   } finally { db.close(); }
 });
 
+it("refuses to classify unowned Spot faucet balances as flat", async () => {
+  const data = fixture(spot);
+  const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });
+  try {
+    data.transport.readStartup.mockResolvedValueOnce({ product: "spot", observedAt: now, historyThrough: now,
+      balances: [{ asset: "USDT", available: "100", locked: "0" }, { asset: "ETH", available: "1", locked: "0" }],
+      positions: [], openOrders: [] });
+    const journal = new BinanceExecutionJournal(db);
+    const adapter = new BinanceExecutionAdapter(journal, data.transport, credentialRef, () => now);
+    expect(await adapter.reconcileStartup()).toBe("RECOVERY_REQUIRED");
+    expect(() => adapter.enableTrading()).toThrow(/reconciliation/);
+    expect(journal.open()).toEqual([]);
+    expect(data.posts()).toHaveLength(0);
+  } finally { db.close(); }
+});
+
+it("retains ten reserved protected positions and refuses an eleventh by default", async () => {
+  const data = fixture(spot);
+  const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });
+  try {
+    const journal = new BinanceExecutionJournal(db);
+    for (let index = 1; index <= 10; index++) {
+      const intent = { ...spot, id: `spot-${index}`, symbol: `ASSET${index}USDT` };
+      const receipt = journal.reserve(intent, "1", now + index * 5_000, { maxPositions: 10, cooldownMs: 5_000 }, journal.open());
+      journal.store(receipt, "PROTECTED", "0.01");
+    }
+    const open = journal.open();
+    expect(open).toHaveLength(10);
+    expect(open.every((row) => row.reservedQuote === "1")).toBe(true);
+    expect(() => journal.reserve({ ...spot, id: "spot-11" }, "1", now + 55_000,
+      { maxPositions: 10, cooldownMs: 5_000 }, open)).toThrow(/capacity/);
+    expect(journal.open()).toEqual(open);
+    expect(data.posts()).toHaveLength(0);
+  } finally { db.close(); }
+});
+
+it("rehearses the proposed ETHUSDT protection scenario with the observed Testnet filters", async () => {
+  const intent = { ...spot, id: "eth-protection-review", symbol: "ETHUSDT", quantity: "0.0034",
+    limit: "1574.73", stop: "1566.85", target: "1653.47" };
+  const data = fixture(intent);
+  const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });
+  const journal = new BinanceExecutionJournal(db);
+  try {
+    data.simulated.fill = data.simulated.netSpot = "0.0034";
+    const baseline = data.transport.readEvidence.getMockImplementation()!;
+    data.transport.readEvidence.mockImplementation(async (...args) => {
+      const { rules, account } = await baseline(...args);
+      if (!account.capital) throw new Error("Fixture requires capital evidence.");
+      return { rules: { ...rules, step: "0.0001", tick: "0.01", minimum: "0.0001", maxQuantity: "9000",
+        minNotional: "5", maxNotional: "9000000", reference: "1574.73" },
+      account: { ...account, capital: { ...account.capital, entryFee: "0", exitFee: "0", adverseFunding: "0",
+        slippage: "0.013328", stressedLoss: "0.04012" } } };
+    });
+    const request = data.transport.request.getMockImplementation()!;
+    data.transport.request.mockImplementation(async (...args) => {
+      const [order] = args;
+      if (order.method === "POST" && order.path === "/api/v3/order") {
+        expect(journal.open()).toMatchObject([{ status: "ENTRY_PENDING", reservedQuote: "5.36741" }]);
+      }
+      return request(...args);
+    });
+    const adapter = new BinanceExecutionAdapter(journal, data.transport, credentialRef, () => now);
+    await enable(adapter);
+    expect(await adapter.submit(intent)).toMatchObject({ status: "PROTECTED", quantity: "0.0034", residue: "0",
+      exchangeIds: { entry: "100", list: "101", stop: "102", target: "103" } });
+    expect(data.posts()).toMatchObject([
+      { path: "/api/v3/order", params: { timeInForce: "IOC", symbol: "ETHUSDT", price: "1574.73", quantity: "0.0034" } },
+      { path: "/api/v3/orderList/oco", params: { symbol: "ETHUSDT", quantity: "0.0034", abovePrice: "1653.47",
+        belowStopPrice: "1566.85" } },
+    ]);
+    adapter.disableTrading();
+    adapter.shutdown();
+    const reopened = new BinanceExecutionAdapter(journal, data.transport, credentialRef, () => now);
+    expect(await reopened.reconcileStartup()).toBe("PROTECTED");
+    expect(await reopened.reconcileStartup()).toBe("PROTECTED");
+    expect(data.posts()).toHaveLength(2);
+  } finally { db.close(); }
+});
+
 it("admits sequential protected positions across products and recovers after one native exit while offline", async () => {
   const short = { ...futures, symbol: "ETHUSDT" };
   const spotFixture = fixture(spot);

@@ -1,3 +1,4 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import type { FuturesCapitalScreen, FuturesDataDiagnostic } from "../../../../packages/shared-types/src/futures-observation";
 
 const labels: Record<FuturesCapitalScreen["reasonCodes"][number], string> = {
@@ -39,6 +40,6 @@ export function FuturesCapital({ screen, now = Date.now() }: { screen?: FuturesC
 
 export function FuturesDataIssues({ items }: { items: readonly FuturesDataDiagnostic[] }) {
   return items.length ? <ul>{items.map((item) => <li key={item.endpoint}>
-    {item.symbol} · {item.endpoint} · {item.failure}{item.status === undefined ? "" : ` · HTTP ${item.status}`} · {new Date(item.at).toISOString()}
+    {item.symbol} · {item.endpoint} · {item.failure}{item.status === undefined ? "" : ` · HTTP ${item.status}`} · <OperatorTimestamp at={item.at} />
   </li>)}</ul> : null;
 }

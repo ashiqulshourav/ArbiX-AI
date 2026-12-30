@@ -58,7 +58,7 @@ export interface MarketIntelligence {
   openPosition: boolean;
   regime?: MarketRegime;
   structure?: MarketStructure;
-  derivatives?: { markPrice: string; fundingRate: string; nextFundingAt: number; openInterest: string; observedAt: number };
+  derivatives?: { markPrice: string; indexPrice?: string; basisBps?: string; fundingRate: string; nextFundingAt: number; openInterest: string; observedAt: number };
   strategySignals?: ResearchSignal[];
   priceLevels?: { name: string; price: string; confirmedAt: number }[];
 }

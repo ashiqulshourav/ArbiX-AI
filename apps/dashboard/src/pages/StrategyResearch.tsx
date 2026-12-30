@@ -1,3 +1,4 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ResearchMetrics, ResearchNewsEvent, ResearchRun, ResearchSignal, ResearchWorkspaceView,
@@ -7,7 +8,7 @@ import { loadResearchWorkspace, requestResearch } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { PaperPnl } from "./PaperEvidence";
 import { ShadowPositions } from "./ShadowPositions";
-import { display, formatTime } from "./terminal-format";
+import { display } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 
 const strategyLabel = (key: string) => key.replaceAll("-", " ");
@@ -32,7 +33,7 @@ export function StrategyDecisions({ entries }: { entries?: readonly ResearchSign
           {row.stop && <small><br />SL {display(row.stop)} · TP {display(row.target)}</small>}</> : "Abstain"}</td>
         <td>{expired || row.expectedNet === null ? "Unavailable" : <><PaperPnl value={row.expectedNet} /> USDT</>}</td>
         <td>{expired ? "Detailed evidence expired." : row.reason}<small><br />{row.context.join(" · ")}
-          {row.confirmedAt !== null && <><br />Confirmed {formatTime(row.confirmedAt)} UTC</>}</small>
+          {row.confirmedAt !== null && <><br />Confirmed <OperatorTimestamp at={row.confirmedAt} /></>}</small>
           {analysis && <details><summary>Decision context</summary>
             <small>{analysis.source === "demo" ? "DEMO DATA" : analysis.source === "recorded" ? "Recorded market evidence" : "Unavailable"}
               {" · "}{analysis.higherTimeframe}<br />Support {display(analysis.support)} · Resistance {display(analysis.resistance)}
@@ -55,8 +56,8 @@ export function NewsEvents({ events }: { events?: readonly ResearchNewsEvent[] }
   return <ul className="terminal-research-events">
     {events.map((event) => <li key={event.id}>
       <a href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
-      <small>{event.source}{event.speaker ? ` · ${event.speaker}` : ""} · Published {formatTime(event.publishedAt)} UTC
-        {" · "}Available {formatTime(event.availableAt)} UTC</small>
+      <small>{event.source}{event.speaker ? ` · ${event.speaker}` : ""} · Published <OperatorTimestamp at={event.publishedAt} />
+        {" · "}Available <OperatorTimestamp at={event.availableAt} /></small>
       <small>{event.relevance === "market-wide" ? "Market-wide" : "Direct relevance"}
         {event.instruments.length ? ` · ${event.instruments.map(instrumentLabel).join(", ")}` : " · Asset attribution unavailable"}
         {" · "}{event.sentiment ?? "Sentiment unavailable"} · Uncertainty {event.uncertainty}</small>
@@ -66,7 +67,7 @@ export function NewsEvents({ events }: { events?: readonly ResearchNewsEvent[] }
         {instrumentLabel(reaction.instrumentId)} · {reaction.minutes ?? 5}m · Observed return {display(reaction.returnBps)} bps
         {reaction.realizedVolatilityBps !== undefined && ` · Volatility ${display(reaction.realizedVolatilityBps)} bps`}
         {reaction.volumeChangePercent !== undefined && ` · Volume ${reaction.volumeChangePercent === null ? "unavailable" : `${display(reaction.volumeChangePercent)}% vs prior window`}`}
-        {" · "}{formatTime(reaction.beforeAt)}–{formatTime(reaction.throughAt)} UTC · Attribution undetermined
+        {" · "}<OperatorTimestamp at={reaction.beforeAt} />–<OperatorTimestamp at={reaction.throughAt} /> · Attribution undetermined
       </small>) : <small>Observed market reaction unavailable.</small>}
     </li>)}
   </ul>;
@@ -109,7 +110,7 @@ export function SavedValidation({ value }: { value: ResearchWorkspaceView["valid
       {instruments.map((id) => <option key={id} value={id}>{instrumentLabel(id)}</option>)}
     </select></label>}>
     <p>Held-out windows {value.windows.complete}/{value.windows.planned} · Shadow sessions {value.shadowSessions.complete}/{value.shadowSessions.planned}
-      {" · Saved "}{formatTime(value.asOf)} UTC</p>
+      {" · Saved "}<OperatorTimestamp at={value.asOf} /></p>
     <div className="table-scroll"><table className="data-table">
       <thead><tr><th>Strategy</th><th>Held-out (10 required)</th><th>Archived forward shadow</th><th>Reviewed paper (5 required)</th><th>Research priority</th><th>Spot approval</th></tr></thead>
       <tbody>{value.rows.filter((row) => row.instrumentId === selected).map((row) => <tr key={row.strategyId}>
@@ -152,8 +153,9 @@ export function ForwardShadow({ value, disabled, start, stop }: {
       <button className="refresh-button" type="button" disabled={disabled || shadow.state !== "running"} onClick={stop}>Stop shadow</button>
     </form>
     {active && duration > 0 && <p><progress aria-label="Shadow window progress" max={duration}
-      value={Math.min(duration, Math.max(0, Date.now() - shadow.startedAt!))} /> Ends {formatTime(shadow.endsAt)} UTC</p>}
+      value={Math.min(duration, Math.max(0, Date.now() - shadow.startedAt!))} /> Ends <OperatorTimestamp at={shadow.endsAt} /></p>}
     <p>{shadow.saved} observations saved · {shadow.attempts} capture attempts{shadow.message && ` · ${shadow.message}`}</p>
+    {shadow.sessionId && <p>Shadow session <code>{shadow.sessionId}</code></p>}
     {open.length > 0 && <p>Open simulations across all strategies · {open.map((row) => `${instrumentLabel(row.instrumentId)} ${strategyLabel(row.strategyId)}`).join(", ")}</p>}
     {shadow.instruments.some((item) => item.reason !== null) && <ul>
       {shadow.instruments.flatMap((item) => item.reason ? [<li key={item.symbol}>{item.symbol} · {item.reason}</li>] : [])}
@@ -213,6 +215,7 @@ function ReplayResult({ run }: { run: ResearchRun }) {
       <summary>Replay inputs</summary>
       <dl>
         <dt>Dataset</dt><dd>{run.datasetId}</dd>
+        {run.sessionId && <><dt>Replay session</dt><dd><code>{run.sessionId}</code></dd></>}
         <dt>Starting capital</dt><dd>{run.capital} USDT</dd>
         <dt>Training split</dt><dd>{run.trainPercent}%</dd>
         <dt>Dataset fingerprint</dt><dd><code>{run.fingerprint}</code></dd>
@@ -232,8 +235,8 @@ function ReplayResult({ run }: { run: ResearchRun }) {
       <ReplayCurve run={run} />
       <h3>Walk-forward windows</h3>
       <table className="data-table">
-        <thead><tr><th>Test begins (UTC)</th><th>Training net</th><th>Test net</th><th>Test trades</th><th>Test drawdown</th></tr></thead>
-        <tbody>{run.folds.map((fold) => <tr key={fold.testFrom}><td>{formatTime(fold.testFrom)}</td>
+        <thead><tr><th>Test begins</th><th>Training net</th><th>Test net</th><th>Test trades</th><th>Test drawdown</th></tr></thead>
+        <tbody>{run.folds.map((fold) => <tr key={fold.testFrom}><td><OperatorTimestamp at={fold.testFrom} /></td>
           <td><PaperPnl value={fold.training.netPnl} /></td><td><PaperPnl value={fold.test.netPnl} /></td>
           <td>{fold.test.trades}</td><td>{display(fold.test.drawdown)}</td></tr>)}</tbody>
       </table>
@@ -334,7 +337,7 @@ export function ResearchSection({ page, onCatalogueReload }: {
       disabled={disabled} onClick={() => void act("news")}>Refresh sources</button>}>
       {value?.news.sources.length ? <ul className="terminal-research-events">{value.news.sources.map((source) => <li key={source.id}>
         {source.publisher ?? source.id} · {source.status}{source.reason && ` · ${source.reason}`}
-        {source.checkedAt !== undefined && <small>Checked {formatTime(source.checkedAt)} UTC</small>}
+        {source.checkedAt !== undefined && <small>Checked <OperatorTimestamp at={source.checkedAt} /></small>}
       </li>)}</ul> : <p>No news sources are configured.</p>}
       <NewsEvents events={value?.news.events} />
       <h3>Latest decisions for affected instruments</h3>

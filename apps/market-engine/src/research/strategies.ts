@@ -107,6 +107,13 @@ export function evaluateStrategy(id: ResearchStrategyId, instrumentId: BinanceIn
 
 export function continueStrategy(id: ResearchStrategyId, frame: StrategyFrame | null, direction: Direction,
   version: StrategyVersion = "1"): "hold" | "exit" | "unavailable" {
+  const result = continuationCheck(id, frame, direction, version);
+  return result === "hold" || result === "unavailable" ? result : "exit";
+}
+
+export function continuationCheck(id: ResearchStrategyId, frame: StrategyFrame | null, direction: Direction,
+  version: StrategyVersion = "1"): "hold" | "rule-failed" | "news-veto" | "unavailable" {
   if (!frame) return "unavailable";
-  return strategyDefinition(id, version).hold(frame, direction) && !invalidatesNews(frame, direction) ? "hold" : "exit";
+  if (!strategyDefinition(id, version).hold(frame, direction)) return "rule-failed";
+  return invalidatesNews(frame, direction) ? "news-veto" : "hold";
 }

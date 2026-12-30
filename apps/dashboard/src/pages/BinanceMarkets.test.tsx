@@ -101,7 +101,7 @@ it("shows a selected market regime, updates only that row, and requests context 
   fireEvent.click(spotButton);
   const detail = within(await screen.findByRole("region", { name: "Market regime" }));
   expect(detail.getByText("EMA slope")).toBeTruthy();
-  expect(detail.getByText(/Observed .* UTC/)).toBeTruthy();
+  expect(detail.getByText((_, node) => node?.tagName === "P" && /^Observed .* GMT\+6$/.test(node.textContent ?? ""))).toBeTruthy();
   expect(spot.queryByText("No evaluated candles")).toBeNull();
   expect(futures.getByText("No evaluated candles")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Higher timeframe context"), { target: { value: "4h" } });
@@ -159,14 +159,15 @@ it("renders timestamped DEMO structure, overlays confirmed events, and submits s
   expect(structure.getByText("DEMO · fresh")).toBeTruthy();
   expect(structure.getByText(/1h · Structure available/)).toBeTruthy();
   expect(structure.getByText("Direction bullish")).toBeTruthy();
-  expect(structure.getAllByText(/Confirmed .* UTC/).length).toBeGreaterThan(1);
+  expect(structure.getAllByText((_, node) => node?.tagName === "SMALL" && /^Confirmed .* GMT\+6$/.test(node.textContent ?? "")).length).toBeGreaterThan(1);
   const chart = within(screen.getByRole("img", { name: "Fixture candlestick chart for binance:spot:SOLUSDT" }));
   for (const event of ["Swing high", "Swing low", "Bullish BOS", "Bearish CHOCH"]) {
     expect(chart.getAllByTitle(new RegExp(`^${event}.*Confirmed`)).length).toBeGreaterThan(0);
   }
   const sweeps = within(screen.getByRole("region", { name: "Liquidity sweeps" }));
   expect(sweeps.getByText("DEMO · fresh")).toBeTruthy();
-  expect(sweeps.getAllByText(/Candle .* UTC · Confirmed .* UTC/).length).toBeGreaterThan(0);
+  expect(sweeps.getAllByText((_, node) => node?.tagName === "SMALL" &&
+    /Candle .* GMT\+6 · Confirmed .* GMT\+6/.test(node.textContent ?? "")).length).toBeGreaterThan(0);
   expect(sweeps.getAllByText(/Penetration .* bps/).length).toBeGreaterThan(0);
   expect(sweeps.getAllByText(/Volume .* Baseline .* relative volume/).length).toBeGreaterThan(0);
   expect(chart.getAllByTitle(/^Upper liquidity sweep · Level .* Confirmed/).length).toBeGreaterThan(0);
@@ -249,8 +250,10 @@ it("shows zone evidence and separate higher context, and toggles chart layers wi
   fireEvent.click(await screen.findByRole("button", { name: "SOLUSDT Spot market details" }));
   const primary = within(await screen.findByRole("region", { name: "SMC zones" }));
   expect(primary.getByText("DEMO · fresh")).toBeTruthy();
-  expect(primary.getAllByText(/Event .* UTC · Confirmed .* UTC/).length).toBeGreaterThan(0);
-  expect(primary.getAllByText(/bps · First candle .* UTC/).length).toBeGreaterThan(0);
+  expect(primary.getAllByText((_, node) => node?.tagName === "SMALL" &&
+    /Event .* GMT\+6 · Confirmed .* GMT\+6/.test(node.textContent ?? "")).length).toBeGreaterThan(0);
+  expect(primary.getAllByText((_, node) => node?.tagName === "SMALL" &&
+    /bps · First candle .* GMT\+6/.test(node.textContent ?? "")).length).toBeGreaterThan(0);
   const chart = within(screen.getByRole("img", { name: "Fixture candlestick chart for binance:spot:SOLUSDT" }));
   expect(chart.getAllByTitle(/fair value gap · 1h · .*Confirmed/).length).toBeGreaterThan(0);
   const layers = within(screen.getByRole("group", { name: "SMC chart layers" }));

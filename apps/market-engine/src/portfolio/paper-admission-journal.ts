@@ -7,6 +7,7 @@ export interface PaperAdmissionEvidence {
   confirmation: number;
   at: number;
   session?: number | null;
+  sessionId?: string | null;
   reason: string;
   detail: () => unknown;
 }
@@ -32,7 +33,8 @@ export function paperAdmissionJournal({ connection }: EngineDatabase) {
   const recent = connection.prepare("SELECT payload FROM paper_admission_journal ORDER BY id DESC LIMIT 32");
   return {
     record(item: PaperAdmissionEvidence) {
-      const key = JSON.stringify([item.product, item.instrument, item.strategy, item.confirmation, item.reason]);
+      const key = JSON.stringify(item.sessionId ? [item.sessionId, item.product, item.instrument, item.strategy, item.confirmation, item.reason]
+        : [item.product, item.instrument, item.strategy, item.confirmation, item.reason]);
       if (known.has(key)) return;
       for (const { key: expired } of save(key, item)) known.delete(expired);
       known.add(key);

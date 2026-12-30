@@ -51,6 +51,8 @@ interface Options {
   operatorGuard?: (input: Parameters<import("../portfolio/paper-operator-settings.js").PaperOperatorSettings["entryGate"]>[0]) => string | null;
   sessionEntry?: (now: number) => string | null;
   decisionSession?: () => number | null;
+  decisionSessionId?: () => string | null;
+  researchEvidence?: ResearchWorkspace["entryEvidence"];
   admissionEvidence?: (item: PaperAdmissionEvidence) => void;
   continuousEligible?: (symbol: string, now: number) => boolean;
   onMarketUnavailable?: (reason: string) => boolean;
@@ -261,7 +263,8 @@ export class FuturesPaperRuntime {
         for (const receipt of receipts) {
           if (receipt.time > now) break;
           if (receipt.time !== position.nextFundingAt || paperAmount(receipt.mark).lte(0) || paperAmount(receipt.rate).abs().gte(1)) break;
-          position = this.ledger.fund(position.id, receipt);
+          position = this.ledger.fund(position.id, receipt, { decisionSession: this.options.decisionSession?.(),
+            decisionSessionId: this.options.decisionSessionId?.() });
         }
       }
       this.quotes.set(symbol, { market, marks });
@@ -388,6 +391,7 @@ export class FuturesPaperRuntime {
       return deny("Conditional entry or executable minimum quantity/notional was not met.");
     }
     if (target.minus(fill.price).mul(sign).lte(0)) return deny("The executable entry does not leave a valid take-profit.");
+    let entrySignal: import("@arbix/shared-types").ResearchSignal | undefined;
     if (plan.strategy.startsWith("research:")) {
       const decision = plan.research ? this.options.guardedResearch?.signal(plan.symbol, now) :
         this.options.researchDecision?.(plan.strategy.slice(9), instrumentId, plan.side, now);
@@ -401,6 +405,7 @@ export class FuturesPaperRuntime {
           plan.maxHoldingMs > rule.maxBars * 60_000 * (this.options.guardedResearch?.symbols ? 15 : 1)) {
         return deny("Configured protection or holding time exceeds the research rule envelope.");
       }
+      entrySignal = decision;
     }
     const stressed = stop.mul(new Decimal(1).minus(paperAmount(plan.stressBps).mul(sign).div(10_000)));
     const fee = futuresTakerFee(fill.notional, feeRate);
@@ -448,13 +453,24 @@ export class FuturesPaperRuntime {
       committed: new Decimal(own.reserved).plus(decision.audit.initialMargin).plus(reserve).plus(fee).toFixed(),
       exposure: Decimal.max(fill.notional, mark.mul(fill.quantity)).toFixed(), loss: decision.audit.stressedLoss });
     if (gate) return deny(gate);
+    const sessionId = this.options.decisionSessionId?.();
+    const timeframe = entrySignal?.interval;
+    const entryAudit = sessionId && { signal: entrySignal ?? null,
+      entryRule: entrySignal ? strategyDefinition(entrySignal.strategyId).entryRule : null,
+      marketContext: timeframe ? this.options.researchEvidence?.(instrumentId, timeframe, submittedAt, entrySignal?.confirmedAt ?? undefined) ?? null : null,
+      plan: { side: plan.side, entry: plan.entry, stop: plan.stop, target: plan.takeProfit, maxHoldingMs: plan.maxHoldingMs },
+      book: { bids: market.bids.slice(0, 20), asks: market.asks.slice(0, 20), mark: market.mark, index: market.indexPrice },
+      risk: { capital: available, requested, maxNotional, feeEvidence, fee, exitFeeReserve: reserve, adverseFunding: funding,
+        fundingRate: market.indicativeFundingRate, stressedPrice: stressed, portfolio: peer, decision } };
     this.ledger.enter({ planId: plan.id, instrumentId, symbol: plan.symbol, side: plan.side, strategy: plan.strategy,
       quantity: fill.quantity.toFixed(), entry: fill.price.toFixed(), stop: plan.stop, takeProfit: plan.takeProfit,
       initialMargin: decision.audit.initialMargin, exitReserve: reserve.toFixed(), terms, decision, fees: fee.toFixed(),
       funding: "0", realized: fee.neg().toFixed(), enteredAt: submittedAt, expiresAt: submittedAt + plan.maxHoldingMs,
-      closedAt: null, nextFundingAt: market.nextFundingAt, exitReason: null, ...(plan.research && { research: plan.research }) }, fill, fee,
-    plan.research && JSON.stringify({ depthAt: market.observedAt, revision: market.revision, mark: market.mark, limit: plan.entry, levels,
-      decisionSession: this.options.decisionSession?.(), timeframe: this.options.guardedResearch?.symbols ? "15m" : "1m" }));
+      closedAt: null, nextFundingAt: market.nextFundingAt, exitReason: null, ...(plan.research && { research: plan.research }),
+      ...(timeframe && { researchInterval: timeframe }), ...(entryAudit && { entryAudit }) }, fill, fee,
+    plan.research || sessionId ? JSON.stringify({ depthAt: market.observedAt, revision: market.revision, mark: market.mark, limit: plan.entry, levels,
+      decisionSession: this.options.decisionSession?.(), decisionSessionId: sessionId, timeframe,
+      reason: entrySignal?.reason ?? "Reviewed Futures plan reached its executable entry." }) : undefined);
     this.options.onEntry?.();
     deny(fill.quantity.lt(requested) ? "Partial IOC filled. The remainder was canceled." : "Paper entry settled.");
   }
@@ -503,8 +519,10 @@ export class FuturesPaperRuntime {
     }
     if (reason === "management deadline") this.ledger.requestExit(position, reason);
     this.ledger.reduce(position.id, fill, now, market.revision, liquidation || reason === "isolated liquidation",
-      position.research && JSON.stringify({ reason, depthAt: market.observedAt, mark: market.mark, levels: sign === 1 ? market.bids : market.asks,
-        decisionSession: this.options.decisionSession?.(), timeframe: this.options.guardedResearch?.symbols ? "15m" : "1m" }));
+      position.research || this.options.decisionSessionId?.() ? JSON.stringify({ reason, depthAt: market.observedAt, mark: market.mark,
+        levels: sign === 1 ? market.bids : market.asks, decisionSession: this.options.decisionSession?.(),
+        decisionSessionId: this.options.decisionSessionId?.(), timeframe: position.researchInterval ??
+          (position.research ? this.options.guardedResearch?.symbols ? "15m" : "1m" : undefined) }) : undefined);
   }
 
   get chartSignal() { return this.mode !== "stopped" ? this.controller?.signal : undefined; }
@@ -596,6 +614,7 @@ export class FuturesPaperRuntime {
     const sample = this.quotes.get(symbol)?.market;
     return this.mode === "stopped" || !sample ? undefined : {
       markPrice: sample.mark, fundingRate: sample.indicativeFundingRate,
+      indexPrice: sample.indexPrice,
       nextFundingAt: sample.nextFundingAt, observedAt: sample.markAt,
     };
   }

@@ -18,7 +18,7 @@ Use the following distinct operator actions in the Production acceptance procedu
 
 Native workflow stages should retain deterministic client IDs, account evidence, reserved capital, fills, their commissions, and Binance order and list IDs. For Spot, verify the OCO and its legs against actual net base and legal sell quantity after base fees, including sub-lot residue. For isolated USDⓈ-M Futures verify both mark-price triggers, reduce-only quantity for one-way mode, or `closePosition` scoped to the appropriate LONG/SHORT leg in hedge mode. An interrupted or rejected request retains the reservation and any known good protection. Repair uses read-back first. It must never duplicate an ambiguous protection request. Previously accepted static protection is held by Binance and can remain active during an internet outage, engine crash or PC power loss. Dynamic trailing and local strategy adjustments pause. Triggering an order does not guarantee a fill. [Binance Spot order lists](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/trade) · [Binance USDⓈ-M conditional orders](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade)
 
-**Current boundary.** The offline native adapter supports bounded multi-position ownership with a configurable cap up to 10, a shared durable cooldown, account-wide open-order/position comparisons and live-capital evidence checks before each fixture submission. The signed readers support account-wide inventory, bounded journal-owned fill and commission recovery, and bounded Futures funding reads. The native execution adapter remains outside the standalone server's execution graph. Production still needs a reviewed credential and execution integration, exchange-tested snapshot and user-data recovery, complete ownership and fill/funding settlement wiring, and supervised drain and emergency acceptance. The fixture drain and emergency actions record operator intent and disable entries. They issue no exchange orders. [RC.9 acceptance](TESTING_AND_ACCEPTANCE.md#rc9-standalone-and-native-protection-preflight)
+**Current boundary.** The native fixture adapter supports up to 10 positions, durable reservation and cooldown, account-wide checks and exchange-side protection reconciliation. The isolated Spot Testnet scenario passed and its original journal is retained. The staged Spot Production source adds a dedicated account baseline and scoped credential resolver. Neither the Development launcher nor the standalone release starts that assembly. A future acceptance requires a reviewed local vault, actual account snapshots, user-data recovery, fee and residual settlement, populated-state protection and an explicit unprotected-position response. Trading remains build-locked. [Spot source evidence](TESTING_AND_ACCEPTANCE.md#spot-production-source-preparation-and-product-isolation)
 
 ## Isolated Binance Testnet preparation
 
@@ -30,10 +30,56 @@ Native workflow stages should retain deterministic client IDs, account evidence,
    .\scripts\Check-ArbixTestnet.ps1 -Product UsdM
    ```
 
-   On failure, share only the printed `endpoint`, `stage`, `category`, `httpStatus` and `binanceCode` fields. No receipt is written for a failed check. A Binance `-1021` is a timing rejection and `-1022` is a signature rejection. A `-2015` does not identify whether the key, IP restrictions or permissions caused the rejection. Keep the existing permissions and use the masked prompts. [Binance Spot error codes](https://developers.binance.com/en/docs/products/spot/errors)
+   On failure, share only the printed `endpoint`, `stage`, `category`, `httpStatus`, `binanceCode` and any `field` and `issue`. No receipt is written for a failed check. A parsing failure with HTTP 200 means the response could not be decoded. A Binance `-1021` is a timing rejection and `-1022` is a signature rejection. A `-2015` leaves the key, IP restrictions and permissions ambiguous. Keep the existing permissions and use the masked prompts. [Binance Spot error codes](https://developers.binance.com/en/docs/products/spot/errors)
 
 3. Retain the baseline receipts and record the selected Testnet symbol, filters, fee assets, allowed Futures mode, and existing virtual balances and orders. Classify any preexisting positions, orders and Spot faucet assets before any execution verification. Isolate acceptance records under `%LOCALAPPDATA%\ArbiX-Testnet\spot` and `\usdm`. Use a new dedicated native acceptance journal for later order receipts. It must remain outside the Development, rc.9 and Production state directories. The inventory probe does not initialize an order-capable driver, and its flags cannot enable one.
 4. Stop at inventory review until the operator separately approves an exchange test. For the approved test, verify a minimum legal Testnet entry, an IOC partial-fill case, and the actual Binance OCO or USDⓈ-M protective orders using fill and order IDs. Confirm sellable base after commission or exact isolated Futures side and reduce-only/close-position parameters. Exercise Trading Disable and local disconnect without cancelling protection. After a native Testnet TP or SL closes the position, reopen the same Testnet journal, reconcile fills, fees, funding, remaining inventory and protective siblings, and verify a second reopen adds no order. Include rejected or missing protection, stale or unavailable REST and duplicate client IDs in supervised acceptance. A missing or ambiguous result remains blocked. Demo API support and exchange timing still need verification. [Native protection requirements](#continuous-production-and-native-protection)
+
+### Futures Demo readiness
+
+If the main Binance website is unavailable, use the official Binance app and select **Futures → … → Demo Trading**, then **USDⓈ-M**. Create a dedicated system-generated HMAC key from the account menu in Demo Trading or the direct [Demo API Management page](https://demo.binance.com/en/my/settings/api-management). If the app does not expose key management and the direct page cannot complete sign-in, leave signed testing pending. Use virtual funds only. [Official app instructions](https://www.binance.com/en-AE/support/faq/detail/9be58f73e5e14338809e3b705b9687dd)
+
+```powershell
+.\scripts\Check-ArbixTestnet.ps1 -Product UsdM
+```
+
+The existing probe is GET-only on the [official Demo REST host](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info#testnet-api-information). After connectivity and signed inventory pass, the isolated Futures transport must verify fresh available margin, position and margin mode, fees, funding and symbol rules before reserving capital. Retain the default aggregate maximum of 10 and existing cooldown and exposure limits. The native contract must verify mark-triggered TP and SL as correctly scoped conditional orders, retain the reservation if either outcome is unknown, and reconcile fills, funding and the remaining sibling before releasing it. The existing fixture contract covers the protections. The isolated Demo order transport and exchange acceptance remain pending.
+
+### Supervised Spot native protection scenario
+
+Run the separately scoped GET-only preflight with the existing Spot Testnet key at the local masked prompts. The receipt records ETH and USDT free and locked balances, the open-order count, the count of non-quote assets with positive virtual balances, and applicable planning commission or safe failure metadata. It has no submission switch. Never enter a Production key.
+
+```powershell
+.\scripts\Check-ArbixTestnet.ps1 -Product Spot -SpotProtectionPreflight
+```
+
+The proposed candidate is **ETHUSDT**, with one **0.0034 ETH LIMIT IOC BUY** for the test. The December 30 snapshot supports the indicative levels below. Refresh signed inventory, account-relevant filters, fees and Testnet book and reference prices before any exchange test. A different price, quantity or risk budget needs a fresh review. Use a dedicated native acceptance journal under `%LOCALAPPDATA%\ArbiX-Testnet\spot` with independent ownership and recovery evidence. Preserve the virtual faucet balances as a reconciled baseline and account for all unrelated holdings and orders explicitly. [Spot Testnet account and market API](https://developers.binance.com/en/docs/products/spot/testnet/rest-api)
+
+| Planning input | Recorded example |
+| --- | --- |
+| Limit and entry notional | 1,574.73 USDT and 5.354082 virtual USDT |
+| Indicative SELL OCO | LIMIT_MAKER at 1,653.47 and STOP_LOSS trigger at 1,566.85 USDT |
+| Lot and price increments | 0.0001 ETH and 0.01 USDT |
+| Minimum notional | 5 USDT. The filter applies to the market-triggered exit |
+| Conservative protectable quantity for planning | 0.0033 ETH if actual fees and rounding leave at least that much. Use actual post-fill net base to set the OCO quantity |
+| Planning risk | With the observed account commission of 0 and a stressed exit at 1,562.93 USDT, modeled loss is 0.04012 USDT for all 0.0034 ETH sellable, or 0.196413 USDT with only 0.0033 ETH sellable and zero realizable value for the remainder. Require a verified fee-inclusive stressed loss of at most 0.30 USDT and a reservation within 20 virtual USDT and the existing 50 USDT combined ceiling |
+
+After separate authorization and a verified, isolated Spot Testnet transport, run the following sequence once:
+
+1. Reconcile the journal, virtual balances, orders, owned exposure and reservations. Confirm no pending or unrelated orders, verify the 10-position maximum, and limit this scenario to one new position. Reserve the fee-inclusive capital durably before sending the single IOC with its own client ID.
+2. Read the IOC by client ID, then reconcile its Binance exchange ID and terminal executed quantity against the complete trades and commissions for that order. A zero fill ends the entry attempt. Round net owned base down to its legal sell lot. Use neither unrelated faucet ETH nor dust to inflate the protective quantity. If a real partial fill is too small to protect, retain the reservation, block entries and escalate the unresolved exposure for separately authorized handling.
+3. Verify the SELL OCO list and both legs by GET. Record the entry ID, OCO list ID, leg IDs and their client IDs, common exact sell quantity, types, levels and accepted status. Each leg must reference the same OCO list. The journal links the list to the recorded entry. Require matching locked base and keep any residue separate. Unknown placement outcomes require read-back before repair. A stop trigger alone does not establish a fill. [Binance OCO rules](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/trade) · [Symbol filters](https://developers.binance.com/en/docs/products/spot/filters)
+4. Disable trading and confirm both accepted protective orders remain and further entries are blocked. Shut down locally with protection intact. Reopen the same journal twice. Confirm either the same accepted IDs and quantity, or verify any exchange-side fills, fees, cancelled sibling and remaining virtual inventory before releasing the reservation. Extra, missing or ambiguous orders require recovery. Never replay an uncertain entry.
+
+Use the isolated Development launcher for the supervised scenario:
+
+```powershell
+.\scripts\Start-ArbixSpotTestnetProtection.ps1 -Mode Plan
+```
+
+`Plan` uses signed GETs at `https://testnet.binance.vision`, verifies the complete balance snapshot and open orders, and prepares the proposed entry using fresh filters, fees and depth. It can initialize the separate journal at `%LOCALAPPDATA%\ArbiX-Testnet\spot\native-protection\acceptance.sqlite`. The baseline keeps pre-existing virtual holdings outside strategy-owned exposure. It binds to the Testnet account UID, or to a fingerprint of the same authenticated Testnet key when no usable UID is supplied.
+
+**Authorization boundary.** After separately approving the supervised test, run `.\scripts\Start-ArbixSpotTestnetProtection.ps1 -Mode Execute`, review the newly printed quantity, limit, take-profit, stop, reserve and stressed loss, and type that run's exact `APPROVE SPOT TESTNET <code>` in the local terminal within 90 seconds. Decline if any input or limit is unexpected. The launcher revalidates the unchanged plan immediately before the single IOC. A capital, market, risk, account or fee change can reject the submission. The journal permits one entry attempt over its lifetime, even if it times out or returns zero fills. After the attempt, the only follow-up command is `.\scripts\Start-ArbixSpotTestnetProtection.ps1 -Mode Reconcile`. It uses GETs, preserves accepted protection and leaves ambiguous exposure in recovery. Preserve that journal on all errors. The launcher remains limited to this ETHUSDT Spot Testnet scenario. Actual exchange order acceptance, exchange-side survival and Production activation have their own gates.
 
 ## Stage and verify
 

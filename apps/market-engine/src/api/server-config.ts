@@ -1,3 +1,5 @@
+import { spotProductionLockReason } from "../sessions/spot-production-lock.js";
+
 export const DEFAULT_API_HOST = "127.0.0.1";
 export const MARKET_SYMBOLS_ENV = "ARBIX_MARKET_SYMBOLS";
 export const READ_ONLY_PREVIEW_ENV = "ARBIX_READ_ONLY_PREVIEW";
@@ -32,7 +34,7 @@ export function continuousPaperEnabled(environment: NodeJS.ProcessEnv, packaged:
 
 export function assertTerminalProductEnvironment(environment: NodeJS.ProcessEnv): void {
   if (environment.ARBIX_LIVE_TRADING !== undefined && environment.ARBIX_LIVE_TRADING !== "0") {
-    throw new Error("Live trading is locked in this build. Use paper profiles only.");
+    throw new Error(spotProductionLockReason);
   }
   // Refuse retired settings before any ledger can be selected or opened.
   const retired = Object.keys(environment).find((key) => key.startsWith("ARBIX_PAPER_03_") ||

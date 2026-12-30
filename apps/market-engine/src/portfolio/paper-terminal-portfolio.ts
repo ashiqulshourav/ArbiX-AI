@@ -202,8 +202,8 @@ export class PaperTerminalPortfolio {
     }
   }
 
-  projection(now: number, offset?: number, product?: TerminalProduct): TerminalProjection {
-    const spot = this.spot?.projection(now, product === "usdm" ? undefined : offset);
+  projection(now: number, offset?: number, product?: TerminalProduct, timeZone = "UTC"): TerminalProjection {
+    const spot = this.spot?.projection(now, product === "usdm" ? undefined : offset, timeZone);
     const { risk, futuresAccount: futures } = this.snapshotRisk(now);
     const a = spot?.spot;
     const combine = (one: string | null | undefined, two: string | null | undefined) =>
@@ -213,20 +213,21 @@ export class PaperTerminalPortfolio {
     const unrealizedPnl = combine(a?.unrealizedPnl, futures?.unrealizedPnl);
     const futuresRows = this.futures ? [...this.futures.ledger.openPositions()] : [];
     const spotJournal = this.spot?.journal(now);
-    const combined = this.futures?.ledger.dailyActivity(now);
+    const combined = this.futures?.ledger.dailyActivity(now, timeZone);
     const daily = combined ?? spot?.daily ?? null;
     const total = (spot?.daily?.total ?? 0) + (combined?.total ?? 0);
     const profitable = (spot?.daily?.profitable ?? 0) + (combined?.profitable ?? 0);
     const spotCount = product === "usdm" ? 0 : (spotJournal?.count ?? 0);
     const count = spotCount + (product === "spot" ? 0 : (this.futures?.ledger.count ?? 0));
     const rows = spot?.positions?.rows ?? [];
-    const activity = product === "spot" ? this.spot?.performance(now) : product === "usdm" ? this.futures?.ledger.performance(now) : undefined;
+    const activity = product === "spot" ? this.spot?.performance(now, timeZone) :
+      product === "usdm" ? this.futures?.ledger.performance(now, timeZone) : undefined;
     return { source: futures ? "portfolio-paper" : "spot-paper", asOf: now, spot: a ?? null, futures: futures ?? null,
       spotControl: spot?.spotControl, futuresControl: this.futures?.status,
       total: { equity, realizedPnl, unrealizedPnl, freshness: equity === null ? "unavailable" : a?.freshness === "stale" ? "stale" : "fresh" },
       ...(product && { workspace: activity ? { product, days: activity.days, monthlyRealized: activity.monthlyRealized,
         equity: this.productHistory[product] } : null }),
-      daily: daily && { utcDate: daily.utcDate, total, profitable, losing: (spot?.daily?.losing ?? 0) + (combined?.losing ?? 0),
+      daily: daily && { ...daily, total, profitable, losing: (spot?.daily?.losing ?? 0) + (combined?.losing ?? 0),
         realizedNetPnl: combine(spot?.daily?.realizedNetPnl, combined?.realizedNetPnl)!, winRate: total ? new Decimal(profitable).mul(100).div(total).toFixed(2) : null,
         exits: combinePaperExits(spot?.daily?.exits, combined?.exits) },
       openSummary: { count: (spot?.openSummary?.count ?? 0) + futuresRows.length,

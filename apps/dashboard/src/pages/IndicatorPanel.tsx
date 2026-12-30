@@ -1,7 +1,8 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { useEffect, useState } from "react";
 import type { TechnicalIndicators } from "../../../../packages/shared-types/src/technical-indicators";
 import { StatusBadge } from "../components/ui";
-import { formatTime, marketSourceLabel } from "./terminal-format";
+import { marketSourceLabel } from "./terminal-format";
 
 const statusLabel = {
   ready: "Closed candles", "insufficient-history": "Insufficient closed history", missing: "Missing candle data",
@@ -29,7 +30,7 @@ export function IndicatorPanel({ indicators, now, staleSnapshot }: {
     <h3>Technical indicators</h3>
     <div className="terminal-chart-key">
       <StatusBadge tone={shownStatus === "ready" ? "teal" : "warning"}>{marketSourceLabel[source]} · {statusLabel[shownStatus]}</StatusBadge>
-      {closedThrough !== null && <span>Closed through {formatTime(closedThrough)} UTC · {indicators.closedCandles} bars</span>}
+      {closedThrough !== null && <span>Closed through <OperatorTimestamp at={closedThrough} /> · {indicators.closedCandles} bars</span>}
     </div>
     <dl className="terminal-account">
       <div><dt>SMA ({periods.sma})</dt><dd>{show(values.sma)}</dd></div>

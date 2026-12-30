@@ -87,15 +87,22 @@ export const PAPER_EXIT_CATEGORIES = ["strategy", "stop-loss", "take-profit", "o
 export type PaperExitCategory = typeof PAPER_EXIT_CATEGORIES[number];
 export interface PaperExitBreakdown { category: PaperExitCategory; closed: number; net: string }
 
-export interface TerminalDailyActivity {
+export type TerminalDailyActivity = ({
   utcDate: string;
+  calendarDate?: never;
+  timeZone?: never;
+} | {
+  utcDate?: never;
+  calendarDate: string;
+  timeZone: string;
+}) & {
   total: number;
   profitable: number;
   losing: number;
   realizedNetPnl: string;
   winRate: string | null;
   exits?: readonly PaperExitBreakdown[];
-}
+};
 
 export interface TerminalProductWorkspace {
   product: TerminalProduct;

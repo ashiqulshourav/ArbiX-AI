@@ -1,6 +1,6 @@
 import { Decimal } from "decimal.js";
 import { TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
-import { fillPage, paperPerformance, utcDayStart } from "../portfolio/paper-performance.js";
+import { fillPage, paperPerformance, performanceDayKey } from "../portfolio/paper-performance.js";
 import { EngineDatabase } from "../persistence/database.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
@@ -259,7 +259,7 @@ export class FuturesPaperLedger {
     if (result.changes !== 1) throw new Error("Futures position is no longer open.");
   }
 
-  fund(id: number, receipt: FundingReceipt): FuturesPosition {
+  fund(id: number, receipt: FundingReceipt, session?: { decisionSession?: number | null; decisionSessionId?: string | null }): FuturesPosition {
     return this.db.transaction(() => {
       const position = this.position(id);
       if (!position || position.closedAt !== null) throw new Error("Funding requires an open position.");
@@ -269,7 +269,7 @@ export class FuturesPaperLedger {
       const next = { ...position, funding: new Decimal(position.funding).plus(charge).toFixed(),
         realized: new Decimal(position.realized).plus(charge).toFixed(), nextFundingAt: receipt.time + position.terms.fundingIntervalMs };
       this.writeReceipt(id, { key: `funding:${id}:${receipt.time}`, at: receipt.time, kind: "funding",
-        quantity: position.quantity, net: charge.toFixed(), fee: "0", price: receipt.mark, evidence: JSON.stringify(receipt) });
+        quantity: position.quantity, net: charge.toFixed(), fee: "0", price: receipt.mark, evidence: JSON.stringify({ ...receipt, ...session }) });
       this.replace(next);
       this.accountDelta(this.account(), charge, new Decimal(0), charge);
       return next;
@@ -313,9 +313,10 @@ export class FuturesPaperLedger {
   }
 
   private daily?: ReturnType<typeof paperPerformance> & { revision: number };
+  private localDaily?: ReturnType<typeof paperPerformance> & { revision: number };
 
-  dailyActivity(now: number): TerminalDailyActivity {
-    return this.performance(now).days[0]!;
+  dailyActivity(now: number, timeZone = "UTC"): TerminalDailyActivity {
+    return this.performance(now, timeZone).days[0]!;
   }
 
   *sessionCloses(start: number): Iterable<string> {
@@ -328,9 +329,10 @@ export class FuturesPaperLedger {
     return (this.db.prepare("SELECT at FROM futures_receipts WHERE kind='entry' ORDER BY rowid DESC LIMIT 1").pluck().get() as number | undefined) ?? 0;
   }
 
-  performance(now: number) {
+  performance(now: number, timeZone = "UTC") {
     const revision = (this.db.prepare("SELECT COALESCE(MAX(rowid),0) AS revision FROM futures_receipts").get() as { revision: number }).revision;
-    if (this.daily?.today === utcDayStart(now) && this.daily.revision === revision) return this.daily;
+    const cached = timeZone === "UTC" ? this.daily : this.localDaily;
+    if (cached?.timeZone === timeZone && cached.revision === revision && cached.today === performanceDayKey(now, timeZone)) return cached;
     const query = this.db.prepare(`SELECT r.at,r.net,r.closed_pnl,CASE
       WHEN r.kind='liquidation' THEN 'isolated liquidation'
       WHEN r.closed_pnl IS NOT NULL THEN json_extract(p.payload, '$.exitReason')
@@ -339,8 +341,11 @@ export class FuturesPaperLedger {
       for (const row of query.iterate(start, end) as Iterable<{ at: number; net: string; closed_pnl: string | null; reason: string | null }>) {
         record(row.at, row.net, row.closed_pnl ?? undefined, row.reason);
       }
-    });
-    return this.daily = { revision, ...activity };
+    }, timeZone);
+    const result = { revision, ...activity };
+    if (timeZone === "UTC") this.daily = result;
+    else this.localDaily = result;
+    return result;
   }
 
   fills(offset: number): TerminalPaperFillPage {

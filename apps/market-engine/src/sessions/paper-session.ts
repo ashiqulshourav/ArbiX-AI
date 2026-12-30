@@ -1,4 +1,5 @@
-import type { TerminalPaperControl, TradingSessionView } from "@arbix/shared-types";
+import { randomUUID } from "node:crypto";
+import type { DecisionSessionIdentity, TerminalPaperControl, TradingSessionView } from "@arbix/shared-types";
 import { Decimal } from "decimal.js";
 
 interface Product {
@@ -61,6 +62,7 @@ export class PaperSession {
   private phase: TradingSessionView["state"] = "STOPPED";
   private startedAt: number | null = null;
   private decisionSession: number | null = null;
+  private identity: DecisionSessionIdentity | null = null;
   private endsAt: number | null = null;
   private maxTrades: number | null = null;
   private entries = 0;
@@ -88,13 +90,26 @@ export class PaperSession {
     private readonly screen: () => Promise<void>, private readonly clock = Date.now, private readonly research?: ResearchSessionOptions,
     private readonly operator?: { limits: () => NonNullable<TradingSessionView["limits"]>; risk: (at: number, waitingForMarket: boolean) => string | null;
       entryPacing?: () => { maxOpen: number; cooldownMs: number } },
-    private readonly capacity?: () => string | null, private readonly continuous?: ContinuousSessionOptions) {
+    private readonly capacity?: () => string | null, private readonly continuous?: ContinuousSessionOptions,
+    private readonly audit?: (session: DecisionSessionIdentity) => void) {
     this.products = [spot, futures].filter((product): product is Product => product !== undefined);
     this.activeProducts = this.products;
   }
 
   get publicSignal() { return this.phase === "RUNNING" && !this.continuousRun?.signal.aborted ? this.continuousRun?.signal : undefined; }
   get auditSession() { return this.decisionSession; }
+  get auditId() { return this.identity?.id ?? null; }
+
+  private registerSession(startedAt: number, mode: DecisionSessionIdentity["mode"]) {
+    const identity = { id: randomUUID(), startedAt, mode };
+    try { this.audit?.(identity); }
+    catch (error) {
+      if (mode !== "recovery") throw error;
+      console.warn("Paper recovery session identity could not be recorded in the timeline index.");
+    }
+    this.identity = identity;
+    this.decisionSession = startedAt;
+  }
   get entryMarketReady() {
     const at = this.clock();
     return this.phase === "RUNNING" && (this.endsAt === null || at < this.endsAt) && this.marketReady && !this.marketRecovery &&
@@ -171,12 +186,12 @@ export class PaperSession {
     const now = this.clock();
     const blocker = this.capacity?.() ?? this.preflight(now);
     if (blocker) { this.issue = blocker; throw new Error(blocker); }
+    this.registerSession(now, this.research || this.continuous?.experimental ? "guarded-research" : "paper");
     this.maxTrades = trades ?? limits?.maxEntries ?? null;
     this.lastEntryAt = Math.max(this.lastEntryAt, ...this.products.map((product) => product.lastEntryAt?.() ?? 0));
     this.entries = 0;
     this.settledCache = undefined;
     this.startedAt = null;
-    this.decisionSession = null;
     this.endsAt = null;
     this.managementMinutes = managementMinutes;
     this.entryCutoffAt = undefined;
@@ -262,7 +277,6 @@ export class PaperSession {
         this.marketReady = true;
         this.phase = "RUNNING";
         this.startedAt = at;
-        this.decisionSession = at;
         this.endsAt = minutes === null ? null : at + minutes * 60_000;
         this.nextScreen = at;
         return true;
@@ -480,7 +494,7 @@ export class PaperSession {
   recover(): void {
     if (!this.snapshot().canRecover) throw new Error("The paper ledgers cannot start reduce-only reconciliation.");
     const monitoring = this.phase === "MONITORING";
-    this.decisionSession ??= this.clock();
+    if (this.decisionSession === null) this.registerSession(this.clock(), "recovery");
     this.phase = "DRAINING";
     this.boundedDrain = false;
     this.issue = "Explicit reduce-only reconciliation in progress.";
@@ -495,7 +509,7 @@ export class PaperSession {
   resumeMonitoring(): void {
     if (!this.snapshot().canResumeMonitoring) throw new Error("The paper ledgers cannot resume position monitoring.");
     this.phase = "MONITORING";
-    this.decisionSession ??= this.clock();
+    if (this.decisionSession === null) this.registerSession(this.clock(), "recovery");
     this.marketReady = false;
     this.issue = "Position monitoring only. New entries remain blocked until flat and explicitly reset.";
     this.begin(this.products.filter((product) => product.status.openPositions > 0), "monitor");
@@ -507,6 +521,7 @@ export class PaperSession {
     for (const product of this.products) if (product.status.canReset) product.reset();
     this.phase = "STOPPED";
     this.decisionSession = null;
+    this.identity = null;
     this.issue = null;
   }
 }

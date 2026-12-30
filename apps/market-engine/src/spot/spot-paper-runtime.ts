@@ -66,6 +66,9 @@ interface SpotOptions {
   researchDecision?: (key: string, id: BinanceInstrumentId, now: number, interval: TerminalInterval) => ReturnType<ResearchWorkspace["paperDecision"]>;
   sessionEntry?: (now: number) => string | null;
   decisionSession?: () => number | null;
+  decisionSessionId?: () => string | null;
+  researchEvidence?: ResearchWorkspace["entryEvidence"];
+  recordDecision?: (item: import("../portfolio/paper-decision-timeline.js").PaperDecisionCapture) => void;
   sessionFault?: (reason: string) => void;
   onEntry?: () => void;
   trailingStop?: (position: TerminalPosition, now: number) => string | null;
@@ -79,6 +82,7 @@ interface MarketState {
   bid?: { value: Decimal; time: number; fallback?: boolean };
   revision?: number;
   lastExit?: { id: number; revision: number };
+  lastContinuation?: { id: number; held: boolean };
   protectionRules?: { market: SpotMarket; at: number };
   retryRulesAt?: number;
   fallback?: PositionConnectivity["fallback"];
@@ -299,9 +303,10 @@ export class SpotPaperRuntime {
     state.revision = update;
     state.bid = { value: bid, time: observed };
     if (state.processed === update) return;
+    const instrumentId = terminalInstrumentId("spot", symbol.replace("/", ""));
     const watch = (side: TerminalOpportunity["side"], price: string | null, strategy: string, evidence: string | null, reason: string,
       stopLoss?: string, takeProfit?: string, signalExpiry?: number) => {
-      this.watch.set(symbol, { instrumentId: terminalInstrumentId("spot", symbol.replace("/", "")), side,
+      this.watch.set(symbol, { instrumentId, side,
         entryLevel: price, strategy, evidence, observedAt: observed, reason, stopLoss, takeProfit,
         ...(price !== null && { expiresAt: Math.min(observed + bookAge, signalExpiry ?? Infinity) }) });
     };
@@ -341,12 +346,21 @@ export class SpotPaperRuntime {
         const strategy = this.options.strategies.get(position.strategyId, position.strategyVersion);
         let reason = this.protectionReason(position, bid, now);
         if (!reason && this.mode === "running" && position.researchInterval && position.strategyId.startsWith("research:") &&
-            this.options.researchDecision?.(position.strategyId.slice(9), terminalInstrumentId("spot", symbol.replace("/", "")),
-              now, position.researchInterval) === "exit") {
+            this.options.researchDecision?.(position.strategyId.slice(9), instrumentId, now, position.researchInterval) === "exit") {
           reason = "research strategy invalidated";
         }
         if (features && !reason && strategy) {
-          try { if (!strategy.hold(Object.freeze(features))) reason = "strategy exit"; } catch { this.issue = "Spot strategy evaluation failed."; }
+          try {
+            const held = strategy.hold(Object.freeze(features));
+            if (!held) reason = "strategy exit";
+            if (this.options.recordDecision && (state.lastContinuation?.id !== position.id || state.lastContinuation.held !== held)) {
+              state.lastContinuation = { id: position.id, held };
+              this.options.recordDecision({ kind: "continuation", instrument: instrumentId, at: now,
+                strategy: `${position.strategyId}@${position.strategyVersion}`,
+                summary: held ? "Spot continuation rule passed." : "Spot continuation rule failed.",
+                detail: { positionId: position.id, rule: strategy.continuationRule ?? null, features, held, sampleIntervalMs: sampleInterval } });
+            }
+          } catch { this.issue = "Spot strategy evaluation failed."; }
         }
         if (reason) this.protectExit(position, state, reason, bids ?? book.getBids(12), update, observed, now, "websocket");
         return;
@@ -370,12 +384,12 @@ export class SpotPaperRuntime {
         exposure = exposure.plus(Decimal.max(open.costBasis, mark.value.mul(open.quantity)));
         committed = committed.plus(open.costBasis);
       }
-      const instrumentId = terminalInstrumentId("spot", symbol.replace("/", ""));
       const researchEntries = this.options.researchEntries?.(instrumentId, now) ?? [];
       const reviewed = researchEntries.map((item) => {
         const rule = strategyDefinition(item.strategy);
         return { id: `research:${item.strategy}@${rule.version}`, version: rule.version, name: rule.label, limit: item.price,
           researchAt: item.confirmedAt, researchInterval: item.interval, signalEvidence: item.evidence, signalExpiry: item.expiresAt,
+          signalReason: item.reason, entryRule: rule.entryRule,
           structuralStop: item.structuralStop,
           risk: { budget: "12", stopBps: rule.stopBps, targetBps: rule.targetBps,
             maxHoldMs: (marketCandleStart(now, item.interval, 1) - marketCandleStart(now, item.interval)) * rule.maxBars } };
@@ -448,8 +462,19 @@ export class SpotPaperRuntime {
           ...(receipt && "researchAt" in strategy && { guardedResearch: { ...receipt, conditionalPrice: strategy.limit, evidence: strategy.signalEvidence } }),
         }, { side: "buy", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
           time: submittedAt, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry",
-          ...(receipt && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source: "websocket",
-            decisionSession: this.options.decisionSession?.() } }) },
+          ...((receipt || this.options.decisionSessionId?.()) && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source: "websocket",
+            decisionSession: this.options.decisionSession?.(), decisionSessionId: this.options.decisionSessionId?.(),
+            reason: "signalReason" in strategy ? strategy.signalReason : `${strategy.name} entry rule passed.`,
+            entryAudit: { confirmation: "researchAt" in strategy ? strategy.researchAt : null,
+              entryRule: strategy.entryRule ?? null,
+              timeframe: "researchInterval" in strategy ? strategy.researchInterval : null,
+              ...(!("researchInterval" in strategy) && { sampleIntervalMs: sampleInterval }),
+              signal: "researchAt" in strategy ? this.options.researchEvidence?.(instrumentId, strategy.researchInterval, submittedAt, strategy.researchAt) ?? null : null,
+              legacyFeatures: "researchAt" in strategy ? null : features, rulesAt: this.rulesAt,
+              planned: { conditional, stop, target, expiresAt: signalExpiry }, book: { bids, asks: asksAtFill },
+              risk: { available, cash: account.cash, budget: account.budget, committed, exposure, loss, entryCost,
+                fee: fee.record, sizingRejections, legalQuantity: quantity, net: plan.net, exitCosts: plan.roundTrip,
+                currentExit: plan.currentExit, targetExit: plan.targetExit, stressExit: plan.stressExit } } } }) },
         exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));
         this.options.onEntry?.();
         observeAdmission("Paper entry settled.");
@@ -490,8 +515,8 @@ export class SpotPaperRuntime {
     }
     this.ledger.exit(deadline ? this.ledger.requestExit(position, reason) : pending, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(),
       fee: fill.fee, time: now, update, session: this.sessionId, reason,
-      ...(this.options.guardedResearch && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source,
-        decisionSession: this.options.decisionSession?.() } }),
+      ...((this.options.guardedResearch || this.options.decisionSessionId?.()) && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source,
+        decisionSession: this.options.decisionSession?.(), decisionSessionId: this.options.decisionSessionId?.() } }),
     }, this.options.guardedResearch && sharedQuantityGrid([market])?.step);
     state.lastExit.revision = update;
     state.processed = update;
@@ -760,7 +785,7 @@ export class SpotPaperRuntime {
       reason: status.issue, unresolvedExecutionCount: status.openPositions };
   }
 
-  projection(now: number, offset?: number): TerminalProjection & { spot: NonNullable<TerminalProjection["spot"]> } {
+  projection(now: number, offset?: number, timeZone = "UTC"): TerminalProjection & { spot: NonNullable<TerminalProjection["spot"]> } {
     const account = this.ledger.account();
     let marked = new Decimal(0);
     let estimated = new Decimal(0);
@@ -786,7 +811,7 @@ export class SpotPaperRuntime {
     const freshness = missing ? "unavailable" : stale ? "stale" : "fresh";
     return {
       source: "spot-paper", asOf: now, spotControl: this.status,
-      daily: this.ledger.dailyActivity(now),
+      daily: this.ledger.dailyActivity(now, timeZone),
       openSummary: { count: this.ledger.openCount, exitPending, exposure: missing ? null : marked.toFixed() },
       total: { equity, unrealizedPnl, realizedPnl: account.realized, freshness },
       spot: { equity, unrealizedPnl, realizedPnl: account.realized, balance: account.cash, tradingFees: account.fees,
@@ -800,7 +825,7 @@ export class SpotPaperRuntime {
   }
 
   availableCash() { return this.ledger.account().cash; }
-  performance(now: number) { return this.ledger.performance(now); }
+  performance(now: number, timeZone = "UTC") { return this.ledger.performance(now, timeZone); }
   fills(offset: number) { return this.ledger.fills(offset); }
 
   async chart(id: string, interval: TerminalInterval, periods?: IndicatorPeriods): Promise<TerminalChart | null> {

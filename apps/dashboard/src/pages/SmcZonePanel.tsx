@@ -1,7 +1,8 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import type { MarketStructureFrame } from "../../../../packages/shared-types/src/market-structure";
 import type { SmcZone } from "../../../../packages/shared-types/src/smc-zones";
 import { StatusBadge } from "../components/ui";
-import { formatTime, marketSourceLabel } from "./terminal-format";
+import { marketSourceLabel } from "./terminal-format";
 
 export const smcLayerLabels = { structure: "Swings and breaks", sweeps: "Liquidity sweeps",
   "fair-value-gap": "Fair value gaps", "order-block": "Order blocks", liquidity: "Equal highs and lows",
@@ -46,8 +47,8 @@ export function marketSmcBands(frame: MarketStructureFrame | undefined, layers: 
 }
 
 function zoneEvidence(zone: SmcZone) {
-  if (zone.kind === "fair-value-gap") return `${zone.gapBps} bps · First candle ${formatTime(zone.firstCandle)} UTC`;
-  if (zone.kind === "order-block") return `${zone.break.kind} through ${zone.break.reference.price} · First breaking close ${formatTime(zone.break.eventTime)} UTC`;
+  if (zone.kind === "fair-value-gap") return <>{zone.gapBps} bps · First candle <OperatorTimestamp at={zone.firstCandle} /></>;
+  if (zone.kind === "order-block") return <>{zone.break.kind} through {zone.break.reference.price} · First breaking close <OperatorTimestamp at={zone.break.eventTime} /></>;
   return `${zone.firstSwing.price} / ${zone.secondSwing.price} · ${zone.differenceBps} bps apart`;
 }
 
@@ -62,13 +63,13 @@ export function SmcZonePanel({ value, expired, higher = false }: { value: Market
       <StatusBadge tone={freshness === "fresh" ? "teal" : "warning"}>{marketSourceLabel[value.source]} · {freshness}</StatusBadge>
       <span>{value.interval}</span>
       {higher && <span>Direction {freshness === "fresh" ? value.direction ?? "Unavailable" : "Unavailable"}</span>}
-      {value.closedThrough !== null && <span>Closed through {formatTime(value.closedThrough)} UTC</span>}
+      {value.closedThrough !== null && <span>Closed through <OperatorTimestamp at={value.closedThrough} /></span>}
     </div>
     {!zones && <p>Zone evidence unavailable.</p>}
     {range && <p>Range {range.lowerSwing.price}–{range.upperSwing.price} · Midpoint {range.midpoint}
       {" · "}Equilibrium {range.equilibriumLow}–{range.equilibriumHigh} · {range.status}
       {range.status === "active" && ` · Price in ${range.location}`}
-      <small>Confirmed {formatTime(range.confirmedAt)} UTC</small>
+      <small>Confirmed <OperatorTimestamp at={range.confirmedAt} /></small>
     </p>}
     {zones && !range && <p>Dealing range unavailable.</p>}
     {zones && (["fair-value-gap", "order-block", "liquidity"] as const).map((kind) => {
@@ -79,9 +80,9 @@ export function SmcZonePanel({ value, expired, higher = false }: { value: Market
           {latest.map((zone) => <li key={zone.id}>
             <strong>{zoneLabel(zone)}</strong> · {zone.lower}–{zone.upper} · {zone.status}
             <small>{zoneEvidence(zone)}</small>
-            <small>Event {formatTime(zone.eventTime)} UTC · Confirmed {formatTime(zone.confirmedAt)} UTC</small>
-            {zone.mitigatedAt !== null && <small>Mitigated {formatTime(zone.mitigatedAt)} UTC</small>}
-            {zone.endedAt !== null && <small>Ended {formatTime(zone.endedAt)} UTC</small>}
+            <small>Event <OperatorTimestamp at={zone.eventTime} /> · Confirmed <OperatorTimestamp at={zone.confirmedAt} /></small>
+            {zone.mitigatedAt !== null && <small>Mitigated <OperatorTimestamp at={zone.mitigatedAt} /></small>}
+            {zone.endedAt !== null && <small>Ended <OperatorTimestamp at={zone.endedAt} /></small>}
           </li>)}
         </ol> : <p>No confirmed zones in this window.</p>}
       </div>;

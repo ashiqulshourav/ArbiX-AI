@@ -164,8 +164,9 @@ it("commits one reviewed Spot entry through the session and drains it with the e
   const engine = openRuntime({}, {
     sessionEntry: (at) => session.blockEntry(at), onEntry: () => session.entryCommitted(),
     sessionFault: (reason) => session.disconnected(reason),
+    decisionSession: () => session.auditSession, decisionSessionId: () => session.auditId,
     researchEntries: (id) => [{ id, price: "101", strategy: "trend-following", interval: "1m", confirmedAt,
-      expiresAt: confirmedAt + 60_000, evidence: "Reviewed paper fixture" }],
+      expiresAt: confirmedAt + 60_000, evidence: "Reviewed paper fixture", reason: "Fixture confirmed directional EMA." }],
   });
   session = new PaperSession(engine, undefined, () => null, async () => {});
   try {
@@ -174,6 +175,10 @@ it("commits one reviewed Spot entry through the session and drains it with the e
     await rising();
     expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 1, openPositions: 1 });
     expect(fills()).toMatchObject([{ side: "buy" }]);
+    const receipt = database.connection.prepare("SELECT payload FROM spot_research_fill_receipts").pluck().get() as string;
+    expect(JSON.parse(receipt)).toMatchObject({ decisionSessionId: session.auditId, reason: "Fixture confirmed directional EMA.",
+      entryAudit: { confirmation: confirmedAt, timeframe: "1m", signal: null, book: { bids: expect.any(Array) },
+        risk: { loss: expect.any(String) } } });
     depth("100.35", "100.40");
     await vi.advanceTimersByTimeAsync(1000);
     expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "session drain" }]);
@@ -447,6 +452,9 @@ it("uses durable UTC sell receipts for daily net while counting each position on
   vi.setSystemTime(new Date("2026-12-23T00:00:00Z"));
   const reopened = openRuntime();
   expect(reopened.projection(Date.now()).daily).toMatchObject({ utcDate: "2026-12-23", total: 0, realizedNetPnl: "0" });
+  expect(reopened.projection(Date.now(), undefined, "America/New_York").daily).toMatchObject({
+    calendarDate: "2026-12-22", total: 0, realizedNetPnl: reduced.daily!.realizedNetPnl,
+  });
   await reopened.start(true);
   depth("98", "99");
   const after = current();
@@ -454,6 +462,9 @@ it("uses durable UTC sell receipts for daily net while counting each position on
   expect(after.daily).toEqual({ utcDate: "2026-12-23", total: 1, profitable: 0, losing: 1, realizedNetPnl: todayOnly, winRate: "0.00",
     exits: [{ category: "stop-loss", closed: 1, net: after.total.realizedPnl }] });
   expect(ledger.dailyActivity(Date.UTC(2026, 11, 22, 23))).toEqual(reduced.daily);
+  expect(ledger.dailyActivity(Date.now(), "America/New_York")).toMatchObject({
+    calendarDate: "2026-12-22", total: 1, realizedNetPnl: after.total.realizedPnl,
+  });
   expect(ledger.performance(Date.now()).monthlyRealized).toBe(after.total.realizedPnl);
   expect(ledger.fills(0).rows.map(({ kind }) => kind)).toEqual(["sell", "sell", "buy"]);
 });

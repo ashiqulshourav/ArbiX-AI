@@ -63,3 +63,38 @@ it("bounds captured timeline rows and paginates equal observation times without 
   expect(page.next).not.toBeNull();
   expect(timeline.page({ before: page.next! }).rows.every((row) => !page.rows.some(({ key }) => key === row.key))).toBe(true);
 });
+
+it("persists unique session IDs at equal timestamps and reports each position once from settled fills", () => {
+  const { spot, futures } = fixture();
+  const one = "9db5b4b5-3e5f-4138-af55-ae1567590ee1";
+  const two = "9db5b4b5-3e5f-4138-af55-ae1567590ee2";
+  let id = one;
+  const timeline = paperDecisionTimeline(futures, spot, futures, () => first, () => id);
+  const event = { kind: "session" as const, at: first, summary: "Paper entry session opened.", detail: null };
+  for (const sessionId of [one, two]) {
+    id = sessionId;
+    timeline.register({ id, startedAt: first, mode: "paper" });
+    timeline.record([event, event]);
+  }
+  const addPosition = spot.connection.prepare("INSERT INTO spot_positions VALUES (?, 'ETH/USDT', 0, ?)");
+  const fill = spot.connection.prepare("INSERT INTO spot_fills VALUES (?,?, 'sell',?,?, 'fixture','0.1','10','USDT','0','0',?)");
+  const proof = spot.connection.prepare("INSERT INTO spot_research_fill_receipts VALUES (?,?)");
+  for (const [positionId, at, net, reason] of [[1, first + 2, "1", "take-profit"], [2, first + 3, "-0.6", "session drain"],
+    [3, first + 4, "-0.2", "operator recovery"]] as const) {
+    addPosition.run(positionId, JSON.stringify({ strategyId: "research:smc@1", realized: net, exitedAt: at, researchInterval: "15m" }));
+    if (positionId === 1) {
+      fill.run(1, 1, first + 1, 1, "take-profit");
+      proof.run(1, JSON.stringify({ decisionSession: first, decisionSessionId: two, partial: true }));
+    }
+    fill.run(positionId + 1, positionId, at, positionId + 1, reason);
+    proof.run(positionId + 1, JSON.stringify({ decisionSession: first, decisionSessionId: two }));
+  }
+  const reopened = paperDecisionTimeline(futures, spot, futures, () => null);
+  expect(reopened.page({ session: one }).rows).toMatchObject([{ sessionId: one, kind: "session" }]);
+  const result = reopened.page({ session: two });
+  expect(result.sessionIdentities?.map(({ id }) => id)).toEqual([two, one]);
+  expect(result.rows.filter(({ kind }) => kind === "exit").map(({ exitCategory }) => exitCategory))
+    .toEqual(["operator-recovery", "session-drain", "take-profit", "take-profit"]);
+  expect(result.settlements?.rows).toEqual([{ product: "spot", strategy: "smc@1", sampleSize: 3, net: "0.2",
+    expectancy: "0.066666666666666666667", drawdown: "0.8" }]);
+});

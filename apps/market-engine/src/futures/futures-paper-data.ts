@@ -88,7 +88,9 @@ export function binanceFuturesPaperData(assumptions: ReadonlyMap<string, Reviewe
       if (value.symbol !== symbol || mark.lte(0) || funding.abs().gte(1) || nextFundingAt <= markAt) {
         throw new FuturesPublicError("premiumIndex", "invalid");
       }
-      return { mark: mark.toFixed(), markAt, indicativeFundingRate: funding.toFixed(), nextFundingAt };
+      const index = typeof value.indexPrice === "string" && /^\d+(?:\.\d+)?$/.test(value.indexPrice) ? paperAmount(value.indexPrice) : null;
+      return { mark: mark.toFixed(), markAt, indicativeFundingRate: funding.toFixed(), nextFundingAt,
+        ...(index?.gt(0) && { indexPrice: index.toFixed() }) };
     });
     if (Math.abs(book.observedAt - mark.markAt) > 3_000) {
       throw new FuturesPublicError(book.observedAt < mark.markAt ? "depth" : "premiumIndex", "stale");

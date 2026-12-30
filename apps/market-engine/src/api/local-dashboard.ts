@@ -31,6 +31,7 @@ const dashboardInputs = [
   "packages/shared-types/src/market-structure.ts",
   "packages/shared-types/src/smc-zones.ts",
   "packages/shared-types/src/strategy-research.ts",
+  "packages/shared-types/src/operator-time.ts",
 ];
 
 function dashboardDirectory(root: string, create: boolean, ...parts: string[]): string {

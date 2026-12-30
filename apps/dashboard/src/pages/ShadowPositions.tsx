@@ -1,8 +1,9 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { Link } from "react-router-dom";
 import type { ShadowPosition } from "../../../../packages/shared-types/src/strategy-research";
 import { SectionCard, StatusBadge } from "../components/ui";
 import { PaperPnl } from "./PaperEvidence";
-import { display, formatTime } from "./terminal-format";
+import { display } from "./terminal-format";
 
 const symbol = (row: ShadowPosition) => row.instrumentId.split(":")[2];
 const strategy = (row: ShadowPosition) => row.strategyId.replaceAll("-", " ");
@@ -24,13 +25,13 @@ export function ShadowPositions({ rows, now, select, selected }: {
           onClick={() => select(row.id)}>{symbol(row)}</button> : <strong>{symbol(row)}</strong>}
           <small><br />Spot · {strategy(row)} v1</small></td>
         <td>{display(row.entry)} / {display(row.mark)}
-          <small><br />{row.markAt === null ? "Bid unavailable" : `${now - row.markAt >= 15_000 ? "Last sampled" : "Sampled"} ${formatTime(row.markAt)} UTC`}</small></td>
+          <small><br />{row.markAt === null ? "Bid unavailable" : <>{now - row.markAt >= 15_000 ? "Last sampled" : "Sampled"} <OperatorTimestamp at={row.markAt} /></>}</small></td>
         <td>{display(row.quantity)}</td>
         <td><PaperPnl value={row.unrealized} /> / <PaperPnl value={row.closedNet} /> USDT
           <small><br />Position fees {display(row.fees)} · Strategy drawdown {display(row.drawdown)} USDT</small></td>
         <td>{display(row.stop)} / {display(row.target)}
           <small><br />Distances {display(row.stopDistance)} / {display(row.targetDistance)} USDT</small></td>
-        <td>{row.decision}<small><br />Entered {formatTime(row.enteredAt)} UTC · Held {age(row.enteredAt, now)}
+        <td>{row.decision}<small><br />Entered <OperatorTimestamp at={row.enteredAt} /> · Held {age(row.enteredAt, now)}
           <br />{row.entryReason}</small></td>
       </tr>)}</tbody>
     </table></div> : <p>No open shadow positions in the saved tapes.</p>}

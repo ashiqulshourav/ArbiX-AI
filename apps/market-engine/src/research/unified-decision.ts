@@ -33,9 +33,17 @@ export function explainSetup(signal: ResearchSignal, frame: StrategyFrame | null
   instrument: BinanceCatalogueInstrument | undefined, structure = structureContext(detail, frame), futuresCosts?: FuturesCosts): ResearchDecisionAnalysis {
   const spot = signal.instrumentId.startsWith("binance:spot:");
   const sides = spot ? ["BUY", "SELL"] as const : ["LONG", "SHORT"] as const;
+  const view = detail.id === signal.instrumentId && instrument?.id === signal.instrumentId && instrument.product === "usdm" ? detail.derivatives : undefined;
+  const futuresContext = !spot ? view && view.observedAt <= signal.at && signal.at - view.observedAt < 60_000 ? [
+    `Futures mark ${view.markPrice} · open interest ${view.openInterest} · funding rate ${view.fundingRate}`,
+    view.basisBps === undefined ? "Futures mark–index basis unavailable." : `Futures mark–index basis ${view.basisBps} bps.`,
+    ...(instrument?.capital?.expiresAt !== undefined && instrument.capital.expiresAt > signal.at &&
+      instrument.capital.observedAt !== null && instrument.capital.observedAt <= signal.at && instrument.capital.initialMargin !== null ?
+      [`Indicative initial margin ${instrument.capital.initialMargin} USDT. Liquidation risk requires verified margin terms.`] : []),
+  ] : ["Fresh Futures mark, open interest and funding evidence unavailable."] : [];
   const unmet = signal.reason === "Technical entry conditions were not met." ? strategyDefinition(signal.strategyId).entryRule : signal.reason;
   return { source: detail.series.source === "demo" ? "demo" : frame ? "recorded" : "unavailable", support: frame?.rangeLow.toFixed() ?? null,
-    resistance: frame?.rangeHigh.toFixed() ?? null, higherTimeframe: frame?.higher ?? "unavailable", structure,
+    resistance: frame?.rangeHigh.toFixed() ?? null, higherTimeframe: frame?.higher ?? "unavailable", structure: [...structure, ...futuresContext],
     scenarios: sides.map((side) => {
       const selected = signal.decision === "conditional" && signal.side === side;
       return { side, state: selected ? side === "SELL" ? "inventory-only" : "conditional" : "wait",
@@ -45,8 +53,10 @@ export function explainSetup(signal: ResearchSignal, frame: StrategyFrame | null
 
 function scenarioEconomics(signal: ResearchSignal, detail: MarketIntelligence,
   instrument: BinanceCatalogueInstrument | undefined, futuresCosts?: FuturesCosts): ResearchDecisionAnalysis["economics"] {
-  if (detail.series.source === "demo" || !instrument || signal.decision !== "conditional" || !signal.entry ||
-      !signal.stop || !signal.target || !signal.side || signal.side === "SELL" || detail.book.freshness !== "fresh") return null;
+  if (detail.series.source === "demo" || !instrument || detail.id !== signal.instrumentId || instrument.id !== signal.instrumentId ||
+      (instrument.product === "spot" ? signal.side !== "BUY" : signal.side !== "LONG" && signal.side !== "SHORT") ||
+      signal.decision !== "conditional" || !signal.entry ||
+      !signal.stop || !signal.target || detail.book.freshness !== "fresh") return null;
   const { book, derivatives } = detail;
   if (!book.sampleQuantity || book.buySlippageBps === null || book.sellSlippageBps === null) return null;
   const { rules, fee } = instrument;

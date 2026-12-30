@@ -1,6 +1,6 @@
 import { Decimal } from "decimal.js";
 import { RESEARCH_STRATEGIES, TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalInterval, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
-import { fillPage, paperPerformance, utcDayStart } from "../portfolio/paper-performance.js";
+import { fillPage, paperPerformance, performanceDayKey } from "../portfolio/paper-performance.js";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
@@ -56,6 +56,7 @@ researchSchema.migrations.push({ version: 4, name: "guarded_spot_fill_evidence",
 } });
 const integratedSchema = spotSchema(integratedApplicationId);
 integratedSchema.migrations.push(researchSchema.migrations.at(-1)!);
+schema.migrations.push(researchSchema.migrations.at(-1)!);
 
 export interface SpotPosition {
   id: number;
@@ -93,7 +94,8 @@ export interface SpotFill {
   session: string;
   reason: string;
   proof?: { bookObservedAt: number; market: SpotMarket; levels: readonly PriceLevel[]; partial: boolean;
-    source?: "websocket" | "rest"; decisionSession?: number | null };
+    source?: "websocket" | "rest"; decisionSession?: number | null; decisionSessionId?: string | null;
+    reason?: string; entryAudit?: object };
 }
 
 export interface SpotState { budget: string; cash: string; realized: string; fees: string; control: "stopped" | "armed" | "latched" }
@@ -117,6 +119,7 @@ export class SpotPaperLedger {
   private state: SpotState;
   private total: number;
   private daily?: ReturnType<typeof paperPerformance>;
+  private localDaily?: ReturnType<typeof paperPerformance>;
   private dust = new Decimal(0);
   private closedCount = 0;
   private closedNet = new Decimal(0);
@@ -326,8 +329,8 @@ export class SpotPaperLedger {
     }));
   }
 
-  dailyActivity(now: number): TerminalDailyActivity {
-    return this.performance(now).days[0]!;
+  dailyActivity(now: number, timeZone = "UTC"): TerminalDailyActivity {
+    return this.performance(now, timeZone).days[0]!;
   }
 
   sessionCloses(start: number): Iterable<string> {
@@ -341,14 +344,15 @@ export class SpotPaperLedger {
     })();
   }
 
-  performance(now: number) {
-    if (this.daily?.today === utcDayStart(now)) return this.daily;
+  performance(now: number, timeZone = "UTC") {
+    const cached = timeZone === "UTC" ? this.daily : this.localDaily;
+    if (cached?.timeZone === timeZone && cached.today === performanceDayKey(now, timeZone)) return cached;
     const db = this.database.connection;
     const positions = db.prepare(`SELECT payload FROM spot_positions WHERE id IN (
       SELECT position_id FROM spot_fills WHERE side = 'sell' AND observed_at >= ? AND observed_at < ?)`);
     const receipts = db.prepare(`SELECT side, observed_at, quantity, notional, fee_asset, fee_amount, fee_quote
       FROM spot_fills WHERE position_id = ? AND observed_at < ? ORDER BY id`);
-    return this.daily = paperPerformance(now, (start, end, record) => {
+    const activity = paperPerformance(now, (start, end, record) => {
     for (const { payload } of positions.iterate(start, end) as Iterable<{ payload: string }>) {
       const position = JSON.parse(payload) as SpotPosition;
       if (position.exitedAt !== null && position.exitedAt >= start && position.exitedAt < end) {
@@ -375,7 +379,10 @@ export class SpotPaperLedger {
         record(position.exitedAt, new Decimal(position.dust.costBasis).neg());
       }
     }
-    });
+    }, timeZone);
+    if (timeZone === "UTC") this.daily = activity;
+    else this.localDaily = activity;
+    return activity;
   }
 
   fills(offset: number): TerminalPaperFillPage {
@@ -433,19 +440,19 @@ export class SpotPaperLedger {
         fee_asset, fee_amount, fee_quote, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(position.id, fill.side, fill.time, fill.update, fill.session, fill.quantity, fill.notional,
           fill.fee.asset, fill.fee.amount, fill.fee.quoteValue, fill.reason);
+      const proof = fill.proof;
       if (this.research) {
-        const proof = fill.proof;
         if (!proof || proof.market.symbol !== position.symbol || !proof.levels.length || proof.levels.length > 12 ||
             !Number.isSafeInteger(proof.bookObservedAt) || proof.bookObservedAt > fill.time || fill.time - proof.bookObservedAt > 2_000) {
           throw new Error("Guarded research fill requires a fresh scoped depth receipt.");
         }
-        db.prepare("INSERT INTO spot_research_fill_receipts VALUES (?, ?)").run(result.lastInsertRowid, JSON.stringify(proof));
       }
+      if (proof) db.prepare("INSERT INTO spot_research_fill_receipts VALUES (?, ?)").run(result.lastInsertRowid, JSON.stringify(proof));
       db.prepare("UPDATE spot_account SET cash = ?, realized = ?, fees = ? WHERE id = 1").run(next.cash, next.realized, next.fees);
       return position;
     });
     this.state = next;
-    if (!isEntry) this.daily = undefined;
+    if (!isEntry) this.daily = this.localDaily = undefined;
     if (open) this.active.set(saved.symbol, saved);
     else {
       this.active.delete(saved.symbol);

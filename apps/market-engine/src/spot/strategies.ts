@@ -17,6 +17,8 @@ export interface SpotStrategy {
   readonly instruments: readonly string[];
   readonly timeframeMs: number;
   readonly indicators: readonly string[];
+  readonly entryRule?: string;
+  readonly continuationRule?: string;
   readonly regimes: readonly SpotFeatures["trend"][];
   readonly risk: { readonly budget: string; readonly stopBps: number; readonly targetBps: number; readonly maxHoldMs: number };
   readonly performance: { readonly source: "research" | "fixture"; readonly samples: number; readonly netAfterCosts: string | null };
@@ -80,6 +82,8 @@ export function createSpotStrategies(): SpotStrategyRegistry {
     id: "spot-trend", name: "Spot trend following", version: "1", family: "trend-following",
     instruments: ["BTC/USDT", "ETH/USDT"], timeframeMs: 1_000,
     indicators: ["sampled mid return", "price range", "spread", "visible quote depth"],
+    entryRule: "Bullish sampled trend, low volatility, adequate visible liquidity, and at least 30 bps sampled return.",
+    continuationRule: "Sampled trend is not bearish and volatility is low.",
     regimes: ["bullish"], risk: { budget: "12", stopBps: 100, targetBps: 180, maxHoldMs: 300_000 },
     performance: { source: "research", samples: 0, netAfterCosts: null },
     enter: (features) => features.trend === "bullish" && features.volatility === "low" &&

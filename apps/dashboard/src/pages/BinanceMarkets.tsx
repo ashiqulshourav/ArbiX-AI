@@ -10,6 +10,7 @@ import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../component
 import { MarketIntelligencePanel } from "./MarketIntelligencePanel";
 import { RegimeSummary, useMarketEvidenceClock } from "./MarketRegimePanel";
 import { display, marketSourceLabel } from "./terminal-format";
+import { OperatorTimestamp } from "../components/operator-time";
 
 const initialQuery: BinanceCatalogueQuery = { search: "", product: "all", eligibility: "all", page: 1 };
 const productLabel = { spot: "Spot", usdm: "USDⓈ-M Futures" } as const;
@@ -91,7 +92,7 @@ export function BinanceMarkets({ catalogueRevision = 0 }: { catalogueRevision?: 
     {!data && !error && <LoadingState label="Loading instruments" />}
     {data && <div>
       <div className="terminal-chart-key">{(["spot", "usdm"] as const).map((product) => <span key={product}>
-        {productLabel[product]} {data.observedAt[product] === null ? "snapshot unavailable" : new Date(data.observedAt[product]).toISOString()}
+        {productLabel[product]} {data.observedAt[product] === null ? "snapshot unavailable" : <OperatorTimestamp at={data.observedAt[product]} />}
       </span>)}</div>
       {data.ignoredRows > 0 && <p>{data.ignoredRows} duplicate or malformed rows omitted.</p>}
       {data.source === "unavailable" ? <p>No offline exchange-information snapshot is available.</p>

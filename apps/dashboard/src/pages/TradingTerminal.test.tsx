@@ -18,9 +18,11 @@ const accountUnavailable = (product: "spot" | "usdm" = "spot") => ({ product, st
 
 it("shows recorded timeline triggers, unavailable evidence and explicit historical filters", async () => {
   const at = Date.UTC(2026, 11, 30, 13);
-  const response = { available: true, dropped: 0, next: null, sessions: [at], rows: [
+  const id = "9db5b4b5-3e5f-4138-af55-ae1567590ee1";
+  const response = { available: true, dropped: 0, next: null, sessions: [at], sessionIdentities: [{ id, startedAt: at, mode: "paper" }],
+    settlements: { limited: false, rows: [{ product: "spot", strategy: "trend-following@1", sampleSize: 1, net: "-0.08", expectancy: "-0.08", drawdown: "0.08" }] }, rows: [
     { key: "spot-1", kind: "exit", at, session: null, instrument: "binance:spot:PUMPUSDT", strategy: "trend-following@1",
-      timeframe: "15m", summary: "hard stop-loss", detail: { price: "0.0034", settledPositionNet: "-0.08" } },
+      timeframe: "15m", exitCategory: "stop-loss", summary: "hard stop-loss", detail: { price: "0.0034", settledPositionNet: "-0.08" } },
     { key: "capture-2", kind: "continuation", at, session: at, instrument: "binance:spot:PUMPUSDT", strategy: "trend-following@1",
       timeframe: "15m", summary: "Continuation evidence unavailable.", detail: null },
   ] };
@@ -28,15 +30,19 @@ it("shows recorded timeline triggers, unavailable evidence and explicit historic
   vi.stubGlobal("fetch", fetcher);
   render(<TradingDecisionTimeline />);
   expect(await screen.findByText("hard stop-loss")).toBeTruthy();
+  expect(screen.getByText("Stop-loss")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Strategy settlements" })).toBeTruthy();
+  expect(screen.getByText("0.08", { exact: true })).toBeTruthy();
+  expect(screen.getAllByTitle("2026-12-30T13:00:00.000Z").every((item) => item.textContent?.includes("07:00:00 PM"))).toBe(true);
   expect(screen.getByText("Recorded evidence unavailable.")).toBeTruthy();
   expect(screen.getByText("Unrecorded")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Instrument"), { target: { value: "PUMPUSDT" } });
   fireEvent.change(screen.getByLabelText("Strategy"), { target: { value: "trend-following" } });
   fireEvent.change(screen.getByLabelText("Timeframe"), { target: { value: "15m" } });
-  fireEvent.change(screen.getByLabelText("Session"), { target: { value: String(at) } });
+  fireEvent.change(screen.getByLabelText("Session"), { target: { value: id } });
   fireEvent.change(screen.getByLabelText("UTC date"), { target: { value: "2026-12-30" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Apply or refresh" })); });
-  expect(fetcher.mock.calls[1]?.[0]).toBe(`/api/terminal/decision-timeline?instrument=PUMPUSDT&strategy=trend-following&timeframe=15m&session=${at}&date=2026-12-30`);
+  expect(fetcher.mock.calls[1]?.[0]).toBe(`/api/terminal/decision-timeline?instrument=PUMPUSDT&strategy=trend-following&timeframe=15m&session=${id}&date=2026-12-30`);
 });
 
 it("distinguishes paper drain, emergency stop and flat-only latch reset", async () => {
@@ -99,8 +105,8 @@ it("shows degraded position connectivity, retry time and REST fallback independe
   vi.stubGlobal("fetch", fetcher);
   open("/");
   expect(await screen.findByText("WebSocket disconnected · Degraded")).toBeTruthy();
-  expect(screen.getByText("1970-01-01 00:00:17")).toBeTruthy();
-  expect(screen.getByText("1970-01-01 00:00:20")).toBeTruthy();
+  expect(screen.getByTitle("1970-01-01T00:00:17.000Z").textContent).toMatch(/06:00:17 AM/);
+  expect(screen.getByTitle("1970-01-01T00:00:20.000Z").textContent).toMatch(/06:00:20 AM/);
   expect(screen.getByText("REST fallback")).toBeTruthy();
   expect(screen.getByText("fresh")).toBeTruthy();
   expect(screen.queryByText("Financial recovery latch active")).toBeNull();
@@ -205,8 +211,8 @@ it("opts into a position management window and decodes the distinct managing pha
   Object.assign(session, { state: "MANAGING_POSITIONS", entries: 1, openPositions: 1, entryCutoffAt: 30_000, managementEndsAt: 930_000 });
   open("/");
   expect(await screen.findByText("POSITION MANAGEMENT")).toBeTruthy();
-  expect(screen.getByText("Entries closed 00:00:30 UTC")).toBeTruthy();
-  expect(screen.getByText("Management deadline 00:15:30 UTC")).toBeTruthy();
+  expect(screen.getByTitle("1970-01-01T00:00:30.000Z").textContent).toMatch(/06:00:30 AM/);
+  expect(screen.getByTitle("1970-01-01T00:15:30.000Z").textContent).toMatch(/06:15:30 AM/);
 });
 
 it("labels the isolated research portfolio and routes only the explicit bounded Start", async () => {
@@ -284,7 +290,7 @@ it("shows read-only Spot paper positions, settled amounts and the selected termi
   expect(within(row).getByText("Spot trend following")).toBeTruthy();
   expect(within(row).getByText("-0.12")).toBeTruthy();
   expect(within(row).getByText("0.02")).toBeTruthy();
-  expect(within(row).getByText("2026-12-22 12:00:00")).toBeTruthy();
+  expect(within(row).getByTitle("2026-12-22T12:00:00.000Z").textContent).toMatch(/06:00:00 PM/);
   expect(within(row).getByText("exit pending").getAttribute("title")).toBe("hard stop-loss");
   expect(screen.getByText("Read-only preview")).toBeTruthy();
   expect(screen.getByText(/Futures inactive/)).toBeTruthy();
@@ -617,10 +623,10 @@ it("shows combined and separate fixture totals and updates through one scheduled
     const projections = () => backend.fetcher.mock.calls.filter(([path]) => path === "/api/terminal");
     expect(projections()).toHaveLength(1);
     backend.setTime(17_000);
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getAllByText("Stale").length).toBeGreaterThan(0);
     backend.setTime(18_000);
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(0);
     expect(projections()).toHaveLength(3);
     backend.hidden.mockReturnValue(true);
@@ -700,15 +706,45 @@ it("displays persisted daily counts, partial-exit net P&L and open exposure", as
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({
     ...terminalFixture(16_000), source: "spot-paper", futures: null,
-    daily: { utcDate: "2026-12-22", total: 3, profitable: 2, losing: 1, realizedNetPnl: "-0.25", winRate: "66.67" },
+    daily: { calendarDate: "2026-12-22", timeZone: "Asia/Dhaka", total: 3, profitable: 2, losing: 1, realizedNetPnl: "-0.25", winRate: "66.67" },
     openSummary: { count: 4, exitPending: 1, exposure: "5.2" },
   })));
   open("/");
-  expect(await screen.findByText(/2026-12-22 UTC/)).toBeTruthy();
+  expect(await screen.findByText(/2026-12-22 Asia\/Dhaka/)).toBeTruthy();
   expect(screen.getByText("-0.25")).toBeTruthy();
   expect(screen.getByText("66.67%")).toBeTruthy();
   expect(screen.getByText("5.20")).toBeTruthy();
   expect(screen.queryByText("DEMO DATA")).toBeNull();
+});
+
+it("persists timezone and hour preferences and sends the reporting zone on the existing terminal read", async () => {
+  const at = Date.UTC(2026, 11, 31, 18, 5);
+  localStorage.removeItem("arbix.operator-time.v1");
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const fetcher = vi.fn(async (path: string, _init?: RequestInit) =>
+    Response.json(path === "/api/terminal" ? terminalFixture(at) : {}));
+  vi.stubGlobal("fetch", fetcher);
+  const requestZone = () => new Headers(fetcher.mock.calls.filter(([path]) => path === "/api/terminal").at(-1)?.[1]?.headers)
+    .get("X-Arbix-Reporting-Timezone");
+  try {
+    const first = open("/settings");
+    const zone = screen.getByRole<HTMLSelectElement>("combobox", { name: "Timezone" });
+    const hours = screen.getByRole<HTMLSelectElement>("combobox", { name: "Time format" });
+    expect(zone.value).toBe("Asia/Dhaka");
+    expect(hours.value).toBe("12");
+    expect((await screen.findByTitle("2026-12-31T18:05:00.000Z")).textContent).toMatch(/12:05:00 AM/);
+    expect(requestZone()).toBe("Asia/Dhaka");
+    fireEvent.change(zone, { target: { value: "system" } });
+    expect(requestZone()).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    fireEvent.change(zone, { target: { value: "UTC" } });
+    fireEvent.change(hours, { target: { value: "24" } });
+    first.unmount();
+    open("/settings");
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Timezone" }).value).toBe("UTC");
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Time format" }).value).toBe("24");
+    expect((await screen.findByTitle("2026-12-31T18:05:00.000Z")).textContent).toMatch(/18:05:00 UTC/);
+    expect(requestZone()).toBe("UTC");
+  } finally { localStorage.removeItem("arbix.operator-time.v1"); }
 });
 
 it("shows Binance Futures traded candles beside a separately labeled market mark", async () => {
@@ -754,7 +790,7 @@ it("downgrades a retained Futures candle and mark snapshot when the shared refre
   await act(async () => { open("/futures"); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "BTCUSDT" })); });
   expect(screen.getByText("Fresh candles")).toBeTruthy();
-  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
   expect(screen.getByText("Stale candles")).toBeTruthy();
   expect(screen.getByText(/Futures mark price 106.75 · Stale/)).toBeTruthy();
   expect(terminal.mock.calls.map(([path]) => path)).toEqual(["/api/terminal?offset=0&product=usdm",

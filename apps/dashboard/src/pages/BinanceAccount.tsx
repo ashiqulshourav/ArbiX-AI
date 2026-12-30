@@ -1,9 +1,9 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TERMINAL_FUTURES_CHART_SYMBOLS, type BinanceAccountSnapshot, type BinanceReadOnlyAccountView,
   type TerminalProduct } from "../../../../packages/shared-types/src/terminal";
 import { diagnoseBinanceAccount, loadBinanceAccount } from "../api";
 import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
-import { formatTime } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 
 const pageSize = 24;
@@ -136,13 +136,13 @@ export function BinanceAccount({ product, slim = false }: { product: TerminalPro
     {error && <ErrorState title="Account request did not complete" message={error} />}
     {view?.connectivity && <div className="account-connectivity-diagnostic">
       <p><strong>Binance API connectivity diagnostic</strong> · {view.connectivity.trigger === "binance-2015" ?
-        "Triggered by Binance code -2015" : "Requested by operator"} · Checked {formatTime(view.connectivity.checkedAt)} UTC</p>
+        "Triggered by Binance code -2015" : "Requested by operator"} · Checked <OperatorTimestamp at={view.connectivity.checkedAt} /></p>
       {view.connectivity.egressIp ? <p>Current public egress IP: <code>{view.connectivity.egressIp}</code></p>
         : <p>Public egress IP unavailable: {view.connectivity.issue}</p>}
       <p><strong>Allowlist and permission warning:</strong> {view.connectivity.warning}</p>
     </div>}
     {state !== "fresh" && <p>{view?.reason ?? (state === "stale" ? "Snapshot expired. Refresh for current balances." : "Binance account snapshot unavailable.")}</p>}
-    {view?.observedAt != null && <p>Observed {formatTime(view.observedAt)} UTC{state === "stale" ? " · Stale snapshot" : ""}</p>}
+    {view?.observedAt != null && <p>Observed <OperatorTimestamp at={view.observedAt} />{state === "stale" ? " · Stale snapshot" : ""}</p>}
     <dl className="portfolio-summary">
       <div><dt>Verified available USDT for allocation</dt><dd>{availableUsdt ?? "Unavailable"}</dd></div>
       {!slim && futures && <>

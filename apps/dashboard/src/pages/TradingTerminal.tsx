@@ -1,3 +1,4 @@
+import { OperatorTimestamp, OperatorTimeSettings, useOperatorTime } from "../components/operator-time";
 import { FuturesCapital, FuturesDataIssues } from "./FuturesCapital";
 import { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
@@ -12,7 +13,7 @@ import { CandleChart } from "./CandleChart";
 import { PaperActivity, PaperEquity, PaperPnl, PaperRisk, PaperWatchlist } from "./PaperEvidence";
 import { NewsEvents, ResearchSection, StrategyDecisions } from "./StrategyResearch";
 import { ShadowPositions } from "./ShadowPositions";
-import { display, formatTime } from "./terminal-format";
+import { activityDate, display } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 import { OperatorSettings } from "./OperatorSettings";
 import { ProductPerformance, PaperFillHistory } from "./ProductWorkspace";
@@ -30,6 +31,7 @@ const intervalLabels = { "1m": "1m", "5m": "5m", "15m": "15m", "1h": "1H",
 
 export function useTerminalProjection(enabled: boolean, offset: number | undefined, chartId: string | undefined,
   interval: TerminalInterval = "1m", chartRevision = 0, product?: TerminalProduct) {
+  const { timeZone } = useOperatorTime();
   const [state, setState] = useState<{
     projection: TerminalProjection | null; chart?: TerminalChart | null; error?: string;
   }>({ projection: null });
@@ -50,7 +52,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
       try {
         const signal = AbortSignal.any([session.signal, AbortSignal.timeout(5_000)]);
         const requestedChart = pendingChart;
-        const next = await loadTerminalProjection(offset, requestedChart, signal, interval, product);
+        const next = await loadTerminalProjection(offset, requestedChart, signal, interval, product, timeZone);
         if (session.signal.aborted) return;
         const active = next.session && ["PREFLIGHT", "RUNNING", "MANAGING_POSITIONS", "DRAINING"].includes(next.session.state) ||
           next.spotControl && next.spotControl.mode !== "stopped" || next.futuresControl && next.futuresControl.mode !== "stopped";
@@ -88,7 +90,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener(paperControlChanged, onControl);
     };
-  }, [enabled, offset, chartId, interval, chartRevision, product]);
+  }, [enabled, offset, chartId, interval, chartRevision, product, timeZone]);
 
   return state;
 }
@@ -130,7 +132,7 @@ function HomeActivity({ projection, stale }: { projection: TerminalProjection; s
   const daily = projection.daily;
   const open = projection.openSummary;
   return <SectionCard title="Today's paper activity"
-    subtitle={daily ? `${daily.utcDate} UTC · One trade per closed position · Realized net includes partial exits` : "Persisted trading statistics unavailable"}
+    subtitle={daily ? `${activityDate(daily)} · One trade per closed position · Realized net includes partial exits` : "Persisted trading statistics unavailable"}
     action={<Link to="/performance">View performance{stale ? " · Stale snapshot" : ""}</Link>}>
     <dl className="terminal-account">
       <div><dt>Total trades</dt><dd>{daily?.total ?? "Unavailable"}</dd></div>
@@ -153,7 +155,7 @@ const ROW_HEIGHT = 44;
 const WINDOW_ROWS = 12;
 const positionColumns = ["Instrument", "Side", "Entry", "Current / mark", "Quantity", "Exposure", "Est. unrealized", "Stop-loss", "Take-profit"];
 const demoColumns = [...positionColumns, "Liquidation", "Freshness"];
-const paperColumns = [...positionColumns, "Basis / initial margin", "Settled P&L", "Fees (USDT)", "Strategy", "Status", "Entry time (UTC)", "Exit time (UTC)"];
+const paperColumns = [...positionColumns, "Basis / initial margin", "Settled P&L", "Fees (USDT)", "Strategy", "Status", "Entry time", "Exit time"];
 
 function PositionTable({ rows, total, offset, chartId, select, paper }: {
   rows: readonly TerminalPosition[]; total: number; offset: number; chartId?: string; select: (id: string) => void; paper: boolean;
@@ -187,8 +189,8 @@ function PositionTable({ rows, total, offset, chartId, select, paper }: {
               <div role="cell">{display(position.paper.fees)}</div>
               <div role="cell">{position.paper.strategy}</div>
               <div role="cell" title={position.paper.detail ?? undefined}>{position.paper.state}</div>
-              <div role="cell">{formatTime(position.paper.enteredAt)}</div>
-              <div role="cell">{formatTime(position.paper.exitedAt)}</div>
+              <div role="cell"><OperatorTimestamp at={position.paper.enteredAt} /></div>
+              <div role="cell"><OperatorTimestamp at={position.paper.exitedAt} /></div>
             </> : <>
               <div role="cell">{position.product === "spot" ? "—" : display(position.liquidationPrice)}</div>
               <div role="cell">{markLabel[position.freshness]}</div>
@@ -224,10 +226,10 @@ function PositionDetails({ position, stale }: { position: TerminalPosition; stal
         {guidance.target !== null && <><br />Proposed target {display(guidance.target)}</>}
       </> : "Current evidence unavailable"}</dd></div>}
       <div><dt>Strategy</dt><dd>{paper?.strategy ?? details?.strategy ?? "Unavailable"}</dd></div>
-      <div><dt>Entered (UTC)</dt><dd>{formatTime(paper?.enteredAt ?? details?.enteredAt ?? null)}</dd></div>
+      <div><dt>Entered</dt><dd><OperatorTimestamp at={paper?.enteredAt ?? details?.enteredAt ?? null} /></dd></div>
       {paper && <>
         <div><dt>Status</dt><dd>{paper.state}</dd></div>
-        <div><dt>Exited (UTC)</dt><dd>{formatTime(paper.exitedAt)}</dd></div>
+        <div><dt>Exited</dt><dd><OperatorTimestamp at={paper.exitedAt} /></dd></div>
       </>}
       {position.product === "usdm" && <>
         <div><dt>Leverage</dt><dd>{details?.leverage ? `${details.leverage}×` : "Unavailable"}</dd></div>
@@ -247,9 +249,9 @@ export function ProtectionConnectivity({ control, stale }: {
     {control.protectionConnectivity.map((row) => <dl className="terminal-account" key={row.symbol}>
       <div><dt>{row.symbol}</dt><dd>{stale ? "Status stale" : row.connection === "rest" ? "Public REST" : `WebSocket ${row.connection}`}
         {!stale && row.degraded && " · Degraded"}</dd></div>
-      <div><dt>Last fresh observation (UTC)</dt><dd>{formatTime(row.lastFreshAt)}</dd></div>
+      <div><dt>Last fresh observation</dt><dd><OperatorTimestamp at={row.lastFreshAt} /></dd></div>
       <div><dt>Retries</dt><dd>{row.retries}</dd></div>
-      <div><dt>Next retry (UTC)</dt><dd>{stale ? "Unavailable" : formatTime(row.nextRetryAt)}</dd></div>
+      <div><dt>Next retry</dt><dd>{stale ? "Unavailable" : <OperatorTimestamp at={row.nextRetryAt} />}</dd></div>
       <div><dt>{row.connection === "rest" ? "Position REST" : "REST fallback"}</dt><dd>{stale ? "Unavailable" : row.fallback}</dd></div>
     </dl>)}
   </SectionCard>;
@@ -337,7 +339,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       <div className="terminal-title">
         <div><p>BINANCE / SPOT + USDⓈ-M</p><h1>{sectionTitles[section]}</h1></div>
         {projection && <span>{projection.session?.experimental ? "Isolated guarded research ledgers" : projection.session?.research ? "Guarded research ledger" : projection.shadowPositions ? "Shadow workspace" :
-          demo ? "Demo" : "Paper ledger"} · {new Date(projection.asOf).toISOString().slice(11, 19)} UTC</span>}
+          demo ? "Demo" : "Paper ledger"} · <OperatorTimestamp at={projection.asOf} style="clock" /></span>}
       </div>
       {projection?.session?.research && <p>{projection.session.research.integrated ? "Spot and Futures · Isolated 20 USDT per product" : "BTC/USDT · Breakout v1 · Isolated 20 USDT simulated capital"} · {projection.session.research.closed} {projection.session.research.integrated ? "guarded Spot closes · Spot net" : "guarded research closes · Net"} <PaperPnl value={projection.session.research.net} /> USDT · Independent review required for approval credit</p>}
       {projection?.shadowPositions && positions && <>
@@ -356,7 +358,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
       {projection && section === "performance" && <>
         <Portfolio projection={projection} stale={!!error} />
-        {isPaper && <SectionCard title="Paper exits by reason" subtitle={projection.daily ? `${projection.daily.utcDate} UTC · Net P&L of positions closed today` : undefined}>
+        {isPaper && <SectionCard title="Paper exits by reason" subtitle={projection.daily ? `${activityDate(projection.daily)} · Net P&L of positions closed today` : undefined}>
           {projection.daily?.exits?.length ? <dl className="terminal-account">
             {projection.daily.exits.map((row) => <div key={row.category}><dt>{exitLabels[row.category]}</dt>
               <dd>{row.closed} closed · <PaperPnl value={row.net} /> USDT</dd></div>)}
@@ -446,7 +448,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
       </SectionCard>)}
       {section === "settings" && <><SectionCard title="Appearance" subtitle="Stored on this browser">
         <button type="button" className="refresh-button" onClick={toggleTheme}>{light ? "Switch to dark mode" : "Switch to light mode"}</button>
-      </SectionCard><SectionCard title="Operating profile">
+      </SectionCard><SectionCard title="Date and time" subtitle="Stored on this browser"><OperatorTimeSettings /></SectionCard>
+      <SectionCard title="Operating profile">
         <p>{demo ? "Read-only demo" : "Paper trading"} · Live trading locked</p>
         <p>Spot automation {projection?.spotControl?.automation ? "opted in" : "off"} · Futures automation {projection?.futuresControl?.automation ? "opted in" : "off"}</p>
       </SectionCard><OperatorSettings session={projection?.session} stale={!!error} /></>}

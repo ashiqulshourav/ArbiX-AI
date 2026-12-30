@@ -538,6 +538,7 @@ function decodeMetrics(value: unknown): ResearchMetrics {
 function decodeResearchRun(value: unknown): ResearchRun {
   const row = requireRecord(value, "research run");
   return { id: requireCount(row.id, "run ID"), instrumentId: researchInstrument(row.instrumentId),
+    ...(row.sessionId !== undefined && { sessionId: requireNonEmptyString(row.sessionId, "replay session identity") }),
     interval: requireOneOf(row.interval, TERMINAL_INTERVALS, "replay interval"), source: requireOneOf(row.source, ["recorded", "fixture"] as const, "dataset provenance"),
     strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"), version: requireString(row.version, "strategy version"),
     datasetId: requireNonEmptyString(row.datasetId, "dataset ID"), fingerprint: requireNonEmptyString(row.fingerprint, "dataset fingerprint"),
@@ -653,6 +654,7 @@ function decodeShadowPosition(value: unknown): ShadowPosition {
 function decodeShadow(value: unknown): ShadowResearchView {
   const row = requireRecord(value, "shadow research");
   return {
+    ...(row.sessionId !== undefined && { sessionId: requireNonEmptyString(row.sessionId, "shadow session identity") }),
     state: requireOneOf(row.state, ["idle", "running", "stopping", "stopped", "failed"] as const, "shadow state"),
     startedAt: allowNull(row.startedAt, requireTimestamp, "shadow start time"),
     endsAt: allowNull(row.endsAt, requireTimestamp, "shadow end time"),
@@ -753,6 +755,8 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
           confirmedAt: requireTimestamp(level.confirmedAt, "level confirmation") };
       }) }),
       ...(derivatives && { derivatives: { markPrice: requirePositiveNumericString(derivatives.markPrice, "Futures mark"),
+        ...(derivatives.indexPrice !== undefined && { indexPrice: requirePositiveNumericString(derivatives.indexPrice, "Futures index") }),
+        ...(derivatives.basisBps !== undefined && { basisBps: requireNumericString(derivatives.basisBps, "Futures mark–index basis") }),
         fundingRate: requireNumericString(derivatives.fundingRate, "indicative Futures funding rate"),
         nextFundingAt: requireTimestamp(derivatives.nextFundingAt, "next funding time"),
         openInterest: requireNonNegativeNumericString(derivatives.openInterest, "open interest"),
@@ -882,7 +886,10 @@ function decodeDaily(input: unknown): TerminalDailyActivity {
   const daily = requireRecord(input, "daily activity");
   const exits = daily.exits;
   if (exits !== undefined && (!Array.isArray(exits) || exits.length > PAPER_EXIT_CATEGORIES.length)) throw new Error("Invalid paper exit breakdown.");
-  return { utcDate: requireNonEmptyString(daily.utcDate, "activity date"), total: requireCount(daily.total, "closed trades"),
+  const date = daily.calendarDate === undefined ? { utcDate: requireNonEmptyString(daily.utcDate, "UTC activity date") } :
+    { calendarDate: requireNonEmptyString(daily.calendarDate, "local activity date"),
+      timeZone: requireNonEmptyString(daily.timeZone, "reporting timezone") };
+  return { ...date, total: requireCount(daily.total, "closed trades"),
     profitable: requireCount(daily.profitable, "profitable trades"), losing: requireCount(daily.losing, "losing trades"),
     realizedNetPnl: requireNumericString(daily.realizedNetPnl, "daily realized P&L"),
     winRate: allowNull(daily.winRate, requireNonNegativeNumericString, "win rate"),
@@ -1077,13 +1084,17 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
 }
 
 export function loadTerminalProjection(offset: number | undefined, chartId: string | undefined, signal: AbortSignal, interval?: TerminalInterval,
-  product?: TerminalProduct) {
+  product?: TerminalProduct, timeZone = "UTC") {
   const query = new URLSearchParams();
   if (offset !== undefined) query.set("offset", String(offset));
   if (chartId !== undefined) query.set("chart", chartId);
   if (chartId !== undefined && interval !== undefined) query.set("interval", interval);
   if (product !== undefined) query.set("product", product);
-  return getApiJson(`/terminal${query.size ? `?${query}` : ""}`, decodeTerminalProjection, signal);
+  return getApiJson(`/terminal${query.size ? `?${query}` : ""}`, decodeTerminalProjection, signal, (url, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set("X-Arbix-Reporting-Timezone", timeZone);
+    return fetch(url, { ...init, headers });
+  });
 }
 
 export function loadPaperFills(product: TerminalProduct, offset: number, signal: AbortSignal): Promise<TerminalPaperFillPage | null> {
@@ -1252,13 +1263,29 @@ export async function loadTradingDecisions(filters: URLSearchParams, signal: Abo
   const response = await fetch(`${API_BASE}/terminal/decision-timeline?${filters}`, { signal });
   const page = requireRecord(await response.json(), "trading decision timeline");
   if (!response.ok) throw new Error(requireString(page.error, "timeline error"));
+  const settlements = page.settlements === undefined ? undefined : requireRecord(page.settlements, "strategy settlements");
   return { available: requireBoolean(page.available, "timeline availability"), dropped: requireCount(page.dropped, "missing observations"),
     sessions: researchList(page.sessions, 32).map((value) => requireTimestamp(value, "session start")),
+    ...(page.sessionIdentities !== undefined && { sessionIdentities: researchList(page.sessionIdentities, 32).map((value) => {
+      const item = requireRecord(value, "timeline session");
+      return { id: requireNonEmptyString(item.id, "session identity"), startedAt: requireTimestamp(item.startedAt, "session start"),
+        mode: requireOneOf(item.mode, ["paper", "guarded-research", "recovery"] as const, "session type") };
+    }) }),
+    ...(settlements && { settlements: { limited: requireBoolean(settlements.limited, "settlement sample limit"),
+      rows: researchList(settlements.rows, 1024).map((value) => {
+        const item = requireRecord(value, "strategy settlement");
+        return { product: requireOneOf(item.product, ["spot", "usdm"] as const, "product"),
+          strategy: allowNull(item.strategy, requireString, "strategy"), sampleSize: requireCount(item.sampleSize, "closed trades"),
+          net: requireNumericString(item.net, "net P&L"), expectancy: requireNumericString(item.expectancy, "expectancy"),
+          drawdown: requireNumericString(item.drawdown, "settled drawdown") };
+      }) } }),
     next: allowNull(page.next, requireNonEmptyString, "next timeline page"),
     rows: researchList(page.rows, 24).map((value) => {
       const row = requireRecord(value, "decision timeline row");
       return { key: requireNonEmptyString(row.key, "decision row key"), kind: requireOneOf(row.kind, TRADING_DECISION_KINDS, "decision type"),
         at: requireTimestamp(row.at, "decision time"), session: allowNull(row.session, requireTimestamp, "session time"),
+        ...(row.sessionId !== undefined && { sessionId: allowNull(row.sessionId, requireNonEmptyString, "session identity") }),
+        ...(row.exitCategory !== undefined && { exitCategory: requireOneOf(row.exitCategory, PAPER_EXIT_CATEGORIES, "exit category") }),
         instrument: allowNull(row.instrument, requireString, "instrument"), strategy: allowNull(row.strategy, requireString, "strategy"),
         timeframe: row.timeframe === null ? null : requireOneOf(row.timeframe, TERMINAL_INTERVALS, "decision timeframe"),
         summary: requireNonEmptyString(row.summary, "decision summary"), detail: row.detail };

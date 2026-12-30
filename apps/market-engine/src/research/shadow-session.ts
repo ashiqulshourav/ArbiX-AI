@@ -1,4 +1,5 @@
 import { mkdir, readdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Decimal } from "decimal.js";
@@ -18,6 +19,7 @@ type Rules = ReturnType<typeof researchRules>;
 type SessionState = Omit<ShadowResearchView, "results">;
 type RecordBar = TerminalCandle & {
   availableAt: number; metadataAt: number; sessionStartedAt: number; sessionEndsAt: number;
+  sessionId?: string;
   newSession?: true; entriesBlocked?: true; warmup?: TerminalCandle[];
   execution?: ShadowExecutionRules;
   book: { observedAt: number; availableAt: number; updateId: number; bids: string[][]; asks: string[][] };
@@ -73,6 +75,9 @@ export function restoredTape(value: unknown, symbol: string): Tape {
     const metadataAt = integer(bar.metadataAt, 1, available);
     const start = integer(bar.sessionStartedAt, 1, metadataAt);
     const end = integer(bar.sessionEndsAt, available + 1, start + SHADOW_SESSION_MAX_MINUTES * minutes);
+    if (bar.sessionId !== undefined && (typeof bar.sessionId !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(bar.sessionId))) {
+      throw new Error("Invalid saved shadow session identity.");
+    }
     if (end - start < minutes) throw new Error("Invalid saved shadow session duration.");
     if (available - metadataAt >= MARKET_METADATA_MAX_AGE_MS) throw new Error("Saved shadow observation uses expired rules.");
     return bar as unknown as RecordBar;
@@ -152,19 +157,27 @@ export class ShadowResearchSession {
     const controller = this.controller = new AbortController();
     const start = this.clock();
     const endsAt = start + duration;
-    this.status = { state: "running", startedAt: start, endsAt, attempts: 0, saved: 0, message: "Checking rules and liquidity.",
+    const sessionId = randomUUID();
+    const folder = join(this.folder, "sessions");
+    const save = (state: SessionState) => replaceResearchFile(join(folder, `${sessionId}.json`), { version: 1, ...state }, 16_384);
+    this.status = { state: "running", sessionId, startedAt: start, endsAt, attempts: 0, saved: 0, message: "Checking rules and liquidity.",
       instruments: symbols.map((symbol) => ({ symbol, reason: null })) };
     const elapsed = new Error("Window complete.");
     const deadline = setTimeout(() => controller.abort(elapsed), duration);
-    this.pending = this.run(symbols, start, endsAt, controller.signal).then(() => {
-      this.status = { ...this.status, state: "stopped", message: "Window complete. Saved positions can resume on the next Start." };
-    }).catch((error: unknown) => {
-      this.status = controller.signal.aborted
+    this.pending = (async () => {
+      await mkdir(folder, { recursive: true });
+      await save(this.status);
+      controller.signal.throwIfAborted();
+      await this.run(symbols, start, endsAt, controller.signal);
+    })().then((): SessionState => ({ ...this.status, state: "stopped", message: "Window complete. Saved positions can resume on the next Start." }))
+      .catch((error: unknown): SessionState => controller.signal.aborted
         ? { ...this.status, state: "stopped", message: controller.signal.reason === elapsed
           ? "Window complete. Saved positions can resume on the next Start."
           : "Capture stopped. Saved positions can resume on the next Start." }
-        : { ...this.status, state: "failed", message: error instanceof Error ? error.message : "Shadow research failed." };
-    }).finally(() => { clearTimeout(deadline); this.pending = undefined; this.controller = undefined; });
+        : { ...this.status, state: "failed", message: error instanceof Error ? error.message : "Shadow research failed." })
+      .then(async (state) => { await save(state); this.status = state; })
+      .catch(() => { this.status = { ...this.status, state: "failed", message: "Shadow session receipt could not be saved." }; })
+      .finally(() => { clearTimeout(deadline); this.pending = undefined; this.controller = undefined; });
   }
 
   async stop(): Promise<void> {
@@ -248,7 +261,7 @@ export class ShadowResearchSession {
     while (first > 0 && prior![first - 1]!.closeTime + 1 === (prior![first]?.time ?? candle.time)) first--;
     const warmup = prior?.slice(first);
     const levels = (side: typeof book.bids) => side.map(({price, quantity}) => [price, quantity]);
-    return { ...candle, metadataAt, availableAt, sessionStartedAt, sessionEndsAt,
+    return { ...candle, metadataAt, availableAt, sessionStartedAt, sessionEndsAt, sessionId: this.status.sessionId,
       ...(newSession && { newSession: true }), ...(warmup && { warmup }),
       book: { observedAt: book.observedAt, availableAt, updateId: book.updateId, bids: levels(book.bids), asks: levels(book.asks) } };
   }

@@ -2,6 +2,16 @@
 
 The Binance-only terminal exposes **Markets**, **Strategies**, **News**, **Backtesting** and **Performance** on the existing loopback origin. Home shows a small subset of those decisions, affected instruments and run summaries. Indicators, SMC and position charts continue to use the shared market-data path. Results from recorded inputs are simulations. Results from fixtures carry **DEMO DATA**. Strategy evaluation has offline evidence. Market-wide coverage, public publisher availability, fill-model accuracy and supervised paper performance still require independent evidence.
 
+## Frozen held-out validation snapshot
+
+Use the saved December 31 depth-backed snapshot for an offline evidence review. The existing validation loader reads it from the following local setting.
+
+```powershell
+$env:ARBIX_RESEARCH_VALIDATION_PATH = (Resolve-Path 'tmp/timeline-held-out-20261231/validation-index.json').Path
+```
+
+The snapshot captures every predeclared historical window from `tmp/guarded-spot-holdout-20261223`. It records file hashes and keeps historical replay and shadow results separate. It includes 13 historical windows across BTC, ETH, SOL and XRP Spot at 1m. The largest held-out group is six closes. Keep approval review and its existing sample thresholds independent. Configured replays write a UUID receipt beside the research manifest in `replay-sessions`. Shadow records its session receipts under the shadow folder's `sessions` directory and tags new tape rows with the same ID. Saved tapes and reports retain their original provenance.
+
 ## Run a Development research session
 
 1. Close any existing session using its original launcher. Verify the dashboard bundle against this checkout using the central runbook. Use the same launcher and port `5173`. Use `-Preview` for read-only demo inspection. Preview disables research actions and skips the research manifest. [Canonical launcher](CENTRAL_APPLICATION_RUNBOOK.md)

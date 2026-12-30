@@ -1,7 +1,8 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import type { ConfirmedLiquiditySweep, MarketStructure, PendingStructureBreak, StructureEvent,
   UnconfirmedLiquiditySweep } from "../../../../packages/shared-types/src/market-structure";
 import { StatusBadge } from "../components/ui";
-import { display, formatTime, marketSourceLabel } from "./terminal-format";
+import { display, marketSourceLabel } from "./terminal-format";
 
 export function structureEventLabel(event: StructureEvent | PendingStructureBreak) {
   if ("direction" in event) return `${event.direction === "bullish" ? "Bullish" : "Bearish"} ${event.kind}`;
@@ -25,17 +26,17 @@ export function MarketStructurePanel({ value, expired }: { value: MarketStructur
       <StatusBadge tone={status === "ready" ? "teal" : "warning"}>{marketSourceLabel[value.source]} · {expired ? "stale" : value.freshness}</StatusBadge>
       <span>{value.interval} · {statusLabel[status]}</span>
       <span>Direction {expired ? "Unavailable" : value.direction ?? "Unavailable"}</span>
-      {value.closedThrough !== null && <span>Closed through {formatTime(value.closedThrough)} UTC</span>}
+      {value.closedThrough !== null && <span>Closed through <OperatorTimestamp at={value.closedThrough} /></span>}
     </div>
     {events.length > 0 && <ol className="terminal-structure-events" aria-label="Recent confirmed structure events">
       {events.map((event) => <li key={`${event.kind}:${event.eventTime}:${event.price}`}>
-        <strong>{structureEventLabel(event)}</strong> {display(event.price)} · {formatTime(event.eventTime)} UTC
-        <small>Confirmed {formatTime(event.confirmedAt)} UTC</small>
+        <strong>{structureEventLabel(event)}</strong> {display(event.price)} · <OperatorTimestamp at={event.eventTime} />
+        <small>Confirmed <OperatorTimestamp at={event.confirmedAt} /></small>
       </li>)}
     </ol>}
     {!expired && value.pending.map((event) => <p key={event.direction}>
       Unconfirmed {structureEventLabel(event)} · {event.closedCount}/{value.settings.breakCloses} closes beyond {display(event.reference.price)}
-      {" · "}{formatTime(event.eventTime)} UTC
+      {" · "}<OperatorTimestamp at={event.eventTime} />
     </p>)}
     {!events.length && status === "ready" && <p>No confirmed events in the current candle window.</p>}
   </section>;
@@ -72,7 +73,7 @@ export function LiquiditySweepPanel({ value, expired }: { value: MarketStructure
       {events.map((event) => <li key={`${event.side}:${event.eventTime}`}>
         <strong>{liquiditySweepLabel(event.side)}</strong> · Level {event.reference.price}
         <small>Penetration {event.penetration} ({event.penetrationBps} bps)</small>
-        <small>Candle {formatTime(event.eventTime)} UTC · Confirmed {formatTime(event.confirmedAt)} UTC</small>
+        <small>Candle <OperatorTimestamp at={event.eventTime} /> · Confirmed <OperatorTimestamp at={event.confirmedAt} /></small>
         <small>Volume {event.volume.actual} · Baseline {event.volume.baseline} ({event.volume.samples} bars)
           · {event.volume.relative === null ? "Relative volume unavailable" : `${event.volume.relative}× relative volume`}</small>
       </li>)}
@@ -82,7 +83,7 @@ export function LiquiditySweepPanel({ value, expired }: { value: MarketStructure
       <ul className="terminal-structure-events">
         {candidates.map((event) => <li key={`${event.side}:${event.eventTime}`}>
           <strong>{event.status === "provisional" ? "Provisional" : "Rejected"} {event.side} sweep</strong>
-          <small>{sweepReason[event.reason]} · Level {event.reference.price} · {formatTime(event.eventTime)} UTC</small>
+          <small>{sweepReason[event.reason]} · Level {event.reference.price} · <OperatorTimestamp at={event.eventTime} /></small>
         </li>)}
       </ul>
     </details>}

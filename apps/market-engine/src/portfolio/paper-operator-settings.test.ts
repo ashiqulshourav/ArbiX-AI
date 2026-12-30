@@ -67,7 +67,41 @@ it("preserves UTC reporting across month rollover and preview denies paper polic
     expect(spot.positions.rows.length).toBeGreaterThan(0);
     expect(spot.positions.rows.every((row: { product: string }) => row.product === "spot")).toBe(true);
     expect(spot.daily).toBeNull();
+    const local = await app.inject({ url: "/terminal?product=spot", headers: { "x-arbix-reporting-timezone": "Asia/Dhaka" } });
+    expect(local.statusCode).toBe(200);
+    expect(local.json().daily).toBeNull();
+    expect((await app.inject({ url: "/terminal", headers: { "x-arbix-reporting-timezone": "Mars/Trading" } })).statusCode).toBe(400);
   } finally { await app.close(); }
+});
+
+it("groups actual receipts and closes by reporting day and month while the default risk calendar stays UTC", () => {
+  const boundary = Date.UTC(2026, 11, 31, 18);
+  const now = boundary + 1_800_000;
+  const read: Parameters<typeof paperPerformance>[1] = (start, end, record) => {
+    for (const [at, amount, closed, reason] of [
+      [boundary - 1, "-0.2"],
+      [boundary, "-0.3", "-0.5", "hard stop-loss"],
+      [now, "0.1"],
+    ] as const) {
+      if (start <= at && at < end) record(at, amount, closed, reason);
+    }
+  };
+  const local = paperPerformance(now, read, "Asia/Dhaka");
+  expect(local.monthlyRealized).toBe("-0.2");
+  expect(local.days).toMatchObject([
+    { calendarDate: "2027-01-01", timeZone: "Asia/Dhaka", realizedNetPnl: "-0.2", losing: 1,
+      exits: [{ category: "stop-loss", closed: 1, net: "-0.5" }] },
+    { calendarDate: "2026-12-31", realizedNetPnl: "-0.2", total: 0 },
+  ]);
+  expect(paperPerformance(now, read)).toMatchObject({ monthlyRealized: "-0.4",
+    days: [{ utcDate: "2026-12-31", realizedNetPnl: "-0.4", losing: 1 }] });
+  const afterDst = Date.UTC(2026, 2, 9, 4);
+  expect(paperPerformance(afterDst, (_start, _end, record) => {
+    record(afterDst - 1, "-0.1");
+    record(afterDst, "0.2");
+  }, "America/New_York").days).toMatchObject([
+    { calendarDate: "2026-03-09", realizedNetPnl: "0.2" }, { calendarDate: "2026-03-08", realizedNetPnl: "-0.1" },
+  ]);
 });
 
 it("requires verified available Binance USDT for new planning allocations and keeps paper caps and prior revisions separate", () => {

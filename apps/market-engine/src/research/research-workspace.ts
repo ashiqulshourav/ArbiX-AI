@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { Decimal } from "decimal.js";
 import { RESEARCH_STRATEGIES, TERMINAL_INTERVALS, type BinanceInstrumentId, type MarketIntelligence,
   type ResearchRun, type ResearchSignal, type ResearchStrategyId, type ResearchWorkspaceView, type TerminalInterval, type TerminalPosition } from "@arbix/shared-types";
@@ -8,9 +10,9 @@ import { futuresFeeIdentity, usableFuturesFee, type FuturesFeeResolver } from ".
 import { backtest } from "./backtest.js";
 import { NewsEvidence, parseNewsSources, type NewsSource } from "./news-evidence.js";
 import { parseReplayDatasets, type ReplayDataset } from "./replay-input.js";
-import { amount, instrument, integer, limited, object, readResearchFile, text } from "./research-input.js";
+import { amount, instrument, integer, limited, object, readResearchFile, replaceResearchFile, text } from "./research-input.js";
 import { invalidatesNews, relevantNews, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
-import { continueStrategy, evaluateStrategy, researchStrategies, strategyDefinition } from "./strategies.js";
+import { continuationCheck, evaluateStrategy, researchStrategies, strategyDefinition } from "./strategies.js";
 import type { loadValidation } from "./validation-progress.js";
 import type { ShadowResearchSession } from "./shadow-session.js";
 import { guardedSpotScope } from "./guarded-spot-profile.js";
@@ -23,6 +25,17 @@ import type { MarketCandles } from "@arbix/shared-types";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
 type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail"> & Partial<Pick<BinanceMarketIntelligence, "strategyContext">>;
+
+function captureSmc(detail: MarketIntelligence, frame: StrategyFrame) {
+  const value = detail.structure;
+  if (!value || value.id !== frame.id || value.interval !== frame.interval || value.freshness !== "fresh" ||
+      value.closedThrough !== frame.confirmedAt - 1 || value.expiresAt === null || value.expiresAt <= frame.at) return null;
+  return { direction: value.direction, closedThrough: value.closedThrough,
+    structureEvents: value.events.filter((event) => event.confirmedAt <= frame.at).slice(-4),
+    sweeps: value.sweeps?.confirmed.filter((event) => event.confirmedAt <= frame.at).slice(-2) ?? [],
+    zones: value.zones?.zones.filter((zone) => zone.status === "active" && zone.confirmedAt <= frame.at).slice(0, 6) ?? [],
+    range: value.zones?.range && value.zones.range.confirmedAt <= frame.at ? value.zones.range : null };
+}
 type Approval = { id: BinanceInstrumentId; strategy: ResearchStrategyId; interval: TerminalInterval; expiresAt: number;
   evidence: string; paperTrades: number; paperNet: string };
 type PaperReview = Pick<Approval, "id" | "strategy" | "paperTrades" | "paperNet" | "evidence">;
@@ -77,7 +90,7 @@ export async function researchConfiguration(path: string | undefined, enabled: b
   const suppliedNews = limited(row.newsSources ?? [], 32, object);
   const news = parseNewsSources([...globalNewsSources(row.globalNews), ...suppliedNews]);
   const dataset = row.datasetFile === undefined ? [] : parseReplayDatasets(await readResearchFile(text(row.datasetFile, 1000), 12 * 1024 * 1024));
-  return { news, dataset, approvals: limited(row.spotApprovals ?? [], 24, parseApproval),
+  return { news, dataset, replayReceipts: join(dirname(resolve(path)), "replay-sessions"), approvals: limited(row.spotApprovals ?? [], 24, parseApproval),
     paperReviews: parsePaperReviews(row.spotPaperReviews ?? []), allowRemoteNews: row.allowRemoteNews === true,
     refreshNewsOnScreen: row.refreshNewsOnScreen === true && news.length > 0 };
 }
@@ -97,11 +110,13 @@ interface Settings {
   catalogue: Catalogue;
   news?: readonly NewsSource[];
   dataset?: readonly ReplayDataset[];
+  replayReceipts?: string;
   approvals?: readonly Approval[];
   approvalProjection?: readonly Approval[] | null;
   paperReviews?: readonly PaperReview[];
   validation?: Awaited<ReturnType<typeof loadValidation>>;
   shadow?: ShadowResearchSession;
+  timeline?: (items: readonly PaperDecisionCapture[]) => void;
   guardedSpot?: boolean;
   guardedIntegrated?: ReadonlySet<BinanceInstrumentId>;
   guardedOpenPositions?: () => readonly BinanceInstrumentId[];
@@ -124,6 +139,8 @@ export class ResearchWorkspace {
   private readonly news;
   private readonly clock;
   private readonly frames = new Map<string, StrategyFrame>();
+  private readonly frameEvidence = new Map<string, { timeframes: readonly PriceActionEvidence[]; bookAt: number | null;
+    structure: ReturnType<typeof structureContext>; smc: ReturnType<typeof captureSmc>; derivatives: MarketIntelligence["derivatives"] }>();
   private readonly results: ResearchRun[] = [];
   private readonly signals = new Map<string, ResearchSignal>();
   private latestScreen: ResearchWorkspaceView["screen"] = null;
@@ -184,9 +201,13 @@ export class ResearchWorkspace {
     const key = `${detail.id}/${detail.series.interval}`;
     if (forScreen) {
       this.frames.delete(key);
+      this.frameEvidence.delete(key);
       if (frame && detail.series.source !== "demo") {
         this.frames.set(key, frame);
-        if (this.frames.size > windowLimit) this.frames.delete(this.frames.keys().next().value!);
+        this.frameEvidence.set(key, { timeframes: evidence.slice(0, 6), bookAt: detail.book.observedAt, structure: context,
+          smc: captureSmc(detail, frame),
+          derivatives: detail.derivatives && detail.derivatives.observedAt <= at && at - detail.derivatives.observedAt < 60_000 ? detail.derivatives : undefined });
+        if (this.frames.size > windowLimit) this.removeOldestFrame();
       }
     }
     const results = [...this.results].reverse();
@@ -247,6 +268,25 @@ export class ResearchWorkspace {
       this.news.forDecision(id, at) : this.news.history(), id, at) } : null;
   }
 
+  private removeOldestFrame() {
+    const key = this.frames.keys().next().value!;
+    this.frames.delete(key);
+    this.frameEvidence.delete(key);
+  }
+
+  entryEvidence(id: BinanceInstrumentId, interval: TerminalInterval, at: number, confirmedAt?: number) {
+    const frame = this.current(id, at, interval);
+    if (!frame || confirmedAt !== undefined && confirmedAt !== frame.confirmedAt) return null;
+    const { news, ...technical } = frame;
+    const context = this.frameEvidence.get(`${id}/${interval}`);
+    return { technical, timeframes: context?.timeframes ?? [], structure: context?.structure ?? [],
+      frameObservedAt: this.frames.get(`${id}/${interval}`)?.at ?? null, smc: context?.smc ?? null,
+      bookAt: context?.bookAt ?? null, derivatives: context?.derivatives ?? null,
+      news: news.map(({ id: eventId, title, source, url, publishedAt, availableAt, relevance, provenance, sentiment, uncertainty, reactions }) =>
+        ({ id: eventId, title, source, url, publishedAt, availableAt, relevance, provenance, sentiment, uncertainty,
+          reactions: reactions?.filter((item) => item.instrumentId === id && item.sampledAt <= at) })) };
+  }
+
   positionGuidance(position: TerminalPosition, at: number): TerminalPosition {
     const { instrumentId } = position;
     const frame = this.frames.get(`${instrumentId}/${this.settings.continuous?.experimental ? "15m" : "1m"}`) ?? null;
@@ -256,7 +296,7 @@ export class ResearchWorkspace {
   }
 
   approvedSpot(id: BinanceInstrumentId, at: number): { id: BinanceInstrumentId; interval: TerminalInterval; strategy: import("@arbix/shared-types").ResearchStrategyId;
-    expiresAt: number; evidence: string; price: string; confirmedAt: number; structuralStop?: string }[] {
+    expiresAt: number; evidence: string; price: string; confirmedAt: number; structuralStop?: string; reason?: string }[] {
     if (!this.hasSpotApproval(id, at)) return [];
     return (this.settings.approvals ?? []).flatMap((approval) => {
       if (approval.id !== id || approval.expiresAt <= at || this.settings.strategyAllowed?.(`${approval.strategy}@1`) === false) return [];
@@ -264,7 +304,7 @@ export class ResearchWorkspace {
       const candidate = evaluateStrategy(approval.strategy, id, approval.interval, at, frame);
       return frame && candidate.side === "BUY" && candidate.entry && candidate.confirmedAt !== null
         ? [{ id: approval.id, interval: approval.interval, strategy: approval.strategy, expiresAt: Math.min(approval.expiresAt, frame.validUntil),
-          evidence: approval.evidence, price: candidate.entry, confirmedAt: candidate.confirmedAt }] : [];
+          evidence: approval.evidence, price: candidate.entry, confirmedAt: candidate.confirmedAt, reason: candidate.reason }] : [];
     });
   }
 
@@ -284,7 +324,7 @@ export class ResearchWorkspace {
       evidence: JSON.stringify({ reason: candidate.reason, candleThrough: frame.confirmedAt, rangeHigh: frame.rangeHigh,
         closedPrice: frame.price, relativeVolume: frame.volume, emaSlopeBps: frame.slope, regime: frame.regime,
         higher: frame.higher, atrBps: frame.atrBps, spreadBps: frame.book.spread, framedAt: frame.at }),
-      price: candidate.entry, confirmedAt: candidate.confirmedAt }];
+      price: candidate.entry, confirmedAt: candidate.confirmedAt, reason: candidate.reason }];
   }
 
   guardedSignal(id: BinanceInstrumentId, at: number): ResearchSignal | undefined {
@@ -313,7 +353,7 @@ export class ResearchWorkspace {
     return [{ id, interval: signal.interval, strategy: signal.strategyId, expiresAt: signal.expiresAt,
       ...(this.settings.continuous?.experimental && signal.stop && { structuralStop: signal.stop }),
       evidence: JSON.stringify({ reason: signal.reason, economics: signal.analysis?.economics, framedAt: signal.at,
-        confirmedAt: signal.confirmedAt, context: signal.analysis?.structure }), price: signal.entry, confirmedAt: signal.confirmedAt }];
+        confirmedAt: signal.confirmedAt, context: signal.analysis?.structure }), price: signal.entry, confirmedAt: signal.confirmedAt, reason: signal.reason }];
   }
 
   shortlist(product: "spot" | "usdm", at: number) {
@@ -351,6 +391,7 @@ export class ResearchWorkspace {
   clearSessionFrames(): void {
     this.frameGeneration++;
     this.frames.clear();
+    this.frameEvidence.clear();
     this.continuations.clear();
     this.guardedScreenTurn = 0;
   }
@@ -371,20 +412,21 @@ export class ResearchWorkspace {
     const frame = this.current(id, at, interval);
     if (!entered) return name && frame ? evaluateStrategy(name, id, frame.interval, at, frame) : "unavailable";
     const direction = side === "LONG" ? 1 : -1;
-    const result = name ? continueStrategy(name, frame ?? null, direction) : "unavailable";
-    const timeline = this.settings.continuous?.timeline;
+    const check = name ? continuationCheck(name, frame ?? null, direction) : "unavailable";
+    const result = check === "hold" || check === "unavailable" ? check : "exit";
+    const timeline = this.settings.timeline ?? this.settings.continuous?.timeline;
     if (timeline) {
       const scope = `${id}:${key}:${side}`;
-      const next = `${frame?.confirmedAt}:${result}`;
+      const next = `${frame?.confirmedAt}:${check}`;
       if (this.continuations.get(scope) !== next) {
         this.continuations.set(scope, next);
         if (this.continuations.size > 48) this.continuations.delete(this.continuations.keys().next().value!);
-        const adverseNews = frame ? invalidatesNews(frame, direction) : null;
+        const adverseNews = check === "news-veto" && frame ? invalidatesNews(frame, direction) : null;
         const rule = name ? strategyDefinition(name) : null;
         timeline([{ kind: "continuation", instrument: id, strategy: key, timeframe: interval, at,
-          summary: result === "exit" ? adverseNews ? "Adverse news vetoed continuation." : "Strategy continuation rule failed."
+          summary: result === "exit" ? check === "news-veto" ? "Adverse news vetoed continuation." : "Strategy continuation rule failed."
             : result === "hold" ? "Strategy continuation passed." : "Continuation evidence unavailable.",
-          detail: { result, side, adverseNews, rule: rule?.continuationRule ?? null, frame }, repeatKey: [side, frame?.confirmedAt, frame?.at, result] }]);
+          detail: { result, check, side, adverseNews, rule: rule?.continuationRule ?? null, frame }, repeatKey: [side, frame?.confirmedAt, check] }]);
       }
     }
     return result;
@@ -438,9 +480,10 @@ export class ResearchWorkspace {
     const frame = strategyFrame(detail, at, this.news.forDecision(id, at));
     const key = `${id}/${interval}`;
     this.frames.delete(key);
+    this.frameEvidence.delete(key);
     if (frame) {
       this.frames.set(key, frame);
-      if (this.frames.size > windowLimit) this.frames.delete(this.frames.keys().next().value!);
+      if (this.frames.size > windowLimit) this.removeOldestFrame();
     }
   }
 
@@ -543,7 +586,8 @@ export class ResearchWorkspace {
     const capital = new Decimal(amount(row.capital, 1, 50));
     const news = [...this.news.history()];
     const id = this.nextJob++;
-    this.run = { id, state: "running", instrumentId: dataset.instrumentId, interval: dataset.interval, source: dataset.source, strategyId, version: "1",
+    const sessionId = randomUUID();
+    this.run = { id, sessionId, state: "running", instrumentId: dataset.instrumentId, interval: dataset.interval, source: dataset.source, strategyId, version: "1",
       datasetId: dataset.id, fingerprint: dataset.fingerprint, newsFingerprint: createHash("sha256").update(JSON.stringify(news)).digest("hex"),
       ...(selected && { futuresFee: selected }),
       capital: capital.toFixed(), trainPercent: train, bars: dataset.depth.length, processed: 0, error: null,
@@ -552,16 +596,31 @@ export class ResearchWorkspace {
     this.job = controller;
     const signal = AbortSignal.any([this.shutdown.signal, controller.signal]);
     const running = this.run;
-    this.researchWork = backtest(dataset, strategyId, capital, train, news, signal, (processed) => {
-      running.processed = processed;
-    }, selected ? { selected, selectedAt } : undefined).then((result) => {
-      if (signal.aborted) { running.state = "cancelled"; return; }
-      Object.assign(running, result, { state: "completed" });
-      this.results.push(running);
-      if (this.results.length > comparisonLimit) this.results.shift();
-    }).catch((error: unknown) => {
-      running.state = signal.aborted ? "cancelled" : "failed";
-      if (!signal.aborted) running.error = error instanceof Error ? error.message : "Replay failed.";
+    this.researchWork = (async () => {
+      const folder = this.settings.replayReceipts;
+      const receipt = folder ? join(folder, `${sessionId}.json`) : null;
+      const save = () => receipt && replaceResearchFile(receipt, { version: 1, startedAt: selectedAt, updatedAt: this.clock(), run: running }, 256 * 1024);
+      if (folder) await mkdir(folder, { recursive: true });
+      await save();
+      try {
+        signal.throwIfAborted();
+        const result = await backtest(dataset, strategyId, capital, train, news, signal, (processed) => {
+          running.processed = processed;
+        }, selected ? { selected, selectedAt } : undefined);
+        signal.throwIfAborted();
+        Object.assign(running, result, { state: "completed" });
+      } catch (error: unknown) {
+        running.state = signal.aborted ? "cancelled" : "failed";
+        if (!signal.aborted) running.error = error instanceof Error ? error.message : "Replay failed.";
+      }
+      await save();
+      if (running.state === "completed") {
+        this.results.push(running);
+        if (this.results.length > comparisonLimit) this.results.shift();
+      }
+    })().catch(() => {
+      running.state = "failed";
+      running.error = "Replay session receipt could not be saved.";
     }).finally(() => { this.researchWork = undefined; this.job = undefined; });
   }
 

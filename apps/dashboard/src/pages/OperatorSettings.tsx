@@ -1,8 +1,9 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { useEffect, useState } from "react";
 import type { PaperOperatorPolicy, PaperOperatorSettingsView, TradingSessionView } from "../../../../packages/shared-types/src/terminal";
 import { loadOperatorSettings } from "../api";
 import { ErrorState, SectionCard, StatusBadge } from "../components/ui";
-import { display, formatTime } from "./terminal-format";
+import { display } from "./terminal-format";
 import { BinanceAccount } from "./BinanceAccount";
 
 const amountFields = [["spotBudget", "Spot entry budget · USDT"], ["futuresBudget", "Futures collateral budget · USDT"],
@@ -131,7 +132,7 @@ export function OperatorSettings({ session, stale }: { session?: TradingSessionV
     </SectionCard>
     {value && <SectionCard title="Policy audit history" subtitle={`Revision ${value.revision}`}>
       {value.audit.length ? <ul className="terminal-structure-events">{value.audit.map((entry) => <li key={entry.revision}>
-        <strong>Revision {entry.revision}</strong> · {formatTime(entry.at)} UTC<small>{entry.changed.join(", ")}</small>
+        <strong>Revision {entry.revision}</strong> · <OperatorTimestamp at={entry.at} /><small>{entry.changed.join(", ")}</small>
       </li>)}</ul> : <p>No saved policy changes.</p>}
     </SectionCard>}
   </>;

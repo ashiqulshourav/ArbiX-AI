@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. The unified terminal has offline evidence for operator-controlled paper sessions, aggregate portfolio risk and confirmation-time strategy research. An explicit Start, independently configured automation, separate ledgers, durable protection and the combined USD 50 hard ceiling apply. Binance native execution contracts are fixture-only and live execution is build-locked. Supervised paper execution, validated strategy performance and populated-state Production acceptance remain pending. [Project master](docs/PROJECT_MASTER.md) · [Product roadmap](docs/DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
+ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. The unified terminal has offline evidence for operator-controlled paper sessions, aggregate portfolio risk and confirmation-time strategy research. An explicit Start, independently configured automation, separate ledgers, durable protection and the combined USD 50 hard ceiling apply. Production native execution contracts remain fixture-only and live execution is build-locked. The separate Spot Testnet launcher is confined to one supervised virtual scenario and requires approval of its fresh plan. Supervised paper execution, validated strategy performance and populated-state Production acceptance remain pending. [Project master](docs/PROJECT_MASTER.md) · [Product roadmap](docs/DEVELOPMENT_ROADMAP.md#binance-product-roadmap)
 
 Use the active guides for all current launches and acceptance. `docs/archive/` contains historical evidence and rollback references only. Preserve archived ledgers, receipts and migrations. Use a separately approved matching checkout and backup for historical recovery. [Historical archive](docs/archive/README.md)
 
@@ -13,6 +13,10 @@ Use the canonical dashboard preparation command before launching a changed check
 ## Lightweight Windows runtime
 
 Ship the standalone runtime as precompiled engine JavaScript and prebuilt dashboard assets with only runtime dependencies. Normal use requires the supported Node runtime and a browser. Editors, coding agents, TypeScript loaders or compilers, Vite servers and test workers belong outside the runtime. Reuse shared market caches, bound retained quotes, candles, subscription counts and SQLite diagnostics, and keep idle dashboard polling slower than active position updates. Preserve the 1.5 GiB available-RAM guard and the sustained 85% CPU guard. Normal active engine RSS of roughly 150–250 MiB is a measurement goal. Compare host, engine RSS/heap/external memory and the browser separately, and label fixture, idle, and public-market results explicitly. [Architecture](docs/ARCHITECTURE.md#lightweight-standalone-runtime)
+
+## Operator time and financial clocks
+
+Dashboard time defaults to Asia/Dhaka and 12-hour AM/PM. Settings persists the display preference in the current browser and supports system local time, UTC and 24-hour time. Use the shared Intl formatter for operator timestamps and retain their original UTC instant for audits. Daily and monthly reporting can use the selected local calendar. Persisted timestamps, Binance request timing, execution deadlines and financial risk resets continue using the existing UTC rules.
 
 ## Before changing the repository
 

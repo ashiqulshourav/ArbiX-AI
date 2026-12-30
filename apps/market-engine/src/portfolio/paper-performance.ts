@@ -1,13 +1,14 @@
 import { Decimal } from "decimal.js";
-import { PAPER_EXIT_CATEGORIES, TERMINAL_PAGE_SIZE, type PaperExitBreakdown, type PaperExitCategory, type TerminalDailyActivity } from "@arbix/shared-types";
+import { operatorDayKey, PAPER_EXIT_CATEGORIES, TERMINAL_PAGE_SIZE, type PaperExitBreakdown, type PaperExitCategory, type TerminalDailyActivity } from "@arbix/shared-types";
 
 const dayMs = 86_400_000;
 export const utcDayStart = (now: number) => Math.floor(now / dayMs) * dayMs;
+export const performanceDayKey = (now: number, timeZone: string) => timeZone === "UTC" ? utcDayStart(now) : operatorDayKey(now, timeZone);
 type ExitTotals = Map<PaperExitCategory, { closed: number; net: Decimal }>;
 type Daily = { net: Decimal; total: number; profitable: number; losing: number; exits?: ExitTotals };
 type RecordPnL = (at: number, net: string | Decimal, closed?: string, exitReason?: string | null) => void;
 
-function exitCategory(reason: string | null | undefined): PaperExitCategory {
+export function exitCategory(reason: string | null | undefined): PaperExitCategory {
   switch (reason) {
     case "strategy exit": case "research strategy invalidated": case "maximum holding time": return "strategy";
     case "hard stop-loss": return "stop-loss";
@@ -37,15 +38,19 @@ export function combinePaperExits(...groups: (readonly PaperExitBreakdown[] | un
   return exitRows(totals);
 }
 
-export function paperPerformance(now: number, read: (start: number, end: number, record: RecordPnL) => void) {
-  const today = utcDayStart(now);
+export function paperPerformance(now: number, read: (start: number, end: number, record: RecordPnL) => void, timeZone = "UTC") {
+  const today = performanceDayKey(now, timeZone);
   const date = new Date(today);
   const month = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
   const daily = new Map<number, Daily>();
   const empty = (): Daily => ({ net: new Decimal(0), total: 0, profitable: 0, losing: 0 });
   daily.set(today, empty());
-  read(today - 30 * dayMs, today + dayMs, (at, net, closed, exitReason) => {
-    const key = utcDayStart(at);
+  const oldest = today - 30 * dayMs;
+  // One day of UTC padding covers IANA offsets and DST. Keep only exact local date buckets.
+  const padding = timeZone === "UTC" ? 0 : dayMs;
+  read(oldest - padding, today + dayMs + padding, (at, net, closed, exitReason) => {
+    const key = performanceDayKey(at, timeZone);
+    if (key < oldest || key > today) return;
     const day = daily.get(key) ?? empty();
     day.net = day.net.plus(net);
     if (closed !== undefined) {
@@ -60,10 +65,12 @@ export function paperPerformance(now: number, read: (start: number, end: number,
   let monthly = new Decimal(0);
   const days = [...daily].sort(([a], [b]) => b - a).map(([at, { net, exits, ...counts }]): TerminalDailyActivity => {
     if (at >= month) monthly = monthly.plus(net);
-    return { utcDate: new Date(at).toISOString().slice(0, 10), ...counts, realizedNetPnl: net.toFixed(), exits: exitRows(exits),
+    const date = new Date(at).toISOString().slice(0, 10);
+    return { ...(timeZone === "UTC" ? { utcDate: date } : { calendarDate: date, timeZone }), ...counts,
+      realizedNetPnl: net.toFixed(), exits: exitRows(exits),
       winRate: counts.total ? new Decimal(counts.profitable).mul(100).div(counts.total).toFixed(2) : null };
   });
-  return { today, days, monthlyRealized: monthly.toFixed() };
+  return { today, timeZone, days, monthlyRealized: monthly.toFixed() };
 }
 
 export function fillPage<T>(offset: number, rows: T[]) {

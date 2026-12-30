@@ -152,21 +152,26 @@ try {
     let timeline: ReturnType<typeof paperDecisionTimeline> | undefined;
     let admissionWarning = false;
     const auditSession = () => tradingSession?.auditSession ?? null;
+    const auditId = () => tradingSession?.auditId ?? null;
     const control = {
       sessionEntry: (now: number) => tradingSession?.admitEntry(now) ?? (tradingSession ? null : "No active paper session."),
       sessionFault: (reason: string) => tradingSession?.disconnected(reason),
       onEntry: () => tradingSession?.entryCommitted(),
       operatorGuard: (input: Parameters<PaperTerminalPortfolio["guardOperator"]>[0]) => portfolio?.guardOperator(input) ?? null,
-      ...(experimental && { decisionSession: auditSession, admissionEvidence: (input: Parameters<ReturnType<typeof paperAdmissionJournal>["record"]>[0]) => {
-        try { journal?.record({ ...input, session: auditSession() }); }
+      decisionSession: auditSession,
+      decisionSessionId: auditId,
+      researchEvidence: (...args: Parameters<ResearchWorkspace["entryEvidence"]>) => research?.entryEvidence(...args) ?? null,
+      admissionEvidence: (input: Parameters<ReturnType<typeof paperAdmissionJournal>["record"]>[0]) => {
+        try { journal?.record({ ...input, session: auditSession(), sessionId: auditId() }); }
         catch {
           if (!admissionWarning) console.warn("Paper admission evidence could not be recorded.");
           admissionWarning = true;
         }
-      } }),
+      },
     };
     const spot = createSpotPaperSession(paperEnvironment, {
       ...control,
+      recordDecision: (item) => timeline?.record([item]),
       fees: spotFees,
       entryGuard: (gross, loss, now) => portfolio?.guardSpot(gross, loss, now) ?? null,
       exitProtection: (now) => portfolio?.lossLimitReached(now) ?? false,
@@ -209,10 +214,8 @@ try {
     });
     const productDatabase = futuresSession?.database ?? engineDatabase;
     if (productDatabase) {
-      if (experimental) {
-        journal = paperAdmissionJournal(productDatabase);
-        timeline = paperDecisionTimeline(productDatabase, engineDatabase, futuresSession?.database, auditSession);
-      }
+      journal = paperAdmissionJournal(productDatabase);
+      timeline = paperDecisionTimeline(productDatabase, engineDatabase, futuresSession?.database, auditSession, auditId);
       const limits = paperPortfolioLimits(environment);
       portfolio = new PaperTerminalPortfolio(spotRuntime, futuresSession?.runtime, productDatabase,
         limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && (!packaged || !!experimental),
@@ -251,6 +254,7 @@ try {
     startup.signal.throwIfAborted();
     research = new ResearchWorkspace({ interactive, catalogue, market: intelligence, prioritized, ...configuration, validation, approvalProjection,
       futuresFee, futuresFundingInterval: futuresSession?.fundingInterval,
+      timeline: timeline?.record,
       shadow, guardedSpot: Boolean(guarded),
       ...(continuous && { continuous: { open: openPositions, signal: () => tradingSession?.publicSignal, experimental: !!experimental,
         storage: productDatabase, timeline: timeline?.record }, news: configuration?.news.length ? configuration.news : parseNewsSources(defaultContinuousNews()),
@@ -353,7 +357,9 @@ try {
           return { spot, futures, issue: !spot && !futures ? "No permitted and funded paper instrument has current evidence." :
             spot && futuresSession && !futures ? "Futures parked. Spot is using the existing combined portfolio guard." : undefined };
         },
-      });
+      }, timeline && ((session) => {
+        timeline!.register(session);
+      }));
     }
     app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount, futuresFee,
       resource.snapshot, journal?.recent, timeline?.page);

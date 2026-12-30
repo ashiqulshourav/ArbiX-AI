@@ -1,7 +1,8 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { useEffect, useState } from "react";
 import { compareRegimeFrames, regimeFrameAt, type MarketRegime, type RegimeFrame } from "../../../../packages/shared-types/src/market-regime";
 import { StatusBadge } from "../components/ui";
-import { formatTime, marketSourceLabel } from "./terminal-format";
+import { marketSourceLabel } from "./terminal-format";
 
 const reasons: Record<RegimeFrame["reason"], string> = {
   "ema-trend-confirmed": "EMA gap and slope agree with sufficient relative volume",
@@ -37,7 +38,7 @@ export function RegimeSummary({ frame, now }: { frame?: RegimeFrame; now: number
   if (!frame) return <>UNKNOWN<small>No evaluated candles</small></>;
   const current = regimeFrameAt(frame, now);
   return <><strong>{current.regime.replaceAll("_", " ")}</strong>
-    <small>{current.interval} · {current.closedThrough === null ? "No closed candle" : `${formatTime(current.closedThrough)} UTC`}</small>
+    <small>{current.interval} · {current.closedThrough === null ? "No closed candle" : <OperatorTimestamp at={current.closedThrough} />}</small>
     <small>{reasons[current.reason]}</small></>;
 }
 
@@ -47,8 +48,8 @@ function FrameDetails({ frame, title }: { frame: RegimeFrame; title: string }) {
     <h4>{title} · {frame.interval}</h4>
     <StatusBadge tone={frame.regime === "UNKNOWN" ? "warning" : "teal"}>{frame.regime.replaceAll("_", " ")}</StatusBadge>
     <p>{marketSourceLabel[frame.source]} · {reasons[frame.reason]}</p>
-    {frame.closedThrough !== null && <p>Closed through {formatTime(frame.closedThrough)} UTC</p>}
-    {frame.observedAt !== null && <p>Observed {formatTime(frame.observedAt)} UTC</p>}
+    {frame.closedThrough !== null && <p>Closed through <OperatorTimestamp at={frame.closedThrough} /></p>}
+    {frame.observedAt !== null && <p>Observed <OperatorTimestamp at={frame.observedAt} /></p>}
     {evidence && <dl className="terminal-account">
       <div><dt>Closed price</dt><dd>{evidence.closedPrice}</dd></div>
       <div><dt>EMA / SMA</dt><dd>{evidence.ema} / {evidence.sma}</dd></div>

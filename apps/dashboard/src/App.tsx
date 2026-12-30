@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { TERMINAL_PAGE_PATHS, type TerminalSection } from "../../../packages/shared-types/src/terminal";
 import { DashboardShell } from "./components/shell";
+import { OperatorTimeProvider } from "./components/operator-time";
 import { TradingTerminal } from "./pages/TradingTerminal";
 
 export function App() {
@@ -13,6 +14,7 @@ export function App() {
 
 export function DashboardRoutes() {
   return (
+    <OperatorTimeProvider>
       <Routes>
         <Route element={<DashboardShell />}>
           {(Object.keys(TERMINAL_PAGE_PATHS) as TerminalSection[]).map((section) =>
@@ -20,5 +22,6 @@ export function DashboardRoutes() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
+    </OperatorTimeProvider>
   );
 }

@@ -1,7 +1,8 @@
 import { createHmac, createSecretKey } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { binancePrivateRest, binanceTestnetInventoryRest, isolatedFuturesQuantity, readBinanceAccountInventory,
+import { binancePrivateRest, binanceSpotTestnetPreflightRest, binanceTestnetInventoryRest, isolatedFuturesQuantity, readBinanceAccountInventory,
   readBinanceFundingHistory, readBinancePrivateSnapshot, reconcileTrades, walletRows } from "./binance-private-rest.js";
+import { readSpotTestnetProtectionPreflight } from "./spot-testnet-protection-preflight.js";
 
 const secret = createSecretKey(Buffer.from("fixture-secret-at-least-sixteen-bytes"));
 const credentials = { resolve: vi.fn(async () => ({ apiKey: "test_only_fixture_key", signingKey: secret })) };
@@ -115,6 +116,49 @@ it("isolates both Testnet inventory transports and includes every regular and al
   await expect(snapshot("usdm")).rejects.toMatchObject({ diagnostic: { endpoint: "/fapi/v1/openAlgoOrders", stage: "inventory", category: "parsing" } });
 });
 
+it("restricts the protection preflight to Spot Testnet GETs and returns scoped virtual balances and fees", async () => {
+  const dispatch = vi.fn<typeof fetch>();
+  const request = binanceSpotTestnetPreflightRest(credentials, dispatch, () => now);
+  const reference = "vault:binance-testnet/spot";
+  const commissionPath = "/api/v3/account/commission";
+  await expect(request("spot", "POST", "/api/v3/orderList/oco", {}, reference, signal())).rejects.toThrow(/scope/);
+  await expect(request("usdm", "GET", "/fapi/v3/account", {}, "vault:binance-testnet/usdm", signal())).rejects.toThrow(/scope/);
+  await expect(request("spot", "GET", commissionPath, { symbol: "BTCUSDT" }, reference, signal())).rejects.toThrow(/scope/);
+  await expect(request("spot", "GET", commissionPath, { symbol: "ETHUSDT" }, "vault:production", signal())).rejects.toThrow(/scope/);
+  expect(dispatch).not.toHaveBeenCalled();
+  const balances = [{ asset: "ETH", free: "0.00000001", locked: "0" }, { asset: "USDT", free: "49.99999999", locked: "0.01" },
+    { asset: "UNRELATED", free: "30", locked: "0" }];
+  const fee = (maker: string, taker: string, buyer: string, seller: string) => ({ maker, taker, buyer, seller });
+  dispatch.mockResolvedValueOnce(Response.json({ canTrade: true, balances })).mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ symbol: "ETHUSDT", standardCommission: fee("0.0005", "0.001", "0.0001", "0.0002"),
+      specialCommission: fee("0", "0.0001", "0", "0"), taxCommission: fee("0", "0", "0", "0.00002"),
+      discount: { enabledForAccount: false, enabledForSymbol: false, discountAsset: "", discount: "0" } }));
+  const view = await readSpotTestnetProtectionPreflight(request, signal(), () => now);
+  expect(view).toMatchObject({ base: { free: "0.00000001", locked: "0" }, quote: { free: "49.99999999", locked: "0.01" },
+    nonQuoteInventoryRows: 2, openOrders: 0, canTrade: true, orderSubmissionAuthorized: false,
+    commission: { discountAssumed: false, takerBuy: "0.0012", takerSell: "0.00132", makerSell: "0.00072" } });
+  expect(JSON.stringify(view)).not.toContain("UNRELATED");
+  expect(dispatch.mock.calls.map(([input, init]) => {
+    const url = new URL(String(input));
+    return [url.origin, init?.method, url.pathname, url.searchParams.get("symbol")];
+  })).toEqual([
+    ["https://testnet.binance.vision", "GET", "/api/v3/account", null],
+    ["https://testnet.binance.vision", "GET", "/api/v3/openOrders", null],
+    ["https://testnet.binance.vision", "GET", commissionPath, "ETHUSDT"],
+  ]);
+  dispatch.mockResolvedValueOnce(Response.json({ balances })).mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ code: -2015, msg: "private" }, { status: 401 }));
+  expect(await readSpotTestnetProtectionPreflight(request, signal(), () => now)).toMatchObject({
+    quote: { free: "49.99999999" }, commission: null, canTrade: null,
+    commissionFailure: { endpoint: commissionPath, httpStatus: 401, binanceCode: -2015 }, orderSubmissionAuthorized: false,
+  });
+  dispatch.mockResolvedValueOnce(Response.json({ balances })).mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ symbol: "ETHUSDT", standardCommission: fee("0", "0", "0", "0") }));
+  expect(await readSpotTestnetProtectionPreflight(request, signal(), () => now)).toMatchObject({
+    commission: null, commissionFailure: { field: "commission.specialCommission", issue: "missing", httpStatus: 200 },
+  });
+});
+
 it.each([
   [400, -1021, "clock"], [400, -1022, "authentication"], [401, -2014, "authentication"],
   [401, -2015, "key-ip-or-permission"], [401, -1002, "permission"], [429, -1003, "rate-limit"], [503, null, "exchange"],
@@ -149,10 +193,37 @@ it("reports the exact Spot Testnet endpoint and HTTP status for JSON and invento
   expect(failure.diagnostic).toEqual({ endpoint: "/api/v3/openOrders", stage: "response", category: "parsing", httpStatus: 200, binanceCode: null });
   expect(JSON.stringify(failure)).not.toContain("fixture-private-non-json-marker");
   dispatch.mockResolvedValueOnce(Response.json({ balances: [{ asset: "USDT", free: "fixture-private-invalid-decimal", locked: "0" }] }));
-  await expect(read()).rejects.toMatchObject({ diagnostic: { endpoint: "/api/v3/account", stage: "inventory", category: "parsing", httpStatus: 200 } });
+  const invalid = await read().catch((error) => error);
+  expect(invalid.diagnostic).toMatchObject({ endpoint: "/api/v3/account", stage: "inventory", category: "parsing", httpStatus: 200,
+    field: "balances[0].free", issue: "invalid" });
+  expect(JSON.stringify(invalid)).not.toContain("fixture-private-invalid-decimal");
   dispatch.mockResolvedValueOnce(Response.json({ balances: [] }));
   await expect(read()).rejects.toMatchObject({ diagnostic: { endpoint: "/api/v3/account", stage: "inventory", category: "missing-quote-balance", httpStatus: 200 } });
   expect(dispatch).toHaveBeenCalledTimes(4);
+});
+
+it("accepts documented Spot Testnet Unicode identities and fails closed on ambiguous balances", async () => {
+  const asset = "这是测试币";
+  const symbol = "这是测试币456";
+  const quote = { asset: "USDT", free: "9", locked: "0" };
+  const token = { asset, free: "123456789012345678901234.000000000000000000000001", locked: "0.000000000000000000000002" };
+  const dispatch = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ balances: [quote, token] }))
+    .mockResolvedValueOnce(Response.json([{ symbol, clientOrderId: "fixture-order", orderId: 7 }]));
+  const request = binanceTestnetInventoryRest(credentials, dispatch, () => now);
+  const read = () => readBinanceAccountInventory(request, "spot", "vault:binance-testnet/spot", signal(), () => now);
+  expect(await read()).toMatchObject({ availableUsdt: "9", balances: [{ asset: "USDT" }, { asset,
+    available: token.free, total: "123456789012345678901234.000000000000000000000003" }],
+    openOrders: [{ symbol, exchangeId: "7" }] });
+  for (const [row, field, issue] of [
+    [{ asset, free: token.free }, "balances[1].locked", "missing"],
+    [{ asset, locked: token.locked }, "balances[1].free", "missing"],
+    [{ ...token, asset: "private\nasset" }, "balances[1].asset", "invalid"],
+    [quote, "balances[1].asset", "duplicate"],
+  ] as const) {
+    dispatch.mockResolvedValueOnce(Response.json({ balances: [quote, row] }));
+    await expect(read()).rejects.toMatchObject({ diagnostic: { field, issue, httpStatus: 200 } });
+  }
+  expect(dispatch).toHaveBeenCalledTimes(6);
 });
 
 it("paginates owned Spot commissions and blocks missing fills against the exchange execution total", async () => {

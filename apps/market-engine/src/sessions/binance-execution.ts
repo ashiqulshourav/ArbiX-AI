@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
 import type { EngineDatabase } from "../persistence/database.js";
+import { requireSpotProductionOrders, spotProductionReference } from "./spot-production-lock.js";
 
 type Product = "spot" | "usdm";
 type Side = "BUY" | "SELL";
@@ -19,14 +20,14 @@ export interface BinanceExecutionIntent {
   positionSide?: HedgeSide;
 }
 
-interface OrderRequest {
+export interface OrderRequest {
   product: Product;
   method: "GET" | "POST";
   path: string;
   params: Params;
 }
 
-interface ExecutionRules {
+export interface ExecutionRules {
   observedAt: number;
   step: string;
   tick: string;
@@ -38,7 +39,7 @@ interface ExecutionRules {
   ocoAllowed: boolean;
 }
 
-interface AccountEvidence {
+export interface AccountEvidence {
   observedAt: number;
   product: Product;
   symbol: string;
@@ -56,7 +57,7 @@ interface AccountEvidence {
   netExit: string;
   noOtherOrdersOrExposure: boolean;
   openProtectionIds: readonly string[];
-  capital: {
+  capital?: {
     observedAt: number; available: string; allocation: string; committed: string; pendingReserved: string; pendingOrders: number;
     entryFee: string; exitFee: string; adverseFunding: string; slippage: string; initialMargin: string;
     stressedLoss: string; remainingLoss: string; gross: string; correlated: string; maximumGross: string; maximumCorrelated: string;
@@ -64,8 +65,7 @@ interface AccountEvidence {
   };
 }
 
-export interface BinanceFixtureTransport {
-  readonly kind: "deterministic-fixture";
+interface ExecutionTransport {
   request(order: OrderRequest, credentialRef: string, signal: AbortSignal): Promise<unknown>;
   readEvidence(intent: BinanceExecutionIntent, credentialRef: string, signal: AbortSignal): Promise<{ rules: ExecutionRules; account: AccountEvidence }>;
   readStartup(product: Product, credentialRef: string, signal: AbortSignal): Promise<{
@@ -76,23 +76,29 @@ export interface BinanceFixtureTransport {
   }>;
 }
 
+export interface BinanceFixtureTransport extends ExecutionTransport { readonly kind: "deterministic-fixture"; readonly products?: "spot" }
+export interface BinanceSpotTestnetTransport extends ExecutionTransport { readonly kind: "spot-testnet" }
+export interface BinanceSpotProductionTransport extends ExecutionTransport { readonly kind: "spot-production" }
+
 type EntryLimits = { maxPositions: number; cooldownMs: number };
 const defaultLimits: EntryLimits = { maxPositions: 10, cooldownMs: 5_000 };
 
 type ExchangeIds = { entry?: string; list?: string; stop?: string; target?: string };
 interface Receipt {
   intent: BinanceExecutionIntent;
+  clientIds?: { entry: string; list?: string; stop: string; target: string };
   status: Status;
   quantity: string | null;
   issue: string | null;
   protectionAttempted?: boolean;
   repairAttempted?: boolean;
+  protectedQuantity?: string;
   exchangeIds?: ExchangeIds;
   residue?: string;
   reservedQuote?: string;
 }
 
-/** Separate journal. Only deterministic fixtures open it in this release. */
+/** Separate native journal. Paper execution uses its own product ledgers. */
 export class BinanceExecutionJournal {
   constructor(private readonly storage: EngineDatabase) {
     storage.connection.exec(`CREATE TABLE IF NOT EXISTS binance_execution_intents (
@@ -128,7 +134,9 @@ export class BinanceExecutionJournal {
     if (!Number.isSafeInteger(at) || at <= 0 || amount(reservedQuote).lte(0) || limits.maxPositions > defaultLimits.maxPositions) {
       throw new Error("Invalid durable execution reservation.");
     }
-    const receipt: Receipt = { intent, status: "ENTRY_PENDING", quantity: null, issue: null, reservedQuote };
+    const receipt: Receipt = { intent, status: "ENTRY_PENDING", quantity: null, issue: null, reservedQuote,
+      clientIds: { entry: key(intent.id, "i"), stop: key(intent.id, "sl"), target: key(intent.id, "tp"),
+        ...(intent.product === "spot" && { list: key(intent.id, "oco") }) } };
     const db = this.storage.connection;
     return db.transaction(() => {
       const open = this.open();
@@ -148,7 +156,9 @@ export class BinanceExecutionJournal {
 
   store(previous: Receipt, status: Status, quantity: string | null, issue: string | null = null,
     attempt?: "protectionAttempted" | "repairAttempted", identity?: ExchangeIds, residue?: string): Receipt {
+    const protectedQuantity = attempt && quantity !== null ? amount(quantity).minus(residue ?? previous.residue ?? "0").toFixed() : undefined;
     const next = { ...previous, status, quantity, issue, ...(status === "FLAT" && { reservedQuote: "0" }), ...(attempt && { [attempt]: true }),
+      ...(protectedQuantity !== undefined && { protectedQuantity }),
       ...(identity && { exchangeIds: { ...previous.exchangeIds, ...identity } }), ...(residue !== undefined && { residue }) };
     if (this.storage.connection.prepare("UPDATE binance_execution_intents SET active = ?, receipt = ? WHERE id = ? AND receipt = ?")
       .run(status === "FLAT" ? 0 : 1, JSON.stringify(next), next.intent.id, JSON.stringify(previous)).changes !== 1) {
@@ -164,8 +174,8 @@ const key = (id: string, suffix: string) => `arb-${id}-${suffix}`;
 const reverse = (side: Side): Side => side === "BUY" ? "SELL" : "BUY";
 
 function exchangeId(value: unknown): string {
-  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return String(value);
-  if (typeof value === "string" && /^[1-9]\d{0,19}$/.test(value)) return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
+  if (typeof value === "string" && /^(?:0|[1-9]\d{0,19})$/.test(value)) return value;
   throw new Error("Missing or invalid Binance order identity.");
 }
 
@@ -221,11 +231,14 @@ export class BinanceExecutionAdapter {
   private tradingEnabled = false;
   private reconciled = false;
   private startup?: AbortController;
+  private startupFailure?: string;
 
-  constructor(private readonly journal: BinanceExecutionJournal, private readonly transport: BinanceFixtureTransport,
+  constructor(private readonly journal: BinanceExecutionJournal, private readonly transport: BinanceFixtureTransport | BinanceSpotTestnetTransport | BinanceSpotProductionTransport,
     private readonly credentialRef: string, private readonly now = Date.now, private readonly limits = defaultLimits) {
-    if (transport.kind !== "deterministic-fixture" || !/^vault:[A-Za-z0-9/_-]{1,100}$/.test(credentialRef)) {
-      throw new Error("Only a fixture transport and an external credential reference are permitted in this build.");
+    if (!(transport.kind === "deterministic-fixture" && /^vault:[A-Za-z0-9/_-]{1,100}$/.test(credentialRef) ||
+        transport.kind === "spot-testnet" && credentialRef === "vault:binance-testnet/spot" ||
+        transport.kind === "spot-production" && credentialRef === spotProductionReference)) {
+      throw new Error("Binance execution requires a scoped credential reference.");
     }
     if (!Number.isSafeInteger(limits.maxPositions) || limits.maxPositions < 1 || limits.maxPositions > 10 ||
         !Number.isSafeInteger(limits.cooldownMs) || limits.cooldownMs < 1_000 || limits.cooldownMs > 300_000) {
@@ -240,9 +253,12 @@ export class BinanceExecutionAdapter {
     this.controller.abort();
   }
 
+  get startupIssue() { return this.startupFailure; }
+
   async reconcileStartup(): Promise<"FLAT" | "PROTECTED" | "RECOVERY_REQUIRED"> {
     if (this.active || this.startup) throw new Error("Wait for the existing exchange operation.");
     this.tradingEnabled = this.reconciled = false;
+    this.startupFailure = undefined;
     const startup = this.startup = new AbortController();
     const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(15_000)]);
     try {
@@ -256,8 +272,9 @@ export class BinanceExecutionAdapter {
       this.reconciled = true;
       this.disconnected = false;
       return open.length ? "PROTECTED" : "FLAT";
-    } catch {
+    } catch (error) {
       this.disconnected = true;
+      this.startupFailure = error instanceof Error ? error.message : "Exchange startup evidence is unavailable.";
       this.journal.control(this.now(), "startup reconciliation blocked");
       return "RECOVERY_REQUIRED";
     } finally { this.startup = undefined; }
@@ -265,8 +282,10 @@ export class BinanceExecutionAdapter {
 
   private async verifyPortfolio(open: readonly Receipt[], signal: AbortSignal) {
     if (open.some(({ status }) => status !== "PROTECTED")) throw new Error("Unresolved execution or protection.");
-    const cash = {} as Record<Product, { at: number; quote: Decimal }>;
-    for (const product of ["spot", "usdm"] as const) {
+    const cash: Partial<Record<Product, { at: number; quote: Decimal }>> = {};
+    const products: readonly Product[] = this.spotOnly ? ["spot"] : ["spot", "usdm"];
+    if (open.some(({ intent }) => !products.includes(intent.product))) throw new Error("Journal contains an out-of-scope product.");
+    for (const product of products) {
       const state = await this.transport.readStartup(product, this.credentialRef, signal);
       signal.throwIfAborted();
       const now = this.now();
@@ -318,10 +337,13 @@ export class BinanceExecutionAdapter {
   }
 
   enableTrading(): void {
+    if (this.transport.kind === "spot-production") requireSpotProductionOrders();
     if (!this.reconciled || this.active || this.startup || this.disconnected) throw new Error("Trading requires completed startup reconciliation.");
     this.journal.control(this.now(), "trading enabled");
     this.tradingEnabled = true;
   }
+
+  private get spotOnly() { return this.transport.kind !== "deterministic-fixture" || this.transport.products === "spot"; }
 
   disableTrading(): void {
     this.tradingEnabled = false;
@@ -349,6 +371,7 @@ export class BinanceExecutionAdapter {
   }
 
   private async call(intent: BinanceExecutionIntent, method: "GET" | "POST", path: string, params: Params, signal: AbortSignal) {
+    if (method === "POST" && this.transport.kind === "spot-production") requireSpotProductionOrders();
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
     bounded.throwIfAborted();
     const response = await this.transport.request({ product: intent.product, method, path, params }, this.credentialRef, bounded);
@@ -388,6 +411,7 @@ export class BinanceExecutionAdapter {
   async submit(intent: BinanceExecutionIntent): Promise<Receipt> {
     if (this.disconnected || this.active || this.startup || !this.tradingEnabled) throw new Error("Execution is locked pending reconciliation and operator enablement.");
     validateIntent(intent);
+    if (this.spotOnly && intent.product !== "spot") throw new Error("A Spot-only transport requires a Spot intent.");
     if (this.journal.get(intent.id)) throw new Error("The execution intent has already been recorded.");
     const open = this.journal.open();
     if (open.length >= this.limits.maxPositions || open.some((row) => row.status !== "PROTECTED" || row.intent.symbol === intent.symbol)) {

@@ -463,7 +463,7 @@ export class BinanceMarketIntelligence {
     const shared = this.options.sharedFunding?.(row.symbol);
     const mark = shared && shared.observedAt <= at && at - shared.observedAt < derivativesMaxAge
       ? { symbol: row.symbol, markPrice: shared.markPrice, lastFundingRate: shared.fundingRate,
-        nextFundingTime: shared.nextFundingAt, time: shared.observedAt }
+        indexPrice: shared.indexPrice, nextFundingTime: shared.nextFundingAt, time: shared.observedAt }
       : data(await this.readMarketFutures("premiumIndex", row.symbol));
     if (!mark || mark.symbol !== row.symbol || !positive(mark.markPrice) || typeof mark.lastFundingRate !== "string" ||
         !signedDecimal.test(mark.lastFundingRate) || new Decimal(mark.lastFundingRate).abs().gte(1) ||
@@ -488,7 +488,9 @@ export class BinanceMarketIntelligence {
       this.recordFuturesIssue("openInterest", row.symbol, "stale"); return;
     }
     if (!this.derivatives.has(row.id) && this.derivatives.size >= depthCacheLimit) this.derivatives.delete(this.derivatives.keys().next().value!);
+    const index = positive(mark.indexPrice) ? mark.indexPrice : undefined;
     this.derivatives.set(row.id, { markPrice: mark.markPrice, fundingRate: mark.lastFundingRate,
+      ...(index !== undefined && { indexPrice: index, basisBps: new Decimal(mark.markPrice).minus(index).div(index).mul(10_000).toFixed(6) }),
       nextFundingAt: mark.nextFundingTime, openInterest: interest.openInterest, observedAt });
   }
 

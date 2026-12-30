@@ -353,6 +353,7 @@ it("uses the Futures research, risk and durable reduce-only paths inside a bound
   let session: PaperSession;
   const reviewed = { ...plan(), strategy: "research:trend-following@1", stop: "99", takeProfit: "102", maxHoldingMs: 120_000 };
   const { runtime } = engine({ plans: [reviewed], sessionEntry: (at) => session.blockEntry(at), onEntry: () => session.entryCommitted(),
+    decisionSession: () => session.auditSession, decisionSessionId: () => session.auditId,
     researchDecision: (_key, instrumentId, side, at, entered) => entered ? "hold" : {
       instrumentId, at, interval: "1m", strategyId: "trend-following", version: "1", confirmedAt: at - 1, side,
       decision: "conditional", entry: "100", stop: "99", target: "102", reason: "Reviewed fixture", context: [], expectedNet: null, rank: null,
@@ -367,6 +368,8 @@ it("uses the Futures research, risk and durable reduce-only paths inside a bound
     await sample();
     expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 1, openPositions: 1 });
     expect(position().decision.leverage).toBe(1);
+    expect(position()).toMatchObject({ researchInterval: "1m", entryAudit: { signal: { reason: "Reviewed fixture" },
+      marketContext: null, risk: { decision: { allowed: true }, stressedPrice: expect.any(String) } } });
     await sample();
     await vi.advanceTimersByTimeAsync(1000);
     expect(ledger.position(1)).toMatchObject({ exitReason: "session drain" });
@@ -681,6 +684,11 @@ it("exposes real ledger data and protected lifecycle through the existing API, i
     expect(portfolio.projection(now, 0, "spot").positions?.total).toBe(0);
     const scoped = (await app.inject("/terminal?offset=0&product=usdm")).json();
     expect(scoped.workspace).toMatchObject({ product: "usdm", equity: [{ at: now }], monthlyRealized: scoped.futures.realizedPnl });
+    const local = (await app.inject({ url: "/terminal?product=usdm", headers: { "x-arbix-reporting-timezone": "Asia/Dhaka" } })).json();
+    expect(local.workspace.monthlyRealized).toBe(scoped.workspace.monthlyRealized);
+    expect(local.workspace.days).toContainEqual(expect.objectContaining({
+      calendarDate: "2026-12-22", timeZone: "Asia/Dhaka", realizedNetPnl: "-0.012",
+    }));
     expect((await app.inject("/terminal/fills?product=usdm")).json().rows).toMatchObject([{ kind: "entry",
       instrumentId: scoped.positions.rows[0].instrumentId, feeAsset: "USDT" }]);
     const stop = await app.inject({ method: "POST", url: "/terminal/control/emergency-stop?product=usdm", payload: {},

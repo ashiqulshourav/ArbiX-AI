@@ -1,3 +1,4 @@
+import { OperatorTimestamp } from "../components/operator-time";
 import { FuturesDataIssues } from "./FuturesCapital";
 import { useEffect, useState } from "react";
 import type { BinanceCatalogueInstrument } from "../../../../packages/shared-types/src/binance-catalogue";
@@ -14,7 +15,7 @@ import { CandleChart } from "./CandleChart";
 import { MarketRegimePanel, useMarketEvidenceClock } from "./MarketRegimePanel";
 import { LiquiditySweepPanel, MarketStructurePanel } from "./MarketStructurePanel";
 import { marketSmcBands, smcLayerLabels, SmcZonePanel, type SmcLayers } from "./SmcZonePanel";
-import { display, formatTime, marketSourceLabel } from "./terminal-format";
+import { display, marketSourceLabel } from "./terminal-format";
 import { StrategyDecisions } from "./StrategyResearch";
 
 function label(value: MarketObservation) {
@@ -201,7 +202,7 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
           <div><dt>Volatility · RMS return</dt><dd>{pct(value.series.volatilityPercent)}</dd></div>
         </dl>
         <dl className="terminal-account">
-          <div><dt>Book data</dt><dd>{label(value.book)} · {formatTime(value.book.observedAt)} UTC</dd></div>
+          <div><dt>Book data</dt><dd>{label(value.book)} · <OperatorTimestamp at={value.book.observedAt} /></dd></div>
           <div><dt>Best bid / ask · {quoteAsset}</dt><dd>{display(value.book.bestBid)} / {display(value.book.bestAsk)}</dd></div>
           <div><dt>Spread · price / bps</dt><dd>{display(value.book.spread)} / {display(value.book.spreadBps)}</dd></div>
           <div><dt>Visible bid / ask depth</dt><dd>{display(value.book.bidDepth)} / {display(value.book.askDepth)} {instrument.baseAsset}</dd></div>
@@ -213,9 +214,10 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
       {instrument.product === "usdm" && <dl className="terminal-account" aria-label="Public Futures context">
         <div><dt>Binance mark price</dt><dd>{display(derivatives?.markPrice)}</dd></div>
         <div><dt>Indicative funding rate</dt><dd>{derivatives ? `${display(derivatives.fundingRate)} decimal rate` : "Unavailable"}</dd></div>
-        <div><dt>Next funding</dt><dd>{derivatives ? `${formatTime(derivatives.nextFundingAt)} UTC` : "Unavailable"}</dd></div>
+        <div><dt>Next funding</dt><dd>{derivatives ? <OperatorTimestamp at={derivatives.nextFundingAt} /> : "Unavailable"}</dd></div>
         <div><dt>Open interest</dt><dd>{derivatives ? `${display(derivatives.openInterest)} ${instrument.baseAsset}` : "Unavailable"}</dd></div>
-        <div><dt>Public Futures observation</dt><dd>{derivatives ? `${formatTime(derivatives.observedAt)} UTC` : "Unavailable or expired"}</dd></div>
+        <div><dt>Mark–index basis</dt><dd>{derivatives?.basisBps === undefined ? "Unavailable" : `${display(derivatives.basisBps)} bps`}</dd></div>
+        <div><dt>Public Futures observation</dt><dd>{derivatives ? <OperatorTimestamp at={derivatives.observedAt} /> : "Unavailable or expired"}</dd></div>
       </dl>}
       {value.regime ? <MarketRegimePanel value={value.regime} /> : <p>Market regime · UNKNOWN · Evidence unavailable</p>}
       {structure ? <MarketStructurePanel value={structure} expired={structureExpired} /> : <p>Market structure unavailable.</p>}
@@ -235,7 +237,7 @@ export function MarketIntelligencePanel({ instrument, onRegime }: {
         </label>)}
       </fieldset>}
       {value.priceLevels?.length ? <ul aria-label="Confirmed price levels" className="terminal-chart-key">
-        {value.priceLevels.map((level) => <li key={level.name}>{level.name} {display(level.price)} · {formatTime(level.confirmedAt)} UTC</li>)}
+        {value.priceLevels.map((level) => <li key={level.name}>{level.name} {display(level.price)} · <OperatorTimestamp at={level.confirmedAt} /></li>)}
       </ul> : null}
       <CandleChart priceLevels={value.priceLevels} structureEvents={layers.structure && !structureExpired ? structure?.events : undefined}
         sweeps={layers.sweeps && !structureExpired ? structure?.sweeps?.confirmed : undefined} bands={bands}

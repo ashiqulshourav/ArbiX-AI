@@ -40,6 +40,7 @@ export interface FuturesPlan {
   highApproval?: FuturesRiskInput["highApproval"];
 }
 export interface FuturesMarket {
+  indexPrice?: string;
   symbol: string;
   revision: string;
   observedAt: number;
@@ -73,6 +74,8 @@ export interface FuturesPosition {
   nextFundingAt: number;
   exitReason: string | null;
   research?: FuturesPlan["research"];
+  researchInterval?: import("@arbix/shared-types").TerminalInterval;
+  entryAudit?: object;
   trailing?: { at: number };
   terms: FuturesTerms;
   decision: Decision;

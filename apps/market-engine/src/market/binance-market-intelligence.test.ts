@@ -60,10 +60,10 @@ it("uses the shared Futures mark and depth without requesting their REST endpoin
     return Response.json([[bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime]]);
   });
   const service = new BinanceMarketIntelligence(futures, { publicReads: true, request, sharedBook: () => book,
-    hasCapacity: () => true, sharedFunding: () => ({ markPrice: "100", fundingRate: "0.0001", nextFundingAt: now + 60_000, observedAt: now }) });
+    hasCapacity: () => true, sharedFunding: () => ({ markPrice: "100", indexPrice: "99", fundingRate: "0.0001", nextFundingAt: now + 60_000, observedAt: now }) });
   try {
     expect(await service.detail(id, "1m")).toMatchObject({ book: { bestBid: "99" },
-      derivatives: { markPrice: "100", fundingRate: "0.0001", openInterest: "15000", observedAt: now } });
+      derivatives: { markPrice: "100", indexPrice: "99", basisBps: "101.010101", fundingRate: "0.0001", openInterest: "15000", observedAt: now } });
     expect(request.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual(["/fapi/v1/klines", "/fapi/v1/openInterest"]);
   } finally { await service.close(); }
 });

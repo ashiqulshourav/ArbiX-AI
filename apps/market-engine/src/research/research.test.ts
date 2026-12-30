@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { mkdtempSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Decimal } from "decimal.js";
@@ -109,25 +109,31 @@ it("evaluates the experimental breakout version independently and leaves the ope
 
 it("explains modeled net economics and gives monotone paper protection advice from fresh same-product evidence", () => {
   const first = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 }).rows[0]!;
-  const instrument = { ...first, fee: { buyTaker: "0.001", sellTaker: "0.001", source: "test estimate" }, rules: { ...first.rules,
+  const instrument = { ...first, id: id as typeof id, fee: { buyTaker: "0.001", sellTaker: "0.001", source: "test estimate" }, rules: { ...first.rules,
     quantityStep: "0.01", marketQuantityStep: "0.01", minQuantity: "0.01", marketMinQuantity: "0.01", marketMinNotional: "10" } };
-  const detail = { series: { source: "live" }, book: { freshness: "fresh", sampleQuantity: "0.19",
+  const detail = { id, series: { source: "live" }, book: { freshness: "fresh", sampleQuantity: "0.19",
     buySlippageBps: "1", sellSlippageBps: "1" } } as unknown as MarketIntelligence;
   const signal = evaluateStrategy("breakout", id, "1m", start, frame);
   const analysis = explainSetup(signal, frame, detail, instrument);
   expect(analysis.scenarios.map(({ side, state }) => [side, state])).toEqual([["BUY", "conditional"], ["SELL", "wait"]]);
   expect(analysis.economics).toMatchObject({ quantity: "0.19", targetNet: "0.4060073368", stopRisk: "0.2771036684" });
-  const derivatives = { markPrice: "100", openInterest: "50", fundingRate: "0.0001", observedAt: start, nextFundingAt: start + 60_000 };
+  const derivatives = { markPrice: "100", indexPrice: "99", basisBps: "101.010101", openInterest: "50", fundingRate: "0.0001", observedAt: start, nextFundingAt: start + 60_000 };
   expect(explainSetup({ ...signal, side: "LONG", instrumentId: future }, { ...frame, id: future }, { ...detail, derivatives },
     { ...instrument, product: "usdm" }).economics).toBeNull();
   const selected = loadFuturesFees("standard-estimate")("BTCUSDT", start);
   const futuresSignal = { ...signal, side: "LONG", instrumentId: future } as const;
-  const usdm = { ...instrument, product: "usdm" as const, symbol: "BTCUSDT", fee: null };
-  const funding = explainSetup(futuresSignal, { ...frame, id: future }, { ...detail, derivatives }, usdm, [],
-    { fee: selected, fundingInterval: 3_600_000 }).economics;
+  const usdm = { ...instrument, id: future as typeof future, product: "usdm" as const, symbol: "BTCUSDT", fee: null };
+  const futuresDetail = { ...detail, id: future as typeof future, derivatives };
+  const analyzed = explainSetup(futuresSignal, { ...frame, id: future }, futuresDetail, usdm, [],
+    { fee: selected, fundingInterval: 3_600_000 });
+  expect(analyzed.structure).toContain("Futures mark–index basis 101.010101 bps.");
+  expect(analyzed.scenarios.map(({ side, state }) => [side, state])).toEqual([["LONG", "conditional"], ["SHORT", "wait"]]);
+  expect(explainSetup({ ...signal, instrumentId: future }, null, futuresDetail, usdm, [], { fee: selected }).scenarios
+    .map(({ state }) => state)).toEqual(["wait", "wait"]);
+  const funding = analyzed.economics;
   expect(funding).toMatchObject({ futuresFee: { kind: "standard-estimate", taker: "0.0005" }, adverseFunding: "0.0019456" });
   const outside = explainSetup(futuresSignal, { ...frame, id: future },
-    { ...detail, derivatives: { ...derivatives, nextFundingAt: start + 3_600_000 } }, usdm, [], { fee: selected }).economics;
+    { ...futuresDetail, derivatives: { ...derivatives, nextFundingAt: start + 3_600_000 } }, usdm, [], { fee: selected }).economics;
   expect(new Decimal(outside!.targetNet).minus(funding!.targetNet).toFixed()).toBe(funding!.adverseFunding);
   const position: TerminalPosition = { id: "paper-test", instrumentId: id, product: "spot", symbol: "BTCUSDT", side: "LONG",
     entry: "100", mark: "105", quantity: "0.19", exposure: "19.95", unrealizedPnl: "0.95", stopLoss: "98", takeProfit: "110",
@@ -228,6 +234,10 @@ it("requires causal multi-timeframe evidence in the actual continuous guarded sc
     expect(signal).toMatchObject({ interval: "15m", side: "BUY", confirmedAt: start, analysis: { source: "recorded" } });
     expect(signal.analysis?.structure.some((item) => item.startsWith("1h ·"))).toBe(true);
     expect(workspace.integratedSpotEntries(id, now)).toHaveLength(1);
+    expect(workspace.entryEvidence(id, "15m", now, start)).toMatchObject({ frameObservedAt: now, bookAt: now,
+      technical: { confirmedAt: start, volume: expect.any(Decimal) }, timeframes: expect.arrayContaining([expect.objectContaining({ interval: "1h" })]), news: [] });
+    expect(workspace.entryEvidence(id, "15m", now, start - 1)).toBeNull();
+    expect(workspace.entryEvidence(future, "15m", now, start)).toBeNull();
     expect(workspace.guardedSignal(id, now + 15_001)).toBeUndefined();
   } finally { await workspace.close(); }
 });
@@ -522,7 +532,8 @@ it("reports publisher HTTP failures without including the response or inventing 
 it("protects the read-only research API and allows one loopback replay with cancellation", async () => {
   const market = new BinanceMarketIntelligence(binanceCatalogueFixture);
   const demo = buildApiApp();
-  const workspace = new ResearchWorkspace({ interactive: true, market, catalogue: binanceCatalogueFixture, dataset: [parse(tape())] });
+  const folder = mkdtempSync(join(tmpdir(), "arbix-replay-session-"));
+  const workspace = new ResearchWorkspace({ interactive: true, market, catalogue: binanceCatalogueFixture, dataset: [parse(tape())], replayReceipts: folder });
   const app = buildApiApp(undefined, undefined, binanceCatalogueFixture, market, undefined, workspace);
   const post = { method: "POST" as const, url: "/terminal/research/replay",
     payload: { dataset: "capture-fixture", strategy: "breakout", capital: "20", trainPercent: 60 } };
@@ -530,10 +541,13 @@ it("protects the read-only research API and allows one loopback replay with canc
     expect((await demo.inject(post)).statusCode).toBe(409);
     expect((await app.inject({ ...post, headers: { host: "outside.example" } })).statusCode).toBe(403);
     const loopback = { host: "127.0.0.1:5173" };
-    expect((await app.inject({ ...post, headers: loopback })).json()).toMatchObject({ run: { state: "running" } });
+    const started = (await app.inject({ ...post, headers: loopback })).json();
+    expect(started).toMatchObject({ run: { state: "running", sessionId: expect.any(String) } });
     expect((await app.inject({ ...post, headers: loopback })).statusCode).toBe(409);
     await app.inject({ ...post, url: "/terminal/research/cancel", headers: loopback });
     await setImmediate();
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(join(folder, `${started.run.sessionId}.json`), "utf8")))
+      .toMatchObject({ run: { sessionId: started.run.sessionId, state: "cancelled" } }));
     expect((await app.inject("/terminal/research")).json()).toMatchObject({ run: { state: "cancelled" }, comparisons: [] });
-  } finally { await demo.close(); await app.close(); }
+  } finally { await demo.close(); await app.close(); rmSync(folder, { recursive: true, force: true }); }
 });
