@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +34,7 @@ function checkFiles(directory) {
 checkFiles(release);
 
 const mode = process.argv[2];
+if (process.argv.length !== 3) throw new Error("Pass one Production launcher action.");
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
 if (mode === "--verify") {
@@ -43,34 +44,53 @@ if (mode === "--verify") {
   } finally { db.close(); }
   console.info(`Verified ArbiX release ${manifest.version} with native SQLite.`);
 } else {
-  if (!["--run", "--preview", "--backup"].includes(mode)) throw new Error("Invalid Production launcher action.");
+  const research = mode === "--continuous-guarded-research" || mode === "--backup-continuous-guarded-research";
+  const backupMode = mode === "--backup" || mode === "--backup-continuous-guarded-research";
+  if (!research && !["--run", "--preview", "--backup"].includes(mode)) throw new Error("Invalid Production launcher action.");
   if (process.env.ARBIX_LIVE_TRADING !== undefined && process.env.ARBIX_LIVE_TRADING !== "0") throw new Error("Live trading is locked.");
   const state = resolve(release, "..", "..", "state");
-  for (const folder of [state, ...["config", "database", "logs", "backups"].map((name) => join(state, name))]) {
+  const ensureDirectory = (folder) => {
     mkdirSync(folder, { recursive: true });
     if (!lstatSync(folder).isDirectory() || realpathSync(folder).toLowerCase() !== folder.toLowerCase()) {
       throw new Error("Production state must use physical directories.");
     }
-  }
-  const configPath = join(state, "config", "paper.json");
-  const configStat = result(configPath);
-  if (configStat && (!configStat.isFile() || configStat.size > 32768)) throw new Error("Invalid Production paper configuration.");
-  const config = configStat ? JSON.parse(readFileSync(configPath, "utf8")) : {};
-  const names = new Set(["ARBIX_SPOT_PAPER", "ARBIX_FUTURES_PAPER", "ARBIX_SPOT_PAPER_AUTOMATION", "ARBIX_FUTURES_PAPER_AUTOMATION",
-    "ARBIX_SPOT_PAPER_BUDGET", "ARBIX_FUTURES_PAPER_BUDGET", "ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS", "ARBIX_PAPER_MAX_LOSS",
-    "ARBIX_PAPER_CORRELATED_LIMIT", "MAX_SAFETY_CAPITAL_LIMIT", "ARBIX_MARKET_INTELLIGENCE_PUBLIC"]);
-  if (!config || typeof config !== "object" || Array.isArray(config) ||
-      Object.entries(config).some(([key, value]) => !names.has(key) || typeof value !== "string" || value.length > 8192)) {
-    throw new Error("Production paper configuration contains an unsupported setting.");
-  }
+  };
   const refuseLinks = (path) => {
     const stat = result(path);
-    if (stat && (!stat.isFile() || realpathSync(path).toLowerCase() !== path.toLowerCase())) throw new Error(`Invalid Production path ${basename(path)}.`);
+    if (stat && (!stat.isFile() || stat.nlink !== 1 || realpathSync(path).toLowerCase() !== path.toLowerCase())) {
+      throw new Error(`Invalid Production path ${basename(path)}.`);
+    }
   };
-  const spot = join(state, "database", "spot.sqlite");
-  const futures = join(state, "database", "futures.sqlite");
-  for (const file of [spot, futures]) refuseLinks(file);
-  if (mode === "--backup") {
+  for (const folder of [state, ...["config", "database", "logs", "backups"].map((name) => join(state, name))]) ensureDirectory(folder);
+  const configPath = join(state, "config", research ? "continuous-guarded-research.json" : "paper.json");
+  refuseLinks(configPath);
+  const configStat = result(configPath);
+  if (research && !configStat) throw new Error("Continuous Guarded Research requires state/config/continuous-guarded-research.json.");
+  if (configStat && (!configStat.isFile() || configStat.size > 32768)) throw new Error("Invalid Production paper configuration.");
+  const config = configStat ? JSON.parse(readFileSync(configPath, "utf8")) : {};
+  const names = new Set(research ? ["ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS"] :
+    ["ARBIX_SPOT_PAPER", "ARBIX_FUTURES_PAPER", "ARBIX_SPOT_PAPER_AUTOMATION", "ARBIX_FUTURES_PAPER_AUTOMATION",
+      "ARBIX_SPOT_PAPER_BUDGET", "ARBIX_FUTURES_PAPER_BUDGET", "ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS", "ARBIX_PAPER_MAX_LOSS",
+      "ARBIX_PAPER_CORRELATED_LIMIT", "MAX_SAFETY_CAPITAL_LIMIT", "ARBIX_MARKET_INTELLIGENCE_PUBLIC"]);
+  if (!config || typeof config !== "object" || Array.isArray(config) ||
+      Object.entries(config).some(([key, value]) => !names.has(key) || typeof value !== "string" ||
+        value.length > (research && key === "ARBIX_SPOT_FEES" ? 24576 : 8192))) {
+    throw new Error("Production paper configuration contains an unsupported setting.");
+  }
+  const researchDirectory = join(state, "continuous-guarded-research");
+  let paths = { spot: join(state, "database", "spot.sqlite"), futures: join(state, "database", "futures.sqlite") };
+  if (research) {
+    const { continuousResearchPaths } = await import("./apps/market-engine/src/research/continuous-research-profile.js");
+    ensureDirectory(researchDirectory);
+    if (result(join(researchDirectory, "catalogue"))) ensureDirectory(join(researchDirectory, "catalogue"));
+    paths = continuousResearchPaths(researchDirectory);
+    refuseLinks(paths.terms);
+  }
+  const { spot, futures } = paths;
+  for (const file of [spot, futures]) {
+    for (const suffix of ["", "-wal", "-shm", ".writer.lock"]) refuseLinks(file + suffix);
+  }
+  if (backupMode) {
     const { acquireLocalSession } = await import("./apps/market-engine/src/api/local-session-lock.js");
     const lock = acquireLocalSession(join(state, ".arbix-local-session.sqlite"));
     try {
@@ -88,8 +108,22 @@ if (mode === "--verify") {
         finally { copy.close(); }
         files.push(basename(file));
       }
-      const backup = join(state, "backups", `backup-${new Date().toISOString().replace(/[^0-9]/g, "")}-${basename(staging).slice(-6)}`);
-      writeFileSync(join(staging, "backup.json"), JSON.stringify({ version: manifest.version, at: new Date().toISOString(), ledgers: files, config },
+      const backup = join(state, "backups", `backup-${research ? "continuous-guarded-research-" : ""}${new Date().toISOString().replace(/[^0-9]/g, "")}-${basename(staging).slice(-6)}`);
+      const receipts = [];
+      if (research && result(paths.terms)) copyFileSync(paths.terms, join(staging, basename(paths.terms)));
+      const catalogue = join(researchDirectory, "catalogue");
+      if (research && result(catalogue)) {
+        ensureDirectory(join(staging, "catalogue"));
+        for (const name of readdirSync(catalogue)) {
+          if (!/^spot-catalogue-[\dTZ-]+\.receipts\.json$/.test(name)) continue;
+          const path = join(catalogue, name);
+          refuseLinks(path);
+          copyFileSync(path, join(staging, "catalogue", name));
+          receipts.push(name);
+        }
+      }
+      writeFileSync(join(staging, "backup.json"), JSON.stringify({ version: manifest.version, at: new Date().toISOString(),
+        ...(research && { profile: "continuous-guarded-research", receipts }), ledgers: files, config },
         null, 2), { flag: "wx" });
       renameSync(staging, backup);
       console.info(`Verified backup saved at ${backup}`);
@@ -98,14 +132,17 @@ if (mode === "--verify") {
     for (const key of Object.keys(process.env)) {
       if (/^ARBIX_/i.test(key) || key === "API_HOST" || key === "API_PORT" || key === "MAX_SAFETY_CAPITAL_LIMIT") delete process.env[key];
     }
-    const staticFiles = { ARBIX_FUTURES_PAPER_MANIFEST: "futures.json", ARBIX_RESEARCH_CONFIG: "research.json", ARBIX_BINANCE_CATALOGUE_PATH: "catalogue.json" };
-    for (const [key, name] of Object.entries(staticFiles)) {
-      const path = join(state, "config", name);
-      refuseLinks(path);
-      if (result(path)) process.env[key] = path;
+    if (!research) {
+      const staticFiles = { ARBIX_FUTURES_PAPER_MANIFEST: "futures.json", ARBIX_RESEARCH_CONFIG: "research.json", ARBIX_BINANCE_CATALOGUE_PATH: "catalogue.json" };
+      for (const [key, name] of Object.entries(staticFiles)) {
+        const path = join(state, "config", name);
+        refuseLinks(path);
+        if (result(path)) process.env[key] = path;
+      }
     }
     Object.assign(process.env, config, {
-      ARBIX_PRODUCTION_STATE: state, ARBIX_LIVE_TRADING: "0", ARBIX_SPOT_PAPER_DB: spot, ARBIX_FUTURES_PAPER_DB: futures,
+      ARBIX_PRODUCTION_STATE: state, ARBIX_LIVE_TRADING: "0",
+      ...(research ? { ARBIX_CONTINUOUS_RESEARCH_DIR: researchDirectory } : { ARBIX_SPOT_PAPER_DB: spot, ARBIX_FUTURES_PAPER_DB: futures }),
     });
     if (mode === "--preview" || !configStat) process.argv.push("--preview");
     await import("./apps/market-engine/src/api/server.js");

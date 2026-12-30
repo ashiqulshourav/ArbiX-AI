@@ -92,7 +92,8 @@ export interface SpotFill {
   update: number;
   session: string;
   reason: string;
-  proof?: { bookObservedAt: number; market: SpotMarket; levels: readonly PriceLevel[]; partial: boolean };
+  proof?: { bookObservedAt: number; market: SpotMarket; levels: readonly PriceLevel[]; partial: boolean;
+    source?: "websocket" | "rest"; decisionSession?: number | null };
 }
 
 export interface SpotState { budget: string; cash: string; realized: string; fees: string; control: "stopped" | "armed" | "latched" }
@@ -264,6 +265,12 @@ export class SpotPaperLedger {
     this.state = { ...this.state, control };
   }
 
+  lastExitRevision(positionId: number): number {
+    const row = this.database.connection.prepare("SELECT MAX(book_update) AS revision FROM spot_fills WHERE position_id = ? AND side = 'sell'")
+      .get(positionId) as { revision: number | null };
+    return row.revision ?? 0;
+  }
+
   requestExit(position: SpotPosition, reason: string): SpotPosition {
     if (position.exitReason) return position;
     const next = { ...position, exitReason: reason };
@@ -342,7 +349,7 @@ export class SpotPaperLedger {
     for (const { payload } of positions.iterate(start, end) as Iterable<{ payload: string }>) {
       const position = JSON.parse(payload) as SpotPosition;
       if (position.exitedAt !== null && position.exitedAt >= start && position.exitedAt < end) {
-        record(position.exitedAt, "0", position.realized);
+        record(position.exitedAt, "0", position.realized, position.exitReason);
       }
       const base = position.symbol.split("/")[0]!;
       let inventory = new Decimal(0);

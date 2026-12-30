@@ -4,14 +4,19 @@ import { Decimal } from "decimal.js";
 interface Product {
   readonly status: TerminalPaperControl;
   start(recovery?: boolean): void | Promise<void>;
+  resumeMonitoring?(): void | Promise<void>;
   stop(emergency?: boolean): Promise<void>;
   reset(): void;
-  sessionDrain(): void;
+  sessionDrain(reason?: PaperDrainReason): void;
   sessionReady(now: number): boolean;
   observationRecovering?(now: number): boolean;
   marketIssue?(now: number): string;
   resyncMarket?(now: number): void;
+  protectingOpenPositions?(): boolean;
 }
+
+export type PaperDrainReason = "session drain" | "operator recovery" | "resource protection" | "portfolio maximum loss";
+type SessionPurpose = "entry" | "drain" | "monitor";
 
 const preflightMs = 30_000;
 const continuousPreflightMs = 60_000;
@@ -36,6 +41,7 @@ interface ContinuousSessionOptions {
   select: (now: number) => { spot: boolean; futures: boolean; issue?: string };
   failoverSpot?: (now: number) => boolean;
   diagnostics?: (now: number) => string[];
+  connectivity?: (at: number, reason: string, issue?: string) => void;
 }
 
 function limit(value: unknown, name: string, maximum: number): number | null {
@@ -50,6 +56,7 @@ export class PaperSession {
   private readonly products: readonly Product[];
   private phase: TradingSessionView["state"] = "STOPPED";
   private startedAt: number | null = null;
+  private decisionSession: number | null = null;
   private endsAt: number | null = null;
   private maxTrades: number | null = null;
   private entries = 0;
@@ -69,19 +76,26 @@ export class PaperSession {
 
   constructor(private readonly spot: Product | undefined, private readonly futures: Product | undefined, private readonly preflight: (at: number) => string | null,
     private readonly screen: () => Promise<void>, private readonly clock = Date.now, private readonly research?: ResearchSessionOptions,
-    private readonly operator?: { limits: () => NonNullable<TradingSessionView["limits"]>; risk: (at: number) => string | null },
+    private readonly operator?: { limits: () => NonNullable<TradingSessionView["limits"]>; risk: (at: number, waitingForMarket: boolean) => string | null },
     private readonly capacity?: () => string | null, private readonly continuous?: ContinuousSessionOptions) {
     this.products = [spot, futures].filter((product): product is Product => product !== undefined);
     this.activeProducts = this.products;
   }
 
   get publicSignal() { return this.phase === "RUNNING" && !this.continuousRun?.signal.aborted ? this.continuousRun?.signal : undefined; }
+  get auditSession() { return this.decisionSession; }
+  get entryMarketReady() {
+    const at = this.clock();
+    return this.phase === "RUNNING" && this.marketReady && !this.marketRecovery && this.activeProducts.every((product) => product.sessionReady(at));
+  }
 
   snapshot(): TradingSessionView {
     const openPositions = this.products.reduce((count, product) => count + product.status.openPositions, 0);
     const detected = this.products.find((product) => product.status.latched || product.status.openPositions > 0);
     const state = (this.phase === "STOPPED" || this.phase === "SAFE_TO_EXIT") && detected ? "RECOVERY_REQUIRED" : this.phase;
     const recovery = state === "RECOVERY_REQUIRED" && !this.stopping && !this.startup;
+    const monitorOnly = state === "MONITORING" && !this.startup && !this.stopping;
+    const exposed = this.products.filter((product) => product.status.openPositions > 0);
     if (this.startedAt !== null && this.continuous?.settled &&
         (this.settledCache?.entries !== this.entries || this.settledCache.open !== openPositions)) {
       const stats = { completed: 0, wins: 0, losses: 0, net: "0" };
@@ -97,16 +111,21 @@ export class PaperSession {
       this.settledCache = { entries: this.entries, open: openPositions, stats };
     }
     const catalogueIssues = state === "RUNNING" ? this.continuous?.diagnostics?.(this.clock()) : undefined;
-    const advisory = state === "RUNNING" ? this.marketRecovery?.reason ?? catalogueIssues?.join(" ") : null;
+    const advisory = state === "RUNNING" ? this.marketRecovery?.reason ??
+      this.activeProducts.find((product) => product.protectingOpenPositions?.() && !product.sessionReady(this.clock()))?.status.issue ??
+      catalogueIssues?.join(" ") : null;
     return { state, openPositions, issue: (advisory || this.issue) ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
       startedAt: this.startedAt, endsAt: this.endsAt, maxTrades: this.maxTrades, entries: this.entries,
-      liveEnabled: false, marketReady: this.marketReady && this.activeProducts.every((product) => product.sessionReady(this.clock())),
+      liveEnabled: false, marketReady: state === "MONITORING" ? !this.startup && exposed.length > 0 &&
+        exposed.every((product) => product.sessionReady(this.clock())) : this.entryMarketReady,
       ...(this.continuous && { continuous: true, ...(this.continuous.experimental && { experimental: true }) }),
       ...(this.settledCache && { settled: this.settledCache.stats }),
       ...(this.operator && { limits: this.operator.limits() }),
       ...(this.research && { research: { maxMinutes: this.research.maxMinutes, maxEntries: this.research.maxEntries,
         ...this.research.evidenceTotals(), ...(this.research.integrated && { integrated: true }) } }),
-      canRecover: recovery && openPositions > 0 && this.products.every((product) => !product.status.openPositions || product.status.canRecover),
+      canResumeMonitoring: recovery && exposed.length > 0 && exposed.every((product) => product.status.canRecover && !!product.resumeMonitoring),
+      canRecover: exposed.length > 0 && (recovery && exposed.every((product) => product.status.canRecover) ||
+        monitorOnly && exposed.every((product) => product.status.mode === "monitoring")),
       canReset: recovery && openPositions === 0 && this.products.every(({ status }) => status.canStart || status.canReset ||
         !!this.continuous && status.mode === "stopped" && !status.latched) };
   }
@@ -138,6 +157,7 @@ export class PaperSession {
     this.entries = 0;
     this.settledCache = undefined;
     this.startedAt = null;
+    this.decisionSession = null;
     this.endsAt = null;
     this.issue = null;
     this.marketReady = false;
@@ -145,14 +165,14 @@ export class PaperSession {
     this.phase = "PREFLIGHT";
     this.activeProducts = this.products;
     this.deadline = now + (this.continuous ? continuousPreflightMs : preflightMs);
-    this.begin(this.products, false);
+    this.begin(this.products, "entry");
     this.schedule(minutes ?? limits?.maxMinutes ?? null);
     return this.snapshot();
   }
 
-  private begin(products: readonly Product[], recovery: boolean): void {
+  private begin(products: readonly Product[], purpose: SessionPurpose): void {
     this.startup = (async () => {
-      if (this.continuous && !recovery) {
+      if (this.continuous && purpose === "entry") {
         const controller = this.continuousRun = new AbortController();
         try {
           await this.continuous.refresh(controller.signal);
@@ -174,7 +194,7 @@ export class PaperSession {
           return;
         }
       }
-      if (this.research && !recovery) {
+      if (this.research && purpose === "entry") {
         const controller = new AbortController();
         this.preparing = controller;
         try { await this.research.prepare(controller.signal); controller.signal.throwIfAborted(); }
@@ -189,7 +209,8 @@ export class PaperSession {
         const blocker = this.capacity?.() ?? (this.research.integrated ? this.preflight(this.clock()) : null);
         if (blocker) { this.issue = blocker; this.phase = "STOPPED"; return; }
       }
-      const settled = await Promise.allSettled(products.map(async (product) => product.start(recovery)));
+      const settled = await Promise.allSettled(products.map(async (product) => purpose === "monitor"
+        ? product.resumeMonitoring!() : product.start(purpose === "drain")));
       const failed = settled.find((result) => result.status === "rejected");
       if (failed && !this.stopping) this.trip(failed.reason instanceof Error ? failed.reason.message : "Paper preflight failed.");
     })().finally(() => { this.startup = undefined; });
@@ -218,13 +239,14 @@ export class PaperSession {
         this.marketReady = true;
         this.phase = "RUNNING";
         this.startedAt = at;
+        this.decisionSession = at;
         this.endsAt = minutes === null ? null : at + minutes * 60_000;
         this.nextScreen = at;
         return true;
       case "RUNNING": {
         const blocked = this.blockEntry(at);
         if (this.phase !== "RUNNING") return true;
-        if (this.marketRecovery) this.spot?.resyncMarket?.(at);
+        if (this.marketRecovery || this.spot?.protectingOpenPositions?.()) this.spot?.resyncMarket?.(at);
         if (blocked && !this.marketRecovery) return true;
         if (!this.screening && at >= this.nextScreen) {
           this.nextScreen = at + screenCadence;
@@ -238,13 +260,16 @@ export class PaperSession {
         }
         return true;
       }
+      case "MONITORING":
       case "DRAINING":
         if (!this.startup && this.products.every((product) => product.status.openPositions === 0)) {
           void this.halt(false);
           return false;
         }
-        if (at >= this.deadline) { this.trip("Drain timed out. Unresolved positions require explicit recovery."); return false; }
-        if (this.continuous && this.spot?.status.openPositions && !this.spot.sessionReady(at)) this.spot.resyncMarket?.(at);
+        if (this.phase === "DRAINING" && at >= this.deadline && this.products.some((product) => product.status.openPositions && !product.protectingOpenPositions?.())) {
+          this.trip("Drain timed out. Unresolved positions require explicit recovery."); return false;
+        }
+        if (this.spot?.protectingOpenPositions?.()) this.spot.resyncMarket?.(at);
         return true;
       default: return false;
     }
@@ -252,8 +277,12 @@ export class PaperSession {
 
   blockEntry(at: number): string | null {
     if (this.phase !== "RUNNING") return "Session is closed to new entries.";
-    const loss = this.capacity?.() ?? this.operator?.risk(at);
-    if (loss) { this.drain(loss); return loss; }
+    const unready = this.activeProducts.filter((product) => !product.sessionReady(at));
+    const waitingForMarket = unready.some((product) => product.protectingOpenPositions?.());
+    const capacity = this.capacity?.();
+    if (capacity) { this.drain(capacity, "resource protection"); return capacity; }
+    const loss = this.operator?.risk(at, waitingForMarket);
+    if (loss) { this.drain(loss, "portfolio maximum loss"); return loss; }
     if (this.endsAt !== null && at >= this.endsAt) {
       this.drain("Session duration reached.");
       return "Session duration reached.";
@@ -262,29 +291,38 @@ export class PaperSession {
       this.drain("Session entry limit reached.");
       return "Session entry limit reached.";
     }
-    const unready = this.activeProducts.filter((product) => !product.sessionReady(at));
     if (this.futures && unready.includes(this.futures) && !this.futures.observationRecovering?.(at) &&
         this.futuresUnavailable(this.futures.status.issue ?? "Current Futures market evidence is unavailable.")) {
       unready.splice(unready.indexOf(this.futures), 1);
     }
-    const failed = unready.find((product) => product !== this.spot || !this.continuous || !product.marketIssue
-      ? !product.observationRecovering?.(at) : product.status.latched || product.status.mode === "stopped");
+    const protecting = this.activeProducts.some((product) => product.protectingOpenPositions?.());
+    const failed = unready.find((product) => !(protecting && product.status.mode === "running" && !product.status.latched) &&
+      !product.protectingOpenPositions?.() &&
+      (product !== this.spot || !this.continuous || !product.marketIssue ? !product.observationRecovering?.(at)
+        : product.status.latched || product.status.mode === "stopped"));
     if (failed) {
       this.trip(failed.marketIssue?.(at) ?? "Fresh session market data lost. Reconcile before starting again.");
       return "Session market data is unavailable.";
     }
-    if (this.continuous && this.spot?.marketIssue && unready.includes(this.spot)) {
+    if (this.spot?.marketIssue && unready.includes(this.spot) && (this.continuous || protecting)) {
       if (this.spot.observationRecovering?.(at) && !this.marketRecovery) return "Spot subscription rotation awaiting fresh synchronized depth.";
       const detail = this.spot.marketIssue(at);
       const reason = `Spot market-data recovery. New entries paused. ${detail}`;
       if (!this.marketRecovery) {
         console.warn(`[PAPER SESSION] ${reason}`);
         this.marketRecovery = { until: at + marketRecoveryMs, failedOver: false, reason };
+        this.continuous?.connectivity?.(at, "Market-data recovery paused new entries.", detail);
       } else if (at >= this.marketRecovery.until) {
         const terminal = `Spot market-data recovery exhausted. ${detail}`;
+        if (protecting) {
+          this.marketRecovery.until = at + marketRecoveryMs;
+          this.marketRecovery.reason = reason;
+          return reason;
+        }
         if (this.spot.status.openPositions) this.trip(terminal);
-        else if (!this.marketRecovery.failedOver && this.continuous.failoverSpot?.(at)) {
+        else if (!this.marketRecovery.failedOver && this.continuous?.failoverSpot?.(at)) {
           this.marketRecovery = { until: at + marketFailoverMs, failedOver: true, reason: `${reason} Trying one eligible replacement scope.` };
+          this.continuous?.connectivity?.(at, "Trying an eligible replacement Spot scope.", detail);
           console.warn(`[PAPER SESSION] ${this.marketRecovery.reason}`);
         } else this.drain(terminal);
         return terminal;
@@ -294,6 +332,7 @@ export class PaperSession {
     if (this.marketRecovery) {
       console.info("[PAPER SESSION] Spot market data synchronized. Normal risk and entry checks resumed.");
       this.spot?.resyncMarket?.(at);
+      this.continuous?.connectivity?.(at, "Spot market data synchronized.", this.marketRecovery.reason);
       this.marketRecovery = undefined;
     }
     if (unready.length) return "Session market observation is recovering.";
@@ -305,18 +344,18 @@ export class PaperSession {
     if (this.maxTrades !== null && this.entries >= this.maxTrades) this.drain("Session entry limit reached.");
   }
 
-  drain(reason = "Operator stopped new entries."): void {
+  drain(reason = "Operator stopped new entries.", exitReason: PaperDrainReason = "session drain"): void {
     if (this.phase === "PREFLIGHT") { void this.halt(false, reason); return; }
     if (this.phase !== "RUNNING") return;
     this.phase = "DRAINING";
     this.issue = reason;
     this.continuousRun?.abort();
     this.deadline = this.clock() + drainMs;
-    for (const product of this.products) product.sessionDrain();
+    for (const product of this.products) product.sessionDrain(exitReason);
   }
 
   disconnected(reason: string): void {
-    if (this.phase === "RUNNING" || this.phase === "DRAINING") this.trip(reason);
+    if (this.phase === "RUNNING" || this.phase === "DRAINING" || this.phase === "MONITORING") this.trip(reason);
   }
 
   futuresUnavailable(reason: string): boolean {
@@ -358,10 +397,25 @@ export class PaperSession {
 
   recover(): void {
     if (!this.snapshot().canRecover) throw new Error("The paper ledgers cannot start reduce-only reconciliation.");
+    const monitoring = this.phase === "MONITORING";
+    this.decisionSession ??= this.clock();
     this.phase = "DRAINING";
     this.issue = "Explicit reduce-only reconciliation in progress.";
     this.deadline = this.clock() + drainMs;
-    this.begin(this.products.filter((product) => product.status.openPositions > 0), true);
+    const exposed = this.products.filter((product) => product.status.openPositions > 0);
+    if (monitoring) {
+      for (const product of exposed) product.sessionDrain("operator recovery");
+    } else this.begin(exposed, "drain");
+    this.schedule();
+  }
+
+  resumeMonitoring(): void {
+    if (!this.snapshot().canResumeMonitoring) throw new Error("The paper ledgers cannot resume position monitoring.");
+    this.phase = "MONITORING";
+    this.decisionSession ??= this.clock();
+    this.marketReady = false;
+    this.issue = "Position monitoring only. New entries remain blocked until flat and explicitly reset.";
+    this.begin(this.products.filter((product) => product.status.openPositions > 0), "monitor");
     this.schedule();
   }
 
@@ -369,6 +423,7 @@ export class PaperSession {
     if (!this.snapshot().canReset) throw new Error("Reset requires reconciled, flat and stopped ledgers.");
     for (const product of this.products) if (product.status.canReset) product.reset();
     this.phase = "STOPPED";
+    this.decisionSession = null;
     this.issue = null;
   }
 }

@@ -422,7 +422,8 @@ it("only starts on explicit control and reports estimates, fills, fees and settl
   } });
   expect(sold.spot).toMatchObject({ balance: "50.191728", equity: "50.191728", tradingFees: "0.016272", reservedCapital: "0" });
   expect(sold.total).toMatchObject({ realizedPnl: "0.191728", unrealizedPnl: "0" });
-  expect(sold.daily).toEqual({ utcDate: "2026-12-22", total: 1, profitable: 1, losing: 0, realizedNetPnl: "0.191728", winRate: "100.00" });
+  expect(sold.daily).toEqual({ utcDate: "2026-12-22", total: 1, profitable: 1, losing: 0, realizedNetPnl: "0.191728", winRate: "100.00",
+    exits: [{ category: "take-profit", closed: 1, net: "0.191728" }] });
   expect(sold.openSummary).toEqual({ count: 0, exitPending: 0, exposure: "0" });
 });
 
@@ -450,7 +451,8 @@ it("uses durable UTC sell receipts for daily net while counting each position on
   depth("98", "99");
   const after = current();
   const todayOnly = new Decimal(after.total.realizedPnl).minus(reduced.total.realizedPnl).toFixed();
-  expect(after.daily).toEqual({ utcDate: "2026-12-23", total: 1, profitable: 0, losing: 1, realizedNetPnl: todayOnly, winRate: "0.00" });
+  expect(after.daily).toEqual({ utcDate: "2026-12-23", total: 1, profitable: 0, losing: 1, realizedNetPnl: todayOnly, winRate: "0.00",
+    exits: [{ category: "stop-loss", closed: 1, net: after.total.realizedPnl }] });
   expect(ledger.dailyActivity(Date.UTC(2026, 11, 22, 23))).toEqual(reduced.daily);
   expect(ledger.performance(Date.now()).monthlyRealized).toBe(after.total.realizedPnl);
   expect(ledger.fills(0).rows.map(({ kind }) => kind)).toEqual(["sell", "sell", "buy"]);
@@ -633,6 +635,120 @@ it("persists a partial hard-stop exit, keeps retained basis through restart and 
   expect(reopened.status.canStart).toBe(true);
   database.connection.prepare("UPDATE spot_fills SET notional = '0.01' WHERE side = 'sell'").run();
   expect(() => new SpotPaperLedger(database, "50")).toThrow(/fill|accounting/);
+});
+
+it.each([["98", "hard stop-loss"], ["104", "take-profit"]])(
+  "protects a disconnected Spot position from actual bounded REST depth at %s (%s)", async (bid, reason) => {
+    const observation = (value: string, quantity: string, updateId: number, observedAt = Date.now()) => ({ updateId, observedAt,
+      bids: [{ price: value, quantity }], asks: [{ price: new Decimal(value).plus("0.05").toFixed(), quantity: "1" }] });
+    const request = vi.fn(async () => observation(bid, "0.06", 20, Date.now() - 2_001));
+    const spot = openRuntime({}, { feed: () => {
+      manager.register("binance", market.symbol, new OrderBook());
+      return { start: () => manager.setConnectionState("binance", market.symbol, "connected"),
+        stop: async () => { manager.remove("binance", market.symbol); }, protectionDepth: request };
+    } });
+    await spot.start();
+    await rising();
+    expect(ledger.openCount).toBe(1);
+    manager.setConnectionState("binance", market.symbol, "disconnected");
+    manager.get("binance", market.symbol)!.invalidate();
+    const protect = async () => { spot.resyncMarket(Date.now()); await vi.advanceTimersByTimeAsync(0); };
+    await protect();
+    expect(fills()).toHaveLength(1);
+    expect(spot.status.protectionConnectivity?.[0]).toMatchObject({ connection: "disconnected", fallback: "unavailable", degraded: true });
+    await vi.advanceTimersByTimeAsync(4_999);
+    await protect();
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    request.mockImplementation(async () => observation(bid, "0.06", 20));
+    await protect();
+    expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason, quantity: "0.06" }]);
+    expect(spot.status.protectionConnectivity?.[0]).toMatchObject({ fallback: "fresh", degraded: true, lastFreshAt: Date.now() });
+    expect(spot.sessionReady(Date.now())).toBe(false);
+    expect(spot.status.latched).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await protect();
+    expect(fills()).toHaveLength(2);
+    manager.setConnectionState("binance", market.symbol, "connected");
+    sequence = 19;
+    depth(bid, new Decimal(bid).plus("0.05").toFixed());
+    expect(fills()).toHaveLength(2);
+    depth(bid, new Decimal(bid).plus("0.05").toFixed());
+    expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason }, { side: "sell", reason, quantity: "0.059" }]);
+    expect(ledger.openCount).toBe(0);
+  });
+
+it("resumes a latched Spot partial exit on new REST depth without replaying the last durable revision", async () => {
+  await openRuntime().start();
+  await rising();
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("98.95", "99", "0.06");
+  const used = sequence;
+  const path = database.path;
+  await runtime!.stop(true);
+  database.close();
+  database = openSpotPaperDatabase(path);
+  ledger = new SpotPaperLedger(database, "50");
+  expect(ledger.get(market.symbol)).toMatchObject({ quantity: "0.059", exitReason: "hard stop-loss" });
+  let updateId = used;
+  const restored = openRuntime({}, { feed: () => {
+    manager.register("binance", market.symbol, new OrderBook());
+    return { start: () => {}, stop: async () => { manager.remove("binance", market.symbol); },
+      protectionDepth: async () => ({ observedAt: Date.now(), updateId,
+        bids: [{ price: "98.95", quantity: "1" }], asks: [{ price: "99", quantity: "1" }] }) };
+  } });
+  await expect(restored.start()).rejects.toThrow(/blocked/);
+  await restored.start(true);
+  restored.resyncMarket(Date.now());
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(fills()).toHaveLength(2);
+  expect(restored.status).toMatchObject({ latched: true, openPositions: 1, canStart: false });
+  updateId++;
+  restored.resyncMarket(Date.now());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "hard stop-loss" },
+    { side: "sell", reason: "hard stop-loss", quantity: "0.059" }]);
+  await restored.stop();
+  expect(restored.status).toMatchObject({ openPositions: 0, latched: true, canStart: false, canReset: true });
+});
+
+it("restores the held Spot route and original protection without selling a healthy position during monitoring", async () => {
+  await openRuntime().start();
+  await rising();
+  const held = ledger.get(market.symbol)!;
+  await runtime!.stop(true);
+  const reconnectStale = vi.fn(() => true);
+  const scopedRules = vi.fn(async () => [market]);
+  let bid = "100.40";
+  const spot = openRuntime({}, { symbols: ["ADA"], continuousRules: () => undefined, discoverProtectionRules: scopedRules,
+    trailingStop: () => "100.39", feed: ([rule]) => {
+      expect(rule?.symbol).toBe(market.symbol);
+      manager.register("binance", market.symbol, new OrderBook());
+      return { start: () => {}, stop: async () => { manager.remove("binance", market.symbol); }, reconnectStale,
+        protectionDepth: async () => ({ updateId: ++sequence, observedAt: Date.now(),
+          bids: [{ price: bid, quantity: "1" }], asks: [{ price: new Decimal(bid).plus("0.01").toFixed(), quantity: "1" }] }) };
+    } });
+  await spot.resumeMonitoring();
+  const protect = async () => { spot.resyncMarket(Date.now()); await vi.advanceTimersByTimeAsync(0); };
+  await protect();
+  expect(scopedRules).toHaveBeenCalledWith(expect.any(AbortSignal), "BTCUSDT");
+  expect(reconnectStale).toHaveBeenCalledWith(market.symbol);
+  expect(spot.sessionInstruments()).toEqual(["binance:spot:BTCUSDT"]);
+  expect(spot.status).toMatchObject({ mode: "monitoring", latched: true, canStart: false, openPositions: 1 });
+  expect(spot.sessionReady(Date.now())).toBe(false);
+  expect(ledger.get(market.symbol)).toEqual(held);
+  expect(fills()).toHaveLength(1);
+  manager.setConnectionState("binance", market.symbol, "connected");
+  depth("100.40", "100.45");
+  expect(spot.sessionReady(Date.now())).toBe(true);
+  expect(ledger.get(market.symbol)).toEqual(held);
+  manager.setConnectionState("binance", market.symbol, "disconnected");
+  bid = "105";
+  await vi.advanceTimersByTimeAsync(5_000);
+  await protect();
+  expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "take-profit" }]);
+  expect(ledger.dailyActivity(Date.now()).exits).toMatchObject([{ category: "take-profit", closed: 1 }]);
+  expect(spot.status.latched).toBe(true);
 });
 
 it.each([{ automation: false }, { capacity: false }])("does not admit a position when automation or processing capacity is off (%j)", async (options) => {

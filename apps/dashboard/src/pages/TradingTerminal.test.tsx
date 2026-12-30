@@ -6,13 +6,105 @@ import { afterEach, expect, it, vi } from "vitest";
 import { terminalFixture } from "../../../market-engine/src/api/terminal-fixture";
 import { binanceCatalogueFixture } from "../../../market-engine/src/market/binance-catalogue-fixture";
 import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
-import { TERMINAL_INTERVALS, type PaperOperatorPolicy, type TerminalProjection } from "../../../../packages/shared-types/src/terminal";
+import { TERMINAL_INTERVALS, type PaperOperatorPolicy, type TerminalProjection, type TradingSessionView } from "../../../../packages/shared-types/src/terminal";
 import type { ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
 import { DashboardRoutes } from "../App";
 import { BinanceAccount } from "./BinanceAccount";
+import { TradingSessionControl } from "./TradingSessionControl";
+import { TradingDecisionTimeline } from "./TradingDecisionTimeline";
 
 const accountUnavailable = (product: "spot" | "usdm" = "spot") => ({ product, state: "unavailable", refreshEnabled: false,
   executionEligible: false, snapshot: null, connectivity: null, observedAt: null, expiresAt: null, reason: "Binance account access is off." });
+
+it("shows recorded timeline triggers, unavailable evidence and explicit historical filters", async () => {
+  const at = Date.UTC(2026, 11, 30, 13);
+  const response = { available: true, dropped: 0, next: null, sessions: [at], rows: [
+    { key: "spot-1", kind: "exit", at, session: null, instrument: "binance:spot:PUMPUSDT", strategy: "trend-following@1",
+      timeframe: "15m", summary: "hard stop-loss", detail: { price: "0.0034", settledPositionNet: "-0.08" } },
+    { key: "capture-2", kind: "continuation", at, session: at, instrument: "binance:spot:PUMPUSDT", strategy: "trend-following@1",
+      timeframe: "15m", summary: "Continuation evidence unavailable.", detail: null },
+  ] };
+  const fetcher = vi.fn(async (_path: string) => Response.json(response));
+  vi.stubGlobal("fetch", fetcher);
+  render(<TradingDecisionTimeline />);
+  expect(await screen.findByText("hard stop-loss")).toBeTruthy();
+  expect(screen.getByText("Recorded evidence unavailable.")).toBeTruthy();
+  expect(screen.getByText("Unrecorded")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Instrument"), { target: { value: "PUMPUSDT" } });
+  fireEvent.change(screen.getByLabelText("Strategy"), { target: { value: "trend-following" } });
+  fireEvent.change(screen.getByLabelText("Timeframe"), { target: { value: "15m" } });
+  fireEvent.change(screen.getByLabelText("Session"), { target: { value: String(at) } });
+  fireEvent.change(screen.getByLabelText("UTC date"), { target: { value: "2026-12-30" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Apply or refresh" })); });
+  expect(fetcher.mock.calls[1]?.[0]).toBe(`/api/terminal/decision-timeline?instrument=PUMPUSDT&strategy=trend-following&timeframe=15m&session=${at}&date=2026-12-30`);
+});
+
+it("distinguishes paper drain, emergency stop and flat-only latch reset", async () => {
+  const retained: TradingSessionView = { state: "RECOVERY_REQUIRED", startedAt: null, endsAt: null, entries: 0, maxTrades: null,
+    openPositions: 1, issue: null, liveEnabled: false, marketReady: false, canRecover: true, canReset: false, canResumeMonitoring: true };
+  const monitoring: TradingSessionView = { ...retained, state: "MONITORING", canResumeMonitoring: false };
+  const flat: TradingSessionView = { ...retained, openPositions: 0, canRecover: false, canReset: true, canResumeMonitoring: false };
+  const request = vi.fn(async (path: string, _input?: RequestInit) => Response.json(path.endsWith("/monitor") ? monitoring :
+    path.endsWith("/recover") ? { ...monitoring, state: "DRAINING", canRecover: false }
+    : { ...flat, state: "STOPPED", canReset: false }));
+  vi.stubGlobal("fetch", request);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { rerender } = render(<TradingSessionControl session={retained} stale={false} />);
+  expect(screen.queryByRole("button", { name: "Reset Recovery Latch" })).toBeNull();
+  expect(screen.getByText(/halts monitoring and retains open positions/)).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Reconnect & Resume Monitoring" })); });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(1);
+  rerender(<TradingSessionControl session={monitoring} stale={false} />);
+  expect(screen.getByText("MONITORING ONLY")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start Session" })).toBeNull();
+  const drain = screen.getByRole("button", { name: "Reconcile and Drain" });
+  fireEvent.click(drain);
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("A loss is possible"));
+  expect(request).toHaveBeenCalledTimes(1);
+  confirm.mockReturnValue(true);
+  await act(async () => { fireEvent.click(drain); });
+  rerender(<TradingSessionControl session={flat} stale={false} />);
+  expect(screen.queryByRole("button", { name: "Reconcile and Drain" })).toBeNull();
+  expect(screen.getByText(/clears the latch after settlement and leaves the session stopped/)).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Reset Recovery Latch" })); });
+  expect(request.mock.calls.map(([path, init]) => [path, init?.body])).toEqual([
+    ["/api/terminal/session/monitor", "{}"], ["/api/terminal/session/recover", '{"confirmExit":true}'], ["/api/terminal/session/reset", "{}"],
+  ]);
+});
+
+it("shows settled paper exit reasons separately on Performance", async () => {
+  const daily = { utcDate: "2026-12-23", total: 5, profitable: 2, losing: 3, realizedNetPnl: "-0.11", winRate: "40.00",
+    exits: [{ category: "strategy", closed: 1, net: "0.5" }, { category: "stop-loss", closed: 1, net: "-0.25" },
+      { category: "take-profit", closed: 1, net: "0.25" }, { category: "operator-recovery", closed: 1, net: "-0.11" },
+      { category: "emergency", closed: 1, net: "-0.5" }] };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/terminal"
+    ? Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", daily }) : Response.json({})));
+  open("/performance");
+  const card = (await screen.findByText("Paper exits by reason")).closest("section")!;
+  for (const label of ["Strategy exits", "Stop-loss", "Take-profit", "Operator recovery", "Emergency or risk exits"]) {
+    expect(within(card).getByText(label)).toBeTruthy();
+  }
+  expect(within(card).getByText("-0.11")).toBeTruthy();
+});
+
+it("shows degraded position connectivity, retry time and REST fallback independently of a recovery latch", async () => {
+  const session = { state: "DRAINING", startedAt: 15_000, endsAt: null, entries: 1, maxTrades: null, openPositions: 1,
+    issue: "Operator stopped new entries.", liveEnabled: false, marketReady: false, canRecover: false, canReset: false };
+  const spotControl = { mode: "running", readOnly: false, automation: true, latched: false, issue: null,
+    canStart: false, canRecover: false, canReset: false, openPositions: 1,
+    protectionConnectivity: [{ symbol: "BTC/USDT", connection: "disconnected", lastFreshAt: 17_000, nextRetryAt: 20_000,
+      retries: 3, fallback: "fresh", degraded: true }] };
+  const fetcher = vi.fn(async () => Response.json({ ...terminalFixture(18_000), source: "portfolio-paper", session, spotControl }));
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  expect(await screen.findByText("WebSocket disconnected · Degraded")).toBeTruthy();
+  expect(screen.getByText("1970-01-01 00:00:17")).toBeTruthy();
+  expect(screen.getByText("1970-01-01 00:00:20")).toBeTruthy();
+  expect(screen.getByText("REST fallback")).toBeTruthy();
+  expect(screen.getByText("fresh")).toBeTruthy();
+  expect(screen.queryByText("Financial recovery latch active")).toBeNull();
+});
 
 it("uses one paper session control for optional limits and keeps Emergency Stop available", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);

@@ -13,7 +13,7 @@ Only the operator may approve increases, reductions or reallocations. Changes mu
 
 ## Product and operating model
 
-Continuous guarded paper research uses isolated Development wallets and the existing paper executors. The closed-candle decision pipeline combines a 15m experimental setup, objective price action and bounded higher-timeframe context. Attributed news and measured market reactions can constrain admission. Evidence from this profile requires independent review, and the approved strategy thresholds and live lock remain in force. [Operator procedure](TRADING_SESSION_RUNBOOK.md#continuous-guarded-paper-research)
+Continuous guarded paper research uses isolated wallets and the existing paper executors in Development and standalone rc.5. The closed-candle decision pipeline combines a 15m experimental setup, objective price action and bounded higher-timeframe context. Attributed news and measured market reactions can constrain admission. Evidence from this profile requires independent review, and the approved strategy thresholds and live lock remain in force. [Operator procedure](TRADING_SESSION_RUNBOOK.md#continuous-guarded-paper-research)
 
 The optional Development integrated research profile uses the same executors with dedicated Spot and Futures ledgers. Bounded symbol screening and current strategy evidence can supply guarded fills for independent review. Manual Start, one shared entry and NORMAL 1× Futures apply. Strategy promotion and real-market acceptance remain separate. [Integrated research](TRADING_SESSION_RUNBOOK.md#integrated-guarded-spot-and-futures-research)
 

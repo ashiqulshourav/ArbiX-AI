@@ -4,6 +4,25 @@ import type { BinanceFuturesFee, TerminalInterval } from "./terminal.js";
 export const RESEARCH_STRATEGIES = ["trend-following", "mean-reversion", "breakout", "momentum", "volatility", "smc"] as const;
 export type ResearchStrategyId = typeof RESEARCH_STRATEGIES[number];
 export type ResearchSide = "BUY" | "SELL" | "LONG" | "SHORT";
+export const TRADING_DECISION_KINDS = ["screen", "shortlist", "strategy", "news", "admission", "continuation", "entry", "exit", "funding", "connectivity"] as const;
+export interface TradingDecisionEvent {
+  key: string;
+  kind: typeof TRADING_DECISION_KINDS[number];
+  at: number;
+  session: number | null;
+  instrument: string | null;
+  strategy: string | null;
+  timeframe: TerminalInterval | null;
+  summary: string;
+  detail: unknown;
+}
+export interface TradingDecisionPage {
+  available: boolean;
+  rows: TradingDecisionEvent[];
+  next: string | null;
+  sessions: number[];
+  dropped: number;
+}
 export interface ResearchStrategy {
   id: ResearchStrategyId;
   version: string;

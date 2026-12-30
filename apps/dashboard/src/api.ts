@@ -1,7 +1,7 @@
 import {
   terminalInstrumentId, TERMINAL_PAGE_SIZE, TERMINAL_INTERVALS, TERMINAL_CANDLE_LIMIT, TERMINAL_FILL_MARKER_LIMIT,
   type TerminalAccountProjection, type TerminalChart, type TerminalInterval, type TerminalPaperControl, type TerminalPaperOverview,
-  TRADING_SESSION_STATES, type BinanceReadOnlyAccountView, type BinanceAccountSnapshot, type BinanceAccountCommission,
+  PAPER_EXIT_CATEGORIES, TRADING_SESSION_STATES, type BinanceReadOnlyAccountView, type BinanceAccountSnapshot, type BinanceAccountCommission,
   type BinanceAccountBracket, type BinanceConnectivityDiagnostic, type BinanceFuturesFee, type PaperOperatorPolicy,
   type PaperOperatorSettingsView, type TerminalDailyActivity, type TerminalPaperFillPage,
   type TerminalPosition, type TerminalProduct, type TerminalProjection, type TradingSessionView,
@@ -22,8 +22,8 @@ import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STR
   type StructureSettings, type StructureSwing, type UnconfirmedLiquiditySweep } from "../../../packages/shared-types/src/market-structure";
 import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
   type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
-import { GLOBAL_NEWS_CATEGORIES, RESEARCH_STRATEGIES, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
-  type ResearchSignal, type ResearchWorkspaceView, type ShadowPosition, type ShadowResearchView, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
+import { GLOBAL_NEWS_CATEGORIES, RESEARCH_STRATEGIES, TRADING_DECISION_KINDS, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
+  type ResearchSignal, type ResearchWorkspaceView, type ShadowPosition, type ShadowResearchView, type TradingDecisionPage, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -865,6 +865,7 @@ function decodeTradingSession(value: unknown): TradingSessionView {
     maxTrades: allowNull(session.maxTrades, requireCount, "entry limit"), issue: allowNull(session.issue, requireString, "session issue"),
     liveEnabled: false,
     marketReady: requireBoolean(session.marketReady, "market readiness"), canRecover: requireBoolean(session.canRecover, "can recover"),
+    ...(session.canResumeMonitoring !== undefined && { canResumeMonitoring: requireBoolean(session.canResumeMonitoring, "can resume monitoring") }),
     canReset: requireBoolean(session.canReset, "can reset"),
     ...(limits && { limits: { maxMinutes: allowNull(limits.maxMinutes, requireCount, "maximum minutes"),
       maxEntries: allowNull(limits.maxEntries, requireCount, "maximum entries") } }),
@@ -877,10 +878,17 @@ function decodeTradingSession(value: unknown): TradingSessionView {
 
 function decodeDaily(input: unknown): TerminalDailyActivity {
   const daily = requireRecord(input, "daily activity");
+  const exits = daily.exits;
+  if (exits !== undefined && (!Array.isArray(exits) || exits.length > PAPER_EXIT_CATEGORIES.length)) throw new Error("Invalid paper exit breakdown.");
   return { utcDate: requireNonEmptyString(daily.utcDate, "activity date"), total: requireCount(daily.total, "closed trades"),
     profitable: requireCount(daily.profitable, "profitable trades"), losing: requireCount(daily.losing, "losing trades"),
     realizedNetPnl: requireNumericString(daily.realizedNetPnl, "daily realized P&L"),
-    winRate: allowNull(daily.winRate, requireNonNegativeNumericString, "win rate") };
+    winRate: allowNull(daily.winRate, requireNonNegativeNumericString, "win rate"),
+    ...(exits && { exits: exits.map((value: unknown) => {
+      const row = requireRecord(value, "paper exit breakdown");
+      return { category: requireOneOf(row.category, PAPER_EXIT_CATEGORIES, "paper exit category"),
+        closed: requireCount(row.closed, "category closes"), net: requireNumericString(row.net, "closed position net") };
+    }) }) };
 }
 
 function decodeTerminalProjection(value: unknown): TerminalProjection {
@@ -1017,10 +1025,21 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   };
   const readControl = (input: unknown): TerminalPaperControl => {
     const control = requireRecord(input, "paper control");
-    return { mode: requireOneOf(control.mode, ["stopped", "starting", "running", "recovering"] as const, "paper mode"),
+    const connectivity = control.protectionConnectivity;
+    if (connectivity !== undefined && !Array.isArray(connectivity)) throw new Error("Invalid position connectivity.");
+    return { mode: requireOneOf(control.mode, ["stopped", "starting", "running", "recovering", "monitoring"] as const, "paper mode"),
       ...(control.observationSymbol !== undefined && { observationSymbol: requireNonEmptyString(control.observationSymbol, "observation symbol") }),
       ...(control.marketDataIssue !== undefined && { marketDataIssue: decodeFuturesDiagnostic(control.marketDataIssue) }),
       ...(control.marketDataRecovering !== undefined && { marketDataRecovering: requireBoolean(control.marketDataRecovering, "market data recovery") }),
+      ...(connectivity && { protectionConnectivity: connectivity.map((entry: unknown) => {
+        const row = requireRecord(entry, "position connectivity");
+        return { symbol: requireNonEmptyString(row.symbol, "protected instrument"),
+          connection: requireOneOf(row.connection, ["connecting", "synchronizing", "connected", "disconnected", "rest"] as const, "position connection"),
+          lastFreshAt: allowNull(row.lastFreshAt, requireTimestamp, "last fresh position observation"),
+          nextRetryAt: allowNull(row.nextRetryAt, requireTimestamp, "position retry time"),
+          retries: requireCount(row.retries, "position retry count"), degraded: requireBoolean(row.degraded, "degraded position connectivity"),
+          fallback: requireOneOf(row.fallback, ["inactive", "waiting", "requesting", "fresh", "unavailable"] as const, "position fallback") };
+      }) }),
       readOnly: requireBoolean(control.readOnly, "read-only preview"), automation: requireBoolean(control.automation, "automation"),
       latched: requireBoolean(control.latched, "latch"), canStart: requireBoolean(control.canStart, "start"),
       canRecover: requireBoolean(control.canRecover, "recovery"), canReset: requireBoolean(control.canReset, "reset"),
@@ -1225,9 +1244,27 @@ export function loadOperatorSettings(signal: AbortSignal, update?: { revision: n
 
 export const paperControlChanged = "arbix-paper-control-changed";
 
-export async function postSpotPaperControl(action: "start" | "stop" | "emergency-stop" | "recover" | "reset", product: "spot" | "usdm" = "spot"): Promise<void> {
+export async function loadTradingDecisions(filters: URLSearchParams, signal: AbortSignal): Promise<TradingDecisionPage> {
+  const response = await fetch(`${API_BASE}/terminal/decision-timeline?${filters}`, { signal });
+  const page = requireRecord(await response.json(), "trading decision timeline");
+  if (!response.ok) throw new Error(requireString(page.error, "timeline error"));
+  return { available: requireBoolean(page.available, "timeline availability"), dropped: requireCount(page.dropped, "missing observations"),
+    sessions: researchList(page.sessions, 32).map((value) => requireTimestamp(value, "session start")),
+    next: allowNull(page.next, requireNonEmptyString, "next timeline page"),
+    rows: researchList(page.rows, 24).map((value) => {
+      const row = requireRecord(value, "decision timeline row");
+      return { key: requireNonEmptyString(row.key, "decision row key"), kind: requireOneOf(row.kind, TRADING_DECISION_KINDS, "decision type"),
+        at: requireTimestamp(row.at, "decision time"), session: allowNull(row.session, requireTimestamp, "session time"),
+        instrument: allowNull(row.instrument, requireString, "instrument"), strategy: allowNull(row.strategy, requireString, "strategy"),
+        timeframe: row.timeframe === null ? null : requireOneOf(row.timeframe, TERMINAL_INTERVALS, "decision timeframe"),
+        summary: requireNonEmptyString(row.summary, "decision summary"), detail: row.detail };
+    }) };
+}
+
+export async function postSpotPaperControl(action: "start" | "stop" | "emergency-stop" | "recover" | "reset", product: "spot" | "usdm" = "spot",
+  confirmExit?: true): Promise<void> {
   const response = await fetch(`${API_BASE}/terminal/control/${action}${product === "usdm" ? "?product=usdm" : ""}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmExit }),
   });
   if (!response.ok) {
     const problem: unknown = await response.json();
@@ -1236,10 +1273,10 @@ export async function postSpotPaperControl(action: "start" | "stop" | "emergency
   window.dispatchEvent(new Event(paperControlChanged));
 }
 
-export async function postTradingSession(action: "start" | "stop" | "emergency-stop" | "recover" | "reset",
-  limits?: { durationMinutes?: number; maxTrades?: number }): Promise<TradingSessionView> {
+export async function postTradingSession(action: "start" | "stop" | "emergency-stop" | "monitor" | "recover" | "reset",
+  options?: { durationMinutes?: number; maxTrades?: number; confirmExit?: true }): Promise<TradingSessionView> {
   const response = await fetch(`${API_BASE}/terminal/session/${action}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(limits ?? {}),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options ?? {}),
   });
   const value: unknown = await response.json();
   if (!response.ok) throw new Error(isRecord(value) && typeof value.error === "string" ? value.error : "Session control failed.");

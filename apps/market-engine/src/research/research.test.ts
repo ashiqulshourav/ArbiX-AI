@@ -20,6 +20,7 @@ import { continueStrategy, evaluateStrategy, researchStrategies } from "./strate
 import { loadFuturesFees } from "../config/futures-fees.js";
 import { guardedSpotCatalogue } from "./guarded-spot-catalogue.js";
 import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
+import type { PaperDecisionCapture } from "../portfolio/paper-decision-timeline.js";
 import { priceAction } from "./price-action.js";
 import { invalidatesNews, replayDetail } from "./strategy-evidence.js";
 import type { BinanceCatalogueInstrument, BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalInterval, TerminalPosition } from "@arbix/shared-types";
@@ -362,6 +363,28 @@ it("removes guarded decision levels immediately on drain or earlier market evide
     running = true;
     now = frame.validUntil;
     expect(workspace.home().signals[0]).toMatchObject({ decision: "abstain", reason: "Detailed evidence expired.", entry: null });
+  } finally { await workspace.close(); }
+});
+
+it("captures the screened instruments and all six abstentions when recorded books are stale", async () => {
+  const query = { product: "spot" as const, eligibility: "all" as const, search: "", page: 1 };
+  const page = binanceCatalogueFixture(query);
+  const instrument = page.rows.find(({ quoteAsset }) => quoteAsset === "USDT")!;
+  const fixtureMarket = new BinanceMarketIntelligence(binanceCatalogueFixture);
+  const detail = (await fixtureMarket.detail(instrument.id, "15m"))!;
+  const recorded: MarketIntelligence = { ...detail, book: { ...detail.book, source: "cached", freshness: "stale" },
+    series: { ...detail.series, source: "cached" } };
+  const capture = vi.fn((_items: readonly PaperDecisionCapture[]) => {});
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue: binanceCatalogueFixture, clock: () => start,
+    market: { detail: async () => recorded, screen: async () => ({ ...page, rows: [instrument], total: 1 }) },
+    continuous: { open: () => [], experimental: true, timeline: capture } });
+  try {
+    await workspace.screen();
+    const events = capture.mock.calls.flatMap(([batch]) => batch);
+    expect(events.find(({ kind }) => kind === "screen")).toMatchObject({ scope: [instrument.id] });
+    const decisions = events.filter(({ kind }) => kind === "strategy");
+    expect(decisions.map(({ strategy }) => strategy)).toEqual(researchStrategies.map(({ id }) => `${id}@1`));
+    expect(decisions.every(({ summary }) => summary.startsWith("abstain:") && summary.includes("unavailable"))).toBe(true);
   } finally { await workspace.close(); }
 });
 

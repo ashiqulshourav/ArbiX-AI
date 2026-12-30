@@ -6,6 +6,7 @@ export interface PaperAdmissionEvidence {
   strategy: string;
   confirmation: number;
   at: number;
+  session?: number | null;
   reason: string;
   detail: () => unknown;
 }

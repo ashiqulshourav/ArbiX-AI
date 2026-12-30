@@ -92,6 +92,64 @@ async function sample(fresh = true) {
 async function warm() { await sample(); await sample(); await sample(); }
 const position = () => [...ledger.openPositions()][0]!;
 
+it("reopens Futures in monitoring only, keeps durable protection, and attributes an isolated liquidation separately", async () => {
+  const first = engine({ plans: [plan("SHORT")] }).runtime;
+  first.start();
+  await warm();
+  const held = position();
+  await first.stop(true);
+  database.close();
+  database = openFuturesPaperDatabase(path);
+  ledger = new FuturesPaperLedger(database, "20");
+  const restored = engine().runtime;
+  restored.resumeMonitoring();
+  await sample();
+  expect(restored.status).toMatchObject({ mode: "monitoring", latched: true, canStart: false, openPositions: 1 });
+  expect(restored.sessionReady(now)).toBe(true);
+  expect(position()).toEqual(held);
+  mark = "400";
+  bid = "399";
+  ask = "401";
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.position(1)).toMatchObject({ exitReason: "isolated liquidation" });
+  expect(ledger.dailyActivity(now).exits).toEqual([{ category: "emergency", closed: 1, net: ledger.position(1)!.realized }]);
+  expect(restored.status.latched).toBe(true);
+});
+
+it("keeps Futures protection in public REST recovery and reduces using current depth without entry-only terms", async () => {
+  const input = async (symbol: string) => ({ market: { symbol, revision: String(revision), observedAt: now, mark, markAt: now,
+    indicativeFundingRate: "0.0001", nextFundingAt: fundingAt,
+    bids: [{ price: bid, quantity: bidSize }], asks: [{ price: ask, quantity: askSize }] } satisfies FuturesMarket, terms });
+  const read = vi.fn(input);
+  const protect = vi.fn(async (symbol: string) => {
+    const { market } = await input(symbol);
+    return { market, rules: terms };
+  });
+  const { runtime } = engine({ data: { market: read, protect, funding: async () => [] } });
+  runtime.start();
+  await warm();
+  expect(position()).toMatchObject({ stop: "98", takeProfit: "105" });
+  read.mockRejectedValue(new Error("Reviewed entry-only terms expired."));
+  protect.mockRejectedValueOnce(new FuturesPublicError("depth", "timeout"));
+  await sample();
+  expect(runtime.status).toMatchObject({ latched: false, openPositions: 1, protectionConnectivity: [{
+    symbol: "SOLUSDT", retries: 1, nextRetryAt: expect.any(Number), degraded: true, fallback: "unavailable",
+  }] });
+  expect(runtime.sessionReady(now)).toBe(false);
+  expect(runtime.protectingOpenPositions()).toBe(true);
+  await runtime.refresh();
+  expect(protect).toHaveBeenCalledTimes(1);
+  now = runtime.status.protectionConnectivity![0]!.nextRetryAt!;
+  mark = "97.9";
+  bid = "97.85";
+  ask = "97.95";
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.position(1)).toMatchObject({ exitReason: "hard stop-loss" });
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
 it.each([["LONG", false], ["SHORT", false], ["LONG", true], ["SHORT", true]] as const)(
   "settles isolated guarded %s at NORMAL 1x and reconciles on reopen (continuous %s)", async (side, continuous) => {
   database.close();

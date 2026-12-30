@@ -6,7 +6,8 @@ import { BinanceChartData } from "../market/binance-chart-data.js";
 import { summarizeIndicators } from "../market/technical-indicators.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
-import { PaperOperatorSettings } from "./paper-operator-settings.js";
+import { PaperOperatorSettings, type PaperSessionDefaults } from "./paper-operator-settings.js";
+import { combinePaperExits } from "./paper-performance.js";
 
 const idle: PaperPeerRisk = { gross: "0", loss: "0", equity: "0", blocked: false, realized: "0" };
 const historyLimit = 240;
@@ -26,7 +27,7 @@ export class PaperTerminalPortfolio {
 
   constructor(readonly spot: SpotPaperRuntime | undefined, readonly futures: FuturesPaperRuntime | undefined,
     private readonly storage: EngineDatabase, private readonly ceiling: string, private readonly maxLoss: string,
-    spotDatabase: EngineDatabase | undefined, private readonly correlatedLimit = ceiling, operatorEnabled = false) {
+    spotDatabase: EngineDatabase | undefined, private readonly correlatedLimit = ceiling, operatorEnabled = false, initial?: PaperSessionDefaults) {
     this.budget = new Decimal(spot?.journal(Date.now()).budget ?? 0).plus(futures?.ledger.account().budget ?? 0).toFixed();
     if (new Decimal(this.budget).gt(ceiling)) throw new Error("Paper product budgets exceed the combined capital ceiling.");
     this.peak = new Decimal(this.budget);
@@ -56,7 +57,7 @@ export class PaperTerminalPortfolio {
           .all(this.historyKey(product), historyLimit) as Point[]).reverse();
       }
     }
-    if (operatorEnabled && !spot?.status.readOnly) this.operator = new PaperOperatorSettings(storage.connection, this.profile, ceiling);
+    if (operatorEnabled && !spot?.status.readOnly) this.operator = new PaperOperatorSettings(storage.connection, this.profile, ceiling, initial);
   }
 
   private historyKey(product: TerminalProduct) { return `product:${product}:${this.profile}`; }
@@ -78,12 +79,12 @@ export class PaperTerminalPortfolio {
     return { utcMonth, netLoss, tripped: this.operator.monthLocked(utcMonth) };
   }
 
-  monthlyBlock(now: number): string | null {
+  monthlyBlock(now: number, waitingForMarket = false): string | null {
     if (!this.operator) return null;
     const monthly = this.monthly(now);
     if (!monthly) return null;
     if (monthly.tripped) return "The UTC monthly paper loss lock is active.";
-    if (monthly.netLoss === null) return "Fresh portfolio evidence for the monthly loss limit is unavailable.";
+    if (monthly.netLoss === null) return waitingForMarket ? null : "Fresh portfolio evidence for the monthly loss limit is unavailable.";
     if (this.operator.policy.monthlyLoss !== null && new Decimal(monthly.netLoss).gte(this.operator.policy.monthlyLoss)) {
       this.operator.lockMonth(monthly.utcMonth, now, monthly.netLoss);
       return "The UTC monthly paper loss limit was reached. New entries are closed.";
@@ -219,7 +220,8 @@ export class PaperTerminalPortfolio {
       ...(product && { workspace: activity ? { product, days: activity.days, monthlyRealized: activity.monthlyRealized,
         equity: this.productHistory[product] } : null }),
       daily: daily && { utcDate: daily.utcDate, total, profitable, losing: (spot?.daily?.losing ?? 0) + (combined?.losing ?? 0),
-        realizedNetPnl: combine(spot?.daily?.realizedNetPnl, combined?.realizedNetPnl)!, winRate: total ? new Decimal(profitable).mul(100).div(total).toFixed(2) : null },
+        realizedNetPnl: combine(spot?.daily?.realizedNetPnl, combined?.realizedNetPnl)!, winRate: total ? new Decimal(profitable).mul(100).div(total).toFixed(2) : null,
+        exits: combinePaperExits(spot?.daily?.exits, combined?.exits) },
       openSummary: { count: (spot?.openSummary?.count ?? 0) + futuresRows.length,
         exitPending: (spot?.openSummary?.exitPending ?? 0) + futuresRows.filter((row) => row.exitReason).length, exposure: risk.gross },
       paperOverview: { risk, equity: this.history,

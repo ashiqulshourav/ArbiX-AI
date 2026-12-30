@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApiApp } from "../api/app.js";
-import { assertTerminalProductEnvironment } from "../api/server-config.js";
+import { assertTerminalProductEnvironment, binanceAccountReadAllowed, continuousPaperEnabled } from "../api/server-config.js";
 import { PaperSession } from "./paper-session.js";
 import { minimumPaperMemoryBytes, paperHostGate } from "./host-resource-gate.js";
 import { guardedIntegratedProfile } from "../research/guarded-integrated-profile.js";
 import { continuousResearchProfile } from "../research/continuous-research-profile.js";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 function product() {
   let open = 0, latched = false, ready = false;
-  let mode: "stopped" | "running" | "recovering" = "stopped";
+  let mode: "stopped" | "running" | "recovering" | "monitoring" = "stopped";
   return {
     get status() {
       return { mode, readOnly: false, automation: true, latched, issue: null, openPositions: open,
@@ -17,10 +17,11 @@ function product() {
         canReset: mode === "stopped" && latched && !open };
     },
     start: vi.fn((recover = false) => { mode = recover ? "recovering" : "running"; }),
+    resumeMonitoring: vi.fn(() => { mode = "monitoring"; }),
     stop: vi.fn(async (emergency = false) => { mode = "stopped"; latched ||= emergency || open > 0; }),
     reset: () => { latched = false; },
     sessionDrain: vi.fn(),
-    sessionReady: () => mode === "running" && ready,
+    sessionReady: () => (mode === "running" || mode === "monitoring") && ready,
     open: (count: number) => { open = count; },
     ready: (value = true) => { ready = value; },
   };
@@ -31,6 +32,43 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
 });
 afterEach(() => vi.useRealTimers());
+
+it("keeps reopened monitoring entry-blocked and requires explicit confirmation before either operator drain", async () => {
+  const spot = Object.assign(product(), { resyncMarket: vi.fn(), protectingOpenPositions: () => spot.status.openPositions > 0 });
+  const screen = vi.fn(async () => {});
+  const session = new PaperSession(spot, undefined, () => null, screen);
+  const app = buildApiApp(undefined, undefined, undefined, undefined, undefined, undefined, session);
+  const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json" };
+  const post = (action: string, payload = {}) => app.inject({ method: "POST", url: `/terminal/session/${action}`, headers, payload });
+  try {
+    spot.ready();
+    session.start({});
+    await vi.advanceTimersByTimeAsync(1_000);
+    spot.open(1);
+    expect((await post("stop")).statusCode).toBe(409);
+    expect(spot.sessionDrain).not.toHaveBeenCalled();
+    await session.halt(true);
+    spot.ready(false);
+    expect((await post("recover")).statusCode).toBe(409);
+    expect((await post("reset")).statusCode).toBe(409);
+    expect((await post("monitor")).json()).toMatchObject({ state: "MONITORING", marketReady: false, openPositions: 1 });
+    expect((await post("monitor")).statusCode).toBe(409);
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(spot.resyncMarket).toHaveBeenCalled();
+    expect(spot.sessionDrain).not.toHaveBeenCalled();
+    expect(spot.status.latched).toBe(true);
+    spot.ready();
+    expect(session.snapshot()).toMatchObject({ state: "MONITORING", marketReady: true, canRecover: true, canReset: false });
+    expect(session.blockEntry(Date.now())).toMatch(/closed/);
+    expect((await post("start")).statusCode).toBe(409);
+    expect((await post("recover", { confirmExit: false })).statusCode).toBe(409);
+    expect((await post("recover", { confirmExit: true })).json()).toMatchObject({ state: "DRAINING", openPositions: 1 });
+    expect(spot.resumeMonitoring).toHaveBeenCalledOnce();
+    expect(spot.start).toHaveBeenCalledOnce();
+    expect(spot.sessionDrain).toHaveBeenCalledWith("operator recovery");
+    expect(screen).not.toHaveBeenCalled();
+  } finally { await session.halt(false); await app.close(); }
+});
 
 it("keeps a flat continuous preflight handshake retry bounded without creating a financial latch", async () => {
   const spot = product();
@@ -74,6 +112,7 @@ it("pauses continuous entries immediately and resumes after synchronized Spot ev
   expect(refresh.mock.calls.length).toBeGreaterThan(1);
   expect(screen).toHaveBeenCalledTimes(calls);
   spot.ready();
+  expect(session.snapshot().marketReady).toBe(false);
   expect(session.blockEntry(Date.now())).toBeNull();
   expect(spot.status.latched).toBe(false);
   expect(session.snapshot().marketReady).toBe(true);
@@ -99,6 +138,29 @@ it("retains and latches open exposure when bounded market recovery fails without
   expect(rotate).not.toHaveBeenCalled();
   expect(spot.stop).toHaveBeenCalledWith(true);
   expect(session.snapshot()).toMatchObject({ state: "RECOVERY_REQUIRED", openPositions: 1, canRecover: true });
+});
+
+it("keeps automatic open-position recovery and normal drain active past their former deadlines", async () => {
+  const { session, spot, rotate, screen, interrupt } = recoveringSpot(true, true);
+  Object.assign(spot, { protectingOpenPositions: () => spot.status.openPositions > 0 && spot.status.mode === "running" });
+  await interrupt();
+  const scans = screen.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(75_000);
+  expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketReady: false, canRecover: false });
+  expect(screen).toHaveBeenCalledTimes(scans);
+  expect(rotate).not.toHaveBeenCalled();
+  expect(spot.stop).not.toHaveBeenCalled();
+  spot.ready();
+  expect(session.blockEntry(Date.now())).toBeNull();
+  session.drain();
+  spot.ready(false);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(session.snapshot()).toMatchObject({ state: "DRAINING", openPositions: 1, canRecover: false });
+  expect(spot.stop).not.toHaveBeenCalled();
+  expect(spot.resyncMarket).toHaveBeenCalled();
+  spot.open(0);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
 });
 
 it("honors the session deadline even during Spot synchronization loss", async () => {
@@ -137,6 +199,63 @@ it("opens continuous experimental admission only after manual Start and counts d
   settled.push("-0.1"); a.open(0);
   expect(session.snapshot()).toMatchObject({ state: "RUNNING", entries: 2, settled: { completed: 2, wins: 1, losses: 1, net: "0.15" } });
   await session.halt(false);
+});
+
+it("accepts only the selected isolated standalone guarded profile without unlocking approved or private profiles", () => {
+  const state = resolve("standalone-fixture", "state");
+  const directory = join(state, "continuous-guarded-research");
+  const env = { ARBIX_PRODUCTION_STATE: state, ARBIX_CONTINUOUS_RESEARCH_DIR: directory, ARBIX_SPOT_FEES: "standard-estimate" };
+  const profile = continuousResearchProfile(env, true, state)!;
+  expect(profile.environment).toMatchObject({
+    ARBIX_PRODUCTION_STATE: state,
+    ARBIX_SPOT_PAPER_DB: join(directory, "continuous-research-spot.sqlite"),
+    ARBIX_FUTURES_PAPER_DB: join(directory, "continuous-research-futures.sqlite"),
+    ARBIX_FUTURES_PAPER_MANIFEST: join(directory, "futures-research.json"),
+    ARBIX_SPOT_PAPER_BUDGET: "20",
+    ARBIX_FUTURES_PAPER_BUDGET: "20",
+  });
+  expect(continuousResearchProfile({ ARBIX_PRODUCTION_STATE: state }, true)).toBeUndefined();
+  expect(() => continuousResearchProfile(env, true)).toThrow(/exclusive/);
+  expect(() => continuousResearchProfile(env, true, resolve("foreign-state"))).toThrow(/exclusive/);
+  for (const extras of [
+    { ARBIX_CONTINUOUS_RESEARCH_DIR: join(state, "database") },
+    { ARBIX_SPOT_PAPER_DB: join(state, "database", "spot.sqlite") },
+    { ARBIX_FUTURES_PAPER_MANIFEST: join(state, "config", "futures.json") },
+    { ARBIX_READ_ONLY_PREVIEW: "1" },
+    { ARBIX_BINANCE_ACCOUNT_READ_ONLY: "1" },
+    { ARBIX_CONTINUOUS_PAPER: "1" },
+  ]) expect(() => continuousResearchProfile({ ...env, ...extras }, true, state)).toThrow(/exclusive/);
+  expect(binanceAccountReadAllowed({ ...env, ARBIX_BINANCE_ACCOUNT_READ_ONLY: "1" }, true)).toBe(false);
+  expect(() => continuousPaperEnabled({ ARBIX_CONTINUOUS_PAPER: "1", ARBIX_SPOT_PAPER: "1", ARBIX_SPOT_PAPER_AUTOMATION: "1" },
+    true)).toThrow(/Development-only/);
+  expect(() => assertTerminalProductEnvironment({ ...env, ARBIX_LIVE_TRADING: "1" })).toThrow(/Live trading is locked/);
+});
+
+it("keeps standalone research at the saved 60-minute and five-entry caps while Futures stays parked", async () => {
+  const spot = product(), futures = product();
+  spot.ready();
+  const refresh = vi.fn(async () => {});
+  const screen = vi.fn(async () => {});
+  const session = new PaperSession(spot, futures, () => null, screen, Date.now, undefined,
+    { limits: () => ({ maxMinutes: 60, maxEntries: 5 }), risk: () => null }, undefined,
+    { experimental: true, refresh, select: () => ({ spot: true, futures: false, issue: "Futures parked." }) });
+  expect(session.snapshot()).toMatchObject({ state: "STOPPED", experimental: true, liveEnabled: false, limits: { maxMinutes: 60, maxEntries: 5 } });
+  expect(() => session.start({ durationMinutes: 120, maxTrades: 5 })).toThrow(/60/);
+  expect(() => session.start({ durationMinutes: 60, maxTrades: 6 })).toThrow(/5/);
+  expect(refresh).not.toHaveBeenCalled();
+  expect(spot.start).not.toHaveBeenCalled();
+  session.start({ durationMinutes: 60, maxTrades: 5 });
+  await vi.advanceTimersByTimeAsync(8000);
+  const running = session.snapshot();
+  expect(running).toMatchObject({ state: "RUNNING", issue: "Futures parked.", maxTrades: 5 });
+  expect(running.endsAt! - running.startedAt!).toBe(60 * 60_000);
+  expect(refresh).toHaveBeenCalled();
+  expect(screen).toHaveBeenCalled();
+  expect(futures.start).not.toHaveBeenCalled();
+  for (let i = 0; i < 5; i++) session.entryCommitted();
+  expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 5 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
 });
 
 it("isolates the integrated profile and refuses mixed modes before opening any ledger", () => {

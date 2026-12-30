@@ -1,6 +1,7 @@
 import { createInterface, type Interface } from "node:readline";
 import { terminalInstrumentId } from "@arbix/shared-types";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { buildApiApp } from "./app.js";
 import { loadLocalDashboard, LOCAL_DASHBOARD_PORT } from "./local-dashboard.js";
@@ -31,11 +32,13 @@ import { continuousResearchProfile } from "../research/continuous-research-profi
 import { defaultContinuousNews } from "../research/global-news-registry.js";
 import { parseNewsSources } from "../research/news-evidence.js";
 import { paperAdmissionJournal } from "../portfolio/paper-admission-journal.js";
+import { paperDecisionTimeline } from "../portfolio/paper-decision-timeline.js";
 
 const port = LOCAL_DASHBOARD_PORT;
 const host = DEFAULT_API_HOST;
 const fixturePreview = process.argv.includes("--preview");
-const packaged = existsSync(new URL("../../../../production-release.json", import.meta.url));
+const releaseRoot = new URL("../../../../", import.meta.url);
+const packaged = existsSync(new URL("production-release.json", releaseRoot));
 const binanceAccount = takeBinanceReadOnlyAccount(process.env, !fixturePreview && binanceAccountReadAllowed(process.env, packaged));
 const environment = terminalLaunchEnvironment(process.env, fixturePreview);
 assertTerminalProductEnvironment(environment);
@@ -108,7 +111,9 @@ try {
   const integrated = guardedIntegratedProfile(environment, packaged);
   const guarded = guardedSpotProfile(environment, packaged);
   const profile = integrated ?? guarded;
-  const experimental = continuousResearchProfile(environment, packaged);
+  const packagedResearchState = packaged && process.argv.includes("--continuous-guarded-research")
+    ? resolve(fileURLToPath(releaseRoot), "..", "..", "state") : undefined;
+  const experimental = continuousResearchProfile(environment, packaged, packagedResearchState);
   const paperEnvironment: NodeJS.ProcessEnv = experimental?.environment ?? profile?.environment ?? environment;
   const spotFees = loadSpotFeeConfig(paperEnvironment, Boolean(experimental));
   const continuous = continuousPaperEnabled(environment, packaged) || experimental ? createContinuousCatalogue([
@@ -144,12 +149,21 @@ try {
     await shutdownTask;
   } else {
     let journal: ReturnType<typeof paperAdmissionJournal> | undefined;
+    let timeline: ReturnType<typeof paperDecisionTimeline> | undefined;
+    let admissionWarning = false;
+    const auditSession = () => tradingSession?.auditSession ?? null;
     const control = {
       sessionEntry: (now: number) => tradingSession?.blockEntry(now) ?? (tradingSession ? null : "No active paper session."),
       sessionFault: (reason: string) => tradingSession?.disconnected(reason),
       onEntry: () => tradingSession?.entryCommitted(),
       operatorGuard: (input: Parameters<PaperTerminalPortfolio["guardOperator"]>[0]) => portfolio?.guardOperator(input) ?? null,
-      ...(experimental && { admissionEvidence: (input: Parameters<ReturnType<typeof paperAdmissionJournal>["record"]>[0]) => journal?.record(input) }),
+      ...(experimental && { decisionSession: auditSession, admissionEvidence: (input: Parameters<ReturnType<typeof paperAdmissionJournal>["record"]>[0]) => {
+        try { journal?.record({ ...input, session: auditSession() }); }
+        catch {
+          if (!admissionWarning) console.warn("Paper admission evidence could not be recorded.");
+          admissionWarning = true;
+        }
+      } }),
     };
     const spot = createSpotPaperSession(paperEnvironment, {
       ...control,
@@ -195,10 +209,14 @@ try {
     });
     const productDatabase = futuresSession?.database ?? engineDatabase;
     if (productDatabase) {
-      if (experimental) journal = paperAdmissionJournal(productDatabase);
+      if (experimental) {
+        journal = paperAdmissionJournal(productDatabase);
+        timeline = paperDecisionTimeline(productDatabase, engineDatabase, futuresSession?.database, auditSession);
+      }
       const limits = paperPortfolioLimits(environment);
       portfolio = new PaperTerminalPortfolio(spotRuntime, futuresSession?.runtime, productDatabase,
-        limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && !packaged);
+        limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && (!packaged || !!experimental),
+        packagedResearchState && experimental ? { maxMinutes: 60, maxEntries: 5 } : undefined);
     }
     const cataloguePath = (integrated?.environment ?? environment).ARBIX_BINANCE_CATALOGUE_PATH;
     const overview = continuous?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath, futuresFee) :
@@ -235,7 +253,7 @@ try {
       futuresFee, futuresFundingInterval: futuresSession?.fundingInterval,
       shadow, guardedSpot: Boolean(guarded),
       ...(continuous && { continuous: { open: openPositions, signal: () => tradingSession?.publicSignal, experimental: !!experimental,
-        storage: productDatabase }, news: configuration?.news.length ? configuration.news : parseNewsSources(defaultContinuousNews()),
+        storage: productDatabase, timeline: timeline?.record }, news: configuration?.news.length ? configuration.news : parseNewsSources(defaultContinuousNews()),
         allowRemoteNews: configuration?.allowRemoteNews ?? true, refreshNewsOnScreen: false }),
       ...(experimental && { approvals: [], approvalProjection: [], paperReviews: [] }),
       ...(integrated && spotId && futuresId && { guardedIntegrated: new Set([spotId, futuresId]), approvals: [],
@@ -243,7 +261,7 @@ try {
       instrumentAllowed: (id) => portfolio?.operator?.permits(id, catalogue.find(id)?.baseAsset) ?? true,
       newsSourceAllowed: (id) => !portfolio?.operator?.policy.mutedNewsSources.includes(id),
       strategyAllowed: (key) => portfolio?.operator?.strategyEnabled(key) ?? true,
-      ...((profile || continuous) && { guardedSessionRunning: () => continuous ? !!tradingSession?.publicSignal : tradingSession?.snapshot().state === "RUNNING" }) });
+      ...((profile || continuous) && { guardedSessionRunning: () => continuous ? tradingSession?.entryMarketReady === true : tradingSession?.snapshot().state === "RUNNING" }) });
     if (portfolio && interactive) {
       const selectSpot = (now: number, preferred: readonly string[] = [], exclude: ReadonlySet<string> = new Set()) => {
         if (!continuous || !spotRuntime?.status.automation) return [];
@@ -288,12 +306,14 @@ try {
         if (!next.length || next.every((symbol) => selectedSpot.includes(symbol))) return;
         selectedSpot = next;
         rotateAfter = now + 30_000;
+        timeline?.record([{ kind: "connectivity", at: now, scope: next.map((symbol) => terminalInstrumentId("spot", `${symbol}USDT`)),
+          summary: "Rotating flat Spot subscriptions to eligible shortlist.", detail: { next } }]);
         await spotRuntime.rotateFlat(next);
       }, Date.now, researchCatalogue && { ...(integrated ?? guardedSpotScope), integrated: Boolean(integrated),
         prepare: researchCatalogue.prepare,
         evidenceTotals: () => spotRuntime!.researchEvidenceTotals() }, portfolio.operator ? {
         limits: () => ({ maxMinutes: portfolio!.operator!.policy.maxMinutes, maxEntries: portfolio!.operator!.policy.maxEntries }),
-        risk: (now) => portfolio!.monthlyBlock(now),
+        risk: (now, waitingForMarket) => portfolio!.monthlyBlock(now, waitingForMarket),
       } : undefined, resource.check, continuous && {
         experimental: Boolean(experimental),
         settled: function* (start) {
@@ -307,6 +327,8 @@ try {
           }
         },
         diagnostics: continuous.diagnostics,
+        connectivity: (at, summary, issue) => timeline?.record([{ kind: "connectivity", at, summary,
+          scope: spotRuntime?.sessionInstruments(), detail: { issue, instruments: spotRuntime?.sessionInstruments() } }]),
         failoverSpot: (now) => {
           if (!spotRuntime || spotRuntime.status.mode !== "running" || spotRuntime.status.openPositions) return false;
           const failed = new Set(selectedSpot.filter((asset) => spotRuntime!.failedMarket(asset, now))
@@ -330,7 +352,7 @@ try {
       });
     }
     app = buildApiApp(dashboardDirectory, spotRuntime, catalogue, intelligence, portfolio, research, tradingSession, binanceAccount, futuresFee,
-      resource.snapshot, journal?.recent);
+      resource.snapshot, journal?.recent, timeline?.page);
     await app.listen({ port, host });
     if (!shutdownTask) {
       console.log(`ArbiX dashboard and API listening on http://${host}:${port}/`);

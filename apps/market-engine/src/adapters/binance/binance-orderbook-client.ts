@@ -1,12 +1,20 @@
 import WebSocket from "ws";
 import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.js";
-import { OrderBook } from "../../orderbook/order-book.js";
+import { OrderBook, type OrderBookSnapshot } from "../../orderbook/order-book.js";
 import { replayBinanceDepthEvents } from "./binance-sequence.js";
 import { closeWebSockets, openWebSocket, type OpenWebSocket } from "../websocket-shutdown.js";
 
 const HANDSHAKE_TIMEOUT_MS = 20_000;
 const depthBufferLimit = 512;
 const depthChangeLimit = 16_384;
+const protectionDepthLimit = 20;
+
+// Share Binance's depth cooldown across subscriptions and replacement adapters.
+const depthCooldown = new WeakMap<typeof fetch, number>();
+
+export interface BinanceProtectionDepth extends OrderBookSnapshot {
+  observedAt: number;
+}
 
 export interface BinanceOrderBookConfig {
   symbol: string;
@@ -39,15 +47,16 @@ interface SymbolState {
   syncing: boolean;
   handshakeTimer: ReturnType<typeof setTimeout> | null;
   snapshotTimer: ReturnType<typeof setTimeout> | null;
+  nextSnapshotAt: number | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   snapshotRequestId: number;
   snapshotController: AbortController | null;
   connectionGeneration: number;
   connectionTimer: ReturnType<typeof setTimeout> | null;
   reconnectAttempts: number;
+  nextReconnectAt: number | null;
   awaitingBridge: boolean;
   diagnostic?: string;
-  snapshotNotBefore: number;
 }
 
 export class BinanceOrderBookClient {
@@ -82,14 +91,15 @@ export class BinanceOrderBookClient {
         syncing: false,
         handshakeTimer: null,
         snapshotTimer: null,
+        nextSnapshotAt: null,
         reconnectTimer: null,
         snapshotRequestId: 0,
         snapshotController: null,
         connectionGeneration: 0,
         connectionTimer: null,
         reconnectAttempts: 0,
+        nextReconnectAt: null,
         awaitingBridge: false,
-        snapshotNotBefore: 0,
       };
 
       this.states.set(config.symbol, state);
@@ -97,8 +107,28 @@ export class BinanceOrderBookClient {
     }
   }
 
+  private get depthNotBefore() { return depthCooldown.get(fetch) ?? 0; }
+
   diagnostic(symbol: string): string | undefined {
     return this.states.get(symbol)?.diagnostic;
+  }
+
+  retryStatus(symbol: string) {
+    const state = this.states.get(symbol);
+    return { retries: state?.reconnectAttempts ?? 0, nextRetryAt: state?.nextReconnectAt ?? state?.nextSnapshotAt ?? null };
+  }
+
+  async protectionDepth(symbol: string, signal: AbortSignal): Promise<BinanceProtectionDepth | undefined> {
+    const state = this.states.get(symbol);
+    const observedAt = Date.now();
+    if (this.stopped || !state || observedAt < this.depthNotBefore) return undefined;
+    // This snapshot is used only for reduce-only protection. It never updates the shared book.
+    const snapshot = await this.readDepth(state, protectionDepthLimit, AbortSignal.any([signal, AbortSignal.timeout(2_000)]));
+    const book = new OrderBook();
+    book.loadSnapshot(snapshot, observedAt);
+    const depth = book.getSnapshot(12);
+    if (!depth || !depth.asks.length || !depth.bids.length) throw new Error("REST protection depth is empty.");
+    return { ...depth, observedAt };
   }
 
   reconnectStale(symbol: string): boolean {
@@ -198,11 +228,13 @@ export class BinanceOrderBookClient {
         clearTimeout(state.reconnectTimer);
         state.reconnectTimer = null;
       }
+      state.nextReconnectAt = null;
 
       if (state.snapshotTimer) {
         clearTimeout(state.snapshotTimer);
         state.snapshotTimer = null;
       }
+      state.nextSnapshotAt = null;
 
       state.book.invalidate();
       state.buffer = [];
@@ -260,10 +292,18 @@ export class BinanceOrderBookClient {
 
     console.log(`[BINANCE MULTI BOOK] Connecting ${state.config.symbol}...`);
 
-    const socket = this.connectSocket(`${this.wsUrl}${nativeSymbol}@depth@100ms`, {
-      perMessageDeflate: false,
-      maxPayload: 512 * 1024,
-    });
+    let socket: WebSocket;
+    try {
+      socket = this.connectSocket(`${this.wsUrl}${nativeSymbol}@depth@100ms`, {
+        perMessageDeflate: false,
+        maxPayload: 512 * 1024,
+      });
+    } catch {
+      this.fault(state, "WebSocket connection could not be opened.");
+      this.updateConnectionState(state, "disconnected");
+      this.scheduleReconnect(state, generation);
+      return;
+    }
 
     state.socket = socket;
     // The ws request timeout can leave an in-progress TLS handshake waiting.
@@ -330,7 +370,7 @@ export class BinanceOrderBookClient {
       state.buffer = [];
       state.syncing = false;
       this.updateConnectionState(state, "disconnected");
-      socket.close();
+      if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) socket.terminate();
     });
 
     socket.on("close", (code) => {
@@ -352,6 +392,7 @@ export class BinanceOrderBookClient {
         clearTimeout(state.snapshotTimer);
         state.snapshotTimer = null;
       }
+      state.nextSnapshotAt = null;
 
       this.scheduleReconnect(state, generation);
     });
@@ -440,7 +481,7 @@ export class BinanceOrderBookClient {
     ) {
       return;
     }
-    if (Date.now() < state.snapshotNotBefore) {
+    if (Date.now() < this.depthNotBefore) {
       this.scheduleSnapshotRetry(state, generation);
       return;
     }
@@ -466,6 +507,29 @@ export class BinanceOrderBookClient {
     void task.then(forgetTask, forgetTask);
   }
 
+  private async readDepth(state: SymbolState, limit: number, signal: AbortSignal): Promise<OrderBookSnapshot> {
+    const params = new URLSearchParams({ symbol: state.config.exchangeSymbol, limit: String(limit) });
+    const response = await fetch(`${this.restUrl}?${params}`, { signal, redirect: "error", cache: "no-store" });
+    signal.throwIfAborted();
+    if (!response.ok) {
+      if (response.status === 418 || response.status === 429) {
+        const header = Number(response.headers.get("Retry-After"));
+        const delay = response.status === 418 ? 900_000 : 300_000;
+        depthCooldown.set(fetch, Math.max(this.depthNotBefore, Date.now() + Math.max(delay, Number.isFinite(header) ? header * 1_000 : 0)));
+      }
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`REST /api/v3/depth HTTP ${response.status}.`);
+    }
+    const snapshot = await response.json() as BinanceSnapshot;
+    signal.throwIfAborted();
+    if (!Number.isSafeInteger(snapshot?.lastUpdateId) || snapshot.lastUpdateId < (limit === protectionDepthLimit ? 1 : 0) ||
+        !Array.isArray(snapshot.bids) || !Array.isArray(snapshot.asks) || snapshot.bids.length > limit || snapshot.asks.length > limit) {
+      throw new Error("REST /api/v3/depth invalid response.");
+    }
+    const parse = ([price, quantity]: [string, string]) => ({ price, quantity });
+    return { updateId: snapshot.lastUpdateId, bids: snapshot.bids.map(parse), asks: snapshot.asks.map(parse) };
+  }
+
   private async loadSnapshot(
     state: SymbolState,
     generation: number,
@@ -475,29 +539,13 @@ export class BinanceOrderBookClient {
     const timeout = AbortSignal.timeout(15_000);
     let failure = "REST /api/v3/depth network failure.";
     try {
-      const params = new URLSearchParams({
-        symbol: state.config.exchangeSymbol,
-        limit: String(state.config.snapshotLimit ?? 1000),
-      });
-
       const signal = AbortSignal.any([cancellation, timeout]);
-      const response = await fetch(`${this.restUrl}?${params}`, { signal });
+      const snapshot = await this.readDepth(state, state.config.snapshotLimit ?? 1000, signal).catch((error: unknown) => {
+        if (error instanceof Error && error.message.startsWith("REST /api/v3/depth ")) failure = error.message;
+        throw error;
+      });
       signal.throwIfAborted();
-
-      if (!response.ok) {
-        failure = `REST /api/v3/depth HTTP ${response.status}.`;
-        if (response.status === 418 || response.status === 429) {
-          state.snapshotNotBefore = Date.now() + (response.status === 418 ? 900_000 : 300_000);
-        }
-        await response.body?.cancel().catch(() => {});
-        throw new Error();
-      }
-
       failure = "REST /api/v3/depth invalid response.";
-      const snapshot = (await response.json()) as BinanceSnapshot;
-      signal.throwIfAborted();
-      if (!Number.isSafeInteger(snapshot.lastUpdateId) || snapshot.lastUpdateId < 0 ||
-          !Array.isArray(snapshot.bids) || !Array.isArray(snapshot.asks)) throw new Error();
 
       if (
         this.stopped ||
@@ -512,29 +560,19 @@ export class BinanceOrderBookClient {
         return;
       }
 
-      state.book.loadSnapshot({
-        updateId: snapshot.lastUpdateId,
-        bids: snapshot.bids.map(([price, quantity]) => ({
-          price,
-          quantity,
-        })),
-        asks: snapshot.asks.map(([price, quantity]) => ({
-          price,
-          quantity,
-        })),
-      });
+      state.book.loadSnapshot(snapshot);
 
       const pending = state.buffer.splice(0);
 
       const replaySuccessful = replayBinanceDepthEvents(state.book, pending);
 
       if (!replaySuccessful) {
-        failure = `REST depth snapshot could not bridge buffered sequence (snapshot ${snapshot.lastUpdateId}).`;
+        failure = `REST depth snapshot could not bridge buffered sequence (snapshot ${snapshot.updateId}).`;
         throw new Error();
       }
 
       state.syncing = false;
-      if (state.book.getUpdateId() > snapshot.lastUpdateId) this.synchronized(state);
+      if (state.book.getUpdateId() > snapshot.updateId) this.synchronized(state);
       else state.awaitingBridge = true;
     } catch {
       if (
@@ -566,15 +604,18 @@ export class BinanceOrderBookClient {
       return;
     }
 
+    const delay = Math.min(2_147_483_647, Math.max(2_000, this.depthNotBefore - Date.now()));
+    state.nextSnapshotAt = Date.now() + delay;
     state.snapshotTimer = setTimeout(() => {
       state.snapshotTimer = null;
+      state.nextSnapshotAt = null;
 
       if (this.stopped || generation !== state.connectionGeneration) {
         return;
       }
 
       this.synchronizeSnapshot(state, generation);
-    }, Math.max(2_000, state.snapshotNotBefore - Date.now()));
+    }, delay);
   }
 
   private scheduleReconnect(state: SymbolState, generation: number): void {
@@ -586,9 +627,11 @@ export class BinanceOrderBookClient {
       return;
     }
 
-    const delay = Math.min(2000 * Math.pow(2, state.reconnectAttempts), 30000);
+    const ceiling = Math.min(2_000 * 2 ** Math.min(state.reconnectAttempts, 4), 30_000);
+    const delay = Math.round(ceiling * (0.5 + Math.random() * 0.5));
 
-    state.reconnectAttempts++;
+    state.reconnectAttempts = Math.min(state.reconnectAttempts + 1, Number.MAX_SAFE_INTEGER);
+    state.nextReconnectAt = Date.now() + delay;
 
     console.log(
       `[BINANCE MULTI BOOK] ${state.config.symbol} reconnecting in ${delay / 1000}s...`,
@@ -596,6 +639,7 @@ export class BinanceOrderBookClient {
 
     state.reconnectTimer = setTimeout(() => {
       state.reconnectTimer = null;
+      state.nextReconnectAt = null;
 
       if (this.stopped || generation !== state.connectionGeneration) {
         return;

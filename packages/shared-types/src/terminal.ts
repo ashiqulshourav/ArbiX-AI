@@ -83,6 +83,10 @@ export interface TerminalChart {
   indicators?: TechnicalIndicators;
 }
 
+export const PAPER_EXIT_CATEGORIES = ["strategy", "stop-loss", "take-profit", "operator-recovery", "session-drain", "emergency", "other"] as const;
+export type PaperExitCategory = typeof PAPER_EXIT_CATEGORIES[number];
+export interface PaperExitBreakdown { category: PaperExitCategory; closed: number; net: string }
+
 export interface TerminalDailyActivity {
   utcDate: string;
   total: number;
@@ -90,6 +94,7 @@ export interface TerminalDailyActivity {
   losing: number;
   realizedNetPnl: string;
   winRate: string | null;
+  exits?: readonly PaperExitBreakdown[];
 }
 
 export interface TerminalProductWorkspace {
@@ -194,16 +199,27 @@ export interface PaperOperatorSettingsView {
   audit: readonly { revision: number; at: number; changed: readonly string[] }[];
 }
 
+export interface PositionConnectivity {
+  symbol: string;
+  connection: "connecting" | "synchronizing" | "connected" | "disconnected" | "rest";
+  lastFreshAt: number | null;
+  retries: number;
+  nextRetryAt: number | null;
+  fallback: "inactive" | "waiting" | "requesting" | "fresh" | "unavailable";
+  degraded: boolean;
+}
+
 export interface TerminalPaperControl {
   observationSymbol?: string;
   marketDataIssue?: FuturesDataDiagnostic;
   marketDataRecovering?: boolean;
-  mode: "stopped" | "starting" | "running" | "recovering";
+  protectionConnectivity?: PositionConnectivity[];
+  mode: "stopped" | "starting" | "running" | "recovering" | "monitoring";
   readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;
   canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
 }
 
-export const TRADING_SESSION_STATES = ["STOPPED", "PREFLIGHT", "RUNNING", "DRAINING", "SAFE_TO_EXIT", "RECOVERY_REQUIRED"] as const;
+export const TRADING_SESSION_STATES = ["STOPPED", "PREFLIGHT", "RUNNING", "MONITORING", "DRAINING", "SAFE_TO_EXIT", "RECOVERY_REQUIRED"] as const;
 
 export interface TradingSessionView {
   state: typeof TRADING_SESSION_STATES[number];
@@ -217,6 +233,7 @@ export interface TradingSessionView {
   marketReady: boolean;
   canRecover: boolean;
   canReset: boolean;
+  canResumeMonitoring?: boolean;
   limits?: { maxMinutes: number | null; maxEntries: number | null };
   research?: { maxMinutes: number; maxEntries: number; closed: number; net: string; dustBtc: string; integrated?: boolean };
   continuous?: boolean;

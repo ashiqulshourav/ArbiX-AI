@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import {
   TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS, TERMINAL_PAGE_SIZE,
-  type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalSection, type TerminalProduct,
+  type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalSection, type TerminalProduct, type PaperExitCategory,
 } from "../../../../packages/shared-types/src/terminal";
 import { loadTerminalProjection, paperControlChanged, postSpotPaperControl } from "../api";
 import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "../components/ui";
@@ -16,10 +16,15 @@ import { display, formatTime } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 import { OperatorSettings } from "./OperatorSettings";
 import { ProductPerformance, PaperFillHistory } from "./ProductWorkspace";
+import { TradingDecisionTimeline } from "./TradingDecisionTimeline";
 import "./trading-terminal.css";
 
 const markLabel = { fresh: "Fresh", stale: "Stale", unavailable: "Unavailable" } as const;
 const productLabel = { spot: "Spot", usdm: "USDⓈ-M Futures" } as const;
+const exitLabels: Record<PaperExitCategory, string> = {
+  strategy: "Strategy exits", "stop-loss": "Stop-loss", "take-profit": "Take-profit", "operator-recovery": "Operator recovery",
+  "session-drain": "Session drain", emergency: "Emergency or risk exits", other: "Other or unknown",
+};
 const intervalLabels = { "1m": "1m", "5m": "5m", "15m": "15m", "1h": "1H",
   "4h": "4H", "1d": "1D", "1w": "1W", "1M": "1M" } satisfies Record<TerminalInterval, string>;
 
@@ -234,6 +239,22 @@ function PositionDetails({ position, stale }: { position: TerminalPosition; stal
   </SectionCard>;
 }
 
+export function ProtectionConnectivity({ control, stale }: {
+  control?: TerminalProjection["spotControl"]; stale: boolean;
+}) {
+  if (!control?.protectionConnectivity?.length) return null;
+  return <SectionCard title="Open-position connectivity" action={control.latched ? <StatusBadge tone="warning">Financial recovery latch active</StatusBadge> : undefined}>
+    {control.protectionConnectivity.map((row) => <dl className="terminal-account" key={row.symbol}>
+      <div><dt>{row.symbol}</dt><dd>{stale ? "Status stale" : row.connection === "rest" ? "Public REST" : `WebSocket ${row.connection}`}
+        {!stale && row.degraded && " · Degraded"}</dd></div>
+      <div><dt>Last fresh observation (UTC)</dt><dd>{formatTime(row.lastFreshAt)}</dd></div>
+      <div><dt>Retries</dt><dd>{row.retries}</dd></div>
+      <div><dt>Next retry (UTC)</dt><dd>{stale ? "Unavailable" : formatTime(row.nextRetryAt)}</dd></div>
+      <div><dt>{row.connection === "rest" ? "Position REST" : "REST fallback"}</dt><dd>{stale ? "Unavailable" : row.fallback}</dd></div>
+    </dl>)}
+  </SectionCard>;
+}
+
 export function SpotEngineControl({ control, stale, product = "spot", shared = false }: {
   control: NonNullable<TerminalProjection["spotControl"]>; stale: boolean; product?: "spot" | "usdm"; shared?: boolean;
 }) {
@@ -241,10 +262,10 @@ export function SpotEngineControl({ control, stale, product = "spot", shared = f
   const [pending, setPending] = useState(false);
   const [controlError, setControlError] = useState<string>();
   const request = async (action: Parameters<typeof postSpotPaperControl>[0]) => {
-    if (action === "recover" && !window.confirm("Start Binance public data for guarded exits of retained paper inventory?")) return;
+    if (action === "recover" && !window.confirm("Close retained paper positions at current executable prices? A loss is possible.")) return;
     setPending(true);
     setControlError(undefined);
-    try { await postSpotPaperControl(action, product); }
+    try { await postSpotPaperControl(action, product, action === "recover" ? true : undefined); }
     catch (error) { setControlError(error instanceof Error ? error.message : "Paper control failed."); }
     finally { setPending(false); }
   };
@@ -333,7 +354,15 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
           : " Fixture prices, positions, and balances are simulated."}</div>}
       {error && <ErrorState title={projection ? "Terminal snapshot is stale" : "Terminal data unavailable"} message={error} />}
       {!projection && !error && ["home", "spot", "futures", "positions", "performance"].includes(section) && <LoadingState label="Loading terminal data" />}
-      {projection && section === "performance" && <Portfolio projection={projection} stale={!!error} />}
+      {projection && section === "performance" && <>
+        <Portfolio projection={projection} stale={!!error} />
+        {isPaper && <SectionCard title="Paper exits by reason" subtitle={projection.daily ? `${projection.daily.utcDate} UTC · Net P&L of positions closed today` : undefined}>
+          {projection.daily?.exits?.length ? <dl className="terminal-account">
+            {projection.daily.exits.map((row) => <div key={row.category}><dt>{exitLabels[row.category]}</dt>
+              <dd>{row.closed} closed · <PaperPnl value={row.net} /> USDT</dd></div>)}
+          </dl> : <p>{projection.daily?.exits ? "No paper positions closed today." : "Exit reasons unavailable."}</p>}
+        </SectionCard>}
+      </>}
       {section === "home" && <>
         {projection && <SectionCard title="Portfolio summary" subtitle={`${demo ? "DEMO DATA" : error ? "Stale paper snapshot" : "Paper ledger"} · USDT`}
           action={<Link to="/performance">View performance</Link>}>
@@ -378,6 +407,8 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         {projection?.shadowPositions && <ShadowPositions rows={projection.shadowPositions} now={projection.asOf} />}
       </>}
       {product && <ProductPerformance product={product} projection={projection} stale={!!error} select={selectChart} />}
+      {(section === "home" || section === "spot" || positions) && <ProtectionConnectivity control={projection?.spotControl} stale={!!error} />}
+      {(section === "home" || section === "futures" || positions) && <ProtectionConnectivity control={projection?.futuresControl} stale={!!error} />}
       {section === "futures" && <>
         {projection?.futuresControl ? <SectionCard title="Futures paper execution">
           {projection.session ? <p>{projection.futuresControl.mode.toUpperCase()} · {projection.futuresControl.automation ? "Automation opted in" : "Automation off"} · {projection.futuresControl.openPositions} open</p>
@@ -403,6 +434,7 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
         </SectionCard>}
       </>}
       {section === "markets" && <><BinanceMarkets catalogueRevision={catalogueRevision} /><PaperWatchlist entries={paper?.watchlist} /></>}
+      {section === "strategies" && isPaper && <TradingDecisionTimeline />}
       {(section === "markets" || section === "strategies" || section === "news" || section === "backtesting" || section === "performance") &&
         <ResearchSection key={section} page={section} onCatalogueReload={() => setCatalogueRevision((revision) => revision + 1)} />}
       {section === "risk" && (paper ? <PaperRisk risk={paper.risk} /> : <SectionCard title="Spot paper exposure">

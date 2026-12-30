@@ -9,6 +9,7 @@ const defaults: PaperOperatorPolicy = {
   mutedNewsSources: [], maxBookAgeMs: null,
   binanceSpotAllocation: null, binanceFuturesAllocation: null,
 };
+export type PaperSessionDefaults = Pick<PaperOperatorPolicy, "maxMinutes" | "maxEntries">;
 const tiers = ["NORMAL", "MEDIUM", "HIGH"] as const;
 const keys = Object.keys(defaults) as (keyof PaperOperatorPolicy)[];
 const allocations = [["binanceSpotAllocation", "spot"], ["binanceFuturesAllocation", "usdm"]] as const;
@@ -67,12 +68,14 @@ function validated(value: unknown, ceiling: string): PaperOperatorPolicy {
 }
 
 export class PaperOperatorSettings {
-  policy: PaperOperatorPolicy = defaults;
+  policy: PaperOperatorPolicy;
   private revision = 0;
   private trippedMonth: string | null = null;
   private monthlyWriteFailed = false;
 
-  constructor(private readonly db: EngineDatabase["connection"], private readonly profile: string, readonly ceiling: string) {
+  constructor(private readonly db: EngineDatabase["connection"], private readonly profile: string, readonly ceiling: string,
+    initial?: PaperSessionDefaults) {
+    this.policy = initial ? validated({ ...defaults, ...initial }, ceiling) : defaults;
     db.exec(`CREATE TABLE IF NOT EXISTS paper_operator_policy (
       profile TEXT NOT NULL, revision INTEGER NOT NULL, at INTEGER NOT NULL, value TEXT NOT NULL CHECK(json_valid(value)),
       changed TEXT NOT NULL CHECK(json_valid(changed)), PRIMARY KEY(profile,revision)) STRICT;

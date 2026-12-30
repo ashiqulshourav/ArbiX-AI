@@ -1,0 +1,65 @@
+import { afterEach, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
+import { openFuturesPaperDatabase } from "../futures/futures-paper-ledger.js";
+import { paperAdmissionJournal } from "./paper-admission-journal.js";
+import { paperDecisionTimeline } from "./paper-decision-timeline.js";
+import { buildApiApp } from "../api/app.js";
+
+const first = Date.UTC(2026, 11, 30, 13);
+const cleanup: (() => void)[] = [];
+afterEach(() => { for (const close of cleanup.splice(0).reverse()) close(); });
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), "arbix-paper-timeline-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const spot = openSpotPaperDatabase(join(dir, "spot.sqlite"), "integrated");
+  const futures = openFuturesPaperDatabase(join(dir, "futures.sqlite"), true);
+  cleanup.push(() => { spot.close(); futures.close(); });
+  const journal = paperAdmissionJournal(futures);
+  const timeline = paperDecisionTimeline(futures, spot, futures, () => first);
+  return { spot, futures, journal, timeline };
+}
+
+it("combines recorded decisions, exact admission reasons and preserved fills with independent filters", async () => {
+  const { spot, futures, timeline, journal } = fixture();
+  const instrument = "binance:spot:PUMPUSDT";
+  spot.connection.prepare("INSERT INTO spot_positions VALUES (1, 'PUMP/USDT', 0, ?)").run(JSON.stringify({
+    strategyId: "research:trend-following@1", researchInterval: "15m", realized: "-0.12", exitedAt: first + 2, entryPrice: "1.1",
+  }));
+  spot.connection.prepare("INSERT INTO spot_fills VALUES (1,1,'sell',?,5,'receipt','2','2','USDT','0.02','0.02','hard stop-loss')").run(first + 2);
+  spot.connection.prepare("INSERT INTO spot_research_fill_receipts VALUES (1,?)").run(JSON.stringify({ bookObservedAt: first + 1, source: "websocket" }));
+  futures.connection.prepare("INSERT INTO futures_positions VALUES (1,'fixture','SOLUSDT',0,?)").run(JSON.stringify({ strategy: "research:smc@1" }));
+  futures.connection.prepare("INSERT INTO futures_receipts VALUES ('reduce:1:6',?,'exit',1,'0.01','-0.03','0.01','100','-0.04',?)")
+    .run(first + 3, JSON.stringify({ reason: "operator recovery", decisionSession: first, timeframe: "15m" }));
+  journal.record({ product: "spot", instrument, strategy: "research:trend-following@1", confirmation: first, at: first + 1,
+    reason: "No funded legal size.", session: first, detail: () => ({ interval: "15m" }) });
+  const observation = { kind: "strategy" as const, at: first, instrument, strategy: "trend-following@1", timeframe: "15m" as const,
+    summary: "abstain: no confirmed setup", detail: { structure: [], direction: "up" }, repeatKey: "same signal" };
+  timeline.record([observation, observation, { kind: "screen", at: first, scope: [instrument], summary: "One instrument screened.", detail: null }]);
+  expect(timeline.page({ date: "2026-12-30", instrument: "PUMPUSDT" }).rows.map(({ kind }) => kind)).toEqual(["exit", "admission", "screen", "strategy"]);
+  expect(timeline.page({ strategy: "trend-following", timeframe: "15m", session: String(first) }).rows.map(({ kind }) => kind)).toEqual(["admission", "strategy"]);
+  expect(timeline.page({ session: "unknown" }).rows[0]).toMatchObject({ kind: "exit", summary: "hard stop-loss", session: null,
+    detail: { price: "1", depthSource: "websocket", settledPositionNet: "-0.12" } });
+  expect(timeline.page({ instrument: "SOLUSDT" }).rows[0]).toMatchObject({ kind: "exit", session: first,
+    summary: "operator recovery", detail: { settledPositionNet: "-0.04" } });
+  const app = buildApiApp(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, timeline.page);
+  try {
+    expect((await app.inject({ url: "/terminal/decision-timeline", headers: { host: "outside.test" } })).statusCode).toBe(403);
+    expect((await app.inject({ url: "/terminal/decision-timeline?date=2026-02-30", headers: { host: "127.0.0.1" } })).statusCode).toBe(400);
+    expect((await app.inject({ url: "/terminal/decision-timeline?instrument=PUMPUSDT", headers: { host: "127.0.0.1" } })).json().rows).toHaveLength(4);
+  } finally { await app.close(); }
+});
+
+it("bounds captured timeline rows and paginates equal observation times without losing later rows", () => {
+  const { futures, timeline } = fixture();
+  timeline.record(Array.from({ length: 1026 }, (_, index) => ({ kind: "screen" as const, at: first,
+    summary: `Screen ${index}`, detail: null, repeatKey: index })));
+  expect(futures.connection.prepare("SELECT count(*) FROM paper_decision_timeline").pluck().get()).toBe(1024);
+  const page = timeline.page({});
+  expect(page.rows).toHaveLength(24);
+  expect(page.next).not.toBeNull();
+  expect(timeline.page({ before: page.next! }).rows.every((row) => !page.rows.some(({ key }) => key === row.key))).toBe(true);
+});

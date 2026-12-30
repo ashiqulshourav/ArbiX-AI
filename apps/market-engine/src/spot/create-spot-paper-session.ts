@@ -25,6 +25,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     admissionEvidence?: ConstructorParameters<typeof SpotPaperRuntime>[1]["admissionEvidence"];
     continuousRules?: NonNullable<ConstructorParameters<typeof SpotPaperRuntime>[1]["continuousRules"]>;
     trailingStop?: ConstructorParameters<typeof SpotPaperRuntime>[1]["trailingStop"];
+    decisionSession?: ConstructorParameters<typeof SpotPaperRuntime>[1]["decisionSession"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
   if (environment.ARBIX_SPOT_PAPER !== "1") throw new Error("ARBIX_SPOT_PAPER must be 0 or 1.");

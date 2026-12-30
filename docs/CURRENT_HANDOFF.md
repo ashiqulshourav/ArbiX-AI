@@ -2,7 +2,87 @@
 
 ## Active product boundary
 
-ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Use the single Development launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers, default-off automation and the combined USD 50 ceiling. Start remains manual. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
+ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Run one launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers, manual Start and the combined USD 50 ceiling. The standalone release offers an explicitly selected guarded research profile alongside ordinary paper operation. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
+
+## December 30 rc.7 trade decision and exit audit
+
+Read-only ledger review confirmed PUMPUSDT position 5 closed on `research strategy invalidated` for −0.08452211 USDT and STRKUSDT position 4 closed on `hard stop-loss` for −0.15211526 USDT. Both followed Trend Following v1 with 15m setup confirmation and retained higher-timeframe and SMC context. Both sell receipts used synchronized Binance WebSocket depth. The exact PUMPUSDT continuation frame and predicate were not retained. [Fill and admission evidence](TESTING_AND_ACCEPTANCE.md#rc7-trend-following-exit-audit-and-trading-decision-timeline)
+
+At 13:38:03 UTC the live session reported recovery on BANANA/USDT after WebSocket close code 1006. At 13:38:59 UTC the recovery notice cleared. The watched Spot scope moved from BANANA/RED to ETH/ADA. At 13:46:29 UTC the same session showed three of five entries, two settled losses totaling −0.23663737 USDT and a protected ETHUSDT position with connected, fresh depth and no fallback active. The exact earlier ADAUSDT disconnect sequence is unavailable. rc.7 could momentarily display `marketReady=true` next to an uncleared recovery notice. The working source suppresses readiness and conditional strategy levels until the gate clears.
+
+The new Trading Decision Timeline lives under **Strategies** in the guarded paper dashboard source. It retains up to 1,024 new observations, queries the existing 512-record admission journal and reads original fills without rewriting them. It filters by instrument, strategy, timeframe, session and UTC date. Old records without session or evidence metadata explicitly show that gap. The running rc.7 process, bundle, session and ledgers were left untouched. The timeline and status fix require normal verified preparation and an approved restart after this session is safe to close.
+
+## December 30 rc.7 monitoring without liquidation
+
+Standalone `0.1.0-rc.7` is staged beside rc.6 in `tmp/lightweight-paper-20261230/standalone/releases/0.1.0-rc.7`. During a running session, public-data recovery keeps existing open-position monitoring active and pauses new entries until fresh synchronized data and risk checks pass. On reopening a latched ledger, **Reconnect & Resume Monitoring** restores protection for the retained instruments and freezes new entries. Healthy positions retain quantity and SL/TP. Existing pending exits and fresh valid protection triggers can still settle, including hard risk and holding-time limits. Financial latches remain until flat and explicitly reset. **Reconcile and Drain** and **Stop New Entries** with exposure require confirmation. Performance now groups closed positions and their settled net P&L by exit reason. There was no ledger migration or change to historical P&L. [Verification](TESTING_AND_ACCEPTANCE.md#rc7-non-liquidating-connectivity-recovery)
+
+**Next operator action.** Close rc.6 cleanly from its original console and confirm port 5173 and the writer markers are released. Use an independent Windows PowerShell window to back up the existing research state before opening rc.7.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\lightweight-paper-20261230\standalone\releases\0.1.0-rc.6'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch -Backup
+if ($LASTEXITCODE -ne 0) { throw 'Research backup failed.' }
+Set-Location -LiteralPath '..\0.1.0-rc.7'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch
+```
+
+Open [Home](http://127.0.0.1:5173/). A flat, healthy ledger stays **STOPPED** until manual Start. If the ledger reports **RECOVERY REQUIRED** with an open position, choose **Reconnect & Resume Monitoring** to preserve its protection. Keep the launcher open and check [Positions](http://127.0.0.1:5173/positions) for fresh data and retry status. Use the separate confirmed drain only to settle exposure intentionally. The verified rc.6 release and the sibling `state` directory remain in place. Supervised rc.7 recovery and populated rollback remain pending.
+
+## December 30 rc.6 PUMPUSDT settlement
+
+The standalone Spot ledger records PUMPUSDT position 3, exit fill 6, as `operator recovery`, generated by **Reconcile and Drain**. The fill sold 3,435 PUMP at 0.003464 USDT at `2026-12-30T09:54:09.551Z`. Fresh REST depth revision 2011546275 was observed 175 ms earlier. The best bid was between the recorded SL and TP. Gross proceeds were 11.89884 USDT, the exit fee was 0.01189884 USDT and settled net P&L was −0.11172984 USDT. The ledger segregated 0.561 PUMP of sub-lot residue at zero realizable value. Reset requires a stopped, flat ledger and only clears the latch. The running rc.6 snapshot was verified STOPPED and flat with both latches cleared. No request log records the exact time of the reset. [Reconciliation evidence](TESTING_AND_ACCEPTANCE.md#rc6-pumpusdt-reconciliation-settlement)
+
+The dashboard source now explains normal drain, Emergency Stop, reduce-only recovery and flat-only reset separately. The recovery confirmation warns that positions can settle at a loss before SL or TP. Focused checks passed. The running bundle and paper ledgers are unchanged. The earlier instructions to recover this position are superseded by its completed settlement.
+
+## December 30 persistent open-position protection rc.6
+
+The operator reported market-driven rc.5 paper trades. A read-only dashboard check independently confirmed one entry and one retained Spot position in **RECOVERY REQUIRED**. The recorded reason names PUMP/USDT, last synchronized book `2026-12-30T09:01:47.203Z`, WebSocket close code 1006 and exhausted Spot recovery. The underlying network failure remains unknown. rc.5 stopped the product's reconnect loop after the 40-second market grace period or 60-second drain deadline. Both original research latches remain set. Node PID 7660 still held port 5173 at handoff. The running application and ledgers received no mutations. [Observed status](../tmp/lightweight-paper-20261230/standalone-rc6-verification.json)
+
+Standalone `0.1.0-rc.6` is staged beside rc.5 at `tmp/lightweight-paper-20261230/standalone/releases/0.1.0-rc.6`. Spot keeps reconnecting while it holds exposure or is reducing an explicitly reconciled position. Backoff uses jitter and caps ordinary reconnect delays at 30 seconds. Fresh rate-limited public depth can reach the existing guarded reduce-only executor. Cached or historical observations supply no fill. Futures continues its existing public REST protection sampling through transient market failures. Risk checks and fresh synchronized data still gate entries. Normal drain keeps monitoring open positions. Emergency Stop, funding and ledger failures, and interrupted shutdown retain the existing recovery rules. Home, Spot, Futures and Positions show position connectivity separately from financial latches. [Verification](TESTING_AND_ACCEPTANCE.md#persistent-open-position-protection-rc6)
+
+**Next operator action.** Close rc.5 from its original PowerShell launcher with Enter. With the retained latch, the shutdown may report unresolved inventory. Confirm the old process has released port 5173 and both writer markers, then run the following from an independent Windows PowerShell window.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\lightweight-paper-20261230\standalone\releases\0.1.0-rc.5'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch -Backup
+if ($LASTEXITCODE -ne 0) { throw 'Research backup failed.' }
+Set-Location -LiteralPath '..\0.1.0-rc.6'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch
+```
+
+Keep the sibling `state` directory and rc.5 release. On [Home](http://127.0.0.1:5173/), confirm **RECOVERY REQUIRED**, then select **Reconcile and Drain** once and keep the launcher open. Watch last fresh data, retry timing and remaining exposure. Reset remains a separate operator action after the ledgers are flat. New Start remains manual. Live-market rc.6 recovery, active resources and populated rollback remain pending.
+
+## December 30 standalone continuous guarded research rc.5
+
+`0.1.0-rc.5` is staged at `tmp/lightweight-paper-20261230/standalone/releases/0.1.0-rc.5`. Plain Node runs the existing continuous guarded research engine and verified rc.4 dashboard bundle. The new launcher switch selects separate research state under `standalone/state/continuous-guarded-research`. Both wallets hold 20 simulated USDT, with a combined USD 50 hard cap and no latches or exposure. The external `standalone/state/config/continuous-guarded-research.json` selects the published Spot and Futures standard fee estimates. The Spot estimate has the same eligibility exclusions and overrides as Development research. Futures stays parked with no reviewed terms. Existing approved configuration and databases matched their original hashes after the smoke run.
+
+The API reported **STOPPED**, initial limits of 60 minutes and five entries, and zero market or news activity. Isolated Chromium verified the 60-minute option, five-entry input and manual **Start Research Session** button. The stopped launcher released port 5173 and both writer markers with exit code 0. The scoped backup verified both research SQLite schemas and their flat balances. Active standalone market admission, fills, recovery and sustained resource use remain unobserved. [Verification](TESTING_AND_ACCEPTANCE.md#standalone-continuous-guarded-research-rc5) · [Closed state and backup](../tmp/lightweight-paper-20261230/standalone-rc5-close-backup.json)
+
+**Next operator action.** Open Windows PowerShell from the Start menu and run the staged release independently of the editor or Codex. Port 5173 was clear after verification.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\lightweight-paper-20261230\standalone\releases\0.1.0-rc.5'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch
+```
+
+Keep PowerShell open. On [Home](http://127.0.0.1:5173/), confirm **Continuous guarded research** and **STOPPED**, use **Read resource usage**, select **60 minutes** and **5 max entries**, then click **Start Research Session** once when ready. Use **Stop New Entries** and wait for **SAFE TO EXIT** before pressing Enter in PowerShell. [Standalone profile and backup](PRODUCTION_RELEASE_RUNBOOK.md#standalone-continuous-guarded-research)
+
+## December 30 rc.4 independent operator launch
+
+Port 5173 initially belonged to Development Node PID 17660. The API and read-only SQLite checks agreed that its Spot and Futures ledgers each held 20 simulated USDT, with no reservations, exposure, positions, fills, fees or funding. Both had retained the earlier flat preflight latch. The operator approved the reset. The existing session control reset both latches at 08:08:36 UTC and returned STOPPED with zero exposure. Enter closed the original launcher with `ArbiX API and paper database closed.` and exit code 0. Port 5173 and both Development writer markers released. Read-only post-close inspection verified both Development and both standalone ledgers are stopped, flat and still at 20 USDT each. None has a writer marker or recovery latch.
+
+The verified `0.1.0-rc.4` artifact is unchanged. It supports independent, operator-started ordinary paper profiles and explicitly rejects both continuous profiles when packaged. Adaptive continuous sizing, broad fallback estimates, continuous screening, automatic session news and the experimental admission journal remain Development-only. The standalone state has no reviewed Spot approval file and no reviewed Futures terms. Its local `state/config/paper.json` now enables Spot with automation off and parks Futures by disabling its runtime. The previous config was backed up under `state/backups/paper-before-spot-only-20261230T080757Z.json`. The isolated Futures wallet remains on disk. The 50 USD hard cap, live lock and existing resource checks still apply. [Release procedure](PRODUCTION_RELEASE_RUNBOOK.md) · [Approved paper requirements](TRADING_SESSION_RUNBOOK.md#bounded-supervised-paper-validation)
+
+Launch from a separate Windows PowerShell window opened from the Start menu. That window owns the foreground Node process, so VS Code and Codex can be closed while it runs. The launcher uses the prepared sibling state directory and verifies the built bundle. Port 5173 was free at handoff.
+
+```powershell
+$root = 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\lightweight-paper-20261230\standalone'
+if (netstat -ano -p TCP | Select-String '^\s+TCP\s+\S+:5173\s+.*LISTENING') { throw 'Port 5173 is in use.' }
+Set-Location -LiteralPath (Join-Path $root 'releases\0.1.0-rc.4')
+.\Start-Arbix.ps1
+```
+
+Open [Home](http://127.0.0.1:5173/) and confirm STOPPED and zero exposure. Keep this prepared configuration stopped pending reviewed Spot strategy inputs for standalone trading. Once applicable approved inputs exist and paper automation is explicitly enabled, set **Session minutes** to **60** and **Max entries** to **5** before the manual **Start Session**. The packaged profile takes limits on manual Start. Development retains its separately audited 60-minute/five-entry limits. During any paper session, use **Read resource usage**, monitor Home and Positions, and retain any reconcile warning. Use **Stop New Entries**, wait for **SAFE TO EXIT**, then press Enter in the external launcher. Confirm the close message, exit code 0 and listener release. The updated standalone configuration was prepared without a launch, rebuild or test rerun.
 
 ## December 30 execution blockers and standalone verification
 
@@ -12,7 +92,7 @@ Continuous guarded Spot now checks smaller legal sizes with the existing 0.30 US
 
 Standalone candidate `0.1.0-rc.4` under `tmp/lightweight-paper-20261230/standalone/releases/0.1.0-rc.4` verified and opened two isolated stopped paper accounts with automation off. Plain Node ran the precompiled server. Standalone idle RSS was 62.5 MiB, heap used 14.3 MiB and external memory 2.9 MiB. In the controlled browser comparison with `rc.3` and the same dashboard bundle, the isolated Chromium process group was 635.9 MiB before and 634.7 MiB after. The dashboard issued six versus one terminal reads over 5.5 seconds. Historical active engine RSS was 154.9–235.7 MiB. A bounded offline book comparison is recorded separately. Comparable active market RSS after the changes remains pending. Keep the standalone runtime independent of editors, coding agents and build tools. The active 150–250 MiB RSS range is a measurement goal. [Release procedure](PRODUCTION_RELEASE_RUNBOOK.md) · [Measurements](TESTING_AND_ACCEPTANCE.md#december-30-execution-blockers-and-lightweight-standalone)
 
-**Next operator action.** The existing Development cohort is reopened on [Home](http://127.0.0.1:5173/) with verified bundle `build-rWrEHE`, 20 simulated USDT per product, zero exposure, live locked and saved 60-minute/five-entry limits. It shows **RECOVERY REQUIRED** because the old flat latch was preserved. Review both flat ledgers and use **Reset Recovery Latch** only if you explicitly approve clearing that latch. Confirm **STOPPED**, check fresh resource headroom and select **60 minutes** and **5 max entries**. **Start Research Session** is a separate manual action. Capture the admission journal during the next supervised run. [Final reopen receipt](../tmp/lightweight-paper-20261230/development-final.json) · [Original ledger backup](../tmp/lightweight-paper-20261230/development-before-reopen/sha256.json)
+The existing Development cohort reopened with verified bundle `build-rWrEHE`, 20 simulated USDT per product, zero exposure, live locked and saved 60-minute/five-entry limits. At the time of that reopen it showed **RECOVERY REQUIRED** because the old flat latch had been preserved. The later operator-approved reset and clean close are recorded above. [Reopen receipt](../tmp/lightweight-paper-20261230/development-final.json) · [Original ledger backup](../tmp/lightweight-paper-20261230/development-before-reopen/sha256.json)
 
 ## December 30 continuous guarded session originally resumed in STOPPED
 

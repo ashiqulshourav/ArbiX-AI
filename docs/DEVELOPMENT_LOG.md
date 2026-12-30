@@ -198,3 +198,29 @@ This initial history was reconstructed from first-parent Git history and source 
 - On Development `cfd7cc8` with the existing recovery changes, reproduced the fixed-size stressed-loss rejection and verified a smaller legal ETH paper entry, exit and restart on an isolated ledger. Added sourced wider experimental Spot estimates, bounded deduplicated admission evidence, flat preflight retry and equivalent guards.
 - Removed repeated idle UI reads, redundant fresh catalogue ticker collection and repeated top-level book sorting. Bounded retained depths and reported engine heap, external memory and cache counts. Reused one new verified dashboard bundle across the standalone and Development profiles.
 - Engine and dashboard typechecks and focused serial regressions passed. The precompiled standalone paper smoke was stopped and flat. Development reopened with both old preflight latches intact. The updated public-market run and active memory measurements await explicit operator reconciliation and Start. [Acceptance](TESTING_AND_ACCEPTANCE.md#december-30-execution-blockers-and-lightweight-standalone)
+
+## 2026-12-30 | Standalone continuous guarded research rc.5
+
+- Added an explicit release launch and backup mode for research state. The precompiled runtime uses the existing continuous scanner, admission, news and guarded execution paths. A separate state directory contains both ledgers and research receipts. Clean state starts with 20 simulated USDT per product and 60-minute and five-entry limits. Futures remains parked pending reviewed terms.
+- Six focused serial cases, the engine typecheck, launcher syntax and 1,436 manifest entries passed. Reused the dashboard bundle and verified the stopped profile and 60-minute and five-entry controls in Chromium. Verified graceful exit and the scoped SQLite backup. No market session was started. [Acceptance](TESTING_AND_ACCEPTANCE.md#standalone-continuous-guarded-research-rc5)
+
+## 2026-12-30 | Standalone persistent protection rc.6
+
+- Confirmed from the existing API that rc.5 exhausted recovery after PUMP/USDT WebSocket code 1006 with one retained position. The old session deadline stopped its background reconnect. Both latches were preserved.
+- Kept the existing open-position executors active through temporary public-data outages and normal drain. Added bounded retries, a Spot reduce-only REST fallback, durable revision deduplication and connectivity diagnostics. Preserved manual recovery and native protection requirements for any future live rollout.
+- Both affected typechecks, 86 serial engine tests, three dashboard tests and the standalone manifest check passed. rc.6 was staged separately. Supervised market recovery remains pending. [Acceptance](TESTING_AND_ACCEPTANCE.md#persistent-open-position-protection-rc6)
+
+## 2026-12-30 | PUMPUSDT recovery settlement and control wording
+
+- Reconciled the rc.6 Spot exit to fresh REST depth and the `operator recovery` reason. Established that the flat-only reset uses a separate server action and cannot initiate a fill.
+- Clarified drain, emergency stop, recovery and reset in the dashboard source. Dashboard typecheck, two filtered dashboard cases and the existing focused engine recovery case passed. Preserved the running release and financial records. [Acceptance](TESTING_AND_ACCEPTANCE.md#rc6-pumpusdt-reconciliation-settlement)
+
+## 2026-12-30 | Standalone monitoring recovery rc.7
+
+- Added protection-only monitoring after reopen, separate operator consent for drain, and daily exit-cause statistics from durable receipts. Preserved the original protection, pending exits, latches and P&L.
+- Both typechecks, 80 affected engine cases, four dashboard cases and the packaged manifest check passed. Staged rc.7 without starting a session. [Acceptance](TESTING_AND_ACCEPTANCE.md#rc7-non-liquidating-connectivity-recovery)
+
+## 2026-12-30 | Trend Following exit audit and decision history
+
+- Reconciled both rc.7 settlements using original ledger rows and WebSocket depth receipts. Recorded strategy invalidation for PUMPUSDT and hard stop-loss for STRKUSDT.
+- Added a bounded decision history and conservative readiness projection during market recovery. The running supervised session and financial records remained untouched. [Audit and verification](TESTING_AND_ACCEPTANCE.md#rc7-trend-following-exit-audit-and-trading-decision-timeline)

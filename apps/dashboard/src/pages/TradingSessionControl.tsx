@@ -1,14 +1,17 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { TradingSessionView } from "../../../../packages/shared-types/src/terminal";
 import { postTradingSession, readPaperResources } from "../api";
 import { PaperPnl } from "./PaperEvidence";
 
 const label: Record<TradingSessionView["state"], string> = {
   STOPPED: "STOPPED", PREFLIGHT: "PREFLIGHT", RUNNING: "RUNNING", DRAINING: "DRAINING",
-  SAFE_TO_EXIT: "SAFE TO EXIT", RECOVERY_REQUIRED: "RECOVERY REQUIRED",
+  SAFE_TO_EXIT: "SAFE TO EXIT", RECOVERY_REQUIRED: "RECOVERY REQUIRED", MONITORING: "MONITORING ONLY",
 };
 
+const confirmDrain = (action: string) => window.confirm(`${action} can close paper positions at current executable prices before SL or TP. A loss is possible. Continue?`);
+
 export function TradingSessionControl({ session: current, stale }: { session: TradingSessionView; stale: boolean }) {
+  const controlHelp = useId();
   const [pending, setPending] = useState(false);
   const [issue, setIssue] = useState<string>();
   const [resource, setResource] = useState<Awaited<ReturnType<typeof readPaperResources>>>();
@@ -49,6 +52,15 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         {resourceIssue && <span role="status">{resourceIssue}</span>}
       </div>
       {(issue ?? current.issue) && <span className="engine-control__error" role="alert">{issue ?? current.issue}</span>}
+      <div className="engine-control__shutdown" id={controlHelp}>
+        {canStop && <div><strong>Stop New Entries</strong> starts a drain. Open positions can close at current executable prices before SL or TP.</div>}
+        {current.canResumeMonitoring && <div><strong>Reconnect &amp; Resume Monitoring</strong> restores protection with the existing SL/TP and keeps new entries blocked.</div>}
+        {current.state === "MONITORING" && <div>{current.marketReady ? "Position data synchronized." : "Position data reconnecting."} Existing protection remains active and new entries are blocked.</div>}
+        {current.state === "DRAINING" && <div>Drain can settle open positions at current executable prices.</div>}
+        <div><strong>Emergency Stop</strong> halts monitoring and retains open positions for reconciliation.</div>
+        {current.canRecover && <div><strong>Reconcile and Drain</strong> can close positions at a loss. Reset requires flat, stopped ledgers.</div>}
+        {current.canReset && <div><strong>Reset Recovery Latch</strong> clears the latch after settlement and leaves the session stopped.</div>}
+      </div>
       {stale && <span className="engine-control__shutdown">Session status unavailable. Verify the launcher before closing.</span>}
     </div>
     <div className="engine-control__actions">
@@ -70,12 +82,17 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         <button className="engine-control__button engine-control__button--start" type="submit" disabled={stale || pending}>{research || current.experimental ? "Start Research Session" : "Start Session"}</button>
       </form>}
       {canStop && <button type="button" className="engine-control__button engine-control__button--stop"
-        onClick={() => void send("stop")}>Stop New Entries</button>}
+        aria-describedby={controlHelp} disabled={pending} onClick={() => {
+          if (!current.openPositions) void send("stop");
+          else if (confirmDrain("Stop New Entries")) void send("stop", { confirmExit: true });
+        }}>Stop New Entries</button>}
       <button type="button" className="engine-control__button engine-control__button--emergency"
-        onClick={() => void send("emergency-stop")}>Emergency Stop</button>
-      {current.canRecover && <button type="button" className="engine-control__button" disabled={stale || pending}
-        onClick={() => { if (window.confirm("Reopen required public market data for reduce-only reconciliation?")) void send("recover"); }}>Reconcile and Drain</button>}
-      {current.canReset && <button type="button" className="engine-control__button" disabled={stale || pending}
+        aria-describedby={controlHelp} onClick={() => void send("emergency-stop")}>Emergency Stop</button>
+      {current.canResumeMonitoring && <button type="button" className="engine-control__button" aria-describedby={controlHelp} disabled={stale || pending}
+        onClick={() => void send("monitor")}>Reconnect &amp; Resume Monitoring</button>}
+      {current.canRecover && <button type="button" className="engine-control__button" aria-describedby={controlHelp} disabled={stale || pending}
+        onClick={() => { if (confirmDrain("Reconcile and Drain")) void send("recover", { confirmExit: true }); }}>Reconcile and Drain</button>}
+      {current.canReset && <button type="button" className="engine-control__button" aria-describedby={controlHelp} disabled={stale || pending}
         onClick={() => void send("reset")}>Reset Recovery Latch</button>}
     </div>
   </section>;

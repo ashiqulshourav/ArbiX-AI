@@ -119,6 +119,7 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
     researchDecision?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchDecision"];
     operatorGuard?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["operatorGuard"];
     admissionEvidence?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["admissionEvidence"];
+    decisionSession?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["decisionSession"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void;
     continuousEligible?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["continuousEligible"];
     onMarketUnavailable?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["onMarketUnavailable"];

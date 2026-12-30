@@ -327,10 +327,13 @@ export class FuturesPaperLedger {
   performance(now: number) {
     const revision = (this.db.prepare("SELECT COALESCE(MAX(rowid),0) AS revision FROM futures_receipts").get() as { revision: number }).revision;
     if (this.daily?.today === utcDayStart(now) && this.daily.revision === revision) return this.daily;
-    const query = this.db.prepare("SELECT at,net,closed_pnl FROM futures_receipts WHERE at>=? AND at<?");
+    const query = this.db.prepare(`SELECT r.at,r.net,r.closed_pnl,CASE
+      WHEN r.kind='liquidation' THEN 'isolated liquidation'
+      WHEN r.closed_pnl IS NOT NULL THEN json_extract(p.payload, '$.exitReason')
+      END AS reason FROM futures_receipts r JOIN futures_positions p ON p.id=r.position_id WHERE r.at>=? AND r.at<?`);
     const activity = paperPerformance(now, (start, end, record) => {
-      for (const row of query.iterate(start, end) as Iterable<{ at: number; net: string; closed_pnl: string | null }>) {
-        record(row.at, row.net, row.closed_pnl ?? undefined);
+      for (const row of query.iterate(start, end) as Iterable<{ at: number; net: string; closed_pnl: string | null; reason: string | null }>) {
+        record(row.at, row.net, row.closed_pnl ?? undefined, row.reason);
       }
     });
     return this.daily = { revision, ...activity };

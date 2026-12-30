@@ -18,6 +18,11 @@ import { BinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js
 import type { loadFuturesFees } from "../config/futures-fees.js";
 import type { paperHostGate } from "../sessions/host-resource-gate.js";
 import type { paperAdmissionJournal } from "../portfolio/paper-admission-journal.js";
+import type { paperDecisionTimeline } from "../portfolio/paper-decision-timeline.js";
+
+function confirmedPaperExit(body: unknown): boolean {
+  return typeof body === "object" && body !== null && "confirmExit" in body && body.confirmExit === true;
+}
 
 export function buildApiApp(
   dashboardDirectory?: string,
@@ -31,6 +36,7 @@ export function buildApiApp(
   futuresFee?: ReturnType<typeof loadFuturesFees>,
   resources?: ReturnType<typeof paperHostGate>["snapshot"],
   admissionJournal?: ReturnType<typeof paperAdmissionJournal>["recent"],
+  decisionTimeline?: ReturnType<typeof paperDecisionTimeline>["page"],
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -136,7 +142,7 @@ export function buildApiApp(
     return reply.header("Cache-Control", "no-store").send(rows ?? null);
   });
 
-  const policyReason = () => !paper?.operator || !tradingSession ? "Operator policy editing requires an active Development paper profile."
+  const policyReason = () => !paper?.operator || !tradingSession ? "Operator policy editing is unavailable in this launch profile."
     : !tradingSession.canEditPolicy() ? "Stop the session and reconcile all positions before editing paper policy." : null;
   const policyView = () => {
     const now = Date.now();
@@ -190,7 +196,9 @@ export function buildApiApp(
       }
       switch (request.params.action) {
         case "start": await engine.start(); break;
-        case "recover": await engine.start(true); break;
+        case "recover":
+          if (!confirmedPaperExit(request.body)) throw new Error("Confirm reduce-only settlement to reconcile and drain.");
+          await engine.start(true); break;
         case "stop": await (paper ?? engine).stop(); break;
         case "emergency-stop": await (paper ?? engine).stop(true); break;
         case "reset": engine.reset(); break;
@@ -213,14 +221,26 @@ export function buildApiApp(
     retainedMarketData: intelligence.cacheUsage(),
   }));
 
+  const localEvidence = (headers: import("node:http").IncomingHttpHeaders) => {
+    const host = headers.host ?? "";
+    return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) &&
+      (!headers.origin || headers.origin === `http://${host}`) && (!headers["sec-fetch-site"] || headers["sec-fetch-site"] === "same-origin");
+  };
   app.get(`${prefix}/terminal/admission-journal`, async (request, reply) => {
-    const host = request.headers.host ?? "";
-    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||
-        (request.headers.origin && request.headers.origin !== `http://${host}`) ||
-        (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin")) {
+    if (!localEvidence(request.headers)) {
       return reply.code(403).send({ error: "Use the same-origin loopback paper evidence view." });
     }
     return reply.header("Cache-Control", "no-store").send({ rows: admissionJournal?.() ?? [] });
+  });
+  app.get<{ Querystring: Record<string, unknown> }>(`${prefix}/terminal/decision-timeline`, async (request, reply) => {
+    if (!localEvidence(request.headers)) return reply.code(403).send({ error: "Use the same-origin loopback paper evidence view." });
+    reply.header("Cache-Control", "no-store");
+    if (!decisionTimeline) return reply.send({ available: false, rows: [], next: null, sessions: [], dropped: 0 });
+    try { return reply.send(decisionTimeline(request.query)); }
+    catch (error) {
+      if (error instanceof Error && error.message.startsWith("Invalid timeline ")) return reply.code(400).send({ error: error.message });
+      return reply.code(503).send({ error: "Stored trading evidence is temporarily unavailable." });
+    }
   });
 
   const catalogueRefresh = new AbortController();
@@ -236,9 +256,16 @@ export function buildApiApp(
     try {
       switch (request.params.action) {
         case "start": tradingSession.start(request.body); break;
-        case "stop": tradingSession.drain(); break;
+        case "stop":
+          if (tradingSession.snapshot().openPositions > 0 && !confirmedPaperExit(request.body)) {
+            throw new Error("Confirm that Stop New Entries can settle open positions.");
+          }
+          tradingSession.drain(); break;
         case "emergency-stop": await tradingSession.halt(true, "Operator emergency stop."); break;
-        case "recover": tradingSession.recover(); break;
+        case "monitor": tradingSession.resumeMonitoring(); break;
+        case "recover":
+          if (!confirmedPaperExit(request.body)) throw new Error("Confirm reduce-only settlement to reconcile and drain.");
+          tradingSession.recover(); break;
         case "reset": tradingSession.reset(); break;
         default: return reply.code(404).send({ error: "Unknown session action." });
       }

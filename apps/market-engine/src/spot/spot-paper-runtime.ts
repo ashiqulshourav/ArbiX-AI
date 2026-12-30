@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Decimal } from "decimal.js";
-import { TERMINAL_FILL_MARKER_LIMIT, TERMINAL_PAGE_SIZE, terminalInstrumentId, type TerminalChart,
-  type TerminalInterval, type TerminalOpportunity, type TerminalPosition, type TerminalProjection } from "@arbix/shared-types";
-import { BinanceOrderBookClient } from "../adapters/binance/binance-orderbook-client.js";
+import { TERMINAL_FILL_MARKER_LIMIT, TERMINAL_PAGE_SIZE, terminalInstrumentId, type TerminalChart, type TerminalPaperControl,
+  type PositionConnectivity, type TerminalInterval, type TerminalOpportunity, type TerminalPosition, type TerminalProjection } from "@arbix/shared-types";
+import { BinanceOrderBookClient, type BinanceProtectionDepth } from "../adapters/binance/binance-orderbook-client.js";
 import type { SpotFeeLookup } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
 import { fetchBinanceMarkets, type SpotMarket } from "../market/market-discovery.js";
@@ -20,12 +21,14 @@ import { summarizeIndicators } from "../market/technical-indicators.js";
 import { marketCandleStart } from "../market/candle-window.js";
 import { strategyDefinition } from "../research/strategies.js";
 import type { ResearchWorkspace } from "../research/research-workspace.js";
+import type { PaperDrainReason } from "../sessions/paper-session.js";
 
 const watchLimit = 2;
 const bookAge = 2_000;
 const sampleInterval = 1_000;
 const sampleWindow = 12;
 const minimumSamples = 8;
+const protectionInterval = 5_000;
 
 class SpotRulesUnavailable extends Error {}
 
@@ -34,6 +37,8 @@ interface SpotFeed {
   stop(): Promise<void>;
   reconnectStale?(symbol: string): boolean;
   diagnostic?(symbol: string): string | undefined;
+  retryStatus?(symbol: string): { retries: number; nextRetryAt: number | null };
+  protectionDepth?(symbol: string, signal: AbortSignal): Promise<BinanceProtectionDepth | undefined>;
 }
 interface SpotOptions {
   readOnly: boolean;
@@ -43,6 +48,7 @@ interface SpotOptions {
   strategies: SpotStrategyRegistry;
   manager?: typeof orderBookManager;
   discover?: typeof fetchBinanceMarkets;
+  discoverProtectionRules?: typeof fetchBinanceMarkets;
   selectSymbols?: () => readonly string[];
   continuousRules?: () => { markets: readonly SpotMarket[]; observedAt: number } | undefined;
   admissionEvidence?: (item: PaperAdmissionEvidence) => void;
@@ -59,6 +65,7 @@ interface SpotOptions {
   researchManaged?: ResearchWorkspace["managesSpot"];
   researchDecision?: (key: string, id: BinanceInstrumentId, now: number, interval: TerminalInterval) => ReturnType<ResearchWorkspace["paperDecision"]>;
   sessionEntry?: (now: number) => string | null;
+  decisionSession?: () => number | null;
   sessionFault?: (reason: string) => void;
   onEntry?: () => void;
   trailingStop?: (position: TerminalPosition, now: number) => string | null;
@@ -69,7 +76,13 @@ interface MarketState {
   sampled: number;
   processed: number | null;
   sampleCount?: number;
-  bid?: { value: Decimal; time: number };
+  bid?: { value: Decimal; time: number; fallback?: boolean };
+  revision?: number;
+  lastExit?: { id: number; revision: number };
+  protectionRules?: { market: SpotMarket; at: number };
+  retryRulesAt?: number;
+  fallback?: PositionConnectivity["fallback"];
+  restAt?: number;
 }
 
 export class SpotPaperRuntime {
@@ -83,14 +96,18 @@ export class SpotPaperRuntime {
   private startup?: Promise<void>;
   private stopping?: Promise<void>;
   private metadataTask?: Promise<void>;
+  private protectionTask?: Promise<void>;
+  private nextProtectionAt = 0;
+  private protectionCursor = 0;
+  private recoveryStarting = false;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private rulesAt = 0;
   private sessionId = "";
-  private mode: "stopped" | "starting" | "running" | "recovering" = "stopped";
+  private mode: TerminalPaperControl["mode"] = "stopped";
   private issue: string | null = null;
   private writeFailed = false;
   private teardownFailed = false;
-  private draining = false;
+  private draining?: PaperDrainReason;
   private enrolled: readonly string[] = [];
   private rotating?: Promise<void>;
   private rotationDeadline = 0;
@@ -115,46 +132,69 @@ export class SpotPaperRuntime {
     return { mode: this.mode, readOnly: this.options.readOnly, automation: !this.options.readOnly && this.options.automation,
       latched: control === "latched" || stopped && control === "armed", issue: this.issue,
       canStart: stopped && !this.options.readOnly && control === "stopped" && this.ledger.openCount === 0 && !this.writeFailed && !this.teardownFailed,
-      canRecover: stopped && !this.options.readOnly && control !== "stopped" && this.ledger.openCount > 0 && !this.writeFailed && !this.teardownFailed,
+      canRecover: stopped && !this.options.readOnly && this.ledger.openCount > 0 && !this.writeFailed && !this.teardownFailed,
       canReset: stopped && !this.options.readOnly && control !== "stopped" && this.ledger.openCount === 0 && !this.writeFailed && !this.teardownFailed,
-      openPositions: this.ledger.openCount };
+      openPositions: this.ledger.openCount,
+      ...(this.ledger.openCount && { protectionConnectivity: this.protectionConnectivity(Date.now()) }) };
   }
   researchEvidenceTotals() { return { ...this.ledger.closedResults(), dustBtc: this.ledger.researchDust }; }
   sessionCloses(start: number) { return this.ledger.sessionCloses(start); }
 
-  start(recover = false): Promise<void> {
+  resumeMonitoring(): Promise<void> { return this.start("monitor"); }
+
+  start(purpose: boolean | "monitor" = false): Promise<void> {
+    const recover = purpose !== false;
     const status = this.status;
     if (recover ? !status.canRecover : !status.canStart) return Promise.reject(new Error("Spot paper Start is blocked by lifecycle or recovery state."));
     this.mode = "starting";
-    this.draining = false;
+    this.draining = undefined;
     this.issue = null;
     const controller = new AbortController();
     this.controller = controller;
-    this.startup = this.open(controller, recover);
+    this.nextProtectionAt = 0;
+    this.protectionCursor = 0;
+    this.recoveryStarting = recover;
+    this.startup = this.open(controller, purpose).finally(() => { this.recoveryStarting = false; });
     return this.startup;
   }
 
-  private async open(controller: AbortController, recover: boolean, scope?: readonly string[]): Promise<void> {
+  private async open(controller: AbortController, purpose: boolean | "monitor", scope?: readonly string[]): Promise<void> {
     try {
+      const recover = purpose !== false;
       const { signal } = controller;
       const snapshot = !recover ? this.options.continuousRules?.() : undefined;
       if (!recover && this.options.continuousRules && (!snapshot || !this.freshRules(Date.now(), snapshot.observedAt))) {
         throw new SpotRulesUnavailable("Binance Spot /api/v3/exchangeInfo catalogue is unavailable or expired.");
       }
-      const catalog = snapshot?.markets ?? await (this.options.discover ?? fetchBinanceMarkets)(signal);
-      signal.throwIfAborted();
       if (this.rotating && this.draining) return;
       this.enrolled = scope ?? this.options.selectSymbols?.() ?? this.options.symbols;
       const wanted = recover ? new Set([...this.ledger.openPositions()].map(({ symbol }) => symbol))
         : new Set(this.enrolled.map((asset) => `${asset}/USDT`));
-      const selected = catalog.filter((market) => wanted.has(market.symbol) && market.exchange === "binance" &&
+      const select = (catalog: readonly SpotMarket[]) => catalog.filter((market) => wanted.has(market.symbol) && market.exchange === "binance" &&
         market.quoteAsset === "USDT" && market.symbol === `${market.baseAsset}/USDT` && market.exchangeSymbol === `${market.baseAsset}USDT` &&
         market.priceTickSize && market.minNotional && market.minQuantity && market.quantityStepSize && canReplaceMarketRules(market, market) &&
         (recover ? this.ledger.get(market.symbol) : this.options.fees("binance", market.symbol)));
-      if (!selected.length || selected.length > watchLimit || new Set(selected.map(({ symbol }) => symbol)).size !== selected.length ||
-          (recover || this.options.sessionEntry) && selected.length !== wanted.size) {
-        throw new SpotRulesUnavailable("No complete, uniquely scoped Binance Spot rules and fees for the paper watchlist.");
+      let selected: SpotMarket[];
+      let retryDelay = 2_000;
+      for (;;) {
+        try {
+          const catalog = snapshot?.markets ?? (recover && this.options.continuousRules
+            ? await this.recoveryRules(wanted, signal) : await (this.options.discover ?? fetchBinanceMarkets)(signal));
+          signal.throwIfAborted();
+          selected = select(catalog);
+          if (selected.length && selected.length <= watchLimit && new Set(selected.map(({ symbol }) => symbol)).size === selected.length &&
+              (!(recover || this.options.sessionEntry) || selected.length === wanted.size)) break;
+          throw new SpotRulesUnavailable("No complete, uniquely scoped Binance Spot rules and fees for the paper watchlist.");
+        } catch (error) {
+          if (!recover || wanted.size > watchLimit || signal.aborted) throw error;
+          this.issue = "Position protection is waiting for current Binance Spot rules.";
+          await sleep(retryDelay, undefined, { signal });
+          retryDelay = Math.min(30_000, retryDelay * 2);
+        }
       }
+      if (this.rotating && this.draining) return;
+      if (recover) this.enrolled = selected.map(({ baseAsset }) => baseAsset);
+      this.issue = null;
       this.rulesAt = snapshot?.observedAt ?? Date.now();
       this.sessionId = randomUUID();
       this.markets.clear(); this.states.clear(); this.watch.clear(); this.exitBlocked.clear(); this.nudged.clear();
@@ -169,10 +209,8 @@ export class SpotPaperRuntime {
         const book = this.manager.get("binance", symbol);
         if (!book) throw new Error(`Missing shared Binance order book for ${symbol}.`);
         this.detach.push(book.onUpdate(() => this.onBook(symbol)));
-        if (this.options.sessionFault && !this.options.continuousRules) this.detach.push(this.manager.onConnectionLost("binance", symbol,
-          () => this.options.sessionFault?.(`Binance Spot ${symbol} lost synchronized depth.`)));
       }
-      this.mode = recover ? "recovering" : "running";
+      this.mode = purpose === "monitor" ? "monitoring" : recover ? "recovering" : "running";
       this.adapter.start();
       if (!snapshot) this.scheduleRefresh(signal);
     } catch (error) {
@@ -193,6 +231,13 @@ export class SpotPaperRuntime {
         if (!signal.aborted && !this.rotating) this.scheduleRefresh(signal);
       });
     }, MARKET_METADATA_REFRESH_MS);
+  }
+
+  private async recoveryRules(symbols: ReadonlySet<string>, signal: AbortSignal): Promise<SpotMarket[]> {
+    const discover = this.options.discoverProtectionRules ?? fetchBinanceMarkets;
+    const markets: SpotMarket[] = [];
+    for (const symbol of symbols) markets.push(...await discover(signal, symbol.replace("/", "")));
+    return markets;
   }
 
   private async refreshRules(signal: AbortSignal): Promise<void> {
@@ -229,7 +274,7 @@ export class SpotPaperRuntime {
   }
 
   private onBook(symbol: string): void {
-    if (this.mode !== "running" && this.mode !== "recovering") return;
+    if (this.mode === "stopped" || this.mode === "starting") return;
     const book = this.manager.get("binance", symbol);
     const state = this.states.get(symbol);
     if (!book?.isValid() || !state || this.manager.getConnectionState("binance", symbol) !== "connected") return;
@@ -245,9 +290,11 @@ export class SpotPaperRuntime {
     const bid = new Decimal(bestBid.price);
     const ask = new Decimal(bestAsk.price);
     if (bid.gte(ask)) return;
-    state.bid = { value: bid, time: observed };
     const market = this.markets.get(symbol);
     const update = book.getUpdateId();
+    if (update < (state.revision ?? 0)) return;
+    state.revision = update;
+    state.bid = { value: bid, time: observed };
     if (state.processed === update) return;
     const watch = (side: TerminalOpportunity["side"], price: string | null, strategy: string, evidence: string | null, reason: string,
       stopLoss?: string, takeProfit?: string, signalExpiry?: number) => {
@@ -289,14 +336,8 @@ export class SpotPaperRuntime {
         if (sample || !this.watch.has(symbol)) watch("SELL", position.stopLoss, position.strategyName, "Persisted stop-loss",
           position.exitReason ?? "Waiting for a protected exit.", position.stopLoss, position.takeProfit);
         const strategy = this.options.strategies.get(position.strategyId, position.strategyVersion);
-        let reason = position.exitReason;
-        if (this.mode === "recovering") reason ??= "operator recovery";
-        if (this.draining) reason ??= "session drain";
-        if (this.options.exitProtection?.(now)) reason ??= "portfolio maximum loss";
-        if (bid.lte(position.stopLoss)) reason ??= "hard stop-loss";
-        if (bid.gte(position.takeProfit)) reason ??= "take-profit";
-        if (now >= position.expiresAt) reason ??= "maximum holding time";
-        if (!reason && position.researchInterval && position.strategyId.startsWith("research:") &&
+        let reason = this.protectionReason(position, bid, now);
+        if (!reason && this.mode === "running" && position.researchInterval && position.strategyId.startsWith("research:") &&
             this.options.researchDecision?.(position.strategyId.slice(9), terminalInstrumentId("spot", symbol.replace("/", "")),
               now, position.researchInterval) === "exit") {
           reason = "research strategy invalidated";
@@ -304,26 +345,7 @@ export class SpotPaperRuntime {
         if (features && !reason && strategy) {
           try { if (!strategy.hold(Object.freeze(features))) reason = "strategy exit"; } catch { this.issue = "Spot strategy evaluation failed."; }
         }
-        if (reason) {
-          state.processed = update;
-          const protectedPosition = this.ledger.requestExit(position, reason);
-          if (!market || !this.freshRules(now)) {
-            this.exitBlocked.set(symbol, "exit blocked · trading rules unavailable");
-            return;
-          }
-          const fee = restoreBinanceSpotFee(protectedPosition.fee, symbol);
-          const levels = bids ?? book.getBids(12);
-          const fill = priceSpotFill("sell", market, fee, levels, new Decimal(protectedPosition.quantity));
-          if (!fill) {
-            this.exitBlocked.set(symbol, "exit blocked · depth or sellable lot");
-            return;
-          }
-          this.ledger.exit(protectedPosition, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(),
-            fee: fill.fee, time: now, update, session: this.sessionId, reason,
-            ...(this.options.guardedResearch && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial } }),
-          }, this.options.guardedResearch && sharedQuantityGrid([market])?.step);
-          this.exitBlocked.delete(symbol);
-        }
+        if (reason) this.protectExit(position, state, reason, bids ?? book.getBids(12), update, observed, now, "websocket");
         return;
       }
       if ((state.sampleCount ?? 0) < minimumSamples || !market || this.mode !== "running" || this.draining || !this.options.automation ||
@@ -420,7 +442,8 @@ export class SpotPaperRuntime {
           ...(receipt && "researchAt" in strategy && { guardedResearch: { ...receipt, conditionalPrice: strategy.limit, evidence: strategy.signalEvidence } }),
         }, { side: "buy", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
           time: now, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry",
-          ...(receipt && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial } }) },
+          ...(receipt && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source: "websocket",
+            decisionSession: this.options.decisionSession?.() } }) },
         exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));
         this.options.onEntry?.();
         observeAdmission("Paper entry settled.");
@@ -428,15 +451,58 @@ export class SpotPaperRuntime {
         break;
       }
     } catch (error) {
-      this.issue = error instanceof Error ? error.message : "Spot processing failed.";
-      this.writeFailed = true;
-      // Leave the durable armed marker if the latch cannot be written.
-      this.latch();
-      void this.stop().catch(() => undefined);
-      this.options.sessionFault?.(this.issue);
+      this.processingFailure(error);
     } finally {
       if (sample) this.options.onSample?.(now);
     }
+  }
+
+  private protectionReason(position: SpotPosition, bid: Decimal, now: number): string | null {
+    return position.exitReason ?? (this.mode === "recovering" ? "operator recovery" : this.draining) ??
+      (this.options.exitProtection?.(now) ? "portfolio maximum loss" : bid.lte(position.stopLoss) ? "hard stop-loss"
+      : bid.gte(position.takeProfit) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" : null);
+  }
+
+  private protectExit(position: SpotPosition, state: MarketState, reason: string, levels: PriceLevel[],
+    update: number, observed: number, now: number, source: "websocket" | "rest"): void {
+    const symbol = position.symbol;
+    const pending = this.ledger.requestExit(position, reason);
+    const market = this.exitRules(symbol, state, now);
+    if (!market) {
+      this.exitBlocked.set(symbol, "exit blocked · trading rules unavailable");
+      return;
+    }
+    if (state.lastExit?.id !== position.id) state.lastExit = { id: position.id, revision: this.ledger.lastExitRevision(position.id) };
+    if (update <= state.lastExit.revision) return;
+    const fee = restoreBinanceSpotFee(pending.fee, symbol);
+    const fill = priceSpotFill("sell", market, fee, levels, new Decimal(pending.quantity));
+    if (!fill) {
+      this.exitBlocked.set(symbol, "exit blocked · depth or sellable lot");
+      return;
+    }
+    this.ledger.exit(pending, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(),
+      fee: fill.fee, time: now, update, session: this.sessionId, reason,
+      ...(this.options.guardedResearch && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source,
+        decisionSession: this.options.decisionSession?.() } }),
+    }, this.options.guardedResearch && sharedQuantityGrid([market])?.step);
+    state.lastExit.revision = update;
+    state.processed = update;
+    this.exitBlocked.delete(symbol);
+  }
+
+  private exitRules(symbol: string, state: MarketState, now: number): SpotMarket | undefined {
+    const reviewed = state.protectionRules;
+    if (reviewed && reviewed.at > this.rulesAt && this.freshRules(now, reviewed.at)) return reviewed.market;
+    return this.freshRules(now) ? this.markets.get(symbol) : undefined;
+  }
+
+  private processingFailure(error: unknown): void {
+    this.issue = error instanceof Error ? error.message : "Spot processing failed.";
+    this.writeFailed = true;
+    // Leave the durable armed marker if the latch cannot be written.
+    this.latch();
+    void this.stop().catch(() => undefined);
+    this.options.sessionFault?.(this.issue);
   }
 
   availableRisk(now: number) {
@@ -462,6 +528,7 @@ export class SpotPaperRuntime {
       watchlist: [...this.watch.values()].map((item) => {
         const reason = this.mode === "stopped" ? "Spot engine stopped."
           : item.side === "BUY" && this.draining ? "Spot session closed to new entries."
+          : item.side === "BUY" && this.protectingOpenPositions() && !this.sessionReady(now) ? "Spot market connectivity degraded."
           : item.expiresAt !== undefined && now >= item.expiresAt ? "Spot market evidence expired." : null;
         return reason ? { ...item, reason, entryLevel: null, stopLoss: null, takeProfit: null } : item;
       }) };
@@ -473,8 +540,18 @@ export class SpotPaperRuntime {
   }
 
   sessionReady(now: number): boolean {
-    if (this.mode !== "running" || this.writeFailed || !this.freshRules(now)) return false;
-    return this.enrolled.length > 0 && this.enrolled.every((asset) => this.markets.has(`${asset}/USDT`) && this.freshBook(`${asset}/USDT`, now));
+    if (this.mode !== "running" && this.mode !== "monitoring" || this.writeFailed || !this.freshRules(now)) return false;
+    return this.enrolled.length > 0 && this.enrolled.every((asset) => {
+      const symbol = `${asset}/USDT`;
+      return this.markets.has(symbol) && this.freshBook(symbol, now) &&
+        (!this.ledger.get(symbol) || this.valueFresh(symbol, now));
+    });
+  }
+
+  private valueFresh(symbol: string, now: number): boolean {
+    const mark = this.states.get(symbol)?.bid;
+    return !!mark && !mark.fallback && mark.time <= now && now - mark.time <= bookAge &&
+      this.manager.getConnectionState("binance", symbol) === "connected";
   }
 
   private freshRules(now: number, observedAt = this.rulesAt): boolean {
@@ -485,6 +562,7 @@ export class SpotPaperRuntime {
     const book = this.manager.get("binance", symbol);
     const observed = book?.getLastUpdatedAt() ?? 0;
     return !!book?.isValid() && this.manager.getConnectionState("binance", symbol) === "connected" &&
+      book.getUpdateId() >= (this.states.get(symbol)?.revision ?? 0) &&
       observed > 0 && observed <= now && now - observed <= bookAge;
   }
 
@@ -505,16 +583,93 @@ export class SpotPaperRuntime {
     return this.enrolled.includes(asset) && (!this.markets.has(symbol) || !this.freshBook(symbol, now));
   }
 
+  protectingOpenPositions(): boolean {
+    return this.ledger.openCount > 0 && !this.writeFailed && !this.teardownFailed && !this.stopping &&
+      (this.mode === "running" || this.mode === "recovering" || this.mode === "monitoring" || this.recoveryStarting);
+  }
+
+  private protectionConnectivity(now: number): PositionConnectivity[] {
+    return [...this.ledger.openPositions()].map(({ symbol }) => {
+      const state = this.states.get(symbol);
+      const synchronized = this.freshBook(symbol, now);
+      const fallback = state?.fallback;
+      return { symbol, connection: this.manager.getConnectionState("binance", symbol) ?? "disconnected",
+        lastFreshAt: state?.bid?.time ?? null, degraded: !synchronized || !state || !this.exitRules(symbol, state, now),
+        ...(this.adapter?.retryStatus?.(symbol) ?? { retries: 0, nextRetryAt: null }),
+        fallback: this.mode === "stopped" || synchronized ? "inactive" : fallback === "fresh" && now - (state?.restAt ?? 0) > bookAge
+          ? "waiting" : fallback ?? "waiting" };
+    });
+  }
+
   resyncMarket(now: number): void {
-    if (this.mode !== "running" || this.status.latched || this.teardownFailed || this.writeFailed) return;
+    if (this.mode === "stopped" || this.mode === "starting" || this.teardownFailed || this.writeFailed) return;
+    const protectedPositions = this.protectingOpenPositions();
     for (const asset of this.enrolled) {
       const symbol = `${asset}/USDT`;
       if (this.freshBook(symbol, now)) this.nudged.delete(symbol);
-      else if (!this.nudged.has(symbol) && this.adapter?.reconnectStale?.(symbol)) this.nudged.add(symbol);
+      else if ((this.ledger.get(symbol) || !protectedPositions && !this.nudged.has(symbol)) && this.adapter?.reconnectStale?.(symbol)) this.nudged.add(symbol);
     }
+    if (!protectedPositions) return;
+    try {
+      for (const position of this.ledger.openPositions()) {
+        const reason = this.mode === "recovering" ? "operator recovery" : this.draining;
+        if (reason && !position.exitReason) this.ledger.requestExit(position, reason);
+        // A quiet, fresh book can still service an already requested exit after Stop or rule refresh.
+        if (this.freshBook(position.symbol, now)) this.onBook(position.symbol);
+      }
+    } catch (error) { this.processingFailure(error); return; }
+    const signal = this.controller?.signal;
+    if (!signal || signal.aborted || this.protectionTask || now < this.nextProtectionAt) return;
+    const positions = [...this.ledger.openPositions()].filter(({ symbol }) => {
+      const state = this.states.get(symbol);
+      return state && (!this.freshBook(symbol, now) && this.adapter?.protectionDepth ||
+        !this.exitRules(symbol, state, now) && now >= (state.retryRulesAt ?? 0));
+    });
+    if (!positions.length) return;
+    const position = positions[this.protectionCursor++ % positions.length]!;
+    this.nextProtectionAt = now + protectionInterval;
+    this.protectionTask = this.sampleProtection(position, this.states.get(position.symbol)!, now, signal)
+      .catch((error: unknown) => { if (!signal.aborted) this.processingFailure(error); })
+      .finally(() => { this.protectionTask = undefined; });
   }
 
-  sessionDrain(): void { this.draining = true; }
+  private async sampleProtection(position: SpotPosition, state: MarketState, at: number, signal: AbortSignal): Promise<void> {
+    const { symbol } = position;
+    if (!this.exitRules(symbol, state, at) && at >= (state.retryRulesAt ?? 0)) {
+      state.retryRulesAt = at + 30_000;
+      try {
+        const market = state.rules;
+        const discover = this.options.discoverProtectionRules ?? fetchBinanceMarkets;
+        const matches = (await discover(signal, market.exchangeSymbol)).filter((row) => row.symbol === symbol && row.exchange === market.exchange &&
+          row.exchangeSymbol === market.exchangeSymbol && row.baseAsset === market.baseAsset && row.quoteAsset === market.quoteAsset);
+        if (!signal.aborted && matches.length === 1 && canReplaceMarketRules(market, matches[0]!)) {
+          state.protectionRules = { market: matches[0]!, at: Date.now() };
+        }
+      } catch { /* Preserve the pending exit until current trading rules can be verified. */ }
+      return;
+    }
+    if (this.freshBook(symbol, at) || !this.adapter?.protectionDepth) return;
+    state.fallback = "requesting";
+    let depth: BinanceProtectionDepth | undefined;
+    try { depth = await this.adapter.protectionDepth(symbol, signal); }
+    catch { state.fallback = "unavailable"; return; }
+    const now = Date.now();
+    const current = this.ledger.get(symbol);
+    if (signal.aborted || current?.id !== position.id || this.freshBook(symbol, now)) return;
+    if (!depth) { state.fallback = "waiting"; return; }
+    const bid = new Decimal(depth.bids[0]?.price ?? 0);
+    if (bid.lte(0) || bid.gte(depth.asks[0]?.price ?? 0) || depth.observedAt > now || now - depth.observedAt > bookAge ||
+        depth.updateId < (state.revision ?? 0)) { state.fallback = "unavailable"; return; }
+    state.fallback = "fresh";
+    state.restAt = depth.observedAt;
+    state.revision = depth.updateId;
+    state.bid = { value: bid, time: depth.observedAt, fallback: true };
+    const reason = this.protectionReason(current, bid, now);
+    if (reason) this.protectExit(current, state, reason, depth.bids, depth.updateId, depth.observedAt, now, "rest");
+    this.options.onSample?.(now);
+  }
+
+  sessionDrain(reason: PaperDrainReason = "session drain"): void { this.draining = reason; }
 
   observationRecovering(now: number): boolean {
     return now < this.rotationDeadline && !this.ledger.openCount && !this.status.latched && !this.teardownFailed;
@@ -565,6 +720,7 @@ export class SpotPaperRuntime {
       await this.startup?.catch(() => undefined);
       await this.rotating;
       await this.metadataTask;
+      await this.protectionTask;
       try { await this.stopFeed(); } catch (error) {
         this.teardownFailed = true;
         this.latch();
@@ -637,7 +793,7 @@ export class SpotPaperRuntime {
   fills(offset: number) { return this.ledger.fills(offset); }
 
   async chart(id: string, interval: TerminalInterval, periods?: IndicatorPeriods): Promise<TerminalChart | null> {
-    const signal = !this.options.readOnly && (this.mode === "running" || this.mode === "recovering")
+    const signal = !this.options.readOnly && (this.mode === "running" || this.mode === "recovering" || this.mode === "monitoring")
       ? this.controller?.signal : undefined;
     if (id.startsWith("usdm-")) {
       const symbol = id.slice(5);
@@ -674,7 +830,7 @@ export class SpotPaperRuntime {
   }
 
   marketBook(symbol: string) {
-    return (this.mode === "running" || this.mode === "recovering") && this.markets.has(symbol) &&
+    return (this.mode === "running" || this.mode === "recovering" || this.mode === "monitoring") && this.markets.has(symbol) &&
       this.manager.getConnectionState("binance", symbol) === "connected"
       ? this.manager.get("binance", symbol) : undefined;
   }
@@ -682,8 +838,7 @@ export class SpotPaperRuntime {
   private value(position: SpotPosition, now: number): TerminalPosition {
     const closed = position.exitedAt !== null;
     const mark = closed ? undefined : this.states.get(position.symbol)?.bid;
-    const freshness = !mark ? "unavailable" : this.mode === "stopped" || now - mark.time > bookAge ||
-      this.manager.getConnectionState("binance", position.symbol) !== "connected" ? "stale" : "fresh";
+    const freshness = !mark ? "unavailable" : this.mode !== "stopped" && this.valueFresh(position.symbol, now) ? "fresh" : "stale";
     const value = mark?.value.mul(position.quantity);
     const market = this.markets.get(position.symbol);
     let estimated: string | null = null;

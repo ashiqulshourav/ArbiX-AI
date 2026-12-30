@@ -97,6 +97,7 @@ export function binanceFuturesPaperData(assumptions: ReadonlyMap<string, Reviewe
     return { market, rules: publicRules };
   }
   return {
+    protect: observe,
     async observe(symbol, signal) {
       const sample = await observe(symbol, signal);
       const until = Math.max(sample.market.observedAt, sample.market.markAt) - Date.now();
