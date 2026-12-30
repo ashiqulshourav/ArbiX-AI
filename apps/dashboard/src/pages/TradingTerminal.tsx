@@ -52,7 +52,7 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
         const requestedChart = pendingChart;
         const next = await loadTerminalProjection(offset, requestedChart, signal, interval, product);
         if (session.signal.aborted) return;
-        const active = next.session && ["PREFLIGHT", "RUNNING", "DRAINING"].includes(next.session.state) ||
+        const active = next.session && ["PREFLIGHT", "RUNNING", "MANAGING_POSITIONS", "DRAINING"].includes(next.session.state) ||
           next.spotControl && next.spotControl.mode !== "stopped" || next.futuresControl && next.futuresControl.mode !== "stopped";
         cadence = active || next.shadowPositions?.length ? 1_000 : 5_000;
         if (next.chart !== undefined) pendingChart = undefined;

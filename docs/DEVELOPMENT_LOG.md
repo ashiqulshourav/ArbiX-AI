@@ -224,3 +224,25 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Reconciled both rc.7 settlements using original ledger rows and WebSocket depth receipts. Recorded strategy invalidation for PUMPUSDT and hard stop-loss for STRKUSDT.
 - Added a bounded decision history and conservative readiness projection during market recovery. The running supervised session and financial records remained untouched. [Audit and verification](TESTING_AND_ACCEPTANCE.md#rc7-trend-following-exit-audit-and-trading-decision-timeline)
+
+## 2026-12-30 | Completed session review and rc.8 package
+
+- Reconciled the ETH timer-aligned session drain and the two earlier Trend Following losses. Verified all three catalogue hashes and identified the lot residue that outweighed ETH's gross price gain.
+- Built one dashboard bundle and verified rc.8. The packaged Timeline rendered and used isolated SQLite copies to verify historical reads and persistence. Monitoring and drain guards passed offline. [Review and package evidence](TESTING_AND_ACCEPTANCE.md#rc8-packaged-timeline-and-recovery-verification)
+
+## 2026-12-30 | Post-entry paper management and Production admission boundaries
+
+- Added opt-in position management to the continuous guarded session, guarded full-depth expiry, distinct timeline events and dashboard phases. Added shared configurable position and pacing limits to audited paper Settings. Preserved prior replay, ledger records and loss policies.
+- Extended the existing Binance-only fixture execution contract with durable pre-submit capital reservation, verified order IDs, scoped Futures hedge protection and startup recovery. Recorded the continuous Production control requirements and the remaining protected-drain, account-integration and Testnet gates. Live remains locked.
+- Focused serial engine and dashboard verification on base `f8eb9cc` is recorded with the worktree changes. No bundle, release or market session ran. [Acceptance](TESTING_AND_ACCEPTANCE.md#post-entry-management-capital-pacing-and-native-protection)
+
+## 2026-12-30 | Standalone rc.9 and isolated exchange acceptance preparation
+
+- Staged rc.9 once from the verified Development bundle. Verified manifest, native SQLite, populated-copy STOPPED launch, existing Timeline rows and graceful close. Preserved actual standalone ledgers, configuration and rollback assets.
+- Extended the offline exchange contract for protected multi-position ownership, durable pacing and atomic reservation. Added scoped account inventory, bounded fill and funding readers, and a masked Testnet GET-only probe. Kept order-capable code outside the packaged runtime.
+- The engine typecheck and 19 focused fixture cases passed. Testnet order testing and Production exchange integration remain pending. [Verification](TESTING_AND_ACCEPTANCE.md#rc9-standalone-and-native-protection-preflight)
+
+## 2026-12-30 | Spot Testnet inventory diagnostics
+
+- Traced the generic signed probe failure to discarded transport and parsing diagnostics. Added the endpoint, failure stage, safe category, HTTP status and numeric Binance code to the Development launcher. Spot Testnet GET scope and signing parameters remain unchanged.
+- Market Engine typecheck, 16 focused transport cases and a mocked masked PowerShell-to-Node launch passed. The operator's authenticated response is still needed to determine the exchange-side failure. No build or release was prepared. [Verification](TESTING_AND_ACCEPTANCE.md#spot-testnet-signed-inventory-diagnostics)

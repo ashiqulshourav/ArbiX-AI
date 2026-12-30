@@ -650,6 +650,7 @@ it.each([["98", "hard stop-loss"], ["104", "take-profit"]])(
     await spot.start();
     await rising();
     expect(ledger.openCount).toBe(1);
+    spot.managePositions();
     manager.setConnectionState("binance", market.symbol, "disconnected");
     manager.get("binance", market.symbol)!.invalidate();
     const protect = async () => { spot.resyncMarket(Date.now()); await vi.advanceTimersByTimeAsync(0); };
@@ -677,6 +678,31 @@ it.each([["98", "hard stop-loss"], ["104", "take-profit"]])(
     expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason }, { side: "sell", reason, quantity: "0.059" }]);
     expect(ledger.openCount).toBe(0);
   });
+
+it("requires full legal Spot depth at the management deadline and keeps the original protection after reopen", async () => {
+  const path = database.path;
+  const spot = openRuntime();
+  await spot.start();
+  await rising();
+  const held = ledger.get(market.symbol)!;
+  spot.managePositions();
+  depth("100.35", "100.40", "0.06");
+  expect(fills()).toHaveLength(1);
+  spot.sessionDrain("management deadline");
+  depth("100.35", "100.40", "0.06");
+  expect(fills()).toHaveLength(1);
+  expect(ledger.get(market.symbol)).toMatchObject({ quantity: held.quantity, stopLoss: held.stopLoss, takeProfit: held.takeProfit, exitReason: null });
+  await spot.stop(true);
+  database.close();
+  database = openSpotPaperDatabase(path);
+  ledger = new SpotPaperLedger(database, "50");
+  expect(ledger.account().control).toBe("latched");
+  expect(ledger.get(market.symbol)).toMatchObject({ quantity: held.quantity, stopLoss: held.stopLoss, takeProfit: held.takeProfit, exitReason: null });
+  const reopened = openRuntime();
+  await reopened.resumeMonitoring();
+  depth("100.35", "100.40");
+  expect(fills()).toHaveLength(1);
+});
 
 it("resumes a latched Spot partial exit on new REST depth without replaying the last durable revision", async () => {
   await openRuntime().start();

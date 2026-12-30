@@ -1,6 +1,14 @@
 # Feature registry
 
-**Trading Decision Timeline.** Working source adds bounded, persistent observations for continuous guarded research and a paged read-only view over existing admissions and fills. Market-readiness presentation fails closed while recovery remains active. [Trade audit and verification](TESTING_AND_ACCEPTANCE.md#rc7-trend-following-exit-audit-and-trading-decision-timeline)
+**RC.9 standalone guarded paper.** Package integrity and populated-copy STOPPED launch verified with existing dashboard assets, decision history and the management window. Production order transports stay outside the release graph. [Release verification](TESTING_AND_ACCEPTANCE.md#rc9-standalone-and-native-protection-preflight)
+
+**Native multi-position contract and Testnet isolation.** Offline fixtures verify sequential protected positions, shared durable reservations and pacing, bounded account and history reads, and idempotent recovery. The Testnet inventory probe is GET-only and keeps independent credentials, hosts and receipt directories. Real Testnet order acceptance and Production integration remain open. [Testnet setup](PRODUCTION_RELEASE_RUNBOOK.md#isolated-binance-testnet-preparation)
+
+**Guarded paper entry cutoff and admission pacing.** Implemented and verified offline in source. Optional 1–15 minute post-cutoff protection, full-depth deadline exits, retained recovery and lifecycle evidence. Shared defaults are ten open positions and a five-second cooldown. [Acceptance](TESTING_AND_ACCEPTANCE.md#post-entry-management-capital-pacing-and-native-protection)
+
+**Continuous Production controls and native protection.** Implemented as a fixture-only execution contract with durable reservation, verified exchange identities, account/position reconciliation gates and protected shutdown. Live activation remains build-locked. Account-wide integration, authorized Testnet verification and protected multi-position Production operation are pending. [Production runbook](PRODUCTION_RELEASE_RUNBOOK.md#continuous-production-and-native-protection)
+
+**Trading Decision Timeline.** Standalone rc.8 includes bounded, persistent observations and a paged read-only view over existing admissions and fills. Offline packaged checks verified the historical settlements and persistence on isolated ledger copies. Market-readiness presentation fails closed while recovery remains active. [Package verification](TESTING_AND_ACCEPTANCE.md#rc8-packaged-timeline-and-recovery-verification)
 
 **Monitoring-only reconnect.** rc.7 verifies a separate, entry-blocked protection mode after reopening with retained exposure. Durable protections and pending exits remain in force. Operator drain requires confirmation. Performance groups actual closed paper positions by exit cause, with legacy unknown reasons kept distinct. [Evidence](TESTING_AND_ACCEPTANCE.md#rc7-non-liquidating-connectivity-recovery)
 

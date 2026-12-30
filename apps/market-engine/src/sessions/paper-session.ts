@@ -8,14 +8,16 @@ interface Product {
   stop(emergency?: boolean): Promise<void>;
   reset(): void;
   sessionDrain(reason?: PaperDrainReason): void;
+  managePositions?(): void;
   sessionReady(now: number): boolean;
   observationRecovering?(now: number): boolean;
   marketIssue?(now: number): string;
   resyncMarket?(now: number): void;
   protectingOpenPositions?(): boolean;
+  lastEntryAt?(): number;
 }
 
-export type PaperDrainReason = "session drain" | "operator recovery" | "resource protection" | "portfolio maximum loss";
+export type PaperDrainReason = "session drain" | "management deadline" | "operator recovery" | "resource protection" | "portfolio maximum loss";
 type SessionPurpose = "entry" | "drain" | "monitor";
 
 const preflightMs = 30_000;
@@ -42,6 +44,8 @@ interface ContinuousSessionOptions {
   failoverSpot?: (now: number) => boolean;
   diagnostics?: (now: number) => string[];
   connectivity?: (at: number, reason: string, issue?: string) => void;
+  protect?: (signal: AbortSignal) => Promise<void>;
+  lifecycle?: (at: number, summary: string, detail: Record<string, unknown>) => void;
 }
 
 function limit(value: unknown, name: string, maximum: number): number | null {
@@ -72,11 +76,18 @@ export class PaperSession {
   private continuousRun?: AbortController;
   private activeProducts: readonly Product[];
   private marketRecovery?: { until: number; failedOver: boolean; reason: string };
+  private managementMinutes: number | null = null;
+  private entryCutoffAt?: number;
+  private managementEndsAt?: number;
+  private managementRun?: AbortController;
+  private boundedDrain = false;
+  private lastEntryAt = 0;
   private settledCache?: { entries: number; open: number; stats: NonNullable<TradingSessionView["settled"]> };
 
   constructor(private readonly spot: Product | undefined, private readonly futures: Product | undefined, private readonly preflight: (at: number) => string | null,
     private readonly screen: () => Promise<void>, private readonly clock = Date.now, private readonly research?: ResearchSessionOptions,
-    private readonly operator?: { limits: () => NonNullable<TradingSessionView["limits"]>; risk: (at: number, waitingForMarket: boolean) => string | null },
+    private readonly operator?: { limits: () => NonNullable<TradingSessionView["limits"]>; risk: (at: number, waitingForMarket: boolean) => string | null;
+      entryPacing?: () => { maxOpen: number; cooldownMs: number } },
     private readonly capacity?: () => string | null, private readonly continuous?: ContinuousSessionOptions) {
     this.products = [spot, futures].filter((product): product is Product => product !== undefined);
     this.activeProducts = this.products;
@@ -86,7 +97,8 @@ export class PaperSession {
   get auditSession() { return this.decisionSession; }
   get entryMarketReady() {
     const at = this.clock();
-    return this.phase === "RUNNING" && this.marketReady && !this.marketRecovery && this.activeProducts.every((product) => product.sessionReady(at));
+    return this.phase === "RUNNING" && (this.endsAt === null || at < this.endsAt) && this.marketReady && !this.marketRecovery &&
+      this.activeProducts.every((product) => product.sessionReady(at));
   }
 
   snapshot(): TradingSessionView {
@@ -111,12 +123,14 @@ export class PaperSession {
       this.settledCache = { entries: this.entries, open: openPositions, stats };
     }
     const catalogueIssues = state === "RUNNING" ? this.continuous?.diagnostics?.(this.clock()) : undefined;
-    const advisory = state === "RUNNING" ? this.marketRecovery?.reason ??
+    const advisory = state === "RUNNING" || state === "MANAGING_POSITIONS" ? (state === "RUNNING" ? this.marketRecovery?.reason : undefined) ??
       this.activeProducts.find((product) => product.protectingOpenPositions?.() && !product.sessionReady(this.clock()))?.status.issue ??
       catalogueIssues?.join(" ") : null;
     return { state, openPositions, issue: (advisory || this.issue) ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
       startedAt: this.startedAt, endsAt: this.endsAt, maxTrades: this.maxTrades, entries: this.entries,
-      liveEnabled: false, marketReady: state === "MONITORING" ? !this.startup && exposed.length > 0 &&
+      ...(this.entryCutoffAt !== undefined && { entryCutoffAt: this.entryCutoffAt }),
+      ...(this.managementEndsAt !== undefined && { managementEndsAt: this.managementEndsAt }),
+      liveEnabled: false, marketReady: state === "MONITORING" || state === "MANAGING_POSITIONS" ? !this.startup && exposed.length > 0 &&
         exposed.every((product) => product.sessionReady(this.clock())) : this.entryMarketReady,
       ...(this.continuous && { continuous: true, ...(this.continuous.experimental && { experimental: true }) }),
       ...(this.settledCache && { settled: this.settledCache.stats }),
@@ -142,7 +156,7 @@ export class PaperSession {
     }
     if (typeof body !== "object" || !body || Array.isArray(body)) throw new Error("Supply a session configuration object.");
     const data = body as Record<string, unknown>;
-    if (Object.keys(data).some((key) => key !== "durationMinutes" && key !== "maxTrades")) throw new Error("Unknown paper session option.");
+    if (Object.keys(data).some((key) => key !== "durationMinutes" && key !== "maxTrades" && key !== "managementMinutes")) throw new Error("Unknown paper session option.");
     const limits = this.operator?.limits();
     const minutes = limit(data.durationMinutes, "session duration in minutes", Math.min(this.research?.maxMinutes ?? 480, limits?.maxMinutes ?? 480));
     const trades = limit(data.maxTrades, "maximum entry count", Math.min(this.research?.maxEntries ?? 1000, limits?.maxEntries ?? 1000));
@@ -150,15 +164,24 @@ export class PaperSession {
       throw new Error("Choose 30, 60, 120 minutes or manual Stop.");
     }
     if (this.research && (minutes === null || trades === null)) throw new Error("Guarded research requires an explicit duration and entry limit.");
+    const managementMinutes = limit(data.managementMinutes, "position management duration in minutes", 15);
+    if (managementMinutes !== null && (!this.continuous?.experimental || (minutes ?? limits?.maxMinutes ?? trades ?? limits?.maxEntries) == null)) {
+      throw new Error("Position management requires continuous guarded paper research with a timed or entry-count cutoff.");
+    }
     const now = this.clock();
     const blocker = this.capacity?.() ?? this.preflight(now);
     if (blocker) { this.issue = blocker; throw new Error(blocker); }
     this.maxTrades = trades ?? limits?.maxEntries ?? null;
+    this.lastEntryAt = Math.max(this.lastEntryAt, ...this.products.map((product) => product.lastEntryAt?.() ?? 0));
     this.entries = 0;
     this.settledCache = undefined;
     this.startedAt = null;
     this.decisionSession = null;
     this.endsAt = null;
+    this.managementMinutes = managementMinutes;
+    this.entryCutoffAt = undefined;
+    this.managementEndsAt = undefined;
+    this.boundedDrain = false;
     this.issue = null;
     this.marketReady = false;
     this.marketRecovery = undefined;
@@ -260,13 +283,33 @@ export class PaperSession {
         }
         return true;
       }
+      case "MANAGING_POSITIONS": {
+        const exposed = this.products.filter(({ status }) => status.openPositions > 0);
+        if (!exposed.length) { void this.halt(false); return false; }
+        const capacity = this.capacity?.();
+        const loss = this.operator?.risk(at, exposed.some((product) => !product.sessionReady(at) && !!product.protectingOpenPositions?.()));
+        if (capacity || loss) {
+          this.drain((capacity ?? loss)!, capacity ? "resource protection" : "portfolio maximum loss");
+        } else if (at >= this.managementEndsAt!) {
+          this.drain("Position management deadline reached. Waiting for a safe executable exit.", "management deadline");
+        } else if (this.continuous?.protect && !this.screening && at >= this.nextScreen) {
+          const signal = this.managementRun!.signal;
+          this.nextScreen = at + screenCadence;
+          this.screening = this.continuous.protect(signal).catch(() => {
+            if (!signal.aborted) this.issue = "Continuation data unavailable. Durable position protection remains active.";
+          }).finally(() => { this.screening = undefined; });
+        }
+        if (this.spot?.protectingOpenPositions?.()) this.spot.resyncMarket?.(at);
+        return true;
+      }
       case "MONITORING":
       case "DRAINING":
         if (!this.startup && this.products.every((product) => product.status.openPositions === 0)) {
           void this.halt(false);
           return false;
         }
-        if (this.phase === "DRAINING" && at >= this.deadline && this.products.some((product) => product.status.openPositions && !product.protectingOpenPositions?.())) {
+        if (this.phase === "DRAINING" && at >= this.deadline && (this.boundedDrain ||
+            this.products.some((product) => product.status.openPositions && !product.protectingOpenPositions?.()))) {
           this.trip("Drain timed out. Unresolved positions require explicit recovery."); return false;
         }
         if (this.spot?.protectingOpenPositions?.()) this.spot.resyncMarket?.(at);
@@ -284,11 +327,11 @@ export class PaperSession {
     const loss = this.operator?.risk(at, waitingForMarket);
     if (loss) { this.drain(loss, "portfolio maximum loss"); return loss; }
     if (this.endsAt !== null && at >= this.endsAt) {
-      this.drain("Session duration reached.");
+      this.closeEntries(this.endsAt, "Session duration reached.");
       return "Session duration reached.";
     }
     if (this.maxTrades !== null && this.entries >= this.maxTrades) {
-      this.drain("Session entry limit reached.");
+      this.closeEntries(at, "Session entry limit reached.");
       return "Session entry limit reached.";
     }
     if (this.futures && unready.includes(this.futures) && !this.futures.observationRecovering?.(at) &&
@@ -339,23 +382,58 @@ export class PaperSession {
     return null;
   }
 
+  /** Called directly before the synchronous product ledger transaction. Market screening does not use this gate. */
+  admitEntry(at: number): string | null {
+    const blocked = this.blockEntry(at);
+    if (blocked) return blocked;
+    const pacing = this.operator?.entryPacing?.() ?? { maxOpen: 10, cooldownMs: 5_000 };
+    if (this.products.reduce((count, product) => count + product.status.openPositions, 0) >= pacing.maxOpen) {
+      return "Combined open position limit reached. Pending exits still count.";
+    }
+    if (this.lastEntryAt && at - this.lastEntryAt < pacing.cooldownMs) return "Combined paper entry cooldown is active.";
+    return null;
+  }
+
   entryCommitted(): void {
+    this.lastEntryAt = Math.max(this.lastEntryAt, this.clock());
     this.entries++;
-    if (this.maxTrades !== null && this.entries >= this.maxTrades) this.drain("Session entry limit reached.");
+    if (this.maxTrades !== null && this.entries >= this.maxTrades) this.closeEntries(this.clock(), "Session entry limit reached.");
+  }
+
+  private closeEntries(at: number, reason: string): void {
+    if (this.phase !== "RUNNING") return;
+    if (this.managementMinutes === null) { this.drain(reason); return; }
+    this.entryCutoffAt = at;
+    const openPositions = this.products.reduce((count, product) => count + product.status.openPositions, 0);
+    this.continuous?.lifecycle?.(at, reason, { entryCutoffAt: at, openPositions });
+    if (!openPositions) { void this.halt(false, reason); return; }
+    this.managementEndsAt = at + this.managementMinutes * 60_000;
+    this.phase = "MANAGING_POSITIONS";
+    this.issue = "Entry admission closed. Managing existing positions.";
+    this.marketReady = false;
+    this.marketRecovery = undefined;
+    this.continuousRun?.abort();
+    this.managementRun = new AbortController();
+    this.nextScreen = this.clock();
+    for (const product of this.activeProducts) product.managePositions?.();
+    this.continuous?.lifecycle?.(this.clock(), this.issue, { managementEndsAt: this.managementEndsAt, openPositions });
   }
 
   drain(reason = "Operator stopped new entries.", exitReason: PaperDrainReason = "session drain"): void {
     if (this.phase === "PREFLIGHT") { void this.halt(false, reason); return; }
-    if (this.phase !== "RUNNING") return;
+    if (this.phase !== "RUNNING" && this.phase !== "MANAGING_POSITIONS") return;
+    this.boundedDrain = exitReason === "management deadline";
     this.phase = "DRAINING";
     this.issue = reason;
     this.continuousRun?.abort();
+    this.managementRun?.abort();
     this.deadline = this.clock() + drainMs;
     for (const product of this.products) product.sessionDrain(exitReason);
+    if (this.entryCutoffAt !== undefined) this.continuous?.lifecycle?.(this.clock(), reason, { exitReason, drainEndsAt: this.deadline });
   }
 
   disconnected(reason: string): void {
-    if (this.phase === "RUNNING" || this.phase === "DRAINING" || this.phase === "MONITORING") this.trip(reason);
+    if (this.phase === "RUNNING" || this.phase === "DRAINING" || this.phase === "MONITORING" || this.phase === "MANAGING_POSITIONS") this.trip(reason);
   }
 
   futuresUnavailable(reason: string): boolean {
@@ -375,6 +453,7 @@ export class PaperSession {
     clearTimeout(this.timer);
     this.preparing?.abort();
     this.continuousRun?.abort();
+    this.managementRun?.abort();
     if (emergency) this.phase = "RECOVERY_REQUIRED";
     else if (this.phase !== "RECOVERY_REQUIRED") this.phase = "DRAINING";
     this.marketReady = false;
@@ -392,6 +471,9 @@ export class PaperSession {
       }
       if (this.phase !== "RECOVERY_REQUIRED") this.phase = this.products.some((product) => product.status.latched || product.status.openPositions)
         ? "RECOVERY_REQUIRED" : "SAFE_TO_EXIT";
+      if (this.entryCutoffAt !== undefined) this.continuous?.lifecycle?.(this.clock(),
+        this.phase === "SAFE_TO_EXIT" ? "Position management and reconciliation completed." : "Unresolved exposure retained for reconciliation.",
+        { state: this.phase, reason: this.issue, openPositions: this.products.reduce((count, product) => count + product.status.openPositions, 0) });
     }).finally(() => { this.stopping = undefined; });
   }
 
@@ -400,6 +482,7 @@ export class PaperSession {
     const monitoring = this.phase === "MONITORING";
     this.decisionSession ??= this.clock();
     this.phase = "DRAINING";
+    this.boundedDrain = false;
     this.issue = "Explicit reduce-only reconciliation in progress.";
     this.deadline = this.clock() + drainMs;
     const exposed = this.products.filter((product) => product.status.openPositions > 0);

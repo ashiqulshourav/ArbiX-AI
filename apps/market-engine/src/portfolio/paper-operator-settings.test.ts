@@ -19,16 +19,18 @@ it("persists revisioned operator policy and month locks and validates available 
     const initial = store.view(null, balances, [], null);
     expect(() => store.save({ revision: 0, policy: { ...initial.policy, futuresBudget: "19" } }, at, balances, [])).toThrow(/margin/);
     expect(() => store.save({ revision: 0, policy: { ...initial.policy, allowOnly: true } }, at, balances, [])).toThrow(/Allowlist/);
+    expect(() => store.save({ revision: 0, policy: { ...initial.policy, entryCooldownSeconds: 0 } }, at, balances, [])).toThrow(/entryCooldownSeconds/);
     const policy = { ...initial.policy, allowOnly: true, allow: ["BTC", "ETH"], block: ["binance:usdm:BTCUSDT"],
       disabledStrategies: ["smc"], spotBudget: "10", futuresBudget: "15", maxBookAgeMs: 500, maxMinutes: 20, maxTier: "NORMAL",
-      maxPositionLoss: "0.5", maxExposure: "25", maxLeverage: 2 };
+      maxPositionLoss: "0.5", maxExposure: "25", maxLeverage: 2, maxOpenPositions: 6, entryCooldownSeconds: 9 };
     store.save({ revision: 0, policy }, at, balances, []);
     expect(() => store.save({ revision: 0, policy }, at, balances, [])).toThrow(/Reload/);
     store.lockMonth("2026-12", at, "0.5");
     database.close();
     database = openSpotPaperDatabase(path);
     const restored = new PaperOperatorSettings(database.connection, "fixture", "50");
-    expect(restored.view(null, balances, [], null)).toMatchObject({ revision: 1, audit: [{ revision: 1 }], policy: { spotBudget: "10" } });
+    expect(restored.view(null, balances, [], null)).toMatchObject({ revision: 1, audit: [{ revision: 1 }],
+      policy: { spotBudget: "10", maxOpenPositions: 6, entryCooldownSeconds: 9 } });
     expect(restored.permits("binance:spot:BTCUSDT")).toBe(true);
     expect(restored.permits("binance:usdm:BTCUSDT")).toBe(false);
     expect(restored.permits("binance:spot:SOLUSDT")).toBe(false);
@@ -74,10 +76,10 @@ it("requires verified available Binance USDT for new planning allocations and ke
   const database = openSpotPaperDatabase(path);
   try {
     const init = new PaperOperatorSettings(database.connection, "test", "50");
-    const { binanceSpotAllocation, binanceFuturesAllocation, ...legacy } = init.policy;
+    const { binanceSpotAllocation, binanceFuturesAllocation, maxOpenPositions, entryCooldownSeconds, ...legacy } = init.policy;
     database.connection.prepare("INSERT INTO paper_operator_policy VALUES(?,?,?,?,?)").run("test", 1, at, JSON.stringify(legacy), "[]");
     const store = new PaperOperatorSettings(database.connection, "test", "50");
-    expect(store.policy).toMatchObject({ binanceSpotAllocation, binanceFuturesAllocation });
+    expect(store.policy).toMatchObject({ binanceSpotAllocation, binanceFuturesAllocation, maxOpenPositions, entryCooldownSeconds });
     const input = { revision: 1, policy: { ...legacy, spotBudget: "20", futuresBudget: "18", binanceSpotAllocation: "12.01", binanceFuturesAllocation: "1" } };
     expect(() => store.save(input, at + 1, balances, [])).toThrow(/Refresh and verify available Binance Spot/);
     expect(() => store.save(input, at + 1, balances, [], { spot: "12", usdm: null })).toThrow(/exceeds fresh available USDT/);

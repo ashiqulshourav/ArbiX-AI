@@ -862,6 +862,8 @@ function decodeTradingSession(value: unknown): TradingSessionView {
       losses: requireCount(settled.losses, "session losses"), net: requireNumericString(settled.net, "session settled net") } }),
     entries: requireCount(session.entries, "filled entries"), openPositions: requireCount(session.openPositions, "open positions"),
     startedAt: allowNull(session.startedAt, requireTimestamp, "session start"), endsAt: allowNull(session.endsAt, requireTimestamp, "session deadline"),
+    ...(session.entryCutoffAt !== undefined && { entryCutoffAt: requireTimestamp(session.entryCutoffAt, "entry cutoff") }),
+    ...(session.managementEndsAt !== undefined && { managementEndsAt: requireTimestamp(session.managementEndsAt, "position management deadline") }),
     maxTrades: allowNull(session.maxTrades, requireCount, "entry limit"), issue: allowNull(session.issue, requireString, "session issue"),
     liveEnabled: false,
     marketReady: requireBoolean(session.marketReady, "market readiness"), canRecover: requireBoolean(session.canRecover, "can recover"),
@@ -1120,6 +1122,8 @@ function decodeOperatorSettings(value: unknown): PaperOperatorSettingsView | nul
       maxPositionLoss: amount("maxPositionLoss"), maxMinutes: number("maxMinutes"), maxEntries: number("maxEntries"), maxLeverage: number("maxLeverage"),
       maxTier: allowNull(policy.maxTier, (tier) => requireOneOf(tier, ["NORMAL", "MEDIUM", "HIGH"] as const, "Futures risk cap"), "Futures risk cap"),
       disabledStrategies: list("disabledStrategies"), mutedNewsSources: list("mutedNewsSources"), maxBookAgeMs: number("maxBookAgeMs"),
+      maxOpenPositions: policy.maxOpenPositions === undefined ? null : number("maxOpenPositions"),
+      entryCooldownSeconds: policy.entryCooldownSeconds === undefined ? null : number("entryCooldownSeconds"),
       binanceSpotAllocation: policy.binanceSpotAllocation === undefined ? null : amount("binanceSpotAllocation"),
       binanceFuturesAllocation: policy.binanceFuturesAllocation === undefined ? null : amount("binanceFuturesAllocation") },
     sources: researchList(row.sources, 32).map((value) => {
@@ -1274,7 +1278,7 @@ export async function postSpotPaperControl(action: "start" | "stop" | "emergency
 }
 
 export async function postTradingSession(action: "start" | "stop" | "emergency-stop" | "monitor" | "recover" | "reset",
-  options?: { durationMinutes?: number; maxTrades?: number; confirmExit?: true }): Promise<TradingSessionView> {
+  options?: { durationMinutes?: number; maxTrades?: number; managementMinutes?: number; confirmExit?: true }): Promise<TradingSessionView> {
   const response = await fetch(`${API_BASE}/terminal/session/${action}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options ?? {}),
   });

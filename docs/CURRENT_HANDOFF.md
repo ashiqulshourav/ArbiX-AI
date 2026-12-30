@@ -4,6 +4,78 @@
 
 ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Run one launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers, manual Start and the combined USD 50 ceiling. The standalone release offers an explicitly selected guarded research profile alongside ordinary paper operation. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
 
+## Spot Testnet signed inventory diagnosis
+
+The operator reported successful public `/api/v3/ping` and `/api/v3/time` calls and a measured clock difference of 959 ms. The original probe discarded the authenticated endpoint, HTTP status, Binance error code and parsing stage. The precise reason for that failure remains unknown. Its allowed Spot calls were the signed GET requests `/api/v3/account` and `/api/v3/openOrders` on `https://testnet.binance.vision`. The account parser uses Spot balance fields, and the Spot path has no Production permission or Futures margin dependencies. Fixtures verified the HMAC over the exact encoded query, the `X-MBX-APIKEY` header, millisecond timestamps and the existing 3,000 ms `recvWindow`. Binance also checks whether a timestamp is less than one second ahead of the server. The 959 ms observation alone cannot attribute the failure. [Spot Testnet](https://developers.binance.com/en/docs/products/spot/testnet/general-info) · [Signed request timing](https://developers.binance.com/en/docs/products/spot/rest-api#timing-security)
+
+Retry from the Development checkout using the existing Testnet key at the masked local prompts. The corrected launcher prints only `endpoint`, `stage`, `category`, `httpStatus` and `binanceCode` on failure and saves no acceptance receipt. `-1021` indicates timestamp handling, `-1022` indicates a signature rejection, and `-2015` leaves key, IP and permissions ambiguous. A parsing failure with HTTP 200 identifies a response or inventory-validation issue. No authenticated live Testnet request was run by the agent. No Production endpoints, orders, permission changes, dashboard build or new release were used. [Focused verification](TESTING_AND_ACCEPTANCE.md#spot-testnet-signed-inventory-diagnostics)
+
+```powershell
+.\scripts\Check-ArbixTestnet.ps1 -Product Spot
+```
+
+## Standalone rc.9 and Testnet readiness
+
+Standalone `0.1.0-rc.9` is staged and verified beside rc.8 in `tmp/lightweight-paper-20261230/standalone/releases/`. It reuses `build-crPU6s` and needs only the supported Node runtime and a browser. The verified stopped launch used an isolated populated copy. The copied portfolio was rebound to its copied Spot path after the original path guard refused the first launch. The original ledgers, configuration, catalogue receipts, backup set and rc.8 manifest stayed unchanged. The stopped API reported 19.49935778 USDT Spot, 20 USDT Futures, zero active positions and live locked. Both copied writers and port 5173 were released. [RC.9 evidence](TESTING_AND_ACCEPTANCE.md#rc9-standalone-and-native-protection-preflight)
+
+For an approved paper launch, use Windows PowerShell. Take a verified backup before switching. Preserve the backup if rc.9 saves new operator settings. rc.8 does not understand the new policy fields, so a downgrade after such a save needs a verified compatible backup and the original portfolio-path identity.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\lightweight-paper-20261230\standalone\releases\0.1.0-rc.8'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch -Backup
+if ($LASTEXITCODE -ne 0) { throw 'Research backup failed.' }
+Set-Location -LiteralPath '..\0.1.0-rc.9'
+.\Start-Arbix.ps1 -Verify
+if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
+.\Start-Arbix.ps1 -ContinuousGuardedResearch
+```
+
+Open [Home](http://127.0.0.1:5173/) and confirm **STOPPED**. Use the existing external research configuration. Leave Start untouched until the supervised trial is approved. Close from the original launcher with Enter when flat and safe to exit.
+
+The offline exchange contract now supports up to ten native positions, atomic reservations and timed entry pacing. Each additional simulated entry rechecks account-wide inventory, available quote or margin and verified protection on every existing position. Signed read helpers now cover global inventory, paged Spot fills and commissions, bounded Futures order fills and paged Futures funding. These source-side checks remain outside the live application order path. Production still needs authorized exchange integration, durable reconciliation wiring for exchange fills and funding, reconnect/user data acceptance and a confirmed exchange-side drain. Testnet has a separate GET-only masked launcher. No Testnet credentials or orders were used. [Testnet setup and next gate](PRODUCTION_RELEASE_RUNBOOK.md#isolated-binance-testnet-preparation)
+
+## Verified Development preview and Futures ledger integrity
+
+The Futures hash difference is fully explained by SQLite creating the empty Trading Decision Timeline table and its indexes. On forensic copies, the reconstructed pre-change database matched the saved SHA-256 exactly. Applying the existing Timeline SQL reproduced the current database byte for byte. All pre-existing tables matched, including the stopped 20 USDT wallet and zero positions, receipts, fees and funding. The original files, saved backup and earlier read-only copy retained their hashes. No original sidecars or writer markers appeared. Windows Restart Manager found zero current file holders. The historical process at 14:53:34 UTC remains unidentified. [Integrity receipt and verification](TESTING_AND_ACCEPTANCE.md#development-bundle-and-futures-ledger-integrity)
+
+Development `build-crPU6s` was prepared once and passed independent verification. Chromium passed all 11 sidebar routes in the read-only **STOPPED** preview. Labeled browser-only responses verified the separate capital fields, the USD 50 ceiling, default 10-position cap, default five-second cooldown and opt-in 1–15 minute position management including the distinct phase and deadlines. The preview exposed no financial session or editable policy. The same launcher later closed cleanly for rc.9 verification. No paper ledger, feed, order or automation started. [Browser receipt](../tmp/futures-ledger-integrity-kWobm9/browser-receipt.json)
+
+## Post-entry management, admission pacing and native protection
+
+Development source has a continuous guarded paper option of **1–15 Position management minutes**. Leave it blank for the existing immediate drain. The first time or entry-count cutoff closes admission and cancels broad research. **POSITION MANAGEMENT** keeps open-position monitoring and existing protections. At its deadline, a bounded 60-second guarded drain requires fresh, sufficient executable depth for a full legal exit. Unresolved exposure retains its capital and latch. The Timeline records the cutoff and management lifecycle separately from fill receipts and settlement. Both products share a default ten-open-position cap, one underlying exposure across products and a five-second cooldown. The cap and cooldown are audited Settings fields. The entry sequencer checks durable timestamps and keeps partial or pending exits in the count. The existing USD 50 cap and all loss and resource guards still apply.
+
+Production policy is continuous with distinct Trading Enable, Trading Disable, graceful stop, drain and emergency actions. Offline native fixtures now verify OCO and leg IDs, correct one-way and hedge-side Futures protection, restart reconciliation, durable pre-submit capital reservations and read-only recovery after an offline protection exit. Disable and shutdown preserve accepted exchange orders. The fixture handles a single journal-owned native intent. Production account-wide reconciliation, authorized exchange-side drain/emergency implementation, multi-position ownership, Testnet acceptance and release verification remain open. The existing executable still rejects live activation. [Offline cases](TESTING_AND_ACCEPTANCE.md#post-entry-management-capital-pacing-and-native-protection) · [Production requirements](PRODUCTION_RELEASE_RUNBOOK.md#continuous-production-and-native-protection)
+
+**Follow-up.** The stopped Development browser review is recorded above. A supervised paper session with the opt-in window and any Testnet verification require separate approval. The historical rc.8 candidate and replay records remain available.
+
+**Preservation check.** The Spot ledger and all eight replay responses match their recorded hashes. The Futures file was modified at `2026-12-30T14:53:34Z` relative to the older rc.8 receipt. A read-only query of a copy found a stopped 20 USDT wallet, no positions, no receipts, zero trading fees and funding, and an empty `paper_decision_timeline`. The most recent equity and admission observations still predate 14:10 UTC. No port 5173 listener or ledger writer marker was present during the check. The caller responsible for the file change is unknown. This implementation used separate temporary test databases and left the historical originals unopened for writing. Keep the current file and its prior verification receipt for any later reconciliation.
+
+## December 30 post-exit replay and strategy comparison
+
+Read-only review covered all six ENA, PUMP, STRK and ETH positions in the standalone research ledger. Exact timestamps were matched to eight verified Binance 1m/15m candle responses and available historical bid and ask snapshots. No pre-exit target execution was verified. Both ENA positions crossed their targets in later candles. Both PUMP positions printed through their stops before the later target prints. Those ENA and PUMP candles lack size-backed target bids. STRK had sufficient archived bid size above target at 13:45:52.392 UTC, after its confirmed hard-stop exit at 13:22:21.408. ETH sold at 1580.76, 450 ms after the entry deadline, with fresh executable depth and a recorded `session drain` reason. Its later complete 1m peak was 1598.48, short of the 1612.1457 target and the approximately 1598.52 sell break-even on the tick grid. The 0.0000924 ETH fee-and-lot remainder had zero realized proceeds. Both SQLite database hashes match the prior verification. [Full replay and evidence limits](TESTING_AND_ACCEPTANCE.md#december-30-post-exit-binance-replay)
+
+The six guarded positions settled −0.50064222 USDT across five losses and one win. Operator recovery accounted for −0.13100915 USDT, stop and invalidation for −0.23663737 USDT and session drain for −0.13299570 USDT. Independent 1m evidence is separate: SMC had 20 closes and negative aggregate net, Breakout had four closes and positive aggregate net, and the other four strategies had zero closes in the reviewed held-out index. No strategy was promoted or retired. Finer regime comparisons remain blocked by incomplete retained input frames. [Strategy breakdown](TESTING_AND_ACCEPTANCE.md#strategy-comparison-and-evidence-limits)
+
+**Replay follow-up.** This audit proposed a bounded, opt-in position management window. The later working-source implementation and verification are recorded above. The replay itself made no runtime or ledger changes. [Original proposal](TESTING_AND_ACCEPTANCE.md#proposed-bounded-position-management-after-entry-cutoff)
+
+## December 30 completed session review and rc.8 candidate
+
+The completed rc.7 session finished with three entries, three losing closes, zero exposure and net −0.36963307 USDT. STRK closed at its hard stop and PUMP closed on strategy invalidation. ETH sold at 1580.76 USDT at `14:09:31.603Z` on a WebSocket bid. Its `session drain` receipt is 450 ms after the deadline. ETH's gross price gain was +0.036936 USDT before fees and lot residue. Marked residue was approximately 0.14606 USDT, and the settled ETH loss was −0.13299570 USDT. The entries passed recorded experimental admission. Exact historic indicator and volume frames and the specific PUMP continuation predicate remain unavailable. [Forensic review](TESTING_AND_ACCEPTANCE.md#rc7-completed-continuous-paper-session-review)
+
+Standalone `0.1.0-rc.8` is staged beside rc.7 under `tmp/lightweight-paper-20261230/standalone/releases/`. The package includes the Trading Decision Timeline, conservative market readiness during recovery and existing monitoring-only controls. Both typechecks, ten selected engine checks, four dashboard checks and the 1,437-file manifest check passed. Offline use of isolated copies of the finished ledgers verified historical fills, persistent Timeline capture and the packaged monitoring control. Original ledgers and receipts were preserved. No supervised rc.8 operation was started. [Packaged evidence](TESTING_AND_ACCEPTANCE.md#rc8-packaged-timeline-and-recovery-verification)
+
+**Next operator action.** The historical run is flat and its listener has closed. In Windows PowerShell, use the versioned backup before opening rc.8 for a stopped review.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\lightweight-paper-20261230\standalone\releases\0.1.0-rc.7'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch -Backup
+if ($LASTEXITCODE -ne 0) { throw 'Research backup failed.' }
+Set-Location -LiteralPath '..\0.1.0-rc.8'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch
+```
+
+Open [Strategies](http://127.0.0.1:5173/strategies) and review **Trading Decision Timeline** using UTC date **2026-12-30** and **Unrecorded session**. These original fills predate session tags. The launch stays stopped until manual Start. Leave it stopped for review and wait for separate approval before another session or Production deployment.
+
 ## December 30 rc.7 trade decision and exit audit
 
 Read-only ledger review confirmed PUMPUSDT position 5 closed on `research strategy invalidated` for −0.08452211 USDT and STRKUSDT position 4 closed on `hard stop-loss` for −0.15211526 USDT. Both followed Trend Following v1 with 15m setup confirmation and retained higher-timeframe and SMC context. Both sell receipts used synchronized Binance WebSocket depth. The exact PUMPUSDT continuation frame and predicate were not retained. [Fill and admission evidence](TESTING_AND_ACCEPTANCE.md#rc7-trend-following-exit-audit-and-trading-decision-timeline)

@@ -153,7 +153,7 @@ try {
     let admissionWarning = false;
     const auditSession = () => tradingSession?.auditSession ?? null;
     const control = {
-      sessionEntry: (now: number) => tradingSession?.blockEntry(now) ?? (tradingSession ? null : "No active paper session."),
+      sessionEntry: (now: number) => tradingSession?.admitEntry(now) ?? (tradingSession ? null : "No active paper session."),
       sessionFault: (reason: string) => tradingSession?.disconnected(reason),
       onEntry: () => tradingSession?.entryCommitted(),
       operatorGuard: (input: Parameters<PaperTerminalPortfolio["guardOperator"]>[0]) => portfolio?.guardOperator(input) ?? null,
@@ -314,6 +314,8 @@ try {
         evidenceTotals: () => spotRuntime!.researchEvidenceTotals() }, portfolio.operator ? {
         limits: () => ({ maxMinutes: portfolio!.operator!.policy.maxMinutes, maxEntries: portfolio!.operator!.policy.maxEntries }),
         risk: (now, waitingForMarket) => portfolio!.monthlyBlock(now, waitingForMarket),
+        entryPacing: () => ({ maxOpen: portfolio!.operator!.policy.maxOpenPositions ?? 10,
+          cooldownMs: (portfolio!.operator!.policy.entryCooldownSeconds ?? 5) * 1000 }),
       } : undefined, resource.check, continuous && {
         experimental: Boolean(experimental),
         settled: function* (start) {
@@ -327,6 +329,8 @@ try {
           }
         },
         diagnostics: continuous.diagnostics,
+        protect: (signal) => research!.refreshOpenPositionFrame(signal),
+        lifecycle: (at, summary, detail) => timeline?.record([{ kind: "session", at, summary, detail, scope: openPositions() }]),
         connectivity: (at, summary, issue) => timeline?.record([{ kind: "connectivity", at, summary,
           scope: spotRuntime?.sessionInstruments(), detail: { issue, instruments: spotRuntime?.sessionInstruments() } }]),
         failoverSpot: (now) => {

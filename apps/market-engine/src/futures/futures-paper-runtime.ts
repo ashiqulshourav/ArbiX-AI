@@ -73,6 +73,7 @@ export class FuturesPaperRuntime {
   private writeFailed = false;
   private cursor = 0;
   private draining?: PaperDrainReason;
+  private managing = false;
   private diagnostic?: FuturesDataDiagnostic;
   private lastFreshAt: number | null = null;
   private recoveringUntil = 0;
@@ -125,6 +126,7 @@ export class FuturesPaperRuntime {
     this.reasons.clear();
     this.cursor = 0;
     this.draining = undefined;
+    this.managing = false;
     this.issue = null;
     this.diagnostic = undefined;
     this.lastFreshAt = null;
@@ -198,17 +200,17 @@ export class FuturesPaperRuntime {
       (this.quotes.get(next.symbol)?.market.observedAt ?? 0) < (this.quotes.get(prior.symbol)?.market.observedAt ?? 0) ? next : prior, undefined);
     const observation = this.options.observation;
     const singleScope = observation?.symbol;
-    const guarded = !open.length || !this.options.guardedResearch?.symbols ? this.guardedSymbols(nowAtSelection) : [];
-    const candidates = this.mode === "running" && !this.draining && (!this.options.continuousEligible || !open.length) ? singleScope ? [singleScope] :
+    const guarded = !this.managing && (!open.length || !this.options.guardedResearch?.symbols) ? this.guardedSymbols(nowAtSelection) : [];
+    const candidates = this.mode === "running" && !this.managing && !this.draining && (!this.options.continuousEligible || !open.length) ? singleScope ? [singleScope] :
       this.options.guardedResearch ? guarded.slice(0, 1) : [...this.plans.values()].filter((plan) =>
       !watched.has(plan.symbol) && (!this.options.sessionEntry || !this.options.automation || this.reviewed(plan, nowAtSelection)) &&
       (!this.options.continuousEligible || this.options.continuousEligible(plan.symbol, nowAtSelection)))
       .map((plan) => plan.symbol) : [];
-    if (this.options.guardedResearch?.symbols && !watched.size && !candidates.length && !this.draining) {
+    if (this.options.guardedResearch?.symbols && !watched.size && !candidates.length && !this.managing && !this.draining) {
       this.dataFailure(this.quotes.keys().next().value ?? "Futures", new Error("Reviewed terms unavailable."), "exchangeInfo");
       return;
     }
-    const symbols = candidates.length && !this.protectionUnavailable.size ? candidates : watched.size ? due.map(({ symbol }) => symbol) : this.options.continuousEligible && !this.draining
+    const symbols = candidates.length && !this.protectionUnavailable.size ? candidates : watched.size ? due.map(({ symbol }) => symbol) : this.options.continuousEligible && !this.managing && !this.draining
       ? [...this.plans.keys()].slice(0, 1) : [];
     if (!symbols.length) return;
     const symbol = oldest && nowAtSelection - (this.quotes.get(oldest.symbol)?.market.observedAt ?? 0) >= 3_000
@@ -279,7 +281,7 @@ export class FuturesPaperRuntime {
         const rules = "terms" in input ? input.terms : protectionRules;
         if (!rules) throw new Error("Current reduce-only Futures rules are missing.");
         this.manage(position, market, rules, now);
-      } else if ("terms" in input) {
+      } else if ("terms" in input && !this.managing) {
         const candidate = this.options.guardedResearch ? this.guardedPlan(symbol, input.terms, now) : this.entryPlan(symbol, now);
         if (candidate) this.enter(candidate, market, input.terms, marks, now);
         else if (this.options.guardedResearch) this.reasons.set(symbol, "No fresh positive guarded Futures setup.");
@@ -341,7 +343,7 @@ export class FuturesPaperRuntime {
           bids: market.bids.slice(0, 12), asks: market.asks.slice(0, 12) }) });
     };
     if (!this.options.automation) return deny("Futures paper automation is off.");
-    if (this.mode !== "running" || this.draining) return deny("Futures paper entries are closed.");
+    if (this.mode !== "running" || this.managing || this.draining) return deny("Futures paper entries are closed.");
     if (this.ledger.consumed(plan.id)) return deny("This configured paper intent has already filled.");
     const feeEvidence = this.options.fee(plan.symbol, now);
     if (diagnostic) diagnostic.fee = feeEvidence;
@@ -436,15 +438,20 @@ export class FuturesPaperRuntime {
         grossExposure: gross.toFixed(), remainingLossBudget: maximumLoss.toFixed(), drawdown: peer.drawdown, hasProcessingCapacity: true } });
     if (diagnostic) diagnostic.risk = decision;
     if (!decision.allowed) return deny(decision.reason);
-    const gate = this.options.sessionEntry?.(now) ?? this.options.operatorGuard?.({ product: "usdm", id: instrumentId,
-      strategy: plan.strategy, now, observedAt: market.observedAt, leverage: decision.leverage, tier: decision.tier,
+    const submittedAt = this.now();
+    if (!this.fresh(market, submittedAt) || submittedAt - terms.observedAt > this.options.policy.maxRulesAgeMs ||
+        feeEvidence.expiresAt != null && submittedAt >= feeEvidence.expiresAt || submittedAt >= market.nextFundingAt) {
+      return deny("Futures depth, funding, fees or rules expired before submission.");
+    }
+    const gate = this.options.sessionEntry?.(submittedAt) ?? this.options.operatorGuard?.({ product: "usdm", id: instrumentId,
+      strategy: plan.strategy, now: submittedAt, observedAt: market.observedAt, leverage: decision.leverage, tier: decision.tier,
       committed: new Decimal(own.reserved).plus(decision.audit.initialMargin).plus(reserve).plus(fee).toFixed(),
       exposure: Decimal.max(fill.notional, mark.mul(fill.quantity)).toFixed(), loss: decision.audit.stressedLoss });
     if (gate) return deny(gate);
     this.ledger.enter({ planId: plan.id, instrumentId, symbol: plan.symbol, side: plan.side, strategy: plan.strategy,
       quantity: fill.quantity.toFixed(), entry: fill.price.toFixed(), stop: plan.stop, takeProfit: plan.takeProfit,
       initialMargin: decision.audit.initialMargin, exitReserve: reserve.toFixed(), terms, decision, fees: fee.toFixed(),
-      funding: "0", realized: fee.neg().toFixed(), enteredAt: now, expiresAt: now + plan.maxHoldingMs,
+      funding: "0", realized: fee.neg().toFixed(), enteredAt: submittedAt, expiresAt: submittedAt + plan.maxHoldingMs,
       closedAt: null, nextFundingAt: market.nextFundingAt, exitReason: null, ...(plan.research && { research: plan.research }) }, fill, fee,
     plan.research && JSON.stringify({ depthAt: market.observedAt, revision: market.revision, mark: market.mark, limit: plan.entry, levels,
       decisionSession: this.options.decisionSession?.(), timeframe: this.options.guardedResearch?.symbols ? "15m" : "1m" }));
@@ -460,12 +467,13 @@ export class FuturesPaperRuntime {
     const liquidation = collateral.plus(closePnl(position.side, position.entry, mark, quantity))
       .lte(mark.mul(quantity).mul(paperAmount(position.terms.maintenance).plus(position.terms.fee)));
     const drawdown = this.options.portfolio().drawdown;
+    const deadline = this.draining === "management deadline";
     const reason = liquidation ? "isolated liquidation" : position.exitReason ??
-      (this.mode === "recovering" ? "operator recovery" : this.draining) ?? (drawdown !== null && paperAmount(drawdown).gte(this.options.policy.drawdownLimit)
+      (this.mode === "recovering" ? "operator recovery" : deadline ? undefined : this.draining) ?? (drawdown !== null && paperAmount(drawdown).gte(this.options.policy.drawdownLimit)
         ? "portfolio maximum loss" : mark.minus(position.stop).mul(sign).lte(0) ? "hard stop-loss"
         : mark.minus(position.takeProfit).mul(sign).gte(0) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" :
           this.mode === "running" && position.strategy.startsWith("research:") && this.options.researchDecision?.(position.strategy.slice(9),
-            position.instrumentId, position.side, now, true) === "exit" ? "research strategy invalidated" : null);
+            position.instrumentId, position.side, now, true) === "exit" ? "research strategy invalidated" : deadline ? this.draining! : null);
     if (!reason) {
       if (position.nextFundingAt !== market.nextFundingAt) this.issue = "Futures funding schedule differs from the durable position.";
       else if (position.research && this.mode === "running" && !this.draining && this.options.trailingStop) {
@@ -476,7 +484,7 @@ export class FuturesPaperRuntime {
       }
       return;
     }
-    position = this.ledger.requestExit(position, reason);
+    if (reason !== "management deadline") position = this.ledger.requestExit(position, reason);
     this.reasons.set(position.symbol, reason);
     if (now >= position.nextFundingAt || position.nextFundingAt !== market.nextFundingAt || !this.fresh(market, now)) {
       this.issue = "Exit pending verified funding and a fresh executable book.";
@@ -489,10 +497,11 @@ export class FuturesPaperRuntime {
     if (this.ledger.reduced(position.id, market.revision)) return;
     const fill = futuresFill(sign === 1 ? market.bids : market.asks, sign === 1 ? "sell" : "buy",
       Decimal.min(quantity, terms.maxQuantity).div(terms.step).floor().mul(terms.step), terms.step);
-    if (!fill || fill.quantity.lt(terms.minQuantity)) {
+    if (!fill || fill.quantity.lt(terms.minQuantity) || reason === "management deadline" && !fill.quantity.eq(quantity)) {
       this.issue = "Reduce-only exit has insufficient executable depth.";
       return;
     }
+    if (reason === "management deadline") this.ledger.requestExit(position, reason);
     this.ledger.reduce(position.id, fill, now, market.revision, liquidation || reason === "isolated liquidation",
       position.research && JSON.stringify({ reason, depthAt: market.observedAt, mark: market.mark, levels: sign === 1 ? market.bids : market.asks,
         decisionSession: this.options.decisionSession?.(), timeframe: this.options.guardedResearch?.symbols ? "15m" : "1m" }));
@@ -570,6 +579,8 @@ export class FuturesPaperRuntime {
   }
 
   sessionDrain(reason: PaperDrainReason = "session drain"): void { this.draining = reason; }
+  managePositions(): void { this.managing = true; }
+  lastEntryAt() { return this.ledger.lastEntryAt(); }
 
   acceptsContract(symbol: string): boolean {
     return this.options.observation?.symbol === symbol || this.guardedSymbols(this.now()).includes(symbol) || this.plans.has(symbol) ||
@@ -682,7 +693,7 @@ export class FuturesPaperRuntime {
     const scope = this.options.guardedResearch;
     if (scope) {
       const symbol = this.guardedSymbols(this.now())[0];
-      const signal = symbol && this.mode === "running" && !this.draining ? scope.signal(symbol, this.now()) : undefined;
+      const signal = symbol && this.mode === "running" && !this.managing && !this.draining ? scope.signal(symbol, this.now()) : undefined;
       if (!signal?.side) return [];
       return [{ instrumentId: signal.instrumentId, side: signal.side,
         entryLevel: signal.entry, stopLoss: signal.stop, takeProfit: signal.target,

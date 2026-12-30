@@ -108,6 +108,7 @@ export class SpotPaperRuntime {
   private writeFailed = false;
   private teardownFailed = false;
   private draining?: PaperDrainReason;
+  private managing = false;
   private enrolled: readonly string[] = [];
   private rotating?: Promise<void>;
   private rotationDeadline = 0;
@@ -139,6 +140,7 @@ export class SpotPaperRuntime {
   }
   researchEvidenceTotals() { return { ...this.ledger.closedResults(), dustBtc: this.ledger.researchDust }; }
   sessionCloses(start: number) { return this.ledger.sessionCloses(start); }
+  lastEntryAt() { return this.ledger.lastEntryAt(); }
 
   resumeMonitoring(): Promise<void> { return this.start("monitor"); }
 
@@ -148,6 +150,7 @@ export class SpotPaperRuntime {
     if (recover ? !status.canRecover : !status.canStart) return Promise.reject(new Error("Spot paper Start is blocked by lifecycle or recovery state."));
     this.mode = "starting";
     this.draining = undefined;
+    this.managing = false;
     this.issue = null;
     const controller = new AbortController();
     this.controller = controller;
@@ -348,7 +351,7 @@ export class SpotPaperRuntime {
         if (reason) this.protectExit(position, state, reason, bids ?? book.getBids(12), update, observed, now, "websocket");
         return;
       }
-      if ((state.sampleCount ?? 0) < minimumSamples || !market || this.mode !== "running" || this.draining || !this.options.automation ||
+      if ((state.sampleCount ?? 0) < minimumSamples || !market || this.mode !== "running" || this.managing || this.draining || !this.options.automation ||
           !this.options.resourceAvailable?.() || !this.freshRules(now)) return;
       const strategyLabel = this.options.integratedResearch ? "Integrated guarded research" :
         this.options.guardedResearch ? "Breakout v1" : "Spot trend following";
@@ -423,8 +426,11 @@ export class SpotPaperRuntime {
         }
         const entryCost = fill.input.toFixed();
         const loss = stress!.toFixed();
-        const gate = this.options.sessionEntry?.(now) ?? this.options.entryGuard?.(entryCost, loss, now) ?? this.options.operatorGuard?.({
-          product: "spot", id: instrumentId, strategy: strategy.id, now, observedAt: observed,
+        const submittedAt = Date.now();
+        const gate = (!this.freshBook(symbol, submittedAt) || !this.freshRules(submittedAt) || signalExpiry !== undefined && submittedAt >= signalExpiry
+          ? "Spot depth, trading rules or signal expired before submission." : null) ??
+          this.options.sessionEntry?.(submittedAt) ?? this.options.entryGuard?.(entryCost, loss, submittedAt) ?? this.options.operatorGuard?.({
+          product: "spot", id: instrumentId, strategy: strategy.id, now: submittedAt, observedAt: observed,
           committed: committed.plus(entryCost).toFixed(), exposure: Decimal.max(entryCost, quantity.mul(bid)).toFixed(), loss,
         });
         if (gate) {
@@ -437,11 +443,11 @@ export class SpotPaperRuntime {
           symbol, strategyId: strategy.id, strategyName: strategy.name, strategyVersion: strategy.version, fee: fee.record,
           entryPrice: fill.average.toFixed(), quantity: quantity.toFixed(), costBasis: entryCost, entryCost,
           proceeds: "0", realized: "0", fees: fill.fee.quoteValue, stopLoss: stop.toFixed(), takeProfit: target.toFixed(),
-          enteredAt: now, expiresAt: now + strategy.risk.maxHoldMs, exitedAt: null, exitReason: null,
+          enteredAt: submittedAt, expiresAt: submittedAt + strategy.risk.maxHoldMs, exitedAt: null, exitReason: null,
           ...("researchAt" in strategy && { researchAt: strategy.researchAt, researchInterval: strategy.researchInterval }),
           ...(receipt && "researchAt" in strategy && { guardedResearch: { ...receipt, conditionalPrice: strategy.limit, evidence: strategy.signalEvidence } }),
         }, { side: "buy", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
-          time: now, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry",
+          time: submittedAt, update, session: this.sessionId, reason: fill.partial ? "partial entry IOC" : "strategy entry",
           ...(receipt && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source: "websocket",
             decisionSession: this.options.decisionSession?.() } }) },
         exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));
@@ -458,15 +464,17 @@ export class SpotPaperRuntime {
   }
 
   private protectionReason(position: SpotPosition, bid: Decimal, now: number): string | null {
-    return position.exitReason ?? (this.mode === "recovering" ? "operator recovery" : this.draining) ??
+    const deadline = this.draining === "management deadline";
+    return position.exitReason ?? (this.mode === "recovering" ? "operator recovery" : deadline ? undefined : this.draining) ??
       (this.options.exitProtection?.(now) ? "portfolio maximum loss" : bid.lte(position.stopLoss) ? "hard stop-loss"
-      : bid.gte(position.takeProfit) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" : null);
+      : bid.gte(position.takeProfit) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" : deadline ? this.draining! : null);
   }
 
   private protectExit(position: SpotPosition, state: MarketState, reason: string, levels: PriceLevel[],
     update: number, observed: number, now: number, source: "websocket" | "rest"): void {
     const symbol = position.symbol;
-    const pending = this.ledger.requestExit(position, reason);
+    const deadline = reason === "management deadline";
+    const pending = deadline ? position : this.ledger.requestExit(position, reason);
     const market = this.exitRules(symbol, state, now);
     if (!market) {
       this.exitBlocked.set(symbol, "exit blocked · trading rules unavailable");
@@ -476,11 +484,11 @@ export class SpotPaperRuntime {
     if (update <= state.lastExit.revision) return;
     const fee = restoreBinanceSpotFee(pending.fee, symbol);
     const fill = priceSpotFill("sell", market, fee, levels, new Decimal(pending.quantity));
-    if (!fill) {
+    if (!fill || deadline && fill.partial) {
       this.exitBlocked.set(symbol, "exit blocked · depth or sellable lot");
       return;
     }
-    this.ledger.exit(pending, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(),
+    this.ledger.exit(deadline ? this.ledger.requestExit(position, reason) : pending, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(),
       fee: fill.fee, time: now, update, session: this.sessionId, reason,
       ...(this.options.guardedResearch && { proof: { bookObservedAt: observed, market, levels, partial: fill.partial, source,
         decisionSession: this.options.decisionSession?.() } }),
@@ -527,7 +535,7 @@ export class SpotPaperRuntime {
       open: [...this.ledger.openPositions()].slice(0, TERMINAL_PAGE_SIZE).map((position) => this.value(position, now)),
       watchlist: [...this.watch.values()].map((item) => {
         const reason = this.mode === "stopped" ? "Spot engine stopped."
-          : item.side === "BUY" && this.draining ? "Spot session closed to new entries."
+          : item.side === "BUY" && (this.draining || this.managing) ? "Spot session closed to new entries."
           : item.side === "BUY" && this.protectingOpenPositions() && !this.sessionReady(now) ? "Spot market connectivity degraded."
           : item.expiresAt !== undefined && now >= item.expiresAt ? "Spot market evidence expired." : null;
         return reason ? { ...item, reason, entryLevel: null, stopLoss: null, takeProfit: null } : item;
@@ -613,7 +621,7 @@ export class SpotPaperRuntime {
     try {
       for (const position of this.ledger.openPositions()) {
         const reason = this.mode === "recovering" ? "operator recovery" : this.draining;
-        if (reason && !position.exitReason) this.ledger.requestExit(position, reason);
+        if (reason && reason !== "management deadline" && !position.exitReason) this.ledger.requestExit(position, reason);
         // A quiet, fresh book can still service an already requested exit after Stop or rule refresh.
         if (this.freshBook(position.symbol, now)) this.onBook(position.symbol);
       }
@@ -664,12 +672,15 @@ export class SpotPaperRuntime {
     state.restAt = depth.observedAt;
     state.revision = depth.updateId;
     state.bid = { value: bid, time: depth.observedAt, fallback: true };
-    const reason = this.protectionReason(current, bid, now);
+    const reason = this.protectionReason(current, bid, now) ?? (this.managing && current.researchInterval && current.strategyId.startsWith("research:") &&
+      this.options.researchDecision?.(current.strategyId.slice(9), terminalInstrumentId("spot", symbol.replace("/", "")),
+        now, current.researchInterval) === "exit" ? "research strategy invalidated" : null);
     if (reason) this.protectExit(current, state, reason, depth.bids, depth.updateId, depth.observedAt, now, "rest");
     this.options.onSample?.(now);
   }
 
   sessionDrain(reason: PaperDrainReason = "session drain"): void { this.draining = reason; }
+  managePositions(): void { this.managing = true; }
 
   observationRecovering(now: number): boolean {
     return now < this.rotationDeadline && !this.ledger.openCount && !this.status.latched && !this.teardownFailed;
@@ -677,7 +688,7 @@ export class SpotPaperRuntime {
 
   rotateFlat(next: readonly string[]): Promise<void> {
     const controller = this.controller;
-    if (!controller || controller.signal.aborted || this.mode !== "running" || this.draining || this.rotating || this.ledger.openCount ||
+    if (!controller || controller.signal.aborted || this.mode !== "running" || this.managing || this.draining || this.rotating || this.ledger.openCount ||
         !next.length || next.length > watchLimit || next.join() === this.enrolled.join()) return Promise.resolve();
     this.rotationDeadline = Date.now() + 15_000;
     this.mode = "starting";

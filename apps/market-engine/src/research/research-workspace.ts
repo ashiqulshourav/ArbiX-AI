@@ -427,6 +427,23 @@ export class ResearchWorkspace {
     await this.screen();
   }
 
+  async refreshOpenPositionFrame(signal: AbortSignal): Promise<void> {
+    const positions = this.settings.continuous?.open();
+    if (!positions?.length || signal.aborted) return;
+    const id = positions[this.priorityCursor++ % positions.length]!;
+    const interval = this.settings.continuous?.experimental ? "15m" : "1m";
+    const detail = await this.settings.market.detail(id, interval, undefined, undefined, undefined, signal);
+    if (signal.aborted || !this.settings.continuous?.open().includes(id) || !detail || detail.series.source === "demo") return;
+    const at = this.clock();
+    const frame = strategyFrame(detail, at, this.news.forDecision(id, at));
+    const key = `${id}/${interval}`;
+    this.frames.delete(key);
+    if (frame) {
+      this.frames.set(key, frame);
+      if (this.frames.size > windowLimit) this.frames.delete(this.frames.keys().next().value!);
+    }
+  }
+
   private async screenOnce() {
     const generation = this.frameGeneration;
     if (this.settings.continuous) await this.refreshNews();

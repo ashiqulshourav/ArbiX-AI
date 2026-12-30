@@ -185,6 +185,30 @@ it("labels continuous guarded research and renders recorded session settlements"
   expect(control.getByRole("button", { name: "Stop New Entries" })).toBeTruthy();
 });
 
+it("opts into a position management window and decodes the distinct managing phase", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const session: TradingSessionView = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null,
+    openPositions: 0, issue: null, liveEnabled: false, marketReady: false, canRecover: false, canReset: false, continuous: true, experimental: true };
+  const fetcher = vi.fn(async (path: string, input?: RequestInit) => input?.method === "POST" ? Response.json(session)
+    : path === "/api/terminal" ? Response.json({ ...terminalFixture(16_000), source: "portfolio-paper", session }) : Response.json({}));
+  vi.stubGlobal("fetch", fetcher);
+  const first = open("/");
+  const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
+  const option = control.getByRole<HTMLInputElement>("spinbutton", { name: "Position management minutes" });
+  expect(option.value).toBe("");
+  fireEvent.change(option, { target: { value: "15" } });
+  await act(async () => { fireEvent.click(control.getByRole("button", { name: "Start Research Session" })); });
+  expect(fetcher.mock.calls).toContainEqual(["/api/terminal/session/start", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: '{"durationMinutes":30,"managementMinutes":15}',
+  }]);
+  first.unmount();
+  Object.assign(session, { state: "MANAGING_POSITIONS", entries: 1, openPositions: 1, entryCutoffAt: 30_000, managementEndsAt: 930_000 });
+  open("/");
+  expect(await screen.findByText("POSITION MANAGEMENT")).toBeTruthy();
+  expect(screen.getByText("Entries closed 00:00:30 UTC")).toBeTruthy();
+  expect(screen.getByText("Management deadline 00:15:30 UTC")).toBeTruthy();
+});
+
 it("labels the isolated research portfolio and routes only the explicit bounded Start", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const session = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,

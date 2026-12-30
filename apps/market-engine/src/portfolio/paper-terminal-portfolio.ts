@@ -93,6 +93,13 @@ export class PaperTerminalPortfolio {
   }
 
   guardOperator(input: Parameters<PaperOperatorSettings["entryGate"]>[0]): string | null {
+    const symbol = input.id.split(":")[2];
+    if (input.product === "usdm" && this.spot?.marketWatchPositions().some((id) => id.split(":")[2] === symbol)) {
+      return "The same instrument already has open Spot exposure.";
+    }
+    if (input.product === "spot" && this.futures && [...this.futures.ledger.openPositions()].some((position) => position.symbol === symbol)) {
+      return "The same instrument already has open Futures exposure.";
+    }
     if (!this.operator) return null;
     const { spot, futures } = this.sides(input.now);
     if (spot.gross === null || futures.gross === null) return "Combined risk evidence is unavailable.";

@@ -9,6 +9,7 @@ const amountFields = [["spotBudget", "Spot entry budget · USDT"], ["futuresBudg
   ["monthlyLoss", "UTC monthly loss limit · USDT"], ["maxExposure", "Combined exposure limit · USDT"],
   ["maxPositionLoss", "Stressed loss limit per position · USDT"]] as const;
 const numberFields = [["maxMinutes", "Session duration limit · minutes", 1, 480], ["maxEntries", "Session entry limit", 1, 1000],
+  ["maxOpenPositions", "Combined open position limit (default 10)", 1, 50], ["entryCooldownSeconds", "Entry cooldown · seconds (default 5)", 1, 300],
   ["maxLeverage", "Futures leverage ceiling", 1, 125], ["maxBookAgeMs", "Maximum entry book age · ms", 250, 15000]] as const;
 
 function policyFrom(fields: FormData): PaperOperatorPolicy {
@@ -21,6 +22,7 @@ function policyFrom(fields: FormData): PaperOperatorPolicy {
     spotBudget: amount("spotBudget"), futuresBudget: amount("futuresBudget"), monthlyLoss: amount("monthlyLoss"),
     maxExposure: amount("maxExposure"), maxPositionLoss: amount("maxPositionLoss"), maxMinutes: integer("maxMinutes"),
     maxEntries: integer("maxEntries"), maxLeverage: integer("maxLeverage"), maxBookAgeMs: integer("maxBookAgeMs"),
+    maxOpenPositions: integer("maxOpenPositions"), entryCooldownSeconds: integer("entryCooldownSeconds"),
     maxTier: tier === "NORMAL" || tier === "MEDIUM" || tier === "HIGH" ? tier : null,
     spotEntries: fields.has("spotEntries"), futuresEntries: fields.has("futuresEntries"), allowOnly: fields.has("allowOnly"),
     allow: list("allow"), block: list("block"), disabledStrategies: list("disabledStrategies"),

@@ -243,7 +243,7 @@ export class BinanceMarketIntelligence {
   }
 
   async detail(id: string, interval: TerminalInterval, periods?: IndicatorPeriods, regimeOptions?: RegimeOptions,
-    structureSettings?: StructureOptions): Promise<MarketIntelligence | null> {
+    structureSettings?: StructureOptions, positionSignal?: AbortSignal): Promise<MarketIntelligence | null> {
     const row = this.catalogue.find(id);
     if (!row) return null;
     const open = this.options.openPositions?.() ?? [];
@@ -260,7 +260,13 @@ export class BinanceMarketIntelligence {
     const previous = this.charts.peek(row.symbol, interval, row.product);
     const sharedBefore = this.options.sharedBook?.(row);
     let newDepth: Depth | undefined;
-    if (row.tradingStatus === "TRADING") await this.run(`detail:${id}:${interval}`, async () => {
+    if (positionSignal) {
+      // Executable depth stays with position protection. This refresh only supplies closed-candle continuation evidence.
+      if (!openPosition) return null;
+      await this.run(`position:${id}:${interval}`, async () => {
+        await this.charts.get(row.symbol, interval, Date.now(), positionSignal, row.product, false);
+      }, this.options.publicReads === true && !positionSignal.aborted && !this.shutdown.signal.aborted && this.hasCapacity());
+    } else if (row.tradingStatus === "TRADING") await this.run(`detail:${id}:${interval}`, async () => {
       if (now < this.detailsAllowedAt) return;
       this.detailsAllowedAt = now + 1_000;
       const stored = this.depth.get(row.id);

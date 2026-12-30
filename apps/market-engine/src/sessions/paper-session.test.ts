@@ -33,6 +33,68 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("cuts off new entries, refreshes only open positions, and latches a bounded management drain without safe depth", async () => {
+  const spot = Object.assign(product(), { managePositions: vi.fn(), resyncMarket: vi.fn(), protectingOpenPositions: () => spot.status.openPositions > 0 });
+  const screen = vi.fn(async () => {});
+  const protect = vi.fn(async (_signal: AbortSignal) => {});
+  const lifecycle = vi.fn();
+  const session = new PaperSession(spot, undefined, () => null, screen, Date.now, undefined, undefined, undefined,
+    { experimental: true, refresh: async () => {}, select: () => ({ spot: true, futures: false }), protect, lifecycle });
+  spot.ready();
+  expect(() => session.start({ durationMinutes: 30, managementMinutes: 16 })).toThrow(/1 to 15/);
+  session.start({ durationMinutes: 30, managementMinutes: 1 });
+  await vi.advanceTimersByTimeAsync(2_000);
+  const { endsAt } = session.snapshot();
+  const entrySignal = session.publicSignal!;
+  spot.open(1);
+  spot.ready(false);
+  vi.setSystemTime(endsAt!);
+  expect(session.admitEntry(Date.now())).toMatch(/duration/);
+  expect(session.snapshot()).toMatchObject({ state: "MANAGING_POSITIONS", entryCutoffAt: endsAt, managementEndsAt: endsAt! + 60_000,
+    openPositions: 1, marketReady: false });
+  expect(entrySignal.aborted).toBe(true);
+  expect(spot.managePositions).toHaveBeenCalledOnce();
+  expect(spot.sessionDrain).not.toHaveBeenCalled();
+  const screens = screen.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(spot.resyncMarket).toHaveBeenCalled();
+  expect(protect).toHaveBeenCalled();
+  expect(screen).toHaveBeenCalledTimes(screens);
+  spot.ready();
+  expect(session.snapshot().marketReady).toBe(true);
+  expect(session.admitEntry(Date.now())).toMatch(/closed/);
+  await vi.advanceTimersByTimeAsync(55_000);
+  expect(spot.sessionDrain).toHaveBeenCalledExactlyOnceWith("management deadline");
+  expect(protect.mock.calls[0]?.[0].aborted).toBe(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(session.snapshot()).toMatchObject({ state: "RECOVERY_REQUIRED", openPositions: 1, canReset: false });
+  expect(lifecycle.mock.calls.map(([, summary]) => summary)).toEqual([
+    "Session duration reached.", "Entry admission closed. Managing existing positions.",
+    "Position management deadline reached. Waiting for a safe executable exit.", "Unresolved exposure retained for reconciliation.",
+  ]);
+});
+
+it("enforces a combined default ten-position limit and sequential cooldown from durable entry timestamps", async () => {
+  const last = Date.now();
+  const spot = Object.assign(product(), { lastEntryAt: () => last });
+  const futures = product();
+  const session = new PaperSession(spot, futures, () => null, async () => {});
+  spot.ready(); futures.ready();
+  expect(() => session.start({ durationMinutes: 30, managementMinutes: 1 })).toThrow(/continuous guarded/);
+  session.start({});
+  try {
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(session.admitEntry(Date.now())).toMatch(/cooldown/);
+    await vi.advanceTimersByTimeAsync(4_000);
+    spot.open(6); futures.open(4);
+    expect(session.admitEntry(Date.now())).toMatch(/limit/);
+    futures.open(3);
+    expect(session.admitEntry(Date.now())).toBeNull();
+    session.entryCommitted();
+    expect(session.admitEntry(Date.now())).toMatch(/cooldown/);
+  } finally { await session.halt(false); }
+});
+
 it("keeps reopened monitoring entry-blocked and requires explicit confirmation before either operator drain", async () => {
   const spot = Object.assign(product(), { resyncMarket: vi.fn(), protectingOpenPositions: () => spot.status.openPositions > 0 });
   const screen = vi.fn(async () => {});

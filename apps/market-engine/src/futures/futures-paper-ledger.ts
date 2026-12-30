@@ -324,6 +324,10 @@ export class FuturesPaperLedger {
     for (const row of rows) yield row.closed_pnl;
   }
 
+  lastEntryAt(): number {
+    return (this.db.prepare("SELECT at FROM futures_receipts WHERE kind='entry' ORDER BY rowid DESC LIMIT 1").pluck().get() as number | undefined) ?? 0;
+  }
+
   performance(now: number) {
     const revision = (this.db.prepare("SELECT COALESCE(MAX(rowid),0) AS revision FROM futures_receipts").get() as { revision: number }).revision;
     if (this.daily?.today === utcDayStart(now) && this.daily.revision === revision) return this.daily;

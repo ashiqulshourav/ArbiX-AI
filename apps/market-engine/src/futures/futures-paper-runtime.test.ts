@@ -408,6 +408,24 @@ it("continues approved Futures after settlement and admits each confirmed setup 
   expect(new Decimal(ledger.account().fees).gt(0)).toBe(true);
 });
 
+it("retains Futures margin without full executable depth at the management deadline", async () => {
+  const { runtime } = engine();
+  runtime.start();
+  await warm();
+  const held = position();
+  runtime.managePositions();
+  await sample();
+  expect(position()).toMatchObject({ id: held.id, exitReason: null });
+  runtime.sessionDrain("management deadline");
+  bidSize = "0.01";
+  await sample();
+  expect(position()).toMatchObject({ quantity: held.quantity, exitReason: null, initialMargin: held.initialMargin });
+  bidSize = "1";
+  await sample();
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.position(held.id)).toMatchObject({ exitReason: "management deadline" });
+});
+
 it("blocks continuous Futures admission during a transient public depth failure and restores it after a fresh sample", async () => {
   const fault = vi.fn();
   const { runtime, market } = engine({ continuousEligible: () => true, automation: false, sessionFault: fault });

@@ -5,7 +5,7 @@ import type { EngineDatabase } from "../persistence/database.js";
 const defaults: PaperOperatorPolicy = {
   spotBudget: null, futuresBudget: null, spotEntries: true, futuresEntries: true,
   allowOnly: false, allow: [], block: [], monthlyLoss: null, maxExposure: null, maxPositionLoss: null,
-  maxMinutes: null, maxEntries: null, maxLeverage: null, maxTier: null, disabledStrategies: [],
+  maxMinutes: null, maxEntries: null, maxOpenPositions: null, entryCooldownSeconds: null, maxLeverage: null, maxTier: null, disabledStrategies: [],
   mutedNewsSources: [], maxBookAgeMs: null,
   binanceSpotAllocation: null, binanceFuturesAllocation: null,
 };
@@ -13,7 +13,7 @@ export type PaperSessionDefaults = Pick<PaperOperatorPolicy, "maxMinutes" | "max
 const tiers = ["NORMAL", "MEDIUM", "HIGH"] as const;
 const keys = Object.keys(defaults) as (keyof PaperOperatorPolicy)[];
 const allocations = [["binanceSpotAllocation", "spot"], ["binanceFuturesAllocation", "usdm"]] as const;
-const optionalKeys = new Set<keyof PaperOperatorPolicy>(allocations.map(([key]) => key));
+const optionalKeys = new Set<keyof PaperOperatorPolicy>([...allocations.map(([key]) => key), "maxOpenPositions", "entryCooldownSeconds"]);
 type Balances = PaperOperatorSettingsView["balances"];
 type Monthly = NonNullable<PaperOperatorSettingsView["monthly"]>;
 
@@ -36,7 +36,7 @@ function validated(value: unknown, ceiling: string): PaperOperatorPolicy {
   };
   const integer = (field: keyof PaperOperatorPolicy, min: number, max: number) => {
     const value = row[field];
-    if (value === null) return null;
+    if (value === null || value === undefined && optionalKeys.has(field)) return null;
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${field} must be a whole number from ${min} to ${max}.`);
     return value;
   };
@@ -62,6 +62,7 @@ function validated(value: unknown, ceiling: string): PaperOperatorPolicy {
     spotEntries: flag("spotEntries"), futuresEntries: flag("futuresEntries"), allowOnly, allow, block: list("block", instrument),
     monthlyLoss: amount("monthlyLoss"), maxExposure: amount("maxExposure"), maxPositionLoss: amount("maxPositionLoss"),
     maxMinutes: integer("maxMinutes", 1, 480), maxEntries: integer("maxEntries", 1, 1000),
+    maxOpenPositions: integer("maxOpenPositions", 1, 50), entryCooldownSeconds: integer("entryCooldownSeconds", 1, 300),
     maxLeverage: integer("maxLeverage", 1, 125), maxTier, maxBookAgeMs: integer("maxBookAgeMs", 250, 15_000),
     disabledStrategies: list("disabledStrategies", /^[a-zA-Z0-9@_.:-]{1,64}$/), mutedNewsSources: list("mutedNewsSources", /^[a-z0-9-]{1,40}$/),
     binanceSpotAllocation: amount("binanceSpotAllocation", true), binanceFuturesAllocation: amount("binanceFuturesAllocation", true) };
@@ -101,7 +102,8 @@ export class PaperOperatorSettings {
     if (Object.keys(row).length !== 2 || row.revision !== this.revision) throw new Error("Settings changed. Reload the current revision before saving.");
     const supplied = record(row.policy);
     const next = validated({ binanceSpotAllocation: this.policy.binanceSpotAllocation,
-      binanceFuturesAllocation: this.policy.binanceFuturesAllocation, ...supplied }, this.ceiling);
+      binanceFuturesAllocation: this.policy.binanceFuturesAllocation, maxOpenPositions: this.policy.maxOpenPositions,
+      entryCooldownSeconds: this.policy.entryCooldownSeconds, ...supplied }, this.ceiling);
     for (const [field, product] of [["spotBudget", "spot"], ["futuresBudget", "usdm"]] as const) {
       const value = next[field];
       const available = balances[product];

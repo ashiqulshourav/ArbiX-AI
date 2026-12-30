@@ -13,7 +13,7 @@ function exitCategory(reason: string | null | undefined): PaperExitCategory {
     case "hard stop-loss": return "stop-loss";
     case "take-profit": return "take-profit";
     case "operator recovery": return "operator-recovery";
-    case "session drain": return "session-drain";
+    case "session drain": case "management deadline": return "session-drain";
     case "isolated liquidation": case "portfolio maximum loss": case "resource protection": return "emergency";
     default: return "other";
   }

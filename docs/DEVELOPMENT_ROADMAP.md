@@ -4,7 +4,11 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 
 ## Binance product roadmap
 
-The rc.7 supervised session produced two audited Trend Following exits with fresh WebSocket receipts. The working tree adds persistent decision history and conservative recovery status. Verify the new timeline in the next approved package after the current operator session closes. [Handoff](CURRENT_HANDOFF.md#december-30-rc7-trade-decision-and-exit-audit)
+RC.9 is verified as a standalone guarded paper candidate on a populated copy. The next gates are supervised paper management and separate Testnet authorization. Start with the isolated read-only Testnet inventory run, then verify native protection and offline recovery under a separately approved non-production order test. Live Production integration and acceptance remain open. [Current handoff](CURRENT_HANDOFF.md#standalone-rc9-and-testnet-readiness)
+
+The opt-in post-cutoff management window and combined paper admission pacing have focused offline evidence. Next review a matching bundle in a stopped Development profile and separately approve any supervised paper run. Production is continuous under explicit operator entry enablement, with acknowledged Binance-native protection and reconciliation as release gates. Verify authorized exchange behavior and populated-state recovery before any live approval. [Current handoff](CURRENT_HANDOFF.md#post-entry-management-admission-pacing-and-native-protection)
+
+The rc.7 supervised session closed with two Trend Following losses and one timed-session SMC drain. The rc.8 candidate verifies historical fills, persistent decision history and monitoring-only recovery offline. Next open rc.8 stopped for operator Timeline review. A new supervised session requires separate approval. [Handoff](CURRENT_HANDOFF.md#december-30-completed-session-review-and-rc8-candidate)
 
 Standalone rc.7 separates monitoring-only reconnect from confirmed paper settlement and adds exit attribution from the existing ledger. The next acceptance step is supervised monitoring recovery on a genuine retained paper position with intact protection. [Handoff](CURRENT_HANDOFF.md#december-30-rc7-monitoring-without-liquidation)
 

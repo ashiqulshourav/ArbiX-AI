@@ -224,6 +224,9 @@ export class SpotPaperLedger {
   get(symbol: string): SpotPosition | undefined { return this.active.get(symbol); }
   openPositions(): Iterable<SpotPosition> { return this.active.values(); }
   get openCount(): number { return this.active.size; }
+  lastEntryAt(): number {
+    return (this.database.connection.prepare("SELECT observed_at FROM spot_fills WHERE side='buy' ORDER BY id DESC LIMIT 1").pluck().get() as number | undefined) ?? 0;
+  }
   get count(): number { return this.total; }
   get researchDust(): string { return this.dust.toFixed(); }
   closedResults() { return { closed: this.closedCount, net: this.closedNet.toFixed() }; }

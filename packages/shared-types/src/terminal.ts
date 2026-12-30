@@ -124,6 +124,8 @@ export interface PaperOperatorPolicy {
   maxPositionLoss: string | null;
   maxMinutes: number | null;
   maxEntries: number | null;
+  maxOpenPositions?: number | null;
+  entryCooldownSeconds?: number | null;
   maxLeverage: number | null;
   maxTier: "NORMAL" | "MEDIUM" | "HIGH" | null;
   disabledStrategies: string[];
@@ -219,12 +221,14 @@ export interface TerminalPaperControl {
   canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
 }
 
-export const TRADING_SESSION_STATES = ["STOPPED", "PREFLIGHT", "RUNNING", "MONITORING", "DRAINING", "SAFE_TO_EXIT", "RECOVERY_REQUIRED"] as const;
+export const TRADING_SESSION_STATES = ["STOPPED", "PREFLIGHT", "RUNNING", "MANAGING_POSITIONS", "MONITORING", "DRAINING", "SAFE_TO_EXIT", "RECOVERY_REQUIRED"] as const;
 
 export interface TradingSessionView {
   state: typeof TRADING_SESSION_STATES[number];
   startedAt: number | null;
   endsAt: number | null;
+  entryCutoffAt?: number;
+  managementEndsAt?: number;
   maxTrades: number | null;
   entries: number;
   openPositions: number;
