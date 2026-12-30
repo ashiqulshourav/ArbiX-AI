@@ -479,8 +479,21 @@ it("uses a configured publisher RSS feed only after opt-in and does not infer se
     expect(fetcher).not.toHaveBeenCalled();
     await news.refresh(signal, true);
     expect(news.view(start).events).toMatchObject([{ instruments: [id], sentiment: null, uncertainty: "unknown", availableAt: start }]);
+    expect(news.view(start).sources).toMatchObject([{ status: "available", reason: expect.stringContaining("1 new verified") }]);
     expect(fetcher.mock.calls).toHaveLength(1);
   } finally { vi.useRealTimers(); }
+});
+
+it("reports publisher HTTP failures without including the response or inventing news", async () => {
+  const sources = parseNewsSources([{ id: "publisher", publisher: "Fixture publisher", origin: "https://publisher.example",
+    kind: "announcement", feed: "https://publisher.example/rss", rssTopics: [{ phrase: "bitcoin", instruments: [id] }] }]);
+  const request = vi.fn<typeof fetch>(async () => new Response("private upstream error text", { status: 503 }));
+  const news = new NewsEvidence(sources, request);
+  await news.refresh(new AbortController().signal, true);
+  const view = news.view(Date.now());
+  expect(view.sources).toMatchObject([{ status: "unavailable", reason: "Publisher returned HTTP 503." }]);
+  expect(view.events).toEqual([]);
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("protects the read-only research API and allows one loopback replay with cancellation", async () => {

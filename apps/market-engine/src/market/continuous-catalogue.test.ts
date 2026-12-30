@@ -37,6 +37,8 @@ it("refreshes independent Binance product evidence before expiry, coalesces read
   expect(await first).toBe(true);
   expect(result.catalogue.isEligible(spotId, now)).toBe(true);
   expect(result.catalogue.isEligible(futuresId, now)).toBe(false);
+  expect(result.diagnostics(now)).toEqual([expect.stringMatching(/Futures exchangeInfo: upstream \(HTTP 503\)/)]);
+  expect(result.spotRules()?.observedAt).toBe(time);
   expect(result.spotSymbols([], "20", now)).toEqual([]);
   expect(result.spotSymbols([spotId], "4", now)).toEqual([]);
   expect(result.spotSymbols([spotId], "20", now)).toEqual(["SOL"]);
@@ -44,6 +46,7 @@ it("refreshes independent Binance product evidence before expiry, coalesces read
   now += 30_000;
   expect(await result.refresh(signal)).toBe(true);
   expect(result.catalogue.find(futuresId, now)?.capital?.state).toBe("compatible");
+  expect(result.diagnostics(now)).toEqual([]);
   expect(await result.refresh(signal)).toBe(false);
   expect(request).toHaveBeenCalledTimes(8);
   now = time + 240_000;
@@ -54,4 +57,6 @@ it("refreshes independent Binance product evidence before expiry, coalesces read
   expect(await result.refresh(signal)).toBe(false);
   expect(result.catalogue.isEligible(spotId, now)).toBe(false);
   expect(result.catalogue.isEligible(futuresId, now)).toBe(false);
+  expect(result.spotRules()?.observedAt).toBe(time + 240_000);
+  expect(result.diagnostics(now)).toContainEqual(expect.stringMatching(/spot catalogue expired.*exchangeInfo: upstream \(HTTP 503\)/));
 });

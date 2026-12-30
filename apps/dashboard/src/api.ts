@@ -1223,6 +1223,8 @@ export function loadOperatorSettings(signal: AbortSignal, update?: { revision: n
     { ...init, method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(update) }));
 }
 
+export const paperControlChanged = "arbix-paper-control-changed";
+
 export async function postSpotPaperControl(action: "start" | "stop" | "emergency-stop" | "recover" | "reset", product: "spot" | "usdm" = "spot"): Promise<void> {
   const response = await fetch(`${API_BASE}/terminal/control/${action}${product === "usdm" ? "?product=usdm" : ""}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
@@ -1231,6 +1233,7 @@ export async function postSpotPaperControl(action: "start" | "stop" | "emergency
     const problem: unknown = await response.json();
     throw new Error(isRecord(problem) && typeof problem.error === "string" ? problem.error : "Paper control failed.");
   }
+  window.dispatchEvent(new Event(paperControlChanged));
 }
 
 export async function postTradingSession(action: "start" | "stop" | "emergency-stop" | "recover" | "reset",
@@ -1240,5 +1243,7 @@ export async function postTradingSession(action: "start" | "stop" | "emergency-s
   });
   const value: unknown = await response.json();
   if (!response.ok) throw new Error(isRecord(value) && typeof value.error === "string" ? value.error : "Session control failed.");
-  return decodeTradingSession(value);
+  const session = decodeTradingSession(value);
+  window.dispatchEvent(new Event(paperControlChanged));
+  return session;
 }

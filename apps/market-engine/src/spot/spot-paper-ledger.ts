@@ -163,7 +163,7 @@ export class SpotPaperLedger {
         const basis = new Decimal(position.dust.costBasis);
         if (raw.open || !this.canRetainDust(residual, new Decimal(position.dust.step)) ||
             !basis.isFinite() || basis.lte(0) || basis.gte(entryCost)) throw new Error("Guarded research residual did not reconcile.");
-        this.dust = this.dust.plus(residual);
+        if (position.symbol === "BTC/USDT") this.dust = this.dust.plus(residual);
       }
       restoreBinanceSpotFee(position.fee, position.symbol);
       const base = position.symbol.split("/")[0];
@@ -406,7 +406,7 @@ export class SpotPaperLedger {
       fees: new Decimal(position.fees).plus(fill.fee.quoteValue).toFixed(),
       exitReason: fill.reason, exitedAt: closed ? fill.time : null, ...(dust && { dust }),
     }, fill, proceeds, proceeds.minus(used));
-    if (dust) this.dust = this.dust.plus(dust.quantity);
+    if (dust && position.symbol === "BTC/USDT") this.dust = this.dust.plus(dust.quantity);
   }
 
   private commit(position: SpotPosition, fill: SpotFill, cashDelta: Decimal, pnl = new Decimal(0)): void {

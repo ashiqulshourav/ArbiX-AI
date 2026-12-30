@@ -17,6 +17,7 @@ import type { PaperSession } from "../sessions/paper-session.js";
 import { BinanceReadOnlyAccount } from "../sessions/binance-read-only-account.js";
 import type { loadFuturesFees } from "../config/futures-fees.js";
 import type { paperHostGate } from "../sessions/host-resource-gate.js";
+import type { paperAdmissionJournal } from "../portfolio/paper-admission-journal.js";
 
 export function buildApiApp(
   dashboardDirectory?: string,
@@ -29,6 +30,7 @@ export function buildApiApp(
   binanceAccount = new BinanceReadOnlyAccount(),
   futuresFee?: ReturnType<typeof loadFuturesFees>,
   resources?: ReturnType<typeof paperHostGate>["snapshot"],
+  admissionJournal?: ReturnType<typeof paperAdmissionJournal>["recent"],
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -208,7 +210,18 @@ export function buildApiApp(
     mode: "paper-only",
     executionReady: false,
     ...(resources && { resources: resources() }),
+    retainedMarketData: intelligence.cacheUsage(),
   }));
+
+  app.get(`${prefix}/terminal/admission-journal`, async (request, reply) => {
+    const host = request.headers.host ?? "";
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host) ||
+        (request.headers.origin && request.headers.origin !== `http://${host}`) ||
+        (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin")) {
+      return reply.code(403).send({ error: "Use the same-origin loopback paper evidence view." });
+    }
+    return reply.header("Cache-Control", "no-store").send({ rows: admissionJournal?.() ?? [] });
+  });
 
   const catalogueRefresh = new AbortController();
   app.addHook("preClose", async () => { catalogueRefresh.abort(); await binanceAccount.close(); });

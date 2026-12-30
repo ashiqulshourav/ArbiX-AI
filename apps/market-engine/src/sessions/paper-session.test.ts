@@ -22,7 +22,7 @@ function product() {
     sessionDrain: vi.fn(),
     sessionReady: () => mode === "running" && ready,
     open: (count: number) => { open = count; },
-    ready: () => { ready = true; },
+    ready: (value = true) => { ready = value; },
   };
 }
 
@@ -31,6 +31,85 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-23T12:00:00Z"));
 });
 afterEach(() => vi.useRealTimers());
+
+it("keeps a flat continuous preflight handshake retry bounded without creating a financial latch", async () => {
+  const spot = product();
+  const session = new PaperSession(spot, undefined, () => null, async () => {}, Date.now, undefined, undefined, undefined, {
+    refresh: async () => {}, select: () => ({ spot: true, futures: false }),
+  });
+  session.start({ durationMinutes: 60, maxTrades: 5 });
+  await vi.advanceTimersByTimeAsync(59_000);
+  expect(session.snapshot().state).toBe("PREFLIGHT");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(spot.stop).toHaveBeenCalledWith(false);
+  expect(spot.status.latched).toBe(false);
+  expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 0, openPositions: 0 });
+});
+
+function recoveringSpot(exposed = false, replacement = false) {
+  const spot = Object.assign(product(), { marketIssue: () => "ETH/USDT Spot depth stale.", resyncMarket: vi.fn() });
+  const rotate = vi.fn(() => replacement);
+  const refresh = vi.fn(async () => {});
+  const screen = vi.fn(async () => {});
+  const session = new PaperSession(spot, undefined, () => null, screen, Date.now, undefined, undefined, undefined, {
+    refresh, failoverSpot: rotate, select: () => ({ spot: true, futures: false }),
+  });
+  spot.ready();
+  session.start({ durationMinutes: 30, maxTrades: 2 });
+  return { spot, session, rotate, refresh, screen, interrupt: async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+    spot.open(Number(exposed));
+    spot.ready(false);
+    expect(session.blockEntry(Date.now())).toMatch(/new entries paused/i);
+  } };
+}
+
+it("pauses continuous entries immediately and resumes after synchronized Spot evidence", async () => {
+  const { session, spot, refresh, screen, interrupt } = recoveringSpot();
+  await interrupt();
+  expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketReady: false, entries: 0 });
+  const calls = screen.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(spot.resyncMarket).toHaveBeenCalled();
+  expect(refresh.mock.calls.length).toBeGreaterThan(1);
+  expect(screen).toHaveBeenCalledTimes(calls);
+  spot.ready();
+  expect(session.blockEntry(Date.now())).toBeNull();
+  expect(spot.status.latched).toBe(false);
+  expect(session.snapshot().marketReady).toBe(true);
+  await session.halt(false);
+});
+
+it("tries one eligible flat Spot replacement after recovery and stops cleanly if it fails", async () => {
+  const { session, spot, rotate, interrupt } = recoveringSpot(false, true);
+  await interrupt();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(rotate).toHaveBeenCalledOnce();
+  expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketReady: false });
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(rotate).toHaveBeenCalledOnce();
+  expect(spot.stop).toHaveBeenCalledWith(false);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+});
+
+it("retains and latches open exposure when bounded market recovery fails without rotating", async () => {
+  const { session, spot, rotate, interrupt } = recoveringSpot(true, true);
+  await interrupt();
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(rotate).not.toHaveBeenCalled();
+  expect(spot.stop).toHaveBeenCalledWith(true);
+  expect(session.snapshot()).toMatchObject({ state: "RECOVERY_REQUIRED", openPositions: 1, canRecover: true });
+});
+
+it("honors the session deadline even during Spot synchronization loss", async () => {
+  const { session, spot, rotate, interrupt } = recoveringSpot();
+  await interrupt();
+  expect(session.blockEntry(session.snapshot().endsAt!)).toMatch(/duration/);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(rotate).not.toHaveBeenCalled();
+  expect(spot.stop).toHaveBeenCalledWith(false);
+  expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+});
 
 it("opens continuous experimental admission only after manual Start and counts durable settlement separately", async () => {
   const root = resolve("experimental-fixture");

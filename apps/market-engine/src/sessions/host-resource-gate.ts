@@ -31,6 +31,8 @@ export function paperHostGate(clock = Date.now, memory = freemem, cpu = hostTota
   };
   return { check, snapshot() {
     check();
-    return { availableBytes, hostTotalBytes: totalmem(), cpuPercent, engineRssBytes: process.memoryUsage.rss(), observedAt: last };
+    const { rss, heapUsed, heapTotal, external, arrayBuffers } = process.memoryUsage();
+    return { availableBytes, hostTotalBytes: totalmem(), cpuPercent, engineRssBytes: rss, observedAt: last,
+      engineHeapUsedBytes: heapUsed, engineHeapTotalBytes: heapTotal, engineExternalBytes: external, engineArrayBufferBytes: arrayBuffers };
   } };
 }

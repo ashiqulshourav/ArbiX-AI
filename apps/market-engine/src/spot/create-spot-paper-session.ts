@@ -21,6 +21,9 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     selectSymbols?: ConstructorParameters<typeof SpotPaperRuntime>[1]["selectSymbols"];
     integratedResearch?: boolean;
     continuousResearch?: boolean;
+    fees?: ConstructorParameters<typeof SpotPaperRuntime>[1]["fees"];
+    admissionEvidence?: ConstructorParameters<typeof SpotPaperRuntime>[1]["admissionEvidence"];
+    continuousRules?: NonNullable<ConstructorParameters<typeof SpotPaperRuntime>[1]["continuousRules"]>;
     trailingStop?: ConstructorParameters<typeof SpotPaperRuntime>[1]["trailingStop"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void } = {}) {
   if (environment.ARBIX_SPOT_PAPER === undefined || environment.ARBIX_SPOT_PAPER === "0") return undefined;
@@ -31,7 +34,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   if (!path || readOnly && !existsSync(path)) throw new Error("Specify an isolated Spot paper ledger. Preview requires an existing ledger.");
   const optIn = environment.ARBIX_SPOT_PAPER_AUTOMATION;
   if (optIn !== undefined && optIn !== "0" && optIn !== "1") throw new Error("ARBIX_SPOT_PAPER_AUTOMATION must be 0 or 1.");
-  const fees = loadSpotFeeConfig(environment);
+  const fees = hooks.fees ?? loadSpotFeeConfig(environment, hooks.continuousResearch);
   const configured = resolveMarketSymbols(environment.ARBIX_MARKET_SYMBOLS) ?? ["BTC"];
   const symbols = hooks.selectSymbols ? configured.slice(0, 2) : configured;
   if (symbols.length > 2) throw new Error("The initial Spot paper session supports up to two enrolled instruments.");

@@ -28,13 +28,34 @@ it("uses one paper session control for optional limits and keeps Emergency Stop 
   const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
   fireEvent.change(control.getByRole("spinbutton", { name: "Session minutes" }), { target: { value: "15" } });
   fireEvent.change(control.getByRole("spinbutton", { name: "Max entries" }), { target: { value: "2" } });
+  const initialReads = fetcher.mock.calls.filter(([path]) => path === "/api/terminal").length;
   await act(async () => { fireEvent.click(control.getByRole("button", { name: "Start Session" })); });
   expect(fetcher.mock.calls).toContainEqual(["/api/terminal/session/start", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: '{"durationMinutes":15,"maxTrades":2}',
   }]);
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/terminal").length).toBe(initialReads + 1);
   await act(async () => { fireEvent.click(control.getByRole("button", { name: "Emergency Stop" })); });
   expect(fetcher.mock.calls.some(([path]) => path === "/api/terminal/session/emergency-stop")).toBe(true);
   expect(screen.queryByRole("button", { name: "Start Spot" })).toBeNull();
+});
+
+it("polls an idle terminal less often and preserves one-second active refresh", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.useFakeTimers();
+  const session = { state: "STOPPED", startedAt: null, endsAt: null, entries: 0, maxTrades: null, openPositions: 0,
+    issue: null, liveEnabled: false, marketReady: false, canRecover: false, canReset: false };
+  const get = vi.fn(async () => Response.json({ ...terminalFixture(Date.now()), source: "portfolio-paper", session }));
+  vi.stubGlobal("fetch", get);
+  try {
+    await act(async () => { open("/"); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(get).toHaveBeenCalledTimes(1);
+    session.state = "RUNNING";
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(get).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
 });
 
 it("shows the continuous duration presets and submits manual Stop with no fixed count only on Start", async () => {

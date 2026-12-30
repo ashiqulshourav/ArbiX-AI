@@ -99,13 +99,20 @@ function parseEvent(item: unknown, source: NewsSource, checkedAt: number): Resea
 
 interface FeedValidators { etag: string | null; modified: string | null }
 
+class NewsFeedError extends Error {}
+
 async function readFeed(url: string, request: typeof fetch, signal: AbortSignal, validators?: FeedValidators, byteLimit = maximumBytes) {
   const headers = new Headers({ Accept: "application/rss+xml, application/atom+xml, application/json, application/xml, text/xml" });
   if (validators?.etag) headers.set("If-None-Match", validators.etag);
   if (validators?.modified) headers.set("If-Modified-Since", validators.modified);
-  const response = await request(url, { redirect: "error", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+  const timeout = AbortSignal.timeout(5_000);
+  const response = await request(url, { redirect: "error", headers, signal: AbortSignal.any([signal, timeout]) })
+    .catch(() => { throw new NewsFeedError(timeout.aborted ? "Publisher request timed out." : "Publisher connection failed."); });
   if (response.status === 304 && validators) return null;
-  if (!response.ok || !response.body) throw new Error("Publisher receipt feed is unavailable.");
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {});
+    throw new NewsFeedError(response.ok ? "Publisher response has no body." : `Publisher returned HTTP ${response.status}.`);
+  }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let length = 0;
@@ -115,12 +122,15 @@ async function readFeed(url: string, request: typeof fetch, signal: AbortSignal,
       const piece = await reader.read();
       if (piece.done) break;
       length += piece.value.byteLength;
-      if (length > byteLimit) throw new Error("Publisher receipt feed exceeded its byte budget.");
+      if (length > byteLimit) throw new NewsFeedError("Publisher response exceeded its byte budget.");
       body += decoder.decode(piece.value, { stream: true });
     }
     return { body: body + decoder.decode(), validators: { etag: response.headers.get("etag"),
       modified: response.headers.get("last-modified") } };
-  } finally { await reader.cancel(); }
+  } catch (error) {
+    if (error instanceof NewsFeedError) throw error;
+    throw new NewsFeedError(timeout.aborted ? "Publisher response timed out." : "Publisher response stream failed.");
+  } finally { await reader.cancel().catch(() => {}); }
 }
 
 function firstPartyFeed(body: string, source: NewsSource, observedAt: number): unknown[] {
@@ -204,26 +214,29 @@ export class NewsEvidence {
         signal.throwIfAborted();
         const checkedAt = source.feed ? Math.max(now, Date.now()) : now;
         if (fetched === null) {
-          this.sources[index] = { ...this.sources[index]!, status: "available", checkedAt, reason: null };
+          this.sources[index] = { ...this.sources[index]!, status: "available", checkedAt, reason: "Publisher feed unchanged (HTTP 304)." };
           continue;
         }
         const data = source.topics ? { version: 1, events: firstPartyFeed(String(value), source, checkedAt) }
           : object(typeof value === "string" ? JSON.parse(value) as unknown : value);
         if (data.version !== 1 || !Array.isArray(data.events) || data.events.length > maximumEvents) throw new Error("Invalid receipt feed.");
-        let dropped = 0;
+        let dropped = 0, added = 0;
         for (const receipt of data.events) {
           try {
             const event = parseEvent(receipt, source, checkedAt);
-            if (!accepted.has(event.id)) accepted.set(event.id, event);
+            if (!accepted.has(event.id)) {
+              accepted.set(event.id, event);
+              added++;
+            }
           } catch { dropped++; }
         }
         if (fetched) this.validators.set(source.id, fetched.validators);
         this.sources[index] = { ...this.sources[index]!, status: "available", checkedAt,
-          reason: dropped ? `${dropped} invalid or unverified receipts ignored.` : null };
-      } catch {
+          reason: `${added} new verified receipts before cross-source deduplication.${dropped ? ` ${dropped} invalid or unverified receipts ignored.` : ""}` };
+      } catch (error) {
         signal.throwIfAborted();
         this.sources[index] = { ...this.sources[index]!, status: "unavailable", reason: source.feed && !allowRemote
-          ? "Remote research reads are disabled." : "Receipt source unavailable or malformed." };
+          ? "Remote research reads are disabled." : error instanceof NewsFeedError ? error.message : "Receipt source unreadable or invalid." };
         if (allowRemote && source.feed) this.sources[index]!.checkedAt = Math.max(now, Date.now());
       }
     }

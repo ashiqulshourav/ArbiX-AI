@@ -6,6 +6,7 @@ import { OrderBook } from "../orderbook/order-book.js";
 import { researchStrategies, strategyDefinition } from "../research/strategies.js";
 import type { ResearchWorkspace } from "../research/research-workspace.js";
 import type { FuturesPaperLedger } from "./futures-paper-ledger.js";
+import type { PaperAdmissionEvidence } from "../portfolio/paper-admission-journal.js";
 import { futuresTakerFee, usableFuturesFee, type FuturesFeeResolver } from "../config/futures-fees.js";
 import { FuturesPublicError, futuresDiagnostic } from "../market/futures-public-data.js";
 import { closePnl, futuresFill, liquidationPrice, paperAmount, positionCollateral, sideSign,
@@ -46,6 +47,7 @@ interface Options {
   researchDecision?: ResearchWorkspace["paperDecision"];
   operatorGuard?: (input: Parameters<import("../portfolio/paper-operator-settings.js").PaperOperatorSettings["entryGate"]>[0]) => string | null;
   sessionEntry?: (now: number) => string | null;
+  admissionEvidence?: (item: PaperAdmissionEvidence) => void;
   continuousEligible?: (symbol: string, now: number) => boolean;
   onMarketUnavailable?: (reason: string) => boolean;
   sessionFault?: (reason: string) => void;
@@ -94,8 +96,8 @@ export class FuturesPaperRuntime {
     const openPositions = this.ledger.openCount;
     const stopped = this.mode === "stopped" && !this.ending && !this.writeFailed;
     return { mode: this.mode, readOnly: false, automation: this.options.automation, issue: this.issue,
-      ...(this.options.observation && { observationSymbol: this.options.observation.symbol,
-        marketDataRecovering: this.observationRecovering(this.now()) }),
+      ...(this.options.observation && { observationSymbol: this.options.observation.symbol }),
+      ...((this.options.observation || this.options.continuousEligible) && { marketDataRecovering: this.observationRecovering(this.now()) }),
       ...(this.diagnostic && { marketDataIssue: this.diagnostic }),
       latched: control === "latched" || this.mode === "stopped" && control === "armed" || this.writeFailed,
       canStart: stopped && control === "stopped" && !openPositions &&
@@ -136,7 +138,8 @@ export class FuturesPaperRuntime {
       const endpoint = error.endpoint === "ticker/24hr" || error.endpoint === "ticker/bookTicker" ? fallback : error.endpoint;
       this.diagnostic = futuresDiagnostic(error, endpoint, symbol, now);
       this.issue = error.message;
-      if (this.options.observation && error.recoverable) {
+      if ((this.options.observation || this.options.continuousEligible) && error.recoverable &&
+          (this.options.observation || endpoint !== "fundingRate")) {
         if (++this.failures === 1) this.recoveringUntil = Math.min(now + observationRecoveryMs,
           (this.lastFreshAt ?? now) + futuresMarketAge + observationRecoveryMs);
         if (this.failures <= observationResamples && this.observationRecovering(now)) return;
@@ -201,17 +204,6 @@ export class FuturesPaperRuntime {
       if (publicError) { this.dataFailure(symbol, publicError, "depth"); return; }
       const marks = before && market.observedAt - before.market.observedAt <= 20_000 && before.market.markAt < market.markAt
         ? [...before.marks.slice(-7), paperAmount(market.mark)] : [paperAmount(market.mark)];
-      this.quotes.set(symbol, { market, marks });
-      if (this.options.continuousEligible && this.quotes.size > 8) {
-        for (const cached of this.quotes.keys()) {
-          if (cached !== symbol && !watched.has(cached)) { this.quotes.delete(cached); break; }
-        }
-      }
-      this.issue = null;
-      this.lastFreshAt = now;
-      this.recoveringUntil = 0;
-      this.failures = 0;
-
       if (position && now >= position.nextFundingAt) {
         let receipts: readonly FundingReceipt[];
         try {
@@ -231,6 +223,16 @@ export class FuturesPaperRuntime {
           position = this.ledger.fund(position.id, receipt);
         }
       }
+      this.quotes.set(symbol, { market, marks });
+      if (this.options.continuousEligible && this.quotes.size > 8) {
+        for (const cached of this.quotes.keys()) {
+          if (cached !== symbol && !watched.has(cached)) { this.quotes.delete(cached); break; }
+        }
+      }
+      this.issue = null;
+      this.lastFreshAt = now;
+      this.recoveringUntil = 0;
+      this.failures = 0;
       if ("terms" in input) {
         if (position) {
           if (now >= position.nextFundingAt) this.diagnostic = futuresDiagnostic(new FuturesPublicError("fundingRate", "stale"), "fundingRate", symbol, now);
@@ -286,11 +288,23 @@ export class FuturesPaperRuntime {
   }
 
   private enter(plan: FuturesPlan, market: FuturesMarket, marketTerms: FuturesMarketTerms, marks: readonly Decimal[], now: number) {
-    const deny = (reason: string) => { this.reasons.set(plan.symbol, reason); };
+    const instrumentId = terminalInstrumentId("usdm", plan.symbol);
+    const review = plan.research;
+    const diagnostic: Record<string, unknown> | undefined = review && this.options.admissionEvidence ? {} : undefined;
+    const deny = (reason: string) => {
+      this.reasons.set(plan.symbol, reason);
+      if (diagnostic && review) this.options.admissionEvidence?.({ product: "usdm", instrument: instrumentId,
+        strategy: plan.strategy, confirmation: review.confirmedAt, at: now, reason,
+        detail: () => ({ ...diagnostic, interval: this.options.guardedResearch?.symbols ? "15m" : "1m",
+          side: plan.side, entry: plan.entry, stop: plan.stop, target: plan.takeProfit, evidence: review,
+          mark: market.mark, bookAt: market.observedAt, revision: market.revision, fundingRate: market.indicativeFundingRate,
+          bids: market.bids.slice(0, 12), asks: market.asks.slice(0, 12) }) });
+    };
     if (!this.options.automation) return deny("Futures paper automation is off.");
     if (this.mode !== "running" || this.draining) return deny("Futures paper entries are closed.");
     if (this.ledger.consumed(plan.id)) return deny("This configured paper intent has already filled.");
     const feeEvidence = this.options.fee(plan.symbol, now);
+    if (diagnostic) diagnostic.fee = feeEvidence;
     if (!usableFuturesFee(feeEvidence, plan.symbol, now)) return deny("Verified account rates or an explicit Futures fee estimate are required.");
     if ((plan.research?.takerFee ?? plan.evidence?.takerFee) !== feeEvidence.taker) return deny("Futures strategy evidence must use the selected taker fee.");
     if (!plan.research && this.options.sessionEntry && !this.reviewed(plan, now)) return deny("Session requires an eligible reviewed Futures strategy.");
@@ -327,11 +341,11 @@ export class FuturesPaperRuntime {
     const requested = Decimal.min(maxNotional.div(price), terms.maxQuantity, plan.research?.quantityLimit ?? terms.maxQuantity)
       .div(terms.step).floor().mul(terms.step);
     const fill = futuresFill(levels, side, requested, terms.step, limit);
+    if (diagnostic) Object.assign(diagnostic, { requested, fill, available, maxNotional, minNotional: terms.minNotional });
     if (!fill || fill.quantity.lt(terms.minQuantity) || Decimal.min(mark.mul(fill.quantity), fill.notional).lt(terms.minNotional)) {
       return deny("Conditional entry or executable minimum quantity/notional was not met.");
     }
     if (target.minus(fill.price).mul(sign).lte(0)) return deny("The executable entry does not leave a valid take-profit.");
-    const instrumentId = terminalInstrumentId("usdm", plan.symbol);
     if (plan.strategy.startsWith("research:")) {
       const decision = plan.research ? this.options.guardedResearch?.signal(plan.symbol, now) :
         this.options.researchDecision?.(plan.strategy.slice(9), instrumentId, plan.side, now);
@@ -353,6 +367,7 @@ export class FuturesPaperRuntime {
     const fundingLimit = paperAmount(plan.maxFundingRate);
     if (quotedFunding.gt(fundingLimit)) return deny("Indicative funding exceeds the reviewed loss allowance.");
     const funding = fill.notional.mul(fundingLimit).mul(Math.ceil(plan.maxHoldingMs / terms.fundingIntervalMs) + 1);
+    if (diagnostic) Object.assign(diagnostic, { fee, exitFeeReserve: reserve, adverseFunding: funding, stressedPrice: stressed });
     if (plan.research && target.mul(new Decimal(1).minus(new Decimal(sign).mul("0.0003"))).minus(fill.price)
       .mul(sign).mul(fill.quantity).minus(fee).minus(reserve).minus(funding).lte(0)) {
       return deny("Guarded Futures target is non-positive after execution stress, fees and funding.");
@@ -379,6 +394,7 @@ export class FuturesPaperRuntime {
         minQuantity: terms.minQuantity, maxQuantity: terms.maxQuantity, scenarios },
       portfolio: { revision: `paper:${now}`, observedAt: now, availableMargin: available.toFixed(), correlatedExposure: gross.toFixed(),
         grossExposure: gross.toFixed(), remainingLossBudget: maximumLoss.toFixed(), drawdown: peer.drawdown, hasProcessingCapacity: true } });
+    if (diagnostic) diagnostic.risk = decision;
     if (!decision.allowed) return deny(decision.reason);
     const gate = this.options.sessionEntry?.(now) ?? this.options.operatorGuard?.({ product: "usdm", id: instrumentId,
       strategy: plan.strategy, now, observedAt: market.observedAt, leverage: decision.leverage, tier: decision.tier,
@@ -477,11 +493,20 @@ export class FuturesPaperRuntime {
   }
 
   sessionReady(now: number): boolean {
-    return this.mode === "running" && !this.writeFailed && [...this.quotes.values()].some(({ market }) => this.fresh(market, now));
+    if (this.mode !== "running" || this.writeFailed || this.failures) return false;
+    if (this.options.continuousEligible && this.ledger.openCount) {
+      for (const position of this.ledger.openPositions()) {
+        const quote = this.quotes.get(position.symbol);
+        if (!quote || !this.fresh(quote.market, now) || now >= position.nextFundingAt) return false;
+      }
+      return true;
+    }
+    return [...this.quotes.values()].some(({ market }) => this.fresh(market, now));
   }
 
   observationRecovering(now: number): boolean {
-    if (!this.options.observation || this.mode !== "running" || this.draining || this.writeFailed) return false;
+    if (!(this.options.observation || this.options.continuousEligible) || this.mode !== "running" || this.writeFailed ||
+        this.draining && !this.options.continuousEligible || this.ledger.account().control === "latched") return false;
     if (this.failures > 0) return this.failures <= observationResamples && now < this.recoveringUntil;
     return this.lastFreshAt !== null && now < this.lastFreshAt + futuresMarketAge + observationRecoveryMs && !this.sessionReady(now);
   }

@@ -13,7 +13,8 @@ import { openFuturesPaperDatabase } from "../futures/futures-paper-ledger.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
-import { priceSpotFill } from "./spot-paper-pricing.js";
+import { planSpotEntry, priceSpotFill } from "./spot-paper-pricing.js";
+import { paperAdmissionJournal } from "../portfolio/paper-admission-journal.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
 import { SpotStrategyRegistry, createSpotStrategies, spotRegime, type SpotStrategy } from "./strategies.js";
@@ -121,6 +122,42 @@ it("rotates a flat Spot subscription on the same runtime and rejects rotation wi
   expect(opened).toHaveLength(3);
 });
 
+it("requires original catalogue freshness and restores rules without reconnecting a fresh Spot book", async () => {
+  let observedAt = Date.now() - 299_000;
+  let markets = [market];
+  const engine = openRuntime({}, { continuousRules: () => ({ observedAt, markets }) });
+  await engine.start();
+  depth("100", "100.01");
+  expect(engine.sessionReady(Date.now())).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  engine.refreshSessionRules();
+  expect(engine.sessionReady(Date.now())).toBe(false);
+  expect(engine.marketIssue(Date.now())).toMatch(/exchangeInfo catalogue unavailable or expired/);
+  observedAt = Date.now();
+  markets = [];
+  engine.refreshSessionRules();
+  expect(engine.sessionReady(Date.now())).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  observedAt = Date.now();
+  markets = [market];
+  engine.refreshSessionRules();
+  expect(engine.sessionReady(Date.now())).toBe(true);
+  expect(discover).not.toHaveBeenCalled();
+  expect(fills()).toEqual([]);
+});
+
+it("keeps a flat rotation with missing replacement rules closed to entry without latching financial recovery", async () => {
+  const engine = openRuntime({}, { continuousRules: () => ({ observedAt: Date.now(), markets: [market] }) });
+  await engine.start();
+  await engine.rotateFlat(["ADA"]);
+  expect(engine.sessionReady(Date.now())).toBe(false);
+  expect(engine.marketIssue(Date.now())).toMatch(/rules and fees/);
+  expect(engine.status.latched).toBe(false);
+  expect(manager.getCount()).toBe(0);
+  await engine.stop();
+  expect(ledger.account().control).toBe("stopped");
+});
+
 it("commits one reviewed Spot entry through the session and drains it with the existing fee-aware executor", async () => {
   const confirmedAt = Date.now();
   let session: PaperSession;
@@ -142,6 +179,75 @@ it("commits one reviewed Spot entry through the session and drains it with the e
     expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "session drain" }]);
     expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 1, openPositions: 0 });
   } finally { await session.halt(false); }
+});
+
+it("admits a smaller fee-adjusted ETH lot and persists a deduplicated execution diagnosis", async () => {
+  const eth = { ...market, symbol: "ETH/USDT", exchangeSymbol: "ETHUSDT", baseAsset: "ETH", quantityStepSize: "0.0001", minQuantity: "0.0001" };
+  const fee = loadSpotFeeConfig({ ARBIX_SPOT_FEES: "standard-estimate" });
+  const asks = [{ price: "1568.11", quantity: "1" }], bids = [{ price: "1568.10", quantity: "1" }];
+  const input = { market: eth, fee: fee("binance", eth.symbol)!, asks, bids, available: new Decimal(12),
+    stopBps: 100, targetBps: 200 };
+  const fixed = planSpotEntry({ ...input, adaptive: false });
+  expect(fixed).toMatchObject({ plan: null, reason: "Stressed exit loss exceeds the Spot ceiling." });
+  const smaller = planSpotEntry({ ...input, adaptive: true });
+  expect(smaller.attempts.length).toBeLessThanOrEqual(8);
+  expect(smaller.plan!.fill.quantity.lt("0.0076")).toBe(true);
+  expect(smaller.plan!.stress!.lte("0.30")).toBe(true);
+  expect(smaller.plan!.net!.gte("0.01")).toBe(true);
+  const unfunded = planSpotEntry({ ...input, available: new Decimal(4), adaptive: true });
+  expect(unfunded.plan).toBeNull();
+  expect(unfunded.reason).toMatch(/notional/i);
+  const shallow = planSpotEntry({ ...input, bids: [{ price: "1568.10", quantity: "0.0001" }], adaptive: true });
+  expect(shallow.plan).toBeNull();
+  expect(shallow.reason).toMatch(/Current exit: .*notional|Current exit: .*partial/i);
+
+  database.close();
+  const path = join(directory, "adaptive-guarded.sqlite");
+  database = openSpotPaperDatabase(path, "integrated");
+  ledger = new SpotPaperLedger(database, "20");
+  const journal = paperAdmissionJournal(database);
+  const confirmedAt = Date.now() - 1;
+  const engine = openRuntime({ feeLookup: fee }, {
+    symbols: ["ETH"], continuousRules: () => ({ observedAt: Date.now(), markets: [eth] }),
+    sessionEntry: () => null,
+    guardedResearch: () => ({ receipt: "spot-catalogue-2026-12-25T00-00-00-000Z.receipts.json", sha256: "a".repeat(64) }),
+    admissionEvidence: journal.record,
+    researchEntries: (id) => [{ id, price: "1568.11", strategy: "trend-following", interval: "15m", confirmedAt,
+      expiresAt: confirmedAt + 60_000, evidence: "Confirmed ETH fixture" }],
+    feed: () => {
+      manager.register("binance", eth.symbol, new OrderBook());
+      return { start: () => manager.setConnectionState("binance", eth.symbol, "connected"),
+        stop: async () => { manager.remove("binance", eth.symbol); } };
+    },
+  });
+  await engine.start();
+  for (let index = 1; index <= 8; index++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    manager.get("binance", eth.symbol)!.loadSnapshot({ updateId: index, bids, asks });
+  }
+  expect(fills()).toEqual([expect.objectContaining({ quantity: smaller.plan!.fill.quantity.toFixed(), side: "buy" })]);
+  expect(paperAdmissionJournal(database).recent()).toEqual([expect.objectContaining({ confirmation: confirmedAt,
+    reason: "Paper entry settled.", detail: expect.objectContaining({ interval: "15m" }) })]);
+  const diagnostic = vi.fn(() => ({}));
+  journal.record({ product: "spot", instrument: "binance:spot:ETHUSDT", strategy: "research:trend-following@1",
+    confirmation: confirmedAt, at: Date.now(), reason: "Paper entry settled.", detail: diagnostic });
+  expect(diagnostic).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1000);
+  manager.get("binance", eth.symbol)!.loadSnapshot({ updateId: 9,
+    bids: [{ price: "1600", quantity: "1" }], asks: [{ price: "1600.01", quantity: "1" }] });
+  expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell" }]);
+  expect(ledger.openCount).toBe(0);
+  expect(ledger.guardedEvidence(1).position.dust?.quantity).toBeDefined();
+  expect(ledger.researchDust).toBe("0");
+  const cash = ledger.account().cash;
+  await engine.stop();
+  runtime = undefined;
+  database.close();
+  database = openSpotPaperDatabase(path, "integrated");
+  ledger = new SpotPaperLedger(database, "20");
+  expect(ledger.account()).toMatchObject({ cash, control: "stopped" });
+  expect(ledger.researchDust).toBe("0");
+  expect(paperAdmissionJournal(database).recent()).toHaveLength(1);
 });
 
 it("requires reviewed Spot research evidence and consumes a confirmed candle only once", async () => {

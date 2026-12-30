@@ -2,6 +2,9 @@ import type { ExchangeFee } from "./trading-fees.js";
 
 export const SPOT_FEES_ENV = "ARBIX_SPOT_FEES";
 const symbols = ["BTC/USDT", "ETH/USDT"] as const;
+const spotSymbol = /^[A-Z0-9]{1,16}\/USDT$/;
+const nonStandardBases = new Set(("AED ARS AUD BRL CAD CHF CZK EUR GBP HKD IDR JPY KZT MXN NGN PLN RON RUB TRY UAH USD ZAR " +
+  "BUSD DAI FDUSD RLUSD TUSD U USDC USD1 USDD USDE USDG USDP USDS USDX USDT XAUT PAXG").split(" "));
 
 interface SpotSideFees {
   readonly maker: string;
@@ -60,7 +63,7 @@ function readObservationTime(value: unknown, required: boolean): string | null {
 function readFee(value: unknown): ConfiguredSpotFee {
   const entry = objectWithKeys(value, ["venue", "symbol", "status", "source", "version", "observedAt", "buy", "sell"], "fee entry");
   const { venue, symbol, status, source, version, observedAt } = entry;
-  if (venue !== "binance" || typeof symbol !== "string" || !/^[A-Z0-9]{1,16}\/USDT$/.test(symbol) ||
+  if (venue !== "binance" || typeof symbol !== "string" || !spotSymbol.test(symbol) ||
       (status !== "estimated" && status !== "account-verified") ||
       typeof source !== "string" || source.trim().length === 0 || source.length > 200 || /[\x00-\x1f\x7f]/.test(source) ||
       typeof version !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(version)) {
@@ -78,18 +81,26 @@ function readFee(value: unknown): ConfiguredSpotFee {
   });
 }
 
-export function loadSpotFeeConfig(environment: NodeJS.ProcessEnv): SpotFeeLookup {
+function standardFee(symbol: string, broad: boolean) {
+  return readFee({
+    venue: "binance", symbol, status: "estimated", version: broad ? "regular-spot-research-v2" : "regular-spot-v1", observedAt: null,
+    source: broad ? "Binance published regular Spot rates (https://www.binance.com/en/fee/trading); paper estimate without discounts"
+      : "Binance published regular spot schedule",
+    buy: { maker: "0.001", taker: "0.001", asset: "base", decimals: 8 },
+    sell: { maker: "0.001", taker: "0.001", asset: "quote", decimals: 8 },
+  });
+}
+
+export function loadSpotFeeConfig(environment: NodeJS.ProcessEnv, continuousResearch = false): SpotFeeLookup {
   const input = environment[SPOT_FEES_ENV];
   const lookup = new Map<string, ConfiguredSpotFee>();
+  const excluded = new Set<string>();
+  let broad = continuousResearch && input === "standard-estimate";
   let entries: unknown;
   if (input === undefined) entries = [];
   else if (input === "standard-estimate") {
-    entries = symbols.map((symbol) => ({
-      venue: "binance", symbol, status: "estimated", version: "regular-spot-v1", observedAt: null,
-      source: "Binance published regular spot schedule",
-      buy: { maker: "0.001", taker: "0.001", asset: "base", decimals: 8 },
-      sell: { maker: "0.001", taker: "0.001", asset: "quote", decimals: 8 },
-    }));
+    entries = [];
+    if (!broad) for (const symbol of symbols) lookup.set(symbol, standardFee(symbol, false));
   } else {
     try {
       if (input.length > 24_576) throw new Error();
@@ -98,14 +109,38 @@ export function loadSpotFeeConfig(environment: NodeJS.ProcessEnv): SpotFeeLookup
       throw new Error(`${SPOT_FEES_ENV} must be standard-estimate or a JSON array of spot fee entries.`);
     }
   }
+  if (continuousResearch && entries && !Array.isArray(entries) && typeof entries === "object") {
+    const config = objectWithKeys(entries, ["version", "standardEstimate", "exclude", "overrides"], "Spot research fees");
+    if (config.version !== 1 || typeof config.standardEstimate !== "boolean" ||
+        !Array.isArray(config.exclude) || config.exclude.length > 128 ||
+        config.exclude.some((symbol) => typeof symbol !== "string" || !spotSymbol.test(symbol))) {
+      throw new Error("Spot research fees require a versioned estimate policy and exact USDT exclusions.");
+    }
+    for (const symbol of config.exclude) excluded.add(symbol);
+    broad = config.standardEstimate;
+    entries = config.overrides;
+  }
   if (!Array.isArray(entries) || entries.length > 24) throw new Error("Expected at most 24 explicitly scoped Spot fee entries.");
   for (const entry of entries) {
     const fee = readFee(entry);
-    const key = `${fee.record.venue} ${fee.record.symbol}`;
+    const key = fee.record.symbol;
     if (lookup.has(key)) throw new Error(`Duplicate spot fee entry for ${key}.`);
     lookup.set(key, fee);
   }
-  return (venue, symbol) => lookup.get(`${venue} ${symbol}`);
+  const estimates = new Map<string, ConfiguredSpotFee>();
+  return (venue, symbol) => {
+    if (venue !== "binance" || excluded.has(symbol)) return undefined;
+    const reviewed = lookup.get(symbol);
+    if (reviewed || !broad || !spotSymbol.test(symbol)) return reviewed;
+    const base = symbol.slice(0, -5);
+    if (nonStandardBases.has(base) || /(?:UP|DOWN|BULL|BEAR|[235]L|[235]S)$/.test(base)) return undefined;
+    const existing = estimates.get(symbol);
+    if (existing) return existing;
+    const estimate = standardFee(symbol, true);
+    if (estimates.size >= 128) estimates.delete(estimates.keys().next().value!);
+    estimates.set(symbol, estimate);
+    return estimate;
+  };
 }
 
 export function restoreBinanceSpotFee(value: unknown, symbol: string): ConfiguredSpotFee {

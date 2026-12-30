@@ -8,6 +8,10 @@ Use the active guides for all current launches and acceptance. `docs/archive/` c
 
 Use the canonical dashboard preparation command before launching a changed checkout. The active engine requires an explicit product schema and ledger path. Keep retired launch flags deny-only and exclude archived source exports and historical build output from Development and Production runtime inputs. [Local launcher](docs/CENTRAL_APPLICATION_RUNBOOK.md) · [Repository migration](docs/archive/REPOSITORY_MIGRATION.md)
 
+## Lightweight Windows runtime
+
+Ship the standalone runtime as precompiled engine JavaScript and prebuilt dashboard assets with only runtime dependencies. Normal use requires the supported Node runtime and a browser. Editors, coding agents, TypeScript loaders or compilers, Vite servers and test workers belong outside the runtime. Reuse shared market caches, bound retained quotes, candles, subscription counts and SQLite diagnostics, and keep idle dashboard polling slower than active position updates. Preserve the 1.5 GiB available-RAM guard and the sustained 85% CPU guard. Normal active engine RSS of roughly 150–250 MiB is a measurement goal. Compare host, engine RSS/heap/external memory and the browser separately, and label fixture, idle, and public-market results explicitly. [Architecture](docs/ARCHITECTURE.md#lightweight-standalone-runtime)
+
 ## Before changing the repository
 
 1. Read the project master, current handoff, safety invariants, and relevant roadmap sections. Use the feature registry and architecture to locate the affected code. [Project master](docs/PROJECT_MASTER.md) · [Current handoff](docs/CURRENT_HANDOFF.md) · [Safety invariants](docs/SAFETY_INVARIANTS.md) · [Roadmap](docs/DEVELOPMENT_ROADMAP.md)

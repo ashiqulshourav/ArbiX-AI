@@ -45,8 +45,14 @@ export class BinanceChartData {
 
   async drain(): Promise<void> { await this.pending?.task; }
 
+  cacheUsage() {
+    let candles = 0;
+    for (const series of this.cache.values()) candles += series.candles.length;
+    return { series: this.cache.size, candles };
+  }
+
   futuresIssue(symbol: string, interval: TerminalInterval) {
-    return this.issues.get(`${symbol}:${interval}`);
+    return this.issues.get(`usdm:${symbol}:${interval}`);
   }
 
   private async load(symbol: string, interval: TerminalInterval, signal: AbortSignal, product: TerminalProduct,
@@ -55,19 +61,25 @@ export class BinanceChartData {
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(3_500)]);
     // The response can arrive after a boundary even when the exchange serialized it before the close.
     const observedAt = Date.now();
-    const issueKey = `${symbol}:${interval}`;
+    const issueKey = `${product}:${symbol}:${interval}`;
+    let stage: FuturesDataDiagnostic["failure"] = "network";
     try {
       let raw: unknown;
       if (product === "usdm") raw = await readFuturesPublic(this.request, "klines", params, signal);
       else {
         const response = await this.request(`https://data-api.binance.vision/api/v3/klines?${new URLSearchParams(params)}`,
           { signal: requestSignal, redirect: "error" });
-        if (!response.ok) { await response.body?.cancel(); return undefined; }
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          throw new FuturesPublicError("klines", "upstream", response.status);
+        }
+        stage = "invalid";
         raw = await response.json();
       }
       if (!Array.isArray(raw) || !raw.length || raw.length > TERMINAL_CANDLE_LIMIT) throw new FuturesPublicError("klines", "invalid");
       const candles: TerminalCandle[] = [];
       let priorClose = -1;
+      let lastClosed = -1;
       for (const row of raw) {
         if (!Array.isArray(row) || row.length < 7) throw new FuturesPublicError("klines", "invalid");
         const [time, open, high, low, close, volume, closeTime] = row;
@@ -82,19 +94,32 @@ export class BinanceChartData {
         }
         candles.push({ time, open, high, low, close, volume, closeTime });
         priorClose = closeTime;
+        if (closeTime < observedAt) lastClosed = closeTime;
       }
-      this.issues.delete(issueKey);
+      if (product === "spot") {
+        const expected = marketCandleStart(observedAt, interval);
+        const last = candles.at(-1)!;
+        if (last.time > expected || lastClosed + 1 !== expected) {
+          this.recordIssue(issueKey, product, symbol, interval, new FuturesPublicError("klines", "stale"));
+        } else this.issues.delete(issueKey);
+      } else this.issues.delete(issueKey);
       return product === "spot" || !includeMark ? { candles, observedAt }
         : { candles, observedAt, marketMark: await this.loadMark(symbol, requestSignal) };
     } catch (error) {
-      if (product === "usdm" && !signal.aborted) {
-        this.issues.delete(issueKey);
-        this.issues.set(issueKey, futuresDiagnostic(error instanceof FuturesPublicError ? error : new FuturesPublicError("klines", "invalid"),
-          "klines", symbol));
-        if (this.issues.size > cacheLimit) this.issues.delete(this.issues.keys().next().value!);
-      }
+      if (!signal.aborted) this.recordIssue(issueKey, product, symbol, interval, error instanceof FuturesPublicError ? error :
+        new FuturesPublicError("klines", requestSignal.aborted ? "timeout" : stage));
       return undefined;
     }
+  }
+
+  private recordIssue(key: string, product: TerminalProduct, symbol: string, interval: TerminalInterval, error: FuturesPublicError): void {
+    const prior = this.issues.get(key);
+    if (product === "spot" && (prior?.failure !== error.failure || prior.status !== error.status)) {
+      console.warn(`[BINANCE SPOT] ${new Date().toISOString()} /api/v3/klines ${symbol} ${interval}: ${error.failure}${error.status === undefined ? "" : ` (HTTP ${error.status})`}.`);
+    }
+    this.issues.delete(key);
+    this.issues.set(key, futuresDiagnostic(error, "klines", symbol));
+    if (this.issues.size > cacheLimit) this.issues.delete(this.issues.keys().next().value!);
   }
 
   private async loadMark(symbol: string, signal: AbortSignal): Promise<NonNullable<Series["marketMark"]> | null> {

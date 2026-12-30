@@ -30,6 +30,19 @@ function candle(interval: TerminalInterval, offset: number, close: string) {
 
 afterEach(() => vi.useRealTimers());
 
+it("reuses a fresh catalogue ticker batch without duplicate product requests", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const request = vi.fn<typeof fetch>();
+  const ticker = { observedAt: now, source: "cached" as const, freshness: "fresh" as const,
+    price: "100", volume24hQuote: "23000000", change24hPercent: "1.1", spreadBps: "2" };
+  const engine = new BinanceMarketIntelligence(catalogue, { request, publicReads: true, hasCapacity: () => true,
+    sharedTickers: () => ({ at: now, rows: new Map([[base.symbol, ticker]]) }) });
+  const screen = await engine.screen(catalogue(query, now), "all", true);
+  expect(screen.rows.filter((row) => row.market?.price === "100")).toHaveLength(2);
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("uses the shared Futures mark and depth without requesting their REST endpoints again", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);

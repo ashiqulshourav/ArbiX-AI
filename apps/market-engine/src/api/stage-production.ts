@@ -90,9 +90,8 @@ function compile(path: string) {
 }
 
 writeFileSync(shipping("package.json"), JSON.stringify({ name: "arbix-production", version, type: "module", private: true }));
-for (const entry of ["api/server", "sessions/binance-execution", "sessions/binance-private-rest"]) {
-  compile(join(root, "apps/market-engine/src", `${entry}.ts`));
-}
+// Ship only the running server's dependency graph. Native order contracts are fixture entry points.
+compile(join(root, "apps/market-engine/src/api/server.ts"));
 for (const [name, source] of workspace) {
   if (!sources.has(join(root, source))) continue;
   const directory = shipping(`node_modules/${name}`);

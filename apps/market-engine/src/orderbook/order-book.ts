@@ -29,13 +29,17 @@ function compareBookPrices(left: Decimal, right: Decimal): number {
 export class OrderBook {
   private bids = new Map<string, BookLevel>();
   private asks = new Map<string, BookLevel>();
+  private bestBid?: BookLevel;
+  private bestAsk?: BookLevel;
+  private sortedBids?: BookLevel[];
+  private sortedAsks?: BookLevel[];
 
   private lastUpdateId = 0;
   private lastUpdatedAt = 0;
   private valid = false;
   private updateListeners?: Set<() => void>;
 
-  constructor(private readonly depthLimit?: number) {}
+  constructor(private readonly depthLimit?: number, private readonly retainedLimit?: number) {}
 
   loadSnapshot(snapshot: OrderBookSnapshot, observedAt = Date.now()): void {
     this.validateUpdateId(snapshot.updateId);
@@ -49,6 +53,10 @@ export class OrderBook {
 
     this.bids = nextBids;
     this.asks = nextAsks;
+    this.checkRetainedDepth();
+    this.bestBid = this.best(nextBids, -1);
+    this.bestAsk = this.best(nextAsks, 1);
+    this.sortedBids = this.sortedAsks = undefined;
 
     this.lastUpdateId = snapshot.updateId;
     this.lastUpdatedAt = observedAt;
@@ -69,6 +77,15 @@ export class OrderBook {
     this.applyLevels(this.bids, bidChanges);
     this.applyLevels(this.asks, askChanges);
     this.trimDepth(this.bids, this.asks);
+    this.checkRetainedDepth();
+    if (bidChanges.length) {
+      this.bestBid = this.updateBest(this.bids, this.bestBid, bidChanges, -1);
+      this.sortedBids = undefined;
+    }
+    if (askChanges.length) {
+      this.bestAsk = this.updateBest(this.asks, this.bestAsk, askChanges, 1);
+      this.sortedAsks = undefined;
+    }
 
     this.lastUpdateId = updateId;
     this.lastUpdatedAt = observedAt;
@@ -156,20 +173,47 @@ export class OrderBook {
     return [...side.values()].sort((a, b) => order * compareBookPrices(a.priceValue, b.priceValue));
   }
 
+  private checkRetainedDepth(): void {
+    if (this.retainedLimit !== undefined && (this.bids.size > this.retainedLimit || this.asks.size > this.retainedLimit)) {
+      this.invalidate();
+      throw new Error("Order book retained depth limit exceeded; a new snapshot is required.");
+    }
+  }
+
+  private best(side: Map<string, BookLevel>, order: 1 | -1): BookLevel | undefined {
+    let best: BookLevel | undefined;
+    for (const level of side.values()) {
+      if (!best || order * compareBookPrices(level.priceValue, best.priceValue) < 0) best = level;
+    }
+    return best;
+  }
+
+  private updateBest(side: Map<string, BookLevel>, previous: BookLevel | undefined, changes: readonly LevelChange[], order: 1 | -1) {
+    if (!previous || !side.has(previous.price)) return this.best(side, order);
+    let best = side.get(previous.price)!;
+    for (const { price } of changes) {
+      const level = side.get(price);
+      if (level && order * compareBookPrices(level.priceValue, best.priceValue) < 0) best = level;
+    }
+    return best;
+  }
+
   getBids(limit = 10): PriceLevel[] {
-    return this.sortedLevels(this.bids, -1).slice(0, limit).map(({ price, quantity }) => ({ price, quantity }));
+    this.sortedBids ??= this.sortedLevels(this.bids, -1);
+    return this.sortedBids.slice(0, limit).map(({ price, quantity }) => ({ price, quantity }));
   }
 
   getAsks(limit = 10): PriceLevel[] {
-    return this.sortedLevels(this.asks, 1).slice(0, limit).map(({ price, quantity }) => ({ price, quantity }));
+    this.sortedAsks ??= this.sortedLevels(this.asks, 1);
+    return this.sortedAsks.slice(0, limit).map(({ price, quantity }) => ({ price, quantity }));
   }
 
   getBestBid(): PriceLevel | undefined {
-    return this.getBids(1)[0];
+    return this.bestBid && { price: this.bestBid.price, quantity: this.bestBid.quantity };
   }
 
   getBestAsk(): PriceLevel | undefined {
-    return this.getAsks(1)[0];
+    return this.bestAsk && { price: this.bestAsk.price, quantity: this.bestAsk.quantity };
   }
 
   getSnapshot(limit = 100): OrderBookSnapshot | null {
@@ -196,5 +240,9 @@ export class OrderBook {
 
   invalidate(): void {
     this.valid = false;
+    this.bids.clear();
+    this.asks.clear();
+    this.bestBid = this.bestAsk = undefined;
+    this.sortedBids = this.sortedAsks = undefined;
   }
 }

@@ -350,6 +350,23 @@ it("continues approved Futures after settlement and admits each confirmed setup 
   expect(new Decimal(ledger.account().fees).gt(0)).toBe(true);
 });
 
+it("blocks continuous Futures admission during a transient public depth failure and restores it after a fresh sample", async () => {
+  const fault = vi.fn();
+  const { runtime, market } = engine({ continuousEligible: () => true, automation: false, sessionFault: fault });
+  runtime.start();
+  await sample();
+  expect(runtime.sessionReady(now)).toBe(true);
+  market.mockRejectedValueOnce(new FuturesPublicError("depth", "timeout"));
+  await sample();
+  expect(runtime.sessionReady(now)).toBe(false);
+  expect(runtime.status).toMatchObject({ marketDataRecovering: true, marketDataIssue: { endpoint: "depth", failure: "timeout" } });
+  expect(fault).not.toHaveBeenCalled();
+  await sample();
+  expect(runtime.sessionReady(now)).toBe(true);
+  expect(runtime.status.marketDataRecovering).toBe(false);
+  expect(ledger.openCount).toBe(0);
+});
+
 it("opens only a flat parked continuous Futures ledger when its reviewed manifest is absent", () => {
   const input = join(directory, "parked.sqlite");
   const environment = { ARBIX_FUTURES_PAPER: "1", ARBIX_FUTURES_PAPER_AUTOMATION: "1", ARBIX_FUTURES_PAPER_DB: input,

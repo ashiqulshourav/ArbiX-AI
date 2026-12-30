@@ -21,6 +21,8 @@ ArbiX-AI is a **Binance-only Spot and USDⓈ-M Futures trading ecosystem** under
 
 The Development launcher and Production stager use the canonical bundle verifier. Every paper database open supplies an explicit path and the corresponding product schema. Historical schema definitions, inspection exports and rollback checkpoints remain in the archive. [Central application](CENTRAL_APPLICATION_RUNBOOK.md) · [Repository migration](archive/REPOSITORY_MIGRATION.md)
 
+The Windows terminal must remain lightweight and standalone. A verified release uses precompiled JavaScript and prebuilt assets with native SQLite and the supported Node runtime. Normal use requires no editor, coding agent, TypeScript toolchain, development server or test worker. Share market data across features and bound in-memory and persisted diagnostics. Use roughly 150–250 MiB of engine RSS during normal active paper operation as a measurement goal. Browser memory and host headroom are separate acceptance measurements. Existing RAM and CPU safety gates remain authoritative. [Architecture](ARCHITECTURE.md#lightweight-standalone-runtime)
+
 ## Product requirements and current status
 
 | Area | Product requirement | Current evidence |

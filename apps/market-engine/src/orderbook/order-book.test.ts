@@ -4,6 +4,21 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { OrderBook, type OrderBookSnapshot } from "./order-book.js";
 
 describe("OrderBook", () => {
+  it("reuses ordered depth, updates the best lot and invalidates over-limit incremental depth", () => {
+    const book = new OrderBook(undefined, 2);
+    book.loadSnapshot({ updateId: 1, bids: [{ price: "99", quantity: "1" }, { price: "100", quantity: "1" }],
+      asks: [{ price: "101", quantity: "1" }] });
+    expect(book.getBids(2).map((row) => row.price)).toEqual(["100", "99"]);
+    book.applyUpdate([{ price: "100", quantity: "0" }, { price: "98", quantity: "2" }], [], 2);
+    expect(book.getBestBid()).toEqual({ price: "99", quantity: "1" });
+    expect(book.getBids(2).map((row) => row.price)).toEqual(["99", "98"]);
+    const update = vi.fn();
+    book.onUpdate(update);
+    expect(() => book.applyUpdate([{ price: "100", quantity: "1" }], [], 3)).toThrow(/retained depth/);
+    expect(book.getSnapshot()).toBeNull();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it("loads an initial snapshot", () => {
     const book = new OrderBook();
 

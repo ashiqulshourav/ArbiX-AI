@@ -24,6 +24,18 @@ it("requires explicit selection of standard estimates and distinguishes Binance 
   expect(configured("binance", "ETH/USDT")?.taker).toBe("0.00085");
 });
 
+it("uses scoped regular Spot research estimates with explicit exceptions and reviewed overrides", () => {
+  const fees = loadSpotFeeConfig({ [SPOT_FEES_ENV]: JSON.stringify({ version: 1, standardEstimate: true,
+    exclude: ["XRP/USDT"], overrides: [{ ...accountFee, symbol: "PAXG/USDT" }] }) }, true);
+  expect(fees("binance", "SOL/USDT")).toMatchObject({ record: { status: "estimated", symbol: "SOL/USDT" }, taker: "0.001" });
+  expect(fees("binance", "PAXG/USDT")).toMatchObject({ status: "verified", taker: "0.0013" });
+  expect(fees("binance", "XRP/USDT")).toBeUndefined();
+  expect(fees("binance", "EUR/USDT")).toBeUndefined();
+  expect(fees("binance", "USDC/USDT")).toBeUndefined();
+  expect(fees("binance", "BTCUP/USDT")).toBeUndefined();
+  expect(fees("binance", "SOL/USDC")).toBeUndefined();
+});
+
 it.each([
   [accountFee, accountFee],
   [{ ...accountFee, venue: "unsupported-exchange" }],

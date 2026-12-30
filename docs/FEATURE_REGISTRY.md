@@ -1,5 +1,9 @@
 # Feature registry
 
+**Risk-aware continuous paper sizing and lightweight release.** Implemented with focused offline verification for smaller legal Spot lots, exact admission diagnostics, broader fee-qualified Spot research, bounded books and refresh coalescing. Standalone Node paper smoke, idle browser cadence and book fixture measurements are recorded. Active public-market execution and sustained resource acceptance remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#december-30-execution-blockers-and-lightweight-standalone)
+
+**Continuous market-data recovery.** Implemented and verified offline for synchronized Spot reconnect, bounded flat failover, continuous Futures public REST resampling, source diagnostics and durable exposure handling. The next supervised cohort is staged. Live-data recovery and execution acceptance remain open. [Evidence](TESTING_AND_ACCEPTANCE.md#continuous-market-data-recovery)
+
 **Continuous guarded paper and trading intelligence.** Implemented with offline evidence for causal 15m admission context, source-attributed scheduled news, retained reaction windows, flat Spot rotation and both guarded Futures directions. Actual news availability, executed supervised research and profitability remain open. [Evidence](TESTING_AND_ACCEPTANCE.md#continuous-guarded-research-and-trading-intelligence)
 
 **Continuous approved paper.** Implemented with bounded in-session public catalogue refresh, incremental screening, operator duration and entry caps, approved-only execution and a healthy flat Futures fallback. Focused offline evidence is recorded. Continuous real-market fills, profitability and release acceptance remain open. [Verification](TESTING_AND_ACCEPTANCE.md#continuous-approved-paper-runtime)

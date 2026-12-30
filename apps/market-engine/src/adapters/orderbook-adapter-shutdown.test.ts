@@ -157,8 +157,57 @@ describe("order book adapter asynchronous shutdown", () => {
     expect(secondSocket.terminateCalls).toBe(0);
     expect(fetchSnapshot).toHaveBeenCalledOnce();
     expect(client.getBook("BTC/USDT")?.updateId).toBe(100);
+    expect(orderBookManager.getConnectionState("binance", "BTC/USDT")).toBe("synchronizing");
+    sendMessage(secondSocket, { e: "depthUpdate", s: "BTCUSDT", U: 100, u: 101, b: [], a: [] });
     expect(orderBookManager.getConnectionState("binance", "BTC/USDT")).toBe("connected");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("forces one stale Binance socket reconnect, requires a bridge, and diagnoses a sequence gap", async () => {
+    vi.useFakeTimers();
+    const snapshot = vi.fn(() => Promise.resolve(Response.json({ lastUpdateId: 100, bids: [["100", "1"]], asks: [["101", "1"]] })));
+    vi.stubGlobal("fetch", snapshot);
+    const symbol = "ETH/USDT";
+    const client = new BinanceOrderBookClient([{ symbol, exchangeSymbol: "ETHUSDT" }]);
+    clients.push(client);
+    client.start();
+    const silent = FakeWebSocket.instances[0]!;
+    openSocket(silent);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(orderBookManager.getConnectionState("binance", symbol)).toBe("synchronizing");
+    expect(client.reconnectStale(symbol)).toBe(true);
+    expect(client.reconnectStale(symbol)).toBe(false);
+    expect(client.getBook(symbol)).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const replacement = FakeWebSocket.instances[1]!;
+    openSocket(replacement);
+    await vi.advanceTimersByTimeAsync(0);
+    const update = (first: number, last: number) => ({ e: "depthUpdate", s: "ETHUSDT", U: first, u: last, b: [], a: [] });
+    sendMessage(silent, update(101, 101));
+    sendMessage(replacement, update(100, 100));
+    expect(orderBookManager.getConnectionState("binance", symbol)).toBe("synchronizing");
+    sendMessage(replacement, update(100, 101));
+    expect(orderBookManager.getConnectionState("binance", symbol)).toBe("connected");
+    sendMessage(replacement, update(103, 103));
+    expect(orderBookManager.getConnectionState("binance", symbol)).toBe("synchronizing");
+    expect(client.diagnostic(symbol)).toMatch(/expected 102, received 103/);
+  });
+
+  it("backs off a Binance depth REST rate limit without a forced reconnect", async () => {
+    vi.useFakeTimers();
+    const request = vi.fn(async () => new Response(null, { status: 429 }));
+    vi.stubGlobal("fetch", request);
+    const client = new BinanceOrderBookClient([{ symbol: "ETH/USDT", exchangeSymbol: "ETHUSDT" }]);
+    clients.push(client);
+    client.start();
+    openSocket(FakeWebSocket.instances[0]!);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.diagnostic("ETH/USDT")).toMatch(/depth HTTP 429/);
+    expect(client.reconnectStale("ETH/USDT")).toBe(false);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(request).toHaveBeenCalledOnce();
+    expect(orderBookManager.getConnectionState("binance", "ETH/USDT")).toBe("synchronizing");
   });
 
   it("aborts Binance snapshot fetch and waits for cancellation cleanup during stop", async () => {

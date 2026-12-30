@@ -24,6 +24,7 @@ interface Options {
   charts?: BinanceChartData;
   sharedBook?: (instrument: BinanceCatalogueInstrument) => OrderBook | undefined;
   sharedFunding?: (symbol: string) => Omit<NonNullable<MarketIntelligence["derivatives"]>, "openInterest"> | undefined;
+  sharedTickers?: (product: TerminalProduct) => { at: number; rows: ReadonlyMap<string, MarketTicker> } | undefined;
   guardedSpotSymbol?: string;
   continuous?: boolean;
   openPositions?: () => readonly BinanceInstrumentId[];
@@ -143,6 +144,11 @@ export class BinanceMarketIntelligence {
     await this.pending?.task;
   }
 
+  cacheUsage() {
+    return { ...this.charts.cacheUsage(), depthBooks: this.depth.size, contextFrames: this.decisionFrames.size,
+      derivatives: this.derivatives.size, spotTickers: this.tickers.get("spot")?.size ?? 0, futuresTickers: this.tickers.get("usdm")?.size ?? 0 };
+  }
+
   private canSampleShadow(signal: AbortSignal) {
     return this.options.shadowReads === true && !signal.aborted && !this.shutdown.signal.aborted && this.hasCapacity();
   }
@@ -210,6 +216,14 @@ export class BinanceMarketIntelligence {
     if (refresh) await this.run(`ticker:${product}`, async () => {
       for (const market of products) {
         const now = Date.now();
+        const shared = this.options.sharedTickers?.(market);
+        if (shared?.rows.size && shared.at <= now && now - shared.at < tickerCooldown && (product === "all" || product === market)) {
+          if (shared.at >= (this.attemptedTicker.get(market) ?? -Infinity)) {
+            this.attemptedTicker.set(market, shared.at);
+            this.tickers.set(market, shared.rows);
+          }
+          continue;
+        }
         if (!this.canRead() || product !== "all" && product !== market || page.observedAt[market] === null ||
             now - (this.attemptedTicker.get(market) ?? -Infinity) < tickerCooldown) continue;
         this.attemptedTicker.set(market, now);

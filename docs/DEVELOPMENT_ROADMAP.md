@@ -4,6 +4,8 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 
 ## Binance product roadmap
 
+The first continuous guarded session lost Spot freshness. The later 60-minute attempt stopped early on the host RAM guard without trading. Bounded recovery, adaptive sizing, broader fee-qualified Spot research and bounded decision evidence now have focused offline coverage. The next supervised gate is a guarded 60-minute, five-entry session after explicit review of the flat recovery latch and current resource headroom. Capture actual admission, fills, settlement and active memory. [Current handoff](CURRENT_HANDOFF.md#december-30-execution-blockers-and-standalone-verification) · [Verification](TESTING_AND_ACCEPTANCE.md#december-30-execution-blockers-and-lightweight-standalone)
+
 Task 2 integrates closed-candle multi-timeframe analysis, objective price action, scheduled attributed news and rotating continuous guarded paper into the existing runtime. First supervise a 30-minute isolated research session and record current opportunities, fills, protection and recovery. Task 3 retains continuous paper acceptance, live-execution safety and Production release gates. [Handoff](CURRENT_HANDOFF.md#task-2-trading-intelligence-and-continuous-guarded-research)
 
 The continuous approved-paper runtime is implemented and offline verified. Next verify a short supervised 30-minute approved-paper session, with a staged follow-up for professional multi-timeframe price action, news impact and SMC confluence. Continuous paper operation, live-execution safeguards and a populated Production release require separate acceptance. [Handoff](CURRENT_HANDOFF.md#continuous-approved-paper-runtime) · [Runbook](TRADING_SESSION_RUNBOOK.md#continuous-approved-paper)

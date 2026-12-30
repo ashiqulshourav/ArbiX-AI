@@ -5,7 +5,7 @@ import {
   TERMINAL_FUTURES_CHART_SYMBOLS, TERMINAL_INTERVALS, TERMINAL_PAGE_SIZE,
   type TerminalProjection, type TerminalChart, type TerminalInterval, type TerminalPosition, type TerminalSection, type TerminalProduct,
 } from "../../../../packages/shared-types/src/terminal";
-import { loadTerminalProjection, postSpotPaperControl } from "../api";
+import { loadTerminalProjection, paperControlChanged, postSpotPaperControl } from "../api";
 import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "../components/ui";
 import { BinanceMarkets } from "./BinanceMarkets";
 import { CandleChart } from "./CandleChart";
@@ -36,6 +36,8 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
     let pendingChart = chartId;
     let lastShadowSample: number | null | undefined;
     let updating = false;
+    let immediate = false;
+    let cadence = 5_000;
     setState((previous) => ({ projection: previous.projection }));
     const update = async () => {
       if (document.hidden || updating) return;
@@ -45,6 +47,9 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
         const requestedChart = pendingChart;
         const next = await loadTerminalProjection(offset, requestedChart, signal, interval, product);
         if (session.signal.aborted) return;
+        const active = next.session && ["PREFLIGHT", "RUNNING", "DRAINING"].includes(next.session.state) ||
+          next.spotControl && next.spotControl.mode !== "stopped" || next.futuresControl && next.futuresControl.mode !== "stopped";
+        cadence = active || next.shadowPositions?.length ? 1_000 : 5_000;
         if (next.chart !== undefined) pendingChart = undefined;
         if (chartId?.startsWith("shadow-")) {
           const sample = next.shadowPositions?.find((row) => row.id === chartId)?.markAt;
@@ -57,19 +62,26 @@ export function useTerminalProjection(enabled: boolean, offset: number | undefin
         setState((previous) => ({ ...previous, error: error instanceof Error ? error.message : "Terminal data unavailable." }));
       } finally {
         updating = false;
-        if (!session.signal.aborted && !document.hidden) timer = window.setTimeout(() => void update(), 1_000);
+        if (!session.signal.aborted && !document.hidden) timer = window.setTimeout(() => void update(), immediate ? 0 : cadence);
+        immediate = false;
       }
     };
     const onVisibility = () => {
       window.clearTimeout(timer);
       if (!document.hidden) void update();
     };
+    const onControl = () => {
+      if (updating) immediate = true;
+      else onVisibility();
+    };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener(paperControlChanged, onControl);
     void update();
     return () => {
       session.abort();
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener(paperControlChanged, onControl);
     };
   }, [enabled, offset, chartId, interval, chartRevision, product]);
 

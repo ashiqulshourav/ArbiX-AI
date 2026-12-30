@@ -218,6 +218,14 @@ Home uses a dedicated fixture projection for illustrative equity and activity, a
 
 The Windows release candidate ships the verified user interface, transpiled application graph, resolved runtime dependencies and a single foreground launcher. The launcher checks the manifest, installed Node ABI and native SQLite. An independent Production state directory owns the session guard, configuration, databases, logs and backups. The unused auto-restarting development watcher was removed. Archived venue adapters and research entry points have no active release entry. Historical evidence and shared accounting, depth and recovery functions remain in the repository. [Production procedure](PRODUCTION_RELEASE_RUNBOOK.md)
 
+## Lightweight standalone runtime
+
+Stage the running server dependency graph and the verified dashboard bundle. The native order contract fixture entry is excluded from the release. A browser and the supported Node ABI suffice for runtime, with isolated configuration and ledgers. Idle dashboard reads use a five-second interval, active paper updates use one second, and successful operator controls trigger an immediate read. Hidden tabs pause the normal polling loop.
+
+Continuous screening consumes fresh ticker rows from the catalogue batch before requesting another ticker refresh. Its strategy path uses the shared recorded frames and retains the existing quote warm-up without deriving unused local Spot features. The Binance book updates its best levels incrementally and reuses sorted depth within each revision. Snapshot bridging buffers and retained depth have hard bounds. A limit breach invalidates depth and requires resynchronization. The existing 1.5 GiB available host RAM and sustained 85% CPU gates still apply.
+
+The guarded Spot planner uses the same fee-aware liquidity walk and searches at most eight legal sizes when the first fails. It rounds received base and exit inventory independently, applies the configured stressed exit and current executable bid depth, and runs the existing portfolio guard before commitment. The diagnostics journal shares SQLite with paper runtime state, deduplicates by strategy confirmation and outcome, and retains the most recent 512 records. The same-origin read-only route returns up to 32 recent diagnostics. Durable fills and settlement remain authoritative. [Acceptance and measurements](TESTING_AND_ACCEPTANCE.md#december-30-execution-blockers-and-lightweight-standalone)
+
 ## Configuration and operational limits
 
 ### Binance Spot paper Phase 2

@@ -1,10 +1,16 @@
 # Spot paper fee configuration
 
-The current Binance Spot paper profile uses Binance rows for BTC/USDT and ETH/USDT. Set `ARBIX_SPOT_FEES=standard-estimate` explicitly to use the published regular estimate, or provide configured rows for the symbols in scope. The Spot profile enrolls only symbols with a valid matching row. Invalid configuration fails startup. The estimate and fee asset are paper inputs. Futures fees, funding and margin use a separate profile. [Spot operator setup](../README.md#binance-spot-paper-profile) · [Futures profile](FUTURES_PAPER_RUNBOOK.md)
+The ordinary Binance Spot profile uses the built-in estimate for BTC/USDT and ETH/USDT or explicitly configured records for the symbols in scope. Continuous guarded Spot research additionally supports estimating fees for ordinary eligible Binance USDT Spot pairs. Invalid configuration fails startup. Futures fees, funding and margin use a separate profile. [Spot operator setup](../README.md#binance-spot-paper-profile) · [Futures profile](FUTURES_PAPER_RUNBOOK.md)
 
 ## Published estimates and account evidence
 
-The built-in regular Binance Spot estimate uses maker and taker rates of 0.10% for the supported BTC/USDT and ETH/USDT paper rows. Pair, account, region, promotions and fee discounts can change the applicable rates. The regular received-asset model charges base on buys and quote on sells. Explicit paper rows can also represent quote debits on buys or base debits on sells. Fee assets in this profile are `base` and `quote`. Leave an ambiguous rate or denomination unconfigured. Third-asset fees, contingent discounts, rebates and voucher offsets are outside this paper configuration. [Binance commission FAQ](https://developers.binance.com/en/docs/products/spot/faqs/commission_faq)
+The built-in regular Binance Spot estimate uses maker and taker rates of 0.10%. Pair, account, region, promotions and fee discounts can change the applicable rates. The regular received-asset model charges base on buys and quote on sells. Explicit paper rows can also represent quote debits on buys or base debits on sells. Fee assets in this profile are `base` and `quote`. Leave an ambiguous rate or denomination unconfigured. Third-asset fees, contingent discounts, rebates and voucher offsets are outside this paper configuration. [Binance published fee schedule](https://www.binance.com/en/fee/trading) · [Binance commission FAQ](https://developers.binance.com/en/docs/products/spot/faqs/commission_faq)
+
+In continuous guarded research, `standard-estimate` applies the published regular rate to qualifying USDT crypto pairs with current Spot rules and liquidity evidence. It assumes no BNB discount, promotion, account-specific rate or tax credit. Known fiat, stablecoin, metal-backed and leveraged-token bases are excluded from the fallback. Use the versioned JSON object below to exclude a symbol with special, higher or uncertain fees and supply up to 24 explicitly sourced overrides. An excluded pair stays excluded. A reviewed override may provide a supported rate for an otherwise excluded base if the exact pair is kept out of the explicit exclusion list. The ordinary paper profile continues to accept the existing JSON array without broad fallback.
+
+```json
+{ "version": 1, "standardEstimate": true, "exclude": ["EXAMPLE/USDT"], "overrides": [] }
+```
 
 The separate Development reader can display Binance account commission defaults and symbol-specific components with an explicitly authorized read-only key. Those read results do not update the paper fee rows. Keep verified paper fee evidence scoped to symbol and side and record the source, version and time. [Read-only account setup](BINANCE_READ_ONLY_ACCOUNT.md)
 
@@ -16,7 +22,7 @@ To select the published regular estimate explicitly, set this in the launcher te
 $env:ARBIX_SPOT_FEES = 'standard-estimate'
 ```
 
-Alternatively, set the variable to a JSON array with up to two unique Binance pair rows. The example below is a single estimated row. Include a row for each enrolled pair. Unlisted entries have no fallback.
+Alternatively, set the variable to a JSON array with up to 24 unique Binance pair rows. The example below is a single estimated row. Include a row for each enrolled pair when using an array. Unlisted entries have no fallback.
 
 ```json
 [

@@ -186,3 +186,15 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Wired causal price action and multi-timeframe context into the continuous scanner, bounded publisher acquisition and paper risk. Added isolated guarded research, flat Spot rotation, NORMAL 1× Futures, monotonic durable stop updates and settled session reporting in the existing terminal.
 - Ran focused serial fixtures and affected typechecks. Supervised publisher coverage, real-market fills, independent approval credit and Production remain open. [Verification](TESTING_AND_ACCEPTANCE.md#continuous-guarded-research-and-trading-intelligence)
+
+## 2026-12-25 | Continuous market-data recovery
+
+- Reviewed the first continuous guarded failure on `cfd7cc8`. ETHUSDT freshness was lost before the timer. The exact upstream failure remains unknown. The old global recovery path and original ledger evidence were preserved for review.
+- Updated the Binance Spot adapter, Spot and Futures runtimes, session controller, catalogue and publisher reads. Offline fixtures verified sequence bridging, bounded recovery and flat failover, immediate entry blocking, catalogue expiry, durable exposure and sanitized publisher reporting. The market-engine typecheck and 27 distinct focused engine cases passed.
+- Reused verified dashboard `build-orjmZN` and staged a fresh 20 USDT per product research cohort. The 30-minute, two-entry profile is parked in STOPPED with Futures off for entry. The next manual Start is pending. [Handoff](CURRENT_HANDOFF.md#continuous-market-data-recovery-and-supervised-session-staged) · [Evidence](TESTING_AND_ACCEPTANCE.md#continuous-market-data-recovery)
+
+## 2026-12-30 | Adaptive Spot admission and lightweight Windows release
+
+- On Development `cfd7cc8` with the existing recovery changes, reproduced the fixed-size stressed-loss rejection and verified a smaller legal ETH paper entry, exit and restart on an isolated ledger. Added sourced wider experimental Spot estimates, bounded deduplicated admission evidence, flat preflight retry and equivalent guards.
+- Removed repeated idle UI reads, redundant fresh catalogue ticker collection and repeated top-level book sorting. Bounded retained depths and reported engine heap, external memory and cache counts. Reused one new verified dashboard bundle across the standalone and Development profiles.
+- Engine and dashboard typechecks and focused serial regressions passed. The precompiled standalone paper smoke was stopped and flat. Development reopened with both old preflight latches intact. The updated public-market run and active memory measurements await explicit operator reconciliation and Start. [Acceptance](TESTING_AND_ACCEPTANCE.md#december-30-execution-blockers-and-lightweight-standalone)

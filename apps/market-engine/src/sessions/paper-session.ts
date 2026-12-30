@@ -9,12 +9,17 @@ interface Product {
   sessionDrain(): void;
   sessionReady(now: number): boolean;
   observationRecovering?(now: number): boolean;
+  marketIssue?(now: number): string;
+  resyncMarket?(now: number): void;
 }
 
 const preflightMs = 30_000;
+const continuousPreflightMs = 60_000;
 const drainMs = 60_000;
 const cadence = 1_000;
 const screenCadence = 5_000;
+const marketRecoveryMs = 40_000;
+const marketFailoverMs = 30_000;
 
 interface ResearchSessionOptions {
   maxMinutes: number;
@@ -29,6 +34,8 @@ interface ContinuousSessionOptions {
   settled?: (from: number) => Iterable<string>;
   refresh: (signal: AbortSignal) => Promise<void>;
   select: (now: number) => { spot: boolean; futures: boolean; issue?: string };
+  failoverSpot?: (now: number) => boolean;
+  diagnostics?: (now: number) => string[];
 }
 
 function limit(value: unknown, name: string, maximum: number): number | null {
@@ -57,6 +64,7 @@ export class PaperSession {
   private preparing?: AbortController;
   private continuousRun?: AbortController;
   private activeProducts: readonly Product[];
+  private marketRecovery?: { until: number; failedOver: boolean; reason: string };
   private settledCache?: { entries: number; open: number; stats: NonNullable<TradingSessionView["settled"]> };
 
   constructor(private readonly spot: Product | undefined, private readonly futures: Product | undefined, private readonly preflight: (at: number) => string | null,
@@ -88,7 +96,9 @@ export class PaperSession {
       stats.net = net.toFixed();
       this.settledCache = { entries: this.entries, open: openPositions, stats };
     }
-    return { state, openPositions, issue: this.issue ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
+    const catalogueIssues = state === "RUNNING" ? this.continuous?.diagnostics?.(this.clock()) : undefined;
+    const advisory = state === "RUNNING" ? this.marketRecovery?.reason ?? catalogueIssues?.join(" ") : null;
+    return { state, openPositions, issue: (advisory || this.issue) ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
       startedAt: this.startedAt, endsAt: this.endsAt, maxTrades: this.maxTrades, entries: this.entries,
       liveEnabled: false, marketReady: this.marketReady && this.activeProducts.every((product) => product.sessionReady(this.clock())),
       ...(this.continuous && { continuous: true, ...(this.continuous.experimental && { experimental: true }) }),
@@ -131,9 +141,10 @@ export class PaperSession {
     this.endsAt = null;
     this.issue = null;
     this.marketReady = false;
+    this.marketRecovery = undefined;
     this.phase = "PREFLIGHT";
     this.activeProducts = this.products;
-    this.deadline = now + preflightMs;
+    this.deadline = now + (this.continuous ? continuousPreflightMs : preflightMs);
     this.begin(this.products, false);
     this.schedule(minutes ?? limits?.maxMinutes ?? null);
     return this.snapshot();
@@ -197,7 +208,12 @@ export class PaperSession {
       case "PREFLIGHT":
         const capacityIssue = this.capacity?.();
         if (capacityIssue) { this.drain(capacityIssue); return false; }
-        if (at >= this.deadline) { this.trip("Paper preflight timed out waiting for fresh market data."); return false; }
+        if (at >= this.deadline) {
+          const reason = "Paper preflight timed out waiting for fresh market data.";
+          if (this.continuous && this.products.every(({ status }) => !status.latched && !status.openPositions)) void this.halt(false, reason);
+          else this.trip(reason);
+          return false;
+        }
         if (this.startup || !this.activeProducts.every((product) => product.sessionReady(at))) return true;
         this.marketReady = true;
         this.phase = "RUNNING";
@@ -205,25 +221,30 @@ export class PaperSession {
         this.endsAt = minutes === null ? null : at + minutes * 60_000;
         this.nextScreen = at;
         return true;
-      case "RUNNING":
-        if (this.blockEntry(at)) return true;
+      case "RUNNING": {
+        const blocked = this.blockEntry(at);
+        if (this.phase !== "RUNNING") return true;
+        if (this.marketRecovery) this.spot?.resyncMarket?.(at);
+        if (blocked && !this.marketRecovery) return true;
         if (!this.screening && at >= this.nextScreen) {
           this.nextScreen = at + screenCadence;
           this.screening = Promise.resolve().then(async () => {
             const signal = this.continuousRun?.signal;
             if (this.continuous && signal) await this.continuous.refresh(signal);
-            if (this.phase === "RUNNING" && !signal?.aborted) await this.screen();
+            if (!signal?.aborted && !this.blockEntry(this.clock())) await this.screen();
           }).catch(() => {
             if (this.phase === "RUNNING") this.issue = "Market screening unavailable. Entries still require fresh reviewed evidence.";
           }).finally(() => { this.screening = undefined; });
         }
         return true;
+      }
       case "DRAINING":
         if (!this.startup && this.products.every((product) => product.status.openPositions === 0)) {
           void this.halt(false);
           return false;
         }
         if (at >= this.deadline) { this.trip("Drain timed out. Unresolved positions require explicit recovery."); return false; }
+        if (this.continuous && this.spot?.status.openPositions && !this.spot.sessionReady(at)) this.spot.resyncMarket?.(at);
         return true;
       default: return false;
     }
@@ -233,12 +254,6 @@ export class PaperSession {
     if (this.phase !== "RUNNING") return "Session is closed to new entries.";
     const loss = this.capacity?.() ?? this.operator?.risk(at);
     if (loss) { this.drain(loss); return loss; }
-    const unready = this.activeProducts.filter((product) => !product.sessionReady(at));
-    if (unready.length === 1 && unready[0] === this.futures && this.futuresUnavailable("Current Futures market evidence is unavailable.")) unready.pop();
-    if (unready.some((product) => !product.observationRecovering?.(at))) {
-      this.trip("Fresh session market data lost. Reconcile before starting again.");
-      return "Session market data is unavailable.";
-    }
     if (this.endsAt !== null && at >= this.endsAt) {
       this.drain("Session duration reached.");
       return "Session duration reached.";
@@ -247,7 +262,41 @@ export class PaperSession {
       this.drain("Session entry limit reached.");
       return "Session entry limit reached.";
     }
-    if (unready.length) return "Futures public observation is recovering.";
+    const unready = this.activeProducts.filter((product) => !product.sessionReady(at));
+    if (this.futures && unready.includes(this.futures) && !this.futures.observationRecovering?.(at) &&
+        this.futuresUnavailable(this.futures.status.issue ?? "Current Futures market evidence is unavailable.")) {
+      unready.splice(unready.indexOf(this.futures), 1);
+    }
+    const failed = unready.find((product) => product !== this.spot || !this.continuous || !product.marketIssue
+      ? !product.observationRecovering?.(at) : product.status.latched || product.status.mode === "stopped");
+    if (failed) {
+      this.trip(failed.marketIssue?.(at) ?? "Fresh session market data lost. Reconcile before starting again.");
+      return "Session market data is unavailable.";
+    }
+    if (this.continuous && this.spot?.marketIssue && unready.includes(this.spot)) {
+      if (this.spot.observationRecovering?.(at) && !this.marketRecovery) return "Spot subscription rotation awaiting fresh synchronized depth.";
+      const detail = this.spot.marketIssue(at);
+      const reason = `Spot market-data recovery. New entries paused. ${detail}`;
+      if (!this.marketRecovery) {
+        console.warn(`[PAPER SESSION] ${reason}`);
+        this.marketRecovery = { until: at + marketRecoveryMs, failedOver: false, reason };
+      } else if (at >= this.marketRecovery.until) {
+        const terminal = `Spot market-data recovery exhausted. ${detail}`;
+        if (this.spot.status.openPositions) this.trip(terminal);
+        else if (!this.marketRecovery.failedOver && this.continuous.failoverSpot?.(at)) {
+          this.marketRecovery = { until: at + marketFailoverMs, failedOver: true, reason: `${reason} Trying one eligible replacement scope.` };
+          console.warn(`[PAPER SESSION] ${this.marketRecovery.reason}`);
+        } else this.drain(terminal);
+        return terminal;
+      } else if (!this.marketRecovery.failedOver) this.marketRecovery.reason = reason;
+      return this.marketRecovery.reason;
+    }
+    if (this.marketRecovery) {
+      console.info("[PAPER SESSION] Spot market data synchronized. Normal risk and entry checks resumed.");
+      this.spot?.resyncMarket?.(at);
+      this.marketRecovery = undefined;
+    }
+    if (unready.length) return "Session market observation is recovering.";
     return null;
   }
 
