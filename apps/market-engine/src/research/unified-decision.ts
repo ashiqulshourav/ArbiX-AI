@@ -1,10 +1,13 @@
 import { Decimal } from "decimal.js";
-import type { BinanceCatalogueInstrument, BinanceFuturesFee, MarketIntelligence, ResearchDecisionAnalysis, ResearchSignal, TerminalPosition } from "@arbix/shared-types";
+import { MOMENTUM_SURGE_STRATEGY, type BinanceCatalogueInstrument, type BinanceFuturesFee, type MarketIntelligence,
+  type ResearchDecisionAnalysis, type ResearchSignal, type TerminalPosition } from "@arbix/shared-types";
 import { futuresFeeLabel, futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
 import { sharedQuantityGrid } from "../market/quantity-grid.js";
 import { marketCandleStart } from "../market/candle-window.js";
 import { strategyDefinition } from "./strategies.js";
 import type { StrategyFrame } from "./strategy-evidence.js";
+import type { PriceActionEvidence } from "./price-action.js";
+import type { PositionStructureReview } from "../portfolio/paper-profit-management.js";
 
 const price = (amount: Decimal) => amount.toDecimalPlaces(12).toFixed();
 type FuturesCosts = { fee: BinanceFuturesFee | null; fundingInterval?: number };
@@ -46,8 +49,10 @@ export function explainSetup(signal: ResearchSignal, frame: StrategyFrame | null
     resistance: frame?.rangeHigh.toFixed() ?? null, higherTimeframe: frame?.higher ?? "unavailable", structure: [...structure, ...futuresContext],
     scenarios: sides.map((side) => {
       const selected = signal.decision === "conditional" && signal.side === side;
+      const surge = signal.strategyId === MOMENTUM_SURGE_STRATEGY ? (side === "BUY" || side === "LONG" ? frame?.surge?.long : frame?.surge?.short) : undefined;
       return { side, state: selected ? side === "SELL" ? "inventory-only" : "conditional" : "wait",
-        reason: selected || signal.decision === "abstain" ? unmet : "Current rule evidence does not support this direction." };
+        reason: !selected && surge?.threshold === null ? surge.reason : selected || signal.decision === "abstain" ? unmet :
+          "Current rule evidence does not support this direction." };
     }), economics: scenarioEconomics(signal, detail, instrument, futuresCosts) };
 }
 
@@ -107,8 +112,31 @@ function scenarioEconomics(signal: ResearchSignal, detail: MarketIntelligence,
   };
 }
 
+export function reviewPositionStructure(position: TerminalPosition, frame: StrategyFrame | undefined, context: readonly PriceActionEvidence[],
+  tick: string | null, initialStop: string, at: number): PositionStructureReview {
+  const fresh = (item: PriceActionEvidence) => item.confirmedAt === marketCandleStart(at, item.interval);
+  const primary = context.find((item) => item.interval === frame?.interval && fresh(item));
+  const higher = context.filter((item) => (item.interval === "1h" || item.interval === "4h") && item.interval !== frame?.interval && fresh(item));
+  if (!position.paper || position.freshness !== "fresh" || !frame || frame.id !== position.instrumentId || frame.at > at || frame.validUntil <= at ||
+      !primary || primary.confirmedAt !== frame.confirmedAt || !higher.length) {
+    return { key: "unavailable", reason: "Fresh closed-candle multi-timeframe evidence is unavailable.", exit: false, trail: null, evidence: null };
+  }
+  const favorable = position.side === "LONG" ? "bullish" : "bearish";
+  const opposing = position.side === "LONG" ? "bearish" : "bullish";
+  const event = primary.breakout;
+  const exit = !!event && event.confirmedAt > position.paper.enteredAt && event.confirmedAt <= at &&
+    event.direction === opposing && primary.direction === opposing && higher.some((item) => item.direction === opposing);
+  const aligned = primary.direction === favorable && higher.some((item) => item.direction === favorable);
+  const guidance = aligned && !exit ? reviewProtection(position, frame, tick, at, initialStop) : undefined;
+  return { key: [primary.confirmedAt, ...higher.flatMap(({ interval, confirmedAt, direction }) => [interval, confirmedAt, direction]), exit].join(":"),
+    reason: exit ? "An opposing BOS or CHOCH after entry is confirmed by higher-timeframe structure." : aligned ?
+      "Confirmed structure supports continuation within existing protection." : "Structure gives no confirmed continuation adjustment or exit.",
+    exit, trail: guidance?.stop ?? null, evidence: { primary, higher, atrBps: frame.atrBps, confirmedAt: frame.confirmedAt,
+      frameObservedAt: frame.at, validUntil: frame.validUntil, strategy: position.paper.strategy } };
+}
+
 export function reviewProtection(position: TerminalPosition, frame: StrategyFrame | null, tick: string | null,
-  now: number): TerminalPosition["researchGuidance"] {
+  now: number, initialStop = position.stopLoss): TerminalPosition["researchGuidance"] {
   if (!position.paper || position.paper.state !== "open" || position.freshness !== "fresh" || !frame ||
       frame.id !== position.instrumentId || frame.at > now || frame.validUntil <= now ||
       !tick || !position.stopLoss || !position.takeProfit || !position.mark) return undefined;
@@ -116,7 +144,7 @@ export function reviewProtection(position: TerminalPosition, frame: StrategyFram
   const entry = new Decimal(position.entry), stop = new Decimal(position.stopLoss), target = new Decimal(position.takeProfit);
   const mark = new Decimal(position.mark), executable = sign === 1 ? frame.book.bid : frame.book.ask;
   const buffer = frame.price.mul(frame.atrBps).div(20_000);
-  const initialRisk = entry.minus(stop).mul(sign);
+  const initialRisk = entry.minus(initialStop).mul(sign);
   const sameDirection = sign === 1 ? frame.slope.gt(0) : frame.slope.lt(0);
   const result = { stop: null, target: null, expiresAt: frame.validUntil };
   if (mark.minus(stop).mul(sign).lte(0) || executable.minus(stop).mul(sign).lte(0) || target.minus(mark).mul(sign).lte(0)) {

@@ -126,6 +126,7 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
     continuousEligible?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["continuousEligible"];
     onMarketUnavailable?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["onMarketUnavailable"];
     trailingStop?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["trailingStop"];
+    positionStructure?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["positionStructure"];
     integratedResearch?: Pick<NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>, "symbol" | "signal">;
     continuousResearch?: { select: (symbols: readonly string[], at: number) => readonly string[];
       signal: NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>["signal"] };

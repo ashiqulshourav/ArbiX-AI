@@ -1,5 +1,9 @@
 # Feature registry
 
+**Momentum Surge and paper entry pause.** Development adds a research-only 1m/5m/15m surge and high-volume breakout detector with configurable thresholds and confirmation-time replay. The shared Spot and Futures entry pause preserves position management, timers and recovery. Offline fixtures verify both capabilities. Market acceptance and standalone publication remain separate. [Evidence](TESTING_AND_ACCEPTANCE.md#momentum-surge-and-paper-entry-pause)
+
+**Continuous guarded paper duration and concurrent positions.** Standalone rc.11 removes the default 60-minute cap, preserves editable saved caps and retains position subscriptions during idle Spot rotation. Futures interleaves protection and candidate sampling. Packaged browser and concurrent execution fixtures passed. Active market verification remains pending. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc11-duration-controls-and-concurrent-execution)
+
 **Spot Production integration.** Source staged under the build lock. The deadline-free candidate cycle shares reviewed Spot research and the native reservation and OCO contract. It adds distinct Spot account reconciliation, ownership and order checks and aggregate capital and concentration admission. The server and standalone remain paper-only. Futures keeps its independent analysis, including fresh mark–index basis from the existing premium index sample. [Current acceptance](TESTING_AND_ACCEPTANCE.md#spot-production-source-preparation-and-product-isolation)
 
 **Operator time.** Development bundle `build-R9kHuC` passed Chromium verification with persistent Dhaka, system local and UTC display preferences. Offline ledger tests verify daily and monthly receipt projections in the selected reporting calendar. Financial risk keeps UTC boundaries. [Verification](TESTING_AND_ACCEPTANCE.md#spot-testnet-inventory-parsing-and-operator-time)
@@ -15,6 +19,8 @@
 **Continuous Production controls and native protection.** The fixture execution contract covers durable reservations, verified exchange identities, startup reconciliation and protected shutdown. The isolated Spot Testnet scenario has its own acceptance record. Live activation, reviewed account and release integration and protected multi-position Production operation remain pending. [Production runbook](PRODUCTION_RELEASE_RUNBOOK.md#continuous-production-and-native-protection)
 
 **Trading Decision Timeline.** Standalone rc.10 packages durable UUIDs, confirmation-time entry evidence, exit attribution and strategy settlement metrics. Shadow and replay session identities remain separately recorded. The browser and ledger readback passed on isolated copies. [Package verification](TESTING_AND_ACCEPTANCE.md#standalone-rc10-timeline-and-history) · [Historical rc.8 verification](TESTING_AND_ACCEPTANCE.md#rc8-packaged-timeline-and-recovery-verification)
+
+**Advanced profit management.** Development-only changes for new continuous guarded Spot and Futures positions have offline evidence for a single legal partial take-profit, fee-aware breakeven, monotonic structure trailing, corroborated structural exits and durable per-position audit records. Native replacement remains blocked pending an accepted protection handoff. [Evidence](TESTING_AND_ACCEPTANCE.md#advanced-paper-position-management)
 
 **Monitoring-only reconnect.** rc.7 verifies a separate, entry-blocked protection mode after reopening with retained exposure. Durable protections and pending exits remain in force. Operator drain requires confirmation. Performance groups actual closed paper positions by exit cause, with legacy unknown reasons kept distinct. [Evidence](TESTING_AND_ACCEPTANCE.md#rc7-non-liquidating-connectivity-recovery)
 

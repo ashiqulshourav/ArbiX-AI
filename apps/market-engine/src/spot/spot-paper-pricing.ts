@@ -5,6 +5,7 @@ import type { SpotMarket } from "../market/market-discovery.js";
 import { validateMarketOrderRules } from "../market/trading-rules.js";
 import { sharedQuantityGrid } from "../market/quantity-grid.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
+import { profitStress } from "../portfolio/paper-profit-management.js";
 
 export const minimumSpotNet = new Decimal("0.01");
 export const maximumSpotEntryLoss = new Decimal("0.30");
@@ -67,6 +68,23 @@ export function priceSpotFill(side: "buy" | "sell", market: SpotMarket, model: E
 
 type SpotFillQuote = NonNullable<ReturnType<typeof priceSpotFill>>;
 const proceeds = (leg: SpotFillQuote) => leg.notional.minus(leg.fee.asset === "USDT" ? leg.fee.amount : "0");
+
+export function spotProfitProtection(market: SpotMarket, fee: ExchangeFee, inventory: Decimal, basis: Decimal,
+  stop: string, remainingIsDust: (remainder: Decimal, step: Decimal) => boolean) {
+  const grid = sharedQuantityGrid([market]);
+  if (!grid) return null;
+  const tick = new Decimal(market.priceTickSize!);
+  const stressed = new Decimal(stop).mul(new Decimal(1).minus(profitStress)).div(tick).floor().mul(tick);
+  if (stressed.lte(0)) return null;
+  const exit = priceSpotFill("sell", market, fee, [{ price: stressed.toFixed(), quantity: inventory.toFixed() }], inventory);
+  if (!exit || exit.partial || !inventory.eq(exit.input) && !remainingIsDust(inventory.minus(exit.input), grid.step)) return null;
+  const quoteFee = exit.fee.asset === market.quoteAsset;
+  const rate = quoteFee ? new Decimal(paperTakerRate(fee, "sell")) : new Decimal(0);
+  const rounding = rate.gt(0) ? new Decimal(10).pow(-(fee.paperSellFeeDecimals ?? fee.paperFeeDecimals ?? 18)) : new Decimal(0);
+  // A sub-lot residual realizes zero. Recover its remaining cost basis from the executable sell lot.
+  const breakeven = basis.plus(rounding).div(exit.quantity.mul(new Decimal(1).minus(rate))).plus(tick);
+  return { breakeven, stressedNet: proceeds(exit).minus(basis) };
+}
 
 export function* smallerSpotQuantities(quantity: Decimal, grid: NonNullable<ReturnType<typeof sharedQuantityGrid>>) {
   const lots = quantity.div(grid.step);

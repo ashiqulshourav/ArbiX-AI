@@ -4,7 +4,7 @@ import { assertTerminalProductEnvironment, binanceAccountReadAllowed, continuous
 import { PaperSession } from "./paper-session.js";
 import { minimumPaperMemoryBytes, paperHostGate } from "./host-resource-gate.js";
 import { guardedIntegratedProfile } from "../research/guarded-integrated-profile.js";
-import { continuousResearchProfile } from "../research/continuous-research-profile.js";
+import { continuousResearchProfile, standaloneResearchSessionDefaults } from "../research/continuous-research-profile.js";
 import { join, resolve } from "node:path";
 
 function product() {
@@ -111,6 +111,47 @@ it("enforces a combined default ten-position limit and sequential cooldown from 
     session.entryCommitted();
     expect(session.admitEntry(Date.now())).toMatch(/cooldown/);
   } finally { await session.halt(false); }
+});
+
+it("pauses entry admission through the same-origin API while screening and position recovery continue", async () => {
+  const spot = Object.assign(product(), { resyncMarket: vi.fn(), protectingOpenPositions: () => spot.status.openPositions > 0 });
+  const futures = Object.assign(product(), { protectingOpenPositions: () => futures.status.openPositions > 0 });
+  const screen = vi.fn(async () => {});
+  const session = new PaperSession(spot, futures, () => null, screen);
+  const app = buildApiApp(undefined, undefined, undefined, undefined, undefined, undefined, session);
+  const headers = { host: "127.0.0.1:5173", origin: "http://127.0.0.1:5173", "content-type": "application/json" };
+  const post = (action: string, origin = headers.origin) => app.inject({ method: "POST", url: `/terminal/session/${action}`,
+    headers: { ...headers, origin }, payload: {} });
+  try {
+    expect((await post("pause-entries")).statusCode).toBe(409);
+    spot.ready(); futures.ready();
+    session.start({ durationMinutes: 1 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const { endsAt } = session.snapshot();
+    spot.open(1); futures.open(1);
+    expect((await post("pause-entries", "http://localhost:5174")).statusCode).toBe(403);
+    expect((await post("pause-entries")).json()).toMatchObject({ state: "RUNNING", openPositions: 2, entriesPaused: true, endsAt });
+    expect((await post("pause-entries")).statusCode).toBe(200);
+    expect(session.admitEntry(Date.now())).toMatch(/paused/);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(screen).toHaveBeenCalled();
+    expect(spot.resyncMarket).toHaveBeenCalled();
+    expect(spot.stop).not.toHaveBeenCalled();
+    expect(futures.stop).not.toHaveBeenCalled();
+    expect(spot.sessionDrain).not.toHaveBeenCalled();
+    expect(futures.sessionDrain).not.toHaveBeenCalled();
+    futures.ready(false);
+    expect((await post("resume-entries")).statusCode).toBe(409);
+    expect(session.snapshot().entriesPaused).toBe(true);
+    futures.ready();
+    expect(session.admitEntry(Date.now())).toMatch(/paused/);
+    expect((await post("resume-entries")).json()).toMatchObject({ entriesPaused: false, openPositions: 2, endsAt });
+    expect(session.admitEntry(Date.now())).toBeNull();
+    session.setEntriesPaused(true);
+    vi.setSystemTime(endsAt!);
+    expect(session.admitEntry(Date.now())).toMatch(/duration/);
+    expect(session.snapshot()).toMatchObject({ state: "DRAINING", entriesPaused: false });
+  } finally { await session.halt(false); await app.close(); }
 });
 
 it("keeps reopened monitoring entry-blocked and requires explicit confirmation before either operator drain", async () => {
@@ -336,6 +377,25 @@ it("keeps standalone research at the saved 60-minute and five-entry caps while F
   expect(session.snapshot()).toMatchObject({ state: "DRAINING", entries: 5 });
   await vi.advanceTimersByTimeAsync(1000);
   expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+});
+
+it.each([30, 60, 120, null])("allows standalone guarded duration %s with the default five-entry cap", async (minutes) => {
+  const spot = product();
+  spot.ready();
+  const session = new PaperSession(spot, undefined, () => null, async () => {}, Date.now, undefined,
+    { limits: () => standaloneResearchSessionDefaults, risk: () => null }, undefined,
+    { experimental: true, refresh: async () => {}, select: () => ({ spot: true, futures: false }) });
+  try {
+    session.start({ durationMinutes: minutes });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const status = session.snapshot();
+    expect(status).toMatchObject({ state: "RUNNING", maxTrades: 5, liveEnabled: false });
+    expect(status.endsAt).toBe(minutes === null ? null : status.startedAt! + minutes * 60_000);
+    if (minutes === null) {
+      vi.setSystemTime(Date.now() + 121 * 60_000);
+      expect(session.admitEntry(Date.now())).toBeNull();
+    }
+  } finally { await session.halt(false); }
 });
 
 it("isolates the integrated profile and refuses mixed modes before opening any ledger", () => {

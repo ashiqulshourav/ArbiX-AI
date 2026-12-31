@@ -542,6 +542,8 @@ function decodeResearchRun(value: unknown): ResearchRun {
     interval: requireOneOf(row.interval, TERMINAL_INTERVALS, "replay interval"), source: requireOneOf(row.source, ["recorded", "fixture"] as const, "dataset provenance"),
     strategyId: requireOneOf(row.strategyId, RESEARCH_STRATEGIES, "strategy"), version: requireString(row.version, "strategy version"),
     datasetId: requireNonEmptyString(row.datasetId, "dataset ID"), fingerprint: requireNonEmptyString(row.fingerprint, "dataset fingerprint"),
+    ...(row.surgeThresholdsPercent !== undefined && { surgeThresholdsPercent: researchList(row.surgeThresholdsPercent, 8)
+      .map((item) => requireFiniteNumber(item, "surge percentage")) }),
     ...(row.futuresFee !== undefined && { futuresFee: decodeFuturesFee(row.futuresFee) }),
     newsFingerprint: requireNonEmptyString(row.newsFingerprint, "news fingerprint"), capital: requireNonNegativeNumericString(row.capital, "replay capital"),
     trainPercent: requireCount(row.trainPercent, "training percentage"),
@@ -607,12 +609,13 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
   const news = requireRecord(row.news, "news");
   const screen = allowNull(row.screen, requireRecord, "market screen");
   return { interactive: requireBoolean(row.interactive, "research controls"),
-    strategies: researchList(row.strategies, 6).map((item) => {
+    strategies: researchList(row.strategies, RESEARCH_STRATEGIES.length).map((item) => {
       const candidate = requireRecord(item, "strategy definition");
       return { id: requireOneOf(candidate.id, RESEARCH_STRATEGIES, "strategy"), version: requireString(candidate.version, "version"),
         label: requireString(candidate.label, "strategy name"), entryRule: requireString(candidate.entryRule, "entry rule"),
         continuationRule: requireString(candidate.continuationRule, "continuation rule"), stopBps: requireCount(candidate.stopBps, "stop distance"),
-        targetBps: requireCount(candidate.targetBps, "target distance"), maxBars: requireCount(candidate.maxBars, "holding limit") };
+        targetBps: requireCount(candidate.targetBps, "target distance"), maxBars: requireCount(candidate.maxBars, "holding limit"),
+        ...(candidate.researchOnly !== undefined && { researchOnly: requireBoolean(candidate.researchOnly, "research-only strategy") }) };
     }),
     news: { sources: researchList(news.sources, 32).map((item) => {
       const source = requireRecord(item, "news source");
@@ -624,7 +627,7 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
     }), events: researchList(news.events, 25).map(decodeNewsEvent) },
     screen: screen && { eligible: requireCount(screen.eligible, "eligible instruments"), checked: requireCount(screen.checked, "checked instruments"),
       detailed: requireCount(screen.detailed, "detailed instruments"), asOf: requireTimestamp(screen.asOf, "screen time"),
-      signals: researchList(screen.signals, 36).map(decodeResearchSignal) },
+      signals: researchList(screen.signals, 6 * RESEARCH_STRATEGIES.length).map(decodeResearchSignal) },
     run: allowNull(row.run, decodeResearchRun, "replay run"), comparisons: researchList(row.comparisons, 12).map(decodeResearchRun),
     ...(row.validation !== undefined && { validation: decodeValidation(row.validation) }),
     ...(row.shadow !== undefined && { shadow: decodeShadow(row.shadow) }),
@@ -761,7 +764,7 @@ export function loadMarketIntelligence(id: RegimeFrame["id"], interval: Terminal
         nextFundingAt: requireTimestamp(derivatives.nextFundingAt, "next funding time"),
         openInterest: requireNonNegativeNumericString(derivatives.openInterest, "open interest"),
         observedAt: requireTimestamp(derivatives.observedAt, "Futures observation time") } }),
-      ...(row.strategySignals === undefined ? {} : { strategySignals: researchList(row.strategySignals, 6).map(decodeResearchSignal) }),
+      ...(row.strategySignals === undefined ? {} : { strategySignals: researchList(row.strategySignals, RESEARCH_STRATEGIES.length).map(decodeResearchSignal) }),
     };
   }, signal);
 }
@@ -865,6 +868,7 @@ function decodeTradingSession(value: unknown): TradingSessionView {
     ...(settled && { settled: { completed: requireCount(settled.completed, "session closes"), wins: requireCount(settled.wins, "session wins"),
       losses: requireCount(settled.losses, "session losses"), net: requireNumericString(settled.net, "session settled net") } }),
     entries: requireCount(session.entries, "filled entries"), openPositions: requireCount(session.openPositions, "open positions"),
+    ...(session.entriesPaused !== undefined && { entriesPaused: requireBoolean(session.entriesPaused, "entry pause") }),
     startedAt: allowNull(session.startedAt, requireTimestamp, "session start"), endsAt: allowNull(session.endsAt, requireTimestamp, "session deadline"),
     ...(session.entryCutoffAt !== undefined && { entryCutoffAt: requireTimestamp(session.entryCutoffAt, "entry cutoff") }),
     ...(session.managementEndsAt !== undefined && { managementEndsAt: requireTimestamp(session.managementEndsAt, "position management deadline") }),
@@ -1304,7 +1308,7 @@ export async function postSpotPaperControl(action: "start" | "stop" | "emergency
   window.dispatchEvent(new Event(paperControlChanged));
 }
 
-export async function postTradingSession(action: "start" | "stop" | "emergency-stop" | "monitor" | "recover" | "reset",
+export async function postTradingSession(action: "start" | "pause-entries" | "resume-entries" | "stop" | "emergency-stop" | "monitor" | "recover" | "reset",
   options?: { durationMinutes?: number; maxTrades?: number; managementMinutes?: number; confirmExit?: true }): Promise<TradingSessionView> {
   const response = await fetch(`${API_BASE}/terminal/session/${action}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options ?? {}),

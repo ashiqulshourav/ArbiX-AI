@@ -1,7 +1,9 @@
 import type { BinanceInstrumentId } from "./binance-catalogue.js";
 import type { BinanceFuturesFee, TerminalInterval } from "./terminal.js";
 
-export const RESEARCH_STRATEGIES = ["trend-following", "mean-reversion", "breakout", "momentum", "volatility", "smc"] as const;
+export const GUARDED_RESEARCH_STRATEGIES = ["trend-following", "mean-reversion", "breakout", "momentum", "volatility", "smc"] as const;
+export const MOMENTUM_SURGE_STRATEGY = "momentum-surge";
+export const RESEARCH_STRATEGIES = [...GUARDED_RESEARCH_STRATEGIES, MOMENTUM_SURGE_STRATEGY] as const;
 export type ResearchStrategyId = typeof RESEARCH_STRATEGIES[number];
 export type ResearchSide = "BUY" | "SELL" | "LONG" | "SHORT";
 export const TRADING_DECISION_KINDS = ["screen", "shortlist", "strategy", "news", "admission", "continuation", "entry", "exit", "funding", "connectivity", "session"] as const;
@@ -45,6 +47,7 @@ export interface ResearchStrategy {
   stopBps: number;
   targetBps: number;
   maxBars: number;
+  researchOnly?: boolean;
 }
 
 export interface ResearchSignal {
@@ -150,6 +153,7 @@ export interface ResearchRun {
   datasetId: string;
   fingerprint: string;
   newsFingerprint: string;
+  surgeThresholdsPercent?: readonly number[];
   futuresFee?: BinanceFuturesFee;
   capital: string;
   trainPercent: number;

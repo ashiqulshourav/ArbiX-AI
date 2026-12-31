@@ -4,6 +4,37 @@
 
 ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Run one launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers, manual Start and the combined USD 50 ceiling. The standalone release offers an explicitly selected guarded research profile alongside ordinary paper operation. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
 
+## Momentum Surge research and entry pause
+
+Development registers **Momentum Surge & High-Volume Breakout v1** in Markets, Strategies and Backtesting. It measures rolling 1m, 5m and 15m moves from 45 contiguous closed 1m candles and checks only same-product, post-confirmation executable depth. The version 1 research manifest accepts `surgeThresholdsPercent`, with `[10, 20, 30]` by default and higher custom tiers. Wick-only spikes, exhaustion, weak volume or turnover, thin depth, wide spreads, adverse imbalance and excessive slippage cause abstention. Spot downside is inventory-only and Futures LONG and SHORT use independent evidence. The new rule is observation and replay only, outside guarded and approved paper admission. The six existing strategies, shadow cohort and historical validation results retain their existing scope.
+
+On the updated Development Home page, **Pause New Entries** closes the shared Spot and Futures admission gate for the current session. Public refresh, screening, SL/TP, recovery and the original session limits continue. **Resume New Entries** requires the current market and risk checks again. **Stop & Drain** is the separately confirmed settlement action. rc.11 retains its original controls and was outside this work. No build or market session ran. A future Development launch needs the matching dashboard bundle. [Research settings](RESEARCH_WORKSPACE.md#momentum-surge-research) · [Verification](TESTING_AND_ACCEPTANCE.md#momentum-surge-and-paper-entry-pause)
+
+## Advanced paper position management
+
+Development adds independent profit management for newly opened continuous guarded research positions on Spot and USDⓈ-M Futures. The first optional reduction uses fresh executable depth at one original stop-risk unit of favorable movement and caps the debit at half the original position. The remainder keeps its existing TP and hard-stop workflow. An adjusted stop can recover modeled remaining costs or follow confirmed structure, and may only tighten. Structural invalidation requires a confirmed post-entry BOS or CHOCH in the opposite direction and supporting 1h or 4h context. Existing SL/TP, holding limits, risk guards and recovery retain priority.
+
+Each product ledger persists the initial stop and size, the single partial reduction, stop adjustments and changed structure decisions. Legacy positions without an initial management record retain their prior workflow. During stale or disconnected protection, optional reductions and adjustments wait for fresh evidence. Existing hard protection and reduce-only recovery remain available. Native replacement is blocked until there is a verified Binance handoff that preserves protection for the reconciled quantity. Live trading stays locked.
+
+Development fixtures passed. The running standalone rc.11 release, processes and state were outside this work. No release was built. Review the changes on isolated Development ledgers before any later release or market validation. Spot schema version 5 and Futures version 2 add an audit table. Use a matching pre-upgrade backup for any rollback to an earlier engine. [Verification](TESTING_AND_ACCEPTANCE.md#advanced-paper-position-management)
+
+## Continuous guarded paper duration and positions
+
+**rc.10 diagnosis.** The packaged profile supplied an implicit 60-minute cap. Spot refused scope changes with open inventory, the detailed scanner always selected a held position, and the continuous Futures sampler skipped entry candidates while a contract was open. Those restrictions acted outside the shared entry cooldown and the combined position gate.
+
+**Available in standalone rc.11.** Guarded research offers 30, 60 or 120 minutes, or Manual Stop when no duration cap is saved. Edit or clear the cap under **Settings → Session duration limit · minutes** while stopped, flat and reconciled. The default five-entry limit remains. One detailed scan per tick alternates held positions with enrolled and broad candidates. Spot retains every held book while replacing idle subscriptions, with at most two idle candidates and ten Spot books total. Futures can sample a new contract between protection reads when freshness permits. Each entry still uses the synchronous paper ledger transaction, fresh balance and aggregate risk checks, the saved cooldown and the lower of the configured position limit or ten.
+
+**Release verified.** Reused dashboard `build-1ePJb1`. `-Verify` passed all 1,439 manifest entries and native SQLite. Chromium verified the duration choices, saving a 60-minute cap and clearing it. Audit readback confirmed that only the duration cap changed. The packaged fixture held two Spot and two Futures positions in one session under the shared cooldown and capital guards. An independent Spot stop settled only that position, and a reopen preserved the other three positions and both recovery latches. Manifest SHA-256 is `10c53ca0e9e986d867f8d6d362d899c71b15523e23e8784e22be436b00db21ae`. The operator's ledgers, configuration and backups were left untouched. Live trading remains locked. No operator session or exchange request ran. [Release evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc11-duration-controls-and-concurrent-execution)
+
+After safely closing the current launcher and verifying a backup, launch the new version from Windows PowerShell. Keep rc.10 and its state backup available for rollback. If the existing ledger opens in **RECOVERY REQUIRED** with exposure, use **Reconnect & Resume Monitoring** to retain its managed protection. Start a new session only after the existing recovery checks permit it.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\lightweight-paper-20261230\standalone\releases\0.1.0-rc.11'
+.\Start-Arbix.ps1 -ContinuousGuardedResearch
+```
+
+[Home](http://127.0.0.1:5173/) · [Settings](http://127.0.0.1:5173/settings) · [Backup and rollback](PRODUCTION_RELEASE_RUNBOOK.md#backup-update-and-rollback)
+
 ## Trading Decision Timeline and held-out snapshot
 
 **Standalone rc.10 verified.** Release `0.1.0-rc.10` is published beside rc.9 in `tmp/lightweight-paper-20261230/standalone/releases/`. The standalone verifier passed all 1,439 manifest files and native SQLite. The release contains dashboard `build-1ePJb1`. Its Manifest SHA-256 is `59366d8c859369c54c8518c1efc58d15f38092b0bc8cc3e23f94a00e6635ff05`. The copied-ledger check preserved 12 fills, 10 admission records and six historical closed positions. Distinct test UUIDs persisted on reopen. Isolated Chromium rendered the Timeline, strategy settlements, Dhaka AM/PM, raw UTC and the saved UTC display override. The existing listener on port 5173 and the original research writers were left alone. No market session, order or operator-state migration ran. [Acceptance](TESTING_AND_ACCEPTANCE.md#standalone-rc10-timeline-and-history)

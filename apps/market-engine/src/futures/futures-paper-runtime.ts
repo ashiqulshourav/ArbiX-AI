@@ -12,6 +12,7 @@ import { futuresTakerFee, usableFuturesFee, type FuturesFeeResolver } from "../c
 import { FuturesPublicError, futuresDiagnostic } from "../market/futures-public-data.js";
 import { closePnl, futuresFill, liquidationPrice, paperAmount, positionCollateral, sideSign,
   type FundingReceipt, type FuturesMarket, type FuturesMarketTerms, type FuturesPlan, type FuturesPosition, type FuturesTerms } from "./futures-paper-model.js";
+import { partialProfitReason, profitSlice, profitStop, profitStress, structuralExitReason } from "../portfolio/paper-profit-management.js";
 
 export const futuresMarketAge = 5_000;
 const observationRecoveryMs = 15_000;
@@ -41,6 +42,7 @@ interface Options {
   guardedResearch?: { symbol?: string; symbols?: (now: number) => readonly string[]; maxFundingRate: string; signal: (symbol: string, now: number) =>
     import("@arbix/shared-types").ResearchSignal | undefined };
   trailingStop?: (position: TerminalPosition, now: number) => string | null;
+  positionStructure?: ResearchWorkspace["positionStructure"];
   policy: FuturesRiskPolicy;
   capacity: () => boolean;
   portfolio: () => PaperPeerRisk & { drawdown: string | null };
@@ -202,9 +204,8 @@ export class FuturesPaperRuntime {
       (this.quotes.get(next.symbol)?.market.observedAt ?? 0) < (this.quotes.get(prior.symbol)?.market.observedAt ?? 0) ? next : prior, undefined);
     const observation = this.options.observation;
     const singleScope = observation?.symbol;
-    const guarded = !this.managing && (!open.length || !this.options.guardedResearch?.symbols) ? this.guardedSymbols(nowAtSelection) : [];
-    const candidates = this.mode === "running" && !this.managing && !this.draining && (!this.options.continuousEligible || !open.length) ? singleScope ? [singleScope] :
-      this.options.guardedResearch ? guarded.slice(0, 1) : [...this.plans.values()].filter((plan) =>
+    const candidates = this.mode === "running" && !this.managing && !this.draining ? singleScope ? [singleScope] :
+      this.options.guardedResearch ? this.guardedSymbols(nowAtSelection).filter((symbol) => !watched.has(symbol)).slice(0, 1) : [...this.plans.values()].filter((plan) =>
       !watched.has(plan.symbol) && (!this.options.sessionEntry || !this.options.automation || this.reviewed(plan, nowAtSelection)) &&
       (!this.options.continuousEligible || this.options.continuousEligible(plan.symbol, nowAtSelection)))
       .map((plan) => plan.symbol) : [];
@@ -268,9 +269,9 @@ export class FuturesPaperRuntime {
         }
       }
       this.quotes.set(symbol, { market, marks });
-      if (this.options.continuousEligible && this.quotes.size > 8) {
+      if (this.options.continuousEligible && this.quotes.size > Math.max(8, watched.size + 1)) {
         for (const cached of this.quotes.keys()) {
-          if (cached !== symbol && !watched.has(cached)) { this.quotes.delete(cached); break; }
+          if (cached !== symbol && !watched.has(cached)) { this.quotes.delete(cached); this.reasons.delete(cached); break; }
         }
       }
       this.issue = null;
@@ -467,6 +468,8 @@ export class FuturesPaperRuntime {
       initialMargin: decision.audit.initialMargin, exitReserve: reserve.toFixed(), terms, decision, fees: fee.toFixed(),
       funding: "0", realized: fee.neg().toFixed(), enteredAt: submittedAt, expiresAt: submittedAt + plan.maxHoldingMs,
       closedAt: null, nextFundingAt: market.nextFundingAt, exitReason: null, ...(plan.research && { research: plan.research }),
+      ...(this.options.positionStructure && plan.research && timeframe && { profit: { initialStop: plan.stop,
+        initialQuantity: fill.quantity.toFixed(), entryFee: fee.toFixed() } }),
       ...(timeframe && { researchInterval: timeframe }), ...(entryAudit && { entryAudit }) }, fill, fee,
     plan.research || sessionId ? JSON.stringify({ depthAt: market.observedAt, revision: market.revision, mark: market.mark, limit: plan.entry, levels,
       decisionSession: this.options.decisionSession?.(), decisionSessionId: sessionId, timeframe,
@@ -475,7 +478,8 @@ export class FuturesPaperRuntime {
     deny(fill.quantity.lt(requested) ? "Partial IOC filled. The remainder was canceled." : "Paper entry settled.");
   }
 
-  private manage(position: FuturesPosition, market: FuturesMarket, terms: Pick<FuturesMarketTerms, "tick" | "step" | "maxQuantity" | "minQuantity">, now: number) {
+  private manage(position: FuturesPosition, market: FuturesMarket, terms: Pick<FuturesMarketTerms,
+    "tick" | "step" | "maxQuantity" | "minQuantity" | "minNotional">, now: number) {
     const mark = paperAmount(market.mark);
     const quantity = paperAmount(position.quantity);
     const sign = sideSign(position.side);
@@ -484,15 +488,25 @@ export class FuturesPaperRuntime {
       .lte(mark.mul(quantity).mul(paperAmount(position.terms.maintenance).plus(position.terms.fee)));
     const drawdown = this.options.portfolio().drawdown;
     const deadline = this.draining === "management deadline";
-    const reason = liquidation ? "isolated liquidation" : position.exitReason ??
+    let reason = liquidation ? "isolated liquidation" : position.exitReason ??
       (this.mode === "recovering" ? "operator recovery" : deadline ? undefined : this.draining) ?? (drawdown !== null && paperAmount(drawdown).gte(this.options.policy.drawdownLimit)
         ? "portfolio maximum loss" : mark.minus(position.stop).mul(sign).lte(0) ? "hard stop-loss"
-        : mark.minus(position.takeProfit).mul(sign).gte(0) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" :
-          this.mode === "running" && position.strategy.startsWith("research:") && this.options.researchDecision?.(position.strategy.slice(9),
-            position.instrumentId, position.side, now, true) === "exit" ? "research strategy invalidated" : deadline ? this.draining! : null);
+        : mark.minus(position.takeProfit).mul(sign).gte(0) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" : null);
+    const profitReady = !reason && position.profit && !this.draining && this.mode === "running" && this.fresh(market, now) &&
+      now < position.nextFundingAt && position.nextFundingAt === market.nextFundingAt && terms.step === position.terms.step;
+    const review = profitReady && position.researchInterval &&
+      this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit!.initialStop, now);
+    if (review) {
+      position = this.ledger.reviewStructure(position, review, now);
+      if (review.exit) reason = structuralExitReason;
+    }
+    if (!reason && this.mode === "running" && position.strategy.startsWith("research:") && this.options.researchDecision?.(position.strategy.slice(9),
+      position.instrumentId, position.side, now, true) === "exit") reason = "research strategy invalidated";
+    if (!reason && deadline) reason = this.draining!;
     if (!reason) {
       if (position.nextFundingAt !== market.nextFundingAt) this.issue = "Futures funding schedule differs from the durable position.";
-      else if (position.research && this.mode === "running" && !this.draining && this.options.trailingStop) {
+      else if (profitReady) this.manageProfit(position, market, terms, now, review ? review.trail : null);
+      else if (!position.profit && position.research && this.mode === "running" && !this.draining && this.options.trailingStop) {
         const stop = this.options.trailingStop(this.value(position, now), now);
         const executable = paperAmount((sign === 1 ? market.bids : market.asks)[0]?.price);
         if (stop && paperAmount(stop).mod(terms.tick).isZero() && mark.minus(stop).mul(sign).gt(0) &&
@@ -523,6 +537,48 @@ export class FuturesPaperRuntime {
         levels: sign === 1 ? market.bids : market.asks, decisionSession: this.options.decisionSession?.(),
         decisionSessionId: this.options.decisionSessionId?.(), timeframe: position.researchInterval ??
           (position.research ? this.options.guardedResearch?.symbols ? "15m" : "1m" : undefined) }) : undefined);
+  }
+
+  private manageProfit(position: FuturesPosition, market: FuturesMarket, terms: Pick<FuturesMarketTerms,
+    "tick" | "step" | "maxQuantity" | "minQuantity" | "minNotional">, now: number, trail: string | null) {
+    const profit = position.profit!;
+    const sign = sideSign(position.side);
+    const quantity = paperAmount(position.quantity);
+    const mark = paperAmount(market.mark);
+    const levels = sign === 1 ? market.bids : market.asks;
+    if (!levels[0] || !quantity.mod(terms.step).isZero()) return;
+    const executable = paperAmount(levels[0].price);
+    const legal = (qty: Decimal, price: Decimal) => qty.gte(terms.minQuantity) && qty.lte(terms.maxQuantity) &&
+      qty.mod(terms.step).isZero() && qty.mul(price).gte(terms.minNotional);
+    const slice = profitSlice(position.entry, position.takeProfit, profit, sign, terms.tick, terms.step);
+    const rate = paperAmount(position.terms.fee);
+    const allocatedCosts = paperAmount(profit.entryFee).div(profit.initialQuantity).plus(Decimal.max(0, paperAmount(position.funding).neg()).div(quantity));
+    if (slice && mark.minus(slice.trigger).mul(sign).gte(0) && !this.ledger.reduced(position.id, market.revision)) {
+      const fill = futuresFill(levels, sign === 1 ? "sell" : "buy", Decimal.min(slice.quantity, terms.maxQuantity), terms.step, slice.trigger);
+      const stressed = paperAmount(position.stop).mul(new Decimal(1).minus(profitStress.mul(sign)));
+      if (fill && legal(fill.quantity, Decimal.min(fill.price, mark)) && legal(quantity.minus(fill.quantity), Decimal.min(executable, stressed))) {
+        const net = closePnl(position.side, position.entry, fill.price, fill.quantity).toDecimalPlaces(12, Decimal.ROUND_DOWN)
+          .minus(futuresTakerFee(fill.notional, rate)).minus(allocatedCosts.mul(fill.quantity));
+        if (net.gt(0)) {
+          this.ledger.reduce(position.id, fill, now, market.revision, false, JSON.stringify({ reason: partialProfitReason,
+            depthAt: market.observedAt, revision: market.revision, mark: market.mark, levels,
+            decisionSession: this.options.decisionSession?.(), decisionSessionId: this.options.decisionSessionId?.(),
+            timeframe: position.researchInterval }), { at: now, kind: "partial", detail: { trigger: slice.trigger,
+            requested: slice.quantity, filled: fill.quantity, net, revision: market.revision, observed: market.observedAt } });
+          return;
+        }
+      }
+    }
+    if (!trail && profit.partialAt === undefined) return;
+    const feeRounding = new Decimal("0.000000000002").div(quantity);
+    const breakeven = profit.partialAt === undefined ? null : paperAmount(position.entry).plus(allocatedCosts.plus(feeRounding).mul(sign))
+      .div(new Decimal(1).minus(rate.mul(sign)));
+    const stop = profitStop({ stop: position.stop, target: position.takeProfit, mark, executable, sign, tick: terms.tick, breakeven, trail });
+    if (!stop) return;
+    const liquidation = liquidationPrice(position.side, paperAmount(position.entry), quantity, positionCollateral(position), position.terms.maintenance, position.terms.fee);
+    if (liquidation && paperAmount(stop.stop).minus(liquidation).mul(sign).lte(0)) return;
+    this.ledger.tightenStop(position, stop.stop, now, { at: now, kind: stop.kind,
+      detail: { from: position.stop, to: stop.stop, breakeven, trail, revision: market.revision, observed: market.observedAt } });
   }
 
   get chartSignal() { return this.mode !== "stopped" ? this.controller?.signal : undefined; }

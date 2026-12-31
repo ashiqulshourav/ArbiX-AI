@@ -612,6 +612,17 @@ export class BinanceExecutionAdapter {
     return this.reconcileOwned(id);
   }
 
+  /** Verify the existing orders before considering a replacement. The current transport has no verified handoff. */
+  async reviewProtectionReplacement(id: string, stop: string): Promise<{ allowed: false; issue: string; receipt: Receipt }> {
+    amount(stop);
+    const receipt = await this.reconcile(id);
+    const issue = receipt.status === "PROTECTED" ?
+      "No verified Binance-native protection handoff is available. Preserve the accepted orders." :
+      "Replacement requires reconciled exposure and accepted protection.";
+    this.journal.control(this.now(), "protection-replacement-blocked", id);
+    return { allowed: false, issue, receipt };
+  }
+
   private async reconcileOwned(id: string, startupSignal?: AbortSignal): Promise<Receipt> {
     if (this.active) throw new Error("An execution operation is already active.");
     const previous = this.journal.get(id);

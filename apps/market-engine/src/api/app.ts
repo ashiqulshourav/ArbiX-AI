@@ -259,9 +259,11 @@ export function buildApiApp(
     try {
       switch (request.params.action) {
         case "start": tradingSession.start(request.body); break;
+        case "pause-entries": tradingSession.setEntriesPaused(true); break;
+        case "resume-entries": tradingSession.setEntriesPaused(false); break;
         case "stop":
           if (tradingSession.snapshot().openPositions > 0 && !confirmedPaperExit(request.body)) {
-            throw new Error("Confirm that Stop New Entries can settle open positions.");
+            throw new Error("Confirm that Stop & Drain can settle open positions.");
           }
           tradingSession.drain(); break;
         case "emergency-stop": await tradingSession.halt(true, "Operator emergency stop."); break;

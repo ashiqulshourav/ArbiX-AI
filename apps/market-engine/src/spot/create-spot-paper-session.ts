@@ -25,6 +25,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     admissionEvidence?: ConstructorParameters<typeof SpotPaperRuntime>[1]["admissionEvidence"];
     continuousRules?: NonNullable<ConstructorParameters<typeof SpotPaperRuntime>[1]["continuousRules"]>;
     trailingStop?: ConstructorParameters<typeof SpotPaperRuntime>[1]["trailingStop"];
+    positionStructure?: ConstructorParameters<typeof SpotPaperRuntime>[1]["positionStructure"];
     decisionSession?: ConstructorParameters<typeof SpotPaperRuntime>[1]["decisionSession"];
     decisionSessionId?: ConstructorParameters<typeof SpotPaperRuntime>[1]["decisionSessionId"];
     researchEvidence?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchEvidence"];

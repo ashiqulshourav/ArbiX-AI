@@ -13,7 +13,7 @@ import { openFuturesPaperDatabase } from "../futures/futures-paper-ledger.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
-import { planSpotEntry, priceSpotFill } from "./spot-paper-pricing.js";
+import { planSpotEntry, priceSpotFill, spotProfitProtection } from "./spot-paper-pricing.js";
 import { paperAdmissionJournal } from "../portfolio/paper-admission-journal.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
@@ -146,6 +146,51 @@ it("requires original catalogue freshness and restores rules without reconnectin
   expect(fills()).toEqual([]);
 });
 
+it("keeps the protected Spot feed alive while rotating candidates and settles independent positions separately", async () => {
+  const ada = { ...market, symbol: "ADA/USDT", baseAsset: "ADA", exchangeSymbol: "ADAUSDT" };
+  const eth = { ...market, symbol: "ETH/USDT", baseAsset: "ETH", exchangeSymbol: "ETHUSDT" };
+  const opened: string[] = [], closed: string[] = [];
+  const quoteFee = fees("binance", market.symbol)!.record;
+  const lookup = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([market, ada, eth].map(({ symbol }) => ({ ...quoteFee, symbol }))) });
+  const engine = openRuntime({ feeLookup: lookup }, {
+    continuousResearch: true,
+    continuousRules: () => ({ observedAt: Date.now(), markets: [market, ada, eth] }),
+    researchEntries: (id, at) => [{ id, price: "101", strategy: "trend-following", interval: "15m", confirmedAt: at - 1,
+      expiresAt: at + 15_000, evidence: "Closed-candle fixture" }],
+    feed: ([rule]) => {
+      const symbol = rule!.symbol;
+      manager.register("binance", symbol, new OrderBook());
+      return { start: () => { opened.push(symbol); manager.setConnectionState("binance", symbol, "connected"); },
+        stop: async () => { closed.push(symbol); manager.remove("binance", symbol); } };
+    },
+  });
+  await engine.start();
+  await rising();
+  const first = ledger.get(market.symbol)!;
+  const heldBook = manager.get("binance", market.symbol);
+  await engine.rotateCandidates(["ADA", "ETH"]);
+  await engine.rotateCandidates(["ETH"]);
+  expect(opened).toEqual([market.symbol, ada.symbol, eth.symbol]);
+  expect(closed).toEqual([ada.symbol]);
+  expect(manager.get("binance", market.symbol)).toBe(heldBook);
+  expect(ledger.get(market.symbol)).toEqual(first);
+  for (let i = 0; i < 8; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    depth("100.35", "100.40");
+    manager.get("binance", eth.symbol)!.loadSnapshot({ updateId: ++sequence,
+      bids: [{ price: "100", quantity: "1" }], asks: [{ price: "100.05", quantity: "1" }] }, Date.now());
+  }
+  const second = ledger.get(eth.symbol)!;
+  expect(ledger.openCount).toBe(2);
+  expect(second).toBeTruthy();
+  expect(new Decimal(first.costBasis).plus(second.costBasis).lte(ledger.account().budget)).toBe(true);
+  const stop = new Decimal(first.stopLoss).toDecimalPlaces(2, Decimal.ROUND_DOWN);
+  depth(stop.toFixed(), stop.plus("0.01").toFixed());
+  expect(ledger.get(market.symbol)).toBeUndefined();
+  expect(ledger.get(eth.symbol)).toEqual(second);
+  expect(fills().at(-1)).toMatchObject({ reason: "hard stop-loss" });
+});
+
 it("keeps a flat rotation with missing replacement rules closed to entry without latching financial recovery", async () => {
   const engine = openRuntime({}, { continuousRules: () => ({ observedAt: Date.now(), markets: [market] }) });
   await engine.start();
@@ -183,6 +228,25 @@ it("commits one reviewed Spot entry through the session and drains it with the e
     await vi.advanceTimersByTimeAsync(1000);
     expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "session drain" }]);
     expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 1, openPositions: 0 });
+  } finally { await session.halt(false); }
+});
+
+it("settles a protected Spot take-profit while new entries are paused", async () => {
+  const confirmedAt = Date.now();
+  let session: PaperSession;
+  const engine = openRuntime({}, { sessionEntry: (at) => session.admitEntry(at), onEntry: () => session.entryCommitted(),
+    researchEntries: (id) => [{ id, price: "101", strategy: "trend-following", interval: "1m", confirmedAt,
+      expiresAt: confirmedAt + 60_000, evidence: "Reviewed paper fixture" }] });
+  session = new PaperSession(engine, undefined, () => null, async () => {});
+  try {
+    session.start({});
+    await rising();
+    expect(ledger.openCount).toBe(1);
+    session.setEntriesPaused(true);
+    expect(session.admitEntry(Date.now())).toMatch(/paused/);
+    depth("104", "104.05");
+    expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "take-profit" }]);
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", entriesPaused: true, entries: 1, openPositions: 0 });
   } finally { await session.halt(false); }
 });
 
@@ -646,6 +710,69 @@ it("persists a partial hard-stop exit, keeps retained basis through restart and 
   expect(reopened.status.canStart).toBe(true);
   database.connection.prepare("UPDATE spot_fills SET notional = '0.01' WHERE side = 'sell'").run();
   expect(() => new SpotPaperLedger(database, "50")).toThrow(/fill|accounting/);
+});
+
+it("persists one Spot profit slice, tightens protection and retains it across disconnect and restart", async () => {
+  let trail: string | null = null;
+  const review = () => ({ key: "fixture", reason: "Continuation supported", exit: false, trail, evidence: {} });
+  const spot = openRuntime({}, { positionStructure: review });
+  await spot.start();
+  const time = Date.now();
+  const fee = fees("binance", market.symbol)!;
+  ledger.enter({ symbol: market.symbol, strategyId: "research:trend-following", strategyName: "Trend Following", strategyVersion: "1",
+    fee: fee.record, entryPrice: "100", quantity: "0.12", costBasis: "12.012", entryCost: "12.012", proceeds: "0", realized: "0",
+    fees: "0.012", stopLoss: "99.5", takeProfit: "103", enteredAt: time, expiresAt: time + 60_000, exitedAt: null,
+    exitReason: null, researchInterval: "15m", profit: { initialStop: "99.5", initialQuantity: "0.12", entryFee: "0.012" } },
+  { side: "buy", quantity: "0.12", notional: "12", fee: { asset: "USDT", amount: "0.012", quoteValue: "0.012" },
+    time, update: ++sequence, session: "fixture", reason: "strategy entry" }, new Decimal("12"));
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("101", "101.05", "0.04");
+  expect(fills()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("101", "101.05", "0.05");
+  expect(ledger.get(market.symbol)).toMatchObject({ quantity: "0.07", exitReason: null, profit: { partialAt: Date.now() } });
+  expect(fills().at(-1)).toMatchObject({ reason: "partial take-profit", quantity: "0.05" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("101", "101.05");
+  const breakeven = ledger.get(market.symbol)!.stopLoss;
+  expect(new Decimal(breakeven).gt("100.40")).toBe(true);
+  trail = "100.75";
+  manager.setConnectionState("binance", market.symbol, "disconnected");
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("101.50", "101.55");
+  expect(ledger.get(market.symbol)?.stopLoss).toBe(breakeven);
+  manager.setConnectionState("binance", market.symbol, "connected");
+  depth("101.50", "101.55");
+  const held = ledger.get(market.symbol)!;
+  expect(held).toMatchObject({ stopLoss: "100.75", takeProfit: "103", quantity: "0.07", exitReason: null });
+  const path = database.path;
+  await spot.stopForProcessExit();
+  database.close();
+  database = openSpotPaperDatabase(path);
+  ledger = new SpotPaperLedger(database, "50");
+  expect(ledger.get(market.symbol)).toEqual(held);
+  const reopened = openRuntime({}, { positionStructure: review });
+  await reopened.resumeMonitoring();
+  depth("101.50", "101.55");
+  expect(fills()).toHaveLength(2);
+  expect(database.connection.prepare("SELECT kind FROM paper_profit_decisions ORDER BY id").pluck().all())
+    .toEqual(["structure", "partial", "breakeven", "trailing"]);
+  depth("100.74", "100.79");
+  expect(fills().at(-1)).toMatchObject({ reason: "hard stop-loss", quantity: "0.07" });
+});
+
+it("prices Spot breakeven with rounded quote fees or base debit and excludes unsellable inventory from proceeds", () => {
+  const quote = fees("binance", market.symbol)!;
+  const baseSell = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([{ ...quote.record, sell: { ...quote.record.sell, asset: "base" } }]) })(
+    "binance", market.symbol)!;
+  const allowDust = (remainder: Decimal, step: Decimal) => remainder.lt(step);
+  const inventory = new Decimal("0.07"), basis = new Decimal("7.007");
+  const quoteProtected = spotProfitProtection(market, quote, inventory, basis, "100.4", allowDust)!;
+  const baseProtected = spotProfitProtection(market, baseSell, inventory, basis, "100.4", allowDust)!;
+  expect(quoteProtected.breakeven.gt("100.20")).toBe(true);
+  expect(baseProtected.breakeven.gt(quoteProtected.breakeven)).toBe(true);
+  expect(spotProfitProtection(market, baseSell, inventory, basis, "100.4", () => false)).toBeNull();
+  expect(spotProfitProtection(market, quote, new Decimal("0.04"), new Decimal("4"), "100.4", allowDust)).toBeNull();
 });
 
 it.each([["98", "hard stop-loss"], ["104", "take-profit"]])(

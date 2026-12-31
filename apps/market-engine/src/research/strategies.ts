@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { RESEARCH_STRATEGIES, type BinanceInstrumentId, type DirectionalResearchMetrics, type ResearchSignal,
+import { MOMENTUM_SURGE_STRATEGY, RESEARCH_STRATEGIES, type BinanceInstrumentId, type DirectionalResearchMetrics, type ResearchSignal,
   type ResearchStrategy, type ResearchStrategyId, type TerminalInterval } from "@arbix/shared-types";
 import { invalidatesNews, type StrategyFrame } from "./strategy-evidence.js";
 
@@ -35,6 +35,12 @@ const rules: Record<ResearchStrategyId, Rule> = {
     entry: (f) => adequateVolume(f) ? signal(f.changeBps.gte(60) && f.book.imbalance.gte("0.10"),
       f.changeBps.lte(-60) && f.book.imbalance.lte("-0.10")) : null,
     hold: (f, d) => f.changeBps.mul(d).gt(0) },
+  [MOMENTUM_SURGE_STRATEGY]: { id: MOMENTUM_SURGE_STRATEGY, version: "1", label: "Momentum Surge & High-Volume Breakout",
+    researchOnly: true, stopBps: 160, targetBps: 320, maxBars: 10,
+    entryRule: "A closed 1m, 5m or 15m surge breaks the prior range with volume, turnover and executable liquidity confirmation.",
+    continuationRule: "Exit a research position when the latest closed minute reverses against it.",
+    entry: (f) => signal(f.surge?.long.threshold != null, f.surge?.short.threshold != null),
+    hold: (f, d) => new Decimal(f.surge!.lastChangePercent).mul(d).gte(0) },
   volatility: { id: "volatility", version: "1", label: "Volatility expansion",
     entryRule: "Normalized ATR is 100–400 bps with RSI, slope and return in agreement.", continuationRule: "Exit when ATR or directional slope fails.",
     stopBps: 160, targetBps: 320, maxBars: 12,
@@ -80,11 +86,18 @@ export function evaluateStrategy(id: ResearchStrategyId, instrumentId: BinanceIn
   if (frame.smcEvidence) base.context.push(frame.smcEvidence);
   if (frame.dealingLocation) base.context.push(`SMC range ${frame.dealingLocation}`);
   if (frame.news.length) base.context.push(`${frame.news.length} verified news items in scope`);
+  const surge = id === MOMENTUM_SURGE_STRATEGY ? frame.surge : undefined;
+  if (id === MOMENTUM_SURGE_STRATEGY) {
+    if (!surge || surge.confirmedAt > at || surge.expiresAt <= at) return { ...base, reason: "Fresh contiguous closed 1m candles and executable depth are required for surge research." };
+    base.confirmedAt = surge.confirmedAt;
+    base.expiresAt = Math.min(frame.validUntil, surge.expiresAt);
+    base.context = [...surge.context, `Upside: ${surge.long.reason}`, `Downside: ${surge.short.reason}`];
+  }
   if (book.spread.gt(30) || Decimal.min(book.bidDepth.mul(book.bid), book.askDepth.mul(book.ask)).lt(20)) {
     return { ...base, reason: "Spread or visible executable depth is outside policy." };
   }
   const direction = rule.entry(frame);
-  if (direction === null) return { ...base, reason: "Technical entry conditions were not met." };
+  if (direction === null) return { ...base, reason: surge ? "No directional surge passed confirmation and execution-quality checks." : "Technical entry conditions were not met." };
   if (invalidatesNews(frame, direction)) return { ...base, reason: "Verified adverse news blocks this direction." };
   if (frame.higherDirection === (direction === 1 ? "bearish" : "bullish")) {
     return { ...base, reason: "Available higher-timeframe evidence opposes the setup." };
@@ -94,13 +107,14 @@ export function evaluateStrategy(id: ResearchStrategyId, instrumentId: BinanceIn
   const entry = direction === 1 ? frame.book.ask : frame.book.bid;
   const protective = (riskBps: number) => entry.mul(new Decimal(1).plus(new Decimal(riskBps * direction).div(10_000))).toFixed();
   const measured = direction === 1 ? verified?.long : verified?.short;
-  const distinct = measured && !measured.unresolved && measured.trades >= 10 && measured.expectancy !== null
+  const distinct = !rule.researchOnly && measured && !measured.unresolved && measured.trades >= 10 && measured.expectancy !== null
     && new Decimal(measured.expectancy).gt(0) && side !== "SELL";
   const rank = distinct ? new Decimal(measured!.expectancy!).div(Decimal.max("0.01", measured!.drawdown)).toFixed(8) : null;
   return { ...base, decision: "conditional", side, entry: entry.toFixed(),
     stop: side === "SELL" ? null : protective(-rule.stopBps),
     target: side === "SELL" ? null : protective(rule.targetBps),
-    reason: side === "SELL" ? "Spot inventory exit only." : distinct ? "Positive held-out expectancy. Operator review required." :
+    reason: surge ? `Research only. ${(direction === 1 ? surge.long : surge.short).reason}${side === "SELL" ? " Spot inventory exit only." : ""}` :
+      side === "SELL" ? "Spot inventory exit only." : distinct ? "Positive held-out expectancy. Operator review required." :
       "Technical setup only. Eligible held-out performance unavailable.",
     expectedNet: distinct ? measured!.expectancy : null, rank };
 }
@@ -114,6 +128,7 @@ export function continueStrategy(id: ResearchStrategyId, frame: StrategyFrame | 
 export function continuationCheck(id: ResearchStrategyId, frame: StrategyFrame | null, direction: Direction,
   version: StrategyVersion = "1"): "hold" | "rule-failed" | "news-veto" | "unavailable" {
   if (!frame) return "unavailable";
+  if (id === MOMENTUM_SURGE_STRATEGY && !frame.surge) return "unavailable";
   if (!strategyDefinition(id, version).hold(frame, direction)) return "rule-failed";
   return invalidatesNews(frame, direction) ? "news-veto" : "hold";
 }

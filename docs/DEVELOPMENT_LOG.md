@@ -272,3 +272,22 @@ This initial history was reconstructed from first-parent Git history and source 
 ## 2026-12-31 | Standalone rc.10 Timeline packaging
 
 - Prepared one canonical dashboard, `build-1ePJb1`, and published `0.1.0-rc.10` beside rc.9. The native SQLite and 1,439-file verification passed. An isolated packaged API and Chromium check verified historical fills, distinct session IDs after reopen, strategy settlements and Dhaka/UTC display. The current listener, ledgers and backup inventory were preserved. First use against operator state and supervised market validation remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc10-timeline-and-history)
+
+## 2026-12-31 | Continuous guarded duration and concurrent positions
+
+- Removed the standalone implicit 60-minute cap and retained saved operator caps and the default five-entry limit. Guarded screening now alternates held instruments and candidates. Spot rotates only idle subscriptions with held books retained. Futures keeps reduce-only reads prioritized while sampling eligible new contracts in its existing loop.
+- On Development base `bd8cf0b`, the engine typecheck and 16 selected regression cases passed. Both simulated products proved two concurrently protected positions. Resource and freshness limits can reduce attainable concurrency. Packaging and supervised verification remain pending. [Evidence](TESTING_AND_ACCEPTANCE.md#continuous-guarded-paper-duration-and-concurrent-positions)
+
+## 2026-12-31 | Standalone rc.11 guarded durations and positions
+
+- Reused verified dashboard `build-1ePJb1` and published rc.11 alongside rc.10. The standalone manifest and native SQLite passed verification. Isolated Chromium confirmed duration selection and saved cap editing. The precompiled combined execution fixture held four positions, settled one by its stop, and reopened the three others under the existing recovery latches. Operator state and the existing release were left intact. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc11-duration-controls-and-concurrent-execution)
+
+## 2026-12-31 | Advanced paper position management
+
+- Added per-position partial take-profit and fee-aware stop management to the existing continuous guarded Spot and Futures runtimes. Structural exits and trailing reuse the closed-candle research context. Separate SQLite audit records accompany partial fills and stop changes in the same transaction. No new worker, feed, or timer was added.
+- On Development base `25badca`, 17 selected serial cases and the engine typecheck passed. The native adapter rejects replacement without a verified protection handoff. Both accepted and ambiguous exchange fixtures kept their protective order IDs. rc.11 was outside the work. Operational market validation, a subsequent package and native replacement acceptance remain open. [Evidence](TESTING_AND_ACCEPTANCE.md#advanced-paper-position-management)
+
+## 2026-12-31 | Momentum Surge and paper entry pause
+
+- Added research-only 1m, 5m and 15m surge evaluation and confirmation-time replay using shared candle and depth caches. The existing version 1 manifest configures thresholds. The six-strategy guarded and historical workflows retain their prior scope.
+- Added a session-scoped pause at the common admission gate with an explicit resume and a separately confirmed drain. On base `25badca`, 13 engine and four dashboard tests and all three affected typechecks passed. No build, market session or access to rc.11 occurred. [Evidence](TESTING_AND_ACCEPTANCE.md#momentum-surge-and-paper-entry-pause)

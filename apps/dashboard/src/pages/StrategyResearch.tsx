@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ResearchMetrics, ResearchNewsEvent, ResearchRun, ResearchSignal, ResearchWorkspaceView,
   ValidationMetrics } from "../../../../packages/shared-types/src/strategy-research";
-import { RESEARCH_STRATEGIES, SHADOW_SESSION_MAX_MINUTES } from "../../../../packages/shared-types/src/strategy-research";
+import { GUARDED_RESEARCH_STRATEGIES, MOMENTUM_SURGE_STRATEGY, SHADOW_SESSION_MAX_MINUTES } from "../../../../packages/shared-types/src/strategy-research";
 import { loadResearchWorkspace, requestResearch } from "../api";
 import { ErrorState, LoadingState, SectionCard, StatusBadge } from "../components/ui";
 import { PaperPnl } from "./PaperEvidence";
@@ -11,7 +11,7 @@ import { ShadowPositions } from "./ShadowPositions";
 import { display } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 
-const strategyLabel = (key: string) => key.replaceAll("-", " ");
+const strategyLabel = (key: string) => key === MOMENTUM_SURGE_STRATEGY ? "Momentum Surge & High-Volume Breakout" : key.replaceAll("-", " ");
 const instrumentLabel = (key: string) => {
   const [, product, symbol] = key.split(":");
   return `${symbol} ${product === "spot" ? "Spot" : "Futures"}`;
@@ -161,7 +161,7 @@ export function ForwardShadow({ value, disabled, start, stop }: {
       {shadow.instruments.flatMap((item) => item.reason ? [<li key={item.symbol}>{item.symbol} · {item.reason}</li>] : [])}
     </ul>}
     <label>Result strategy <select value={strategy} onChange={(event) => setStrategy(event.target.value)}>
-      {RESEARCH_STRATEGIES.map((id) => <option key={id} value={id}>{strategyLabel(id)} v1</option>)}
+      {GUARDED_RESEARCH_STRATEGIES.map((id) => <option key={id} value={id}>{strategyLabel(id)} v1</option>)}
     </select></label>
     {rows.length ? <div className="table-scroll"><table className="data-table">
       <thead><tr><th>Instrument</th><th>Saved observations</th><th>Closed trades</th><th>Closed net / fees</th><th>Sampled drawdown</th>
@@ -217,6 +217,7 @@ function ReplayResult({ run }: { run: ResearchRun }) {
         <dt>Dataset</dt><dd>{run.datasetId}</dd>
         {run.sessionId && <><dt>Replay session</dt><dd><code>{run.sessionId}</code></dd></>}
         <dt>Starting capital</dt><dd>{run.capital} USDT</dd>
+        {run.surgeThresholdsPercent && <><dt>Closed surge tiers</dt><dd>{run.surgeThresholdsPercent.join("%, ")}%</dd></>}
         <dt>Training split</dt><dd>{run.trainPercent}%</dd>
         <dt>Dataset fingerprint</dt><dd><code>{run.fingerprint}</code></dd>
         <dt>News evidence fingerprint</dt><dd><code>{run.newsFingerprint}</code></dd>
@@ -320,7 +321,7 @@ export function ResearchSection({ page, onCatalogueReload }: {
           <tbody>{value?.strategies.map((rule) => {
             const result = [...value.comparisons].reverse().find((run) => run.strategyId === rule.id && run.version === rule.version);
             return <tr key={rule.id}>
-              <td>{rule.label} v{rule.version}</td><td>{rule.entryRule}</td><td>{rule.continuationRule}</td>
+              <td>{rule.label} v{rule.version}{rule.researchOnly && <small><br />Research only</small>}</td><td>{rule.entryRule}</td><td>{rule.continuationRule}</td>
               <td>SL {rule.stopBps} bps · TP {rule.targetBps} bps · {rule.maxBars} bars</td>
               <td>{result?.outOfSample ? <>
                 <span>{result.source === "fixture" ? "DEMO DATA" : "Recorded replay"} · {instrumentLabel(result.instrumentId)} · </span>

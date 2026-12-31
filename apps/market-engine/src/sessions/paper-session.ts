@@ -66,6 +66,7 @@ export class PaperSession {
   private endsAt: number | null = null;
   private maxTrades: number | null = null;
   private entries = 0;
+  private entriesPaused = false;
   private issue: string | null = null;
   private deadline = 0;
   private nextScreen = 0;
@@ -143,6 +144,7 @@ export class PaperSession {
       catalogueIssues?.join(" ") : null;
     return { state, openPositions, issue: (advisory || this.issue) ?? (state === "RECOVERY_REQUIRED" ? detected?.status.issue ?? "Explicit reconciliation is required." : null),
       startedAt: this.startedAt, endsAt: this.endsAt, maxTrades: this.maxTrades, entries: this.entries,
+      entriesPaused: state === "RUNNING" && this.entriesPaused,
       ...(this.entryCutoffAt !== undefined && { entryCutoffAt: this.entryCutoffAt }),
       ...(this.managementEndsAt !== undefined && { managementEndsAt: this.managementEndsAt }),
       liveEnabled: false, marketReady: state === "MONITORING" || state === "MANAGING_POSITIONS" ? !this.startup && exposed.length > 0 &&
@@ -190,6 +192,7 @@ export class PaperSession {
     this.maxTrades = trades ?? limits?.maxEntries ?? null;
     this.lastEntryAt = Math.max(this.lastEntryAt, ...this.products.map((product) => product.lastEntryAt?.() ?? 0));
     this.entries = 0;
+    this.entriesPaused = false;
     this.settledCache = undefined;
     this.startedAt = null;
     this.endsAt = null;
@@ -400,12 +403,25 @@ export class PaperSession {
   admitEntry(at: number): string | null {
     const blocked = this.blockEntry(at);
     if (blocked) return blocked;
+    if (this.entriesPaused) return "Operator paused new entries. Position protection remains active.";
     const pacing = this.operator?.entryPacing?.() ?? { maxOpen: 10, cooldownMs: 5_000 };
     if (this.products.reduce((count, product) => count + product.status.openPositions, 0) >= pacing.maxOpen) {
       return "Combined open position limit reached. Pending exits still count.";
     }
     if (this.lastEntryAt && at - this.lastEntryAt < pacing.cooldownMs) return "Combined paper entry cooldown is active.";
     return null;
+  }
+
+  setEntriesPaused(paused: boolean): void {
+    if (this.phase !== "RUNNING") throw new Error("Entry pause controls require a running paper session.");
+    if (this.entriesPaused === paused) return;
+    const at = this.clock();
+    if (!paused) {
+      const blocked = this.blockEntry(at);
+      if (blocked) throw new Error(blocked);
+    }
+    this.entriesPaused = paused;
+    this.continuous?.lifecycle?.(at, paused ? "Operator paused new entries." : "Operator resumed new entry admission.", { entriesPaused: paused });
   }
 
   entryCommitted(): void {

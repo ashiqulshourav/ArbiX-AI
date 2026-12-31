@@ -34,9 +34,17 @@ Remove-Item Env:ARBIX_MARKET_INTELLIGENCE_PUBLIC -ErrorAction SilentlyContinue
 
 Press **Enter** in the original terminal to close the session. Wait for `ArbiX API closed. No paper ledger was opened.`
 
+## Momentum Surge research
+
+**Momentum Surge & High-Volume Breakout v1** is available in the Development research workspace and Backtesting. Add `"surgeThresholdsPercent": [10, 20, 30, 45]` to the version 1 JSON selected by `ARBIX_RESEARCH_CONFIG` to include a 45% tier. The default tiers are 10%, 20% and 30%. The manifest accepts one to eight distinct percentages from 1 to 10,000. A decision reports the highest qualifying tier and records the effective thresholds in replay receipts.
+
+The detector uses rolling 1m, 5m and 15m open-to-close moves from the same 45 contiguous closed minutes. Each window uses the preceding 30 minutes as its range and per-minute volume baseline. A setup must close through the baseline range, reach twice its normal volume rate, and show at least 10,000 USDT of conservative turnover using each candle's low multiplied by its base volume. Wick-only breaches and moves that reverse or give back over a quarter of their excursion are rejected. Depth must be observed at or after the close. The book needs a sample worth at least 5 USDT, approximately 100 USDT of visible depth per side at top prices, a spread at most 20 bps, at most 15 bps of sampled slippage per leg, and at most 40 bps combined spread and slippage. A direction also needs at least 0.10 directional imbalance and an executable quote within 40 bps of the close that still holds the breakout level.
+
+Offline replay needs a 1m dataset with recorded depth. A higher-timeframe candle cannot supply missing minute evidence. Spot downside is inventory-only. Futures directions are independent and any modeled economics still require the existing fee and funding evidence. The strategy is research-only and does not enter the six-strategy guarded execution, shadow or frozen validation cohort. Observed and fixture results remain separate. [Verification](TESTING_AND_ACCEPTANCE.md#momentum-surge-and-paper-entry-pause)
+
 ## Workspace manifest and news
 
-The version 1 workspace JSON accepts `datasetFile`, `newsSources`, `globalNews`, `allowRemoteNews`, `refreshNewsOnScreen` and `spotApprovals`. The manifest limit is 256 KiB. Remote news and screener-triggered refresh default to off. Omit fields for inputs you do not have. An offline manifest can start with the following shape.
+The version 1 workspace JSON accepts `datasetFile`, `newsSources`, `globalNews`, `allowRemoteNews`, `refreshNewsOnScreen`, `spotApprovals` and `surgeThresholdsPercent`. The manifest limit is 256 KiB. Remote news and screener-triggered refresh default to off. Omit fields for inputs you do not have. An offline manifest can start with the following shape.
 
 ```json
 {

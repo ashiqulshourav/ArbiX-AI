@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Decimal } from "decimal.js";
-import { RESEARCH_STRATEGIES, TERMINAL_INTERVALS, type BinanceInstrumentId, type MarketIntelligence,
+import { GUARDED_RESEARCH_STRATEGIES, MOMENTUM_SURGE_STRATEGY, RESEARCH_STRATEGIES, TERMINAL_INTERVALS, type BinanceInstrumentId, type MarketIntelligence,
   type ResearchRun, type ResearchSignal, type ResearchStrategyId, type ResearchWorkspaceView, type TerminalInterval, type TerminalPosition } from "@arbix/shared-types";
 import type { createBinanceCatalogue } from "../market/binance-catalogue.js";
 import type { BinanceMarketIntelligence } from "../market/binance-market-intelligence.js";
@@ -17,14 +17,15 @@ import type { loadValidation } from "./validation-progress.js";
 import type { ShadowResearchSession } from "./shadow-session.js";
 import { guardedSpotScope } from "./guarded-spot-profile.js";
 import { globalNewsSources } from "./global-news-registry.js";
-import { explainSetup, reviewProtection, structureContext } from "./unified-decision.js";
+import { explainSetup, reviewPositionStructure, reviewProtection, structureContext } from "./unified-decision.js";
 import { describePriceAction, priceAction, type PriceActionEvidence } from "./price-action.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import type { PaperDecisionCapture } from "../portfolio/paper-decision-timeline.js";
 import type { MarketCandles } from "@arbix/shared-types";
+import { defaultSurgeThresholds, momentumSurge, surgeThresholds } from "./momentum-surge.js";
 
 type Catalogue = ReturnType<typeof createBinanceCatalogue>;
-type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail"> & Partial<Pick<BinanceMarketIntelligence, "strategyContext">>;
+type MarketReader = Pick<BinanceMarketIntelligence, "screen" | "detail"> & Partial<Pick<BinanceMarketIntelligence, "strategyContext" | "cachedMinute">>;
 
 function captureSmc(detail: MarketIntelligence, frame: StrategyFrame) {
   const value = detail.structure;
@@ -40,7 +41,7 @@ type Approval = { id: BinanceInstrumentId; strategy: ResearchStrategyId; interva
   evidence: string; paperTrades: number; paperNet: string };
 type PaperReview = Pick<Approval, "id" | "strategy" | "paperTrades" | "paperNet" | "evidence">;
 const comparisonLimit = 12;
-const watchLimit = 36;
+const watchLimit = 6 * RESEARCH_STRATEGIES.length;
 const detailedLimit = 2;
 const windowLimit = 24;
 
@@ -58,7 +59,7 @@ function parseApproval(value: unknown): Approval {
   integer(row.heldOutTrades, 10, 10_000_000);
   const paperTrades = integer(row.paperTrades, 5, 10_000_000);
   const paperNet = amount(row.paperNet, 0);
-  if (!id.startsWith("binance:spot:") || interval !== "1m" || row.version !== "1" || row.approved !== true ||
+  if (strategyId === MOMENTUM_SURGE_STRATEGY || !id.startsWith("binance:spot:") || interval !== "1m" || row.version !== "1" || row.approved !== true ||
       new Decimal(amount(row.heldOutNet, 0)).lte(0) || new Decimal(paperNet).lte(0)) {
     throw new Error("Spot research approval requires positive scoped held-out and paper evidence.");
   }
@@ -90,7 +91,8 @@ export async function researchConfiguration(path: string | undefined, enabled: b
   const suppliedNews = limited(row.newsSources ?? [], 32, object);
   const news = parseNewsSources([...globalNewsSources(row.globalNews), ...suppliedNews]);
   const dataset = row.datasetFile === undefined ? [] : parseReplayDatasets(await readResearchFile(text(row.datasetFile, 1000), 12 * 1024 * 1024));
-  return { news, dataset, replayReceipts: join(dirname(resolve(path)), "replay-sessions"), approvals: limited(row.spotApprovals ?? [], 24, parseApproval),
+  return { news, dataset, surgeThresholdsPercent: surgeThresholds(row.surgeThresholdsPercent),
+    replayReceipts: join(dirname(resolve(path)), "replay-sessions"), approvals: limited(row.spotApprovals ?? [], 24, parseApproval),
     paperReviews: parsePaperReviews(row.spotPaperReviews ?? []), allowRemoteNews: row.allowRemoteNews === true,
     refreshNewsOnScreen: row.refreshNewsOnScreen === true && news.length > 0 };
 }
@@ -132,6 +134,7 @@ interface Settings {
   clock?: () => number;
   futuresFee?: FuturesFeeResolver;
   futuresFundingInterval?: (symbol: string, now: number) => number | undefined;
+  surgeThresholdsPercent?: readonly number[];
 }
 
 export class ResearchWorkspace {
@@ -159,6 +162,8 @@ export class ResearchWorkspace {
   private priorityCursor = 0;
   private guardedScreenTurn = 0;
   private screenRound = 0;
+  private heldDetailCursor = 0;
+  private idleDetailCursor = 0;
   private frameGeneration = 0;
   private continuations = new Map<string, string>();
 
@@ -182,6 +187,10 @@ export class ResearchWorkspace {
     const evidence = primary ? [primary, ...contexts] : contexts;
     const decisionNews = continuous ? this.news.forDecision(detail.id, at) : this.news.history();
     const frame = strategyFrame(detail, at, decisionNews);
+    if (frame && detail.series.source !== "demo" && this.settings.strategyAllowed?.(`${MOMENTUM_SURGE_STRATEGY}@1`) !== false) {
+      const minutes = detail.series.interval === "1m" ? detail.series : minute ?? this.settings.market.cachedMinute?.(detail.id, at);
+      frame.surge = momentumSurge(minutes, detail.book, at, this.settings.surgeThresholdsPercent);
+    }
     if (frame && continuous) {
       const higher = evidence.filter((item) => item.interval === "1d" || item.interval === "4h" || item.interval === "1h");
       frame.higherObserved = higher.length > 0;
@@ -222,7 +231,7 @@ export class ResearchWorkspace {
       let decision = evaluateStrategy(id, detail.id, detail.series.interval, at, frame,
         result?.outOfSample?.unresolved ? undefined : result?.directions ?? undefined);
       const guidance = [];
-      if (continuous?.experimental && primary && frame && decision.entry && decision.stop && decision.side && decision.side !== "SELL") {
+      if (id !== MOMENTUM_SURGE_STRATEGY && continuous?.experimental && primary && frame && decision.entry && decision.stop && decision.side && decision.side !== "SELL") {
         const long = decision.side !== "SHORT";
         const entry = new Decimal(decision.entry);
         const tick = instrument?.rules.priceTick;
@@ -240,7 +249,7 @@ export class ResearchWorkspace {
       }
       const analysis = explainSetup(decision, frame, detail, instrument, continuous ?
         [...guidance, ...evidence.map(describePriceAction), ...context].slice(0, 8) : context, futuresCosts);
-      const expiresAt = frame && Math.min(frame.validUntil, analysis.economics?.futuresFee?.expiresAt ?? Infinity);
+      const expiresAt = frame && Math.min(frame.validUntil, decision.expiresAt ?? Infinity, analysis.economics?.futuresFee?.expiresAt ?? Infinity);
       const ranked = !usdm || analysis.economics && new Decimal(analysis.economics.targetNet).gt(0);
       return { ...decision, ...(!ranked && { rank: null, expectedNet: null }), ...(expiresAt && { expiresAt }), analysis };
     });
@@ -295,11 +304,18 @@ export class ResearchWorkspace {
     return guidance ? { ...position, researchGuidance: guidance } : position;
   }
 
+  positionStructure(position: TerminalPosition, interval: TerminalInterval, initialStop: string, at: number) {
+    const key = `${position.instrumentId}/${interval}`;
+    return reviewPositionStructure(position, this.frames.get(key), this.frameEvidence.get(key)?.timeframes ?? [],
+      this.settings.catalogue.find(position.instrumentId)?.rules.priceTick ?? null, initialStop, at);
+  }
+
   approvedSpot(id: BinanceInstrumentId, at: number): { id: BinanceInstrumentId; interval: TerminalInterval; strategy: import("@arbix/shared-types").ResearchStrategyId;
     expiresAt: number; evidence: string; price: string; confirmedAt: number; structuralStop?: string; reason?: string }[] {
     if (!this.hasSpotApproval(id, at)) return [];
     return (this.settings.approvals ?? []).flatMap((approval) => {
-      if (approval.id !== id || approval.expiresAt <= at || this.settings.strategyAllowed?.(`${approval.strategy}@1`) === false) return [];
+      if (approval.strategy === MOMENTUM_SURGE_STRATEGY || approval.id !== id || approval.expiresAt <= at ||
+          this.settings.strategyAllowed?.(`${approval.strategy}@1`) === false) return [];
       const frame = this.current(id, at, approval.interval);
       const candidate = evaluateStrategy(approval.strategy, id, approval.interval, at, frame);
       return frame && candidate.side === "BUY" && candidate.entry && candidate.confirmedAt !== null
@@ -309,7 +325,7 @@ export class ResearchWorkspace {
   }
 
   approvedSpotInstruments(at: number): BinanceInstrumentId[] {
-    return [...new Set((this.settings.approvals ?? []).filter((approval) => approval.expiresAt > at && this.isEligible(approval.id) &&
+    return [...new Set((this.settings.approvals ?? []).filter((approval) => approval.strategy !== MOMENTUM_SURGE_STRATEGY && approval.expiresAt > at && this.isEligible(approval.id) &&
       this.settings.strategyAllowed?.(`${approval.strategy}@1`) !== false).map(({ id }) => id))];
   }
 
@@ -333,7 +349,7 @@ export class ResearchWorkspace {
     if (!frame || (this.settings.continuous?.experimental && !frame.higherObserved)) return undefined;
     let best: ResearchSignal | undefined;
     let bestNet = new Decimal(0);
-    for (const strategy of RESEARCH_STRATEGIES) {
+    for (const strategy of GUARDED_RESEARCH_STRATEGIES) {
       const signal = this.signals.get(`${id}:${strategy}`);
       if (!signal || signal.decision !== "conditional" || signal.confirmedAt !== frame.confirmedAt || !signal.entry ||
           !signal.expiresAt || signal.expiresAt <= at || signal.at > at ||
@@ -374,7 +390,7 @@ export class ResearchWorkspace {
   }
 
   hasSpotApproval(id: BinanceInstrumentId, now: number): boolean {
-    return this.isEligible(id) && (this.settings.approvals?.some((item) => item.id === id && item.expiresAt > now) ?? false);
+    return this.isEligible(id) && (this.settings.approvals?.some((item) => item.strategy !== MOMENTUM_SURGE_STRATEGY && item.id === id && item.expiresAt > now) ?? false);
   }
 
   isEligible(id: BinanceInstrumentId): boolean {
@@ -394,6 +410,8 @@ export class ResearchWorkspace {
     this.frameEvidence.clear();
     this.continuations.clear();
     this.guardedScreenTurn = 0;
+    this.heldDetailCursor = 0;
+    this.idleDetailCursor = 0;
   }
 
   catalogueRefreshed(): void {
@@ -408,7 +426,7 @@ export class ResearchWorkspace {
   paperDecision(key: string, id: BinanceInstrumentId, side: "LONG" | "SHORT", at: number, entered = false,
     interval: TerminalInterval = "1m"): ResearchSignal | "hold" | "exit" | "unavailable" {
     if (!entered && (!this.isEligible(id) || this.settings.strategyAllowed?.(key) === false)) return "unavailable";
-    const name = RESEARCH_STRATEGIES.find((item) => key === `${item}@1`);
+    const name = GUARDED_RESEARCH_STRATEGIES.find((item) => key === `${item}@1`);
     const frame = this.current(id, at, interval);
     if (!entered) return name && frame ? evaluateStrategy(name, id, frame.interval, at, frame) : "unavailable";
     const direction = side === "LONG" ? 1 : -1;
@@ -474,6 +492,8 @@ export class ResearchWorkspace {
     if (!positions?.length || signal.aborted) return;
     const id = positions[this.priorityCursor++ % positions.length]!;
     const interval = this.settings.continuous?.experimental ? "15m" : "1m";
+    const context = this.settings.continuous?.experimental ? await this.settings.market.strategyContext?.(id, interval, signal) : undefined;
+    if (signal.aborted) return;
     const detail = await this.settings.market.detail(id, interval, undefined, undefined, undefined, signal);
     if (signal.aborted || !this.settings.continuous?.open().includes(id) || !detail || detail.series.source === "demo") return;
     const at = this.clock();
@@ -483,6 +503,11 @@ export class ResearchWorkspace {
     this.frameEvidence.delete(key);
     if (frame) {
       this.frames.set(key, frame);
+      const primary = priceAction(id, detail.series, at);
+      if (primary && context) this.frameEvidence.set(key, { bookAt: detail.book.observedAt,
+        timeframes: [primary, ...context.frames].slice(0, 6),
+        structure: structureContext(detail, frame), smc: captureSmc(detail, frame),
+        derivatives: detail.derivatives && detail.derivatives.observedAt <= at && at - detail.derivatives.observedAt < 60_000 ? detail.derivatives : undefined });
       if (this.frames.size > windowLimit) this.removeOldestFrame();
     }
   }
@@ -525,12 +550,24 @@ export class ResearchWorkspace {
     this.priorityCursor = positions.length ? (index + 1) % positions.length : 0;
     const priority = holding !== undefined && this.settings.catalogue.find(holding)?.quoteAsset === "USDT" ? holding : undefined;
     const continuous = this.settings.continuous;
-    const chosen = continuous ? this.queue[this.screenRound % this.queue.length] : this.queue.shift();
+    const open = continuous?.open();
+    const idleQueue = continuous?.experimental && open?.length ? this.queue.filter((id) => !open.includes(id)) : this.queue;
+    const chosen = continuous ? idleQueue[this.screenRound % idleQueue.length] : this.queue.shift();
     if (continuous) this.queue = [];
     const integrated = this.settings.guardedIntegrated;
-    const open = continuous?.open();
     const held = open?.length ? open[this.guardedScreenTurn % open.length] : integrated && this.settings.guardedOpenPositions?.()[0];
-    const detailFirst = held || ((integrated || continuous) && (this.guardedScreenTurn + 1) % 3 === 0 ? chosen ?? priority : priority ?? chosen);
+    const turn = this.guardedScreenTurn % 3;
+    let detailFirst = held || ((integrated || continuous) && turn === 2 ? chosen ?? priority : priority ?? chosen);
+    if (continuous?.experimental && open?.length) {
+      const idle = positions.filter((id) => !open.includes(id) && this.settings.catalogue.find(id)?.quoteAsset === "USDT");
+      const protect = turn === 0 || turn === 1 && open.length > 1;
+      if (protect || !idle.length && !chosen) detailFirst = open[this.heldDetailCursor++ % open.length];
+      else {
+        const enrolled = idle[this.idleDetailCursor++ % idle.length];
+        const preferEnrolled = open.length === 1 ? turn === 1 : Math.floor(this.guardedScreenTurn / 3) % 2 === 0;
+        detailFirst = preferEnrolled ? enrolled ?? chosen : chosen ?? enrolled;
+      }
+    }
     this.guardedScreenTurn++;
     const ids = integrated || continuous ? detailFirst ? [detailFirst] : [] :
       [...new Set([priority, chosen].filter((id): id is BinanceInstrumentId => id !== undefined))].slice(0, detailedLimit);
@@ -571,6 +608,7 @@ export class ResearchWorkspace {
     const dataset = this.settings.dataset?.find((item) => item.id === row.dataset);
     if (!dataset) throw new Error("No configured replay dataset matches.");
     const strategyId = strategy(row.strategy);
+    if (strategyId === MOMENTUM_SURGE_STRATEGY && dataset.interval !== "1m") throw new Error("Surge replay requires a recorded 1m dataset with depth.");
     if (!this.instrumentAllowed(dataset.instrumentId) || this.settings.strategyAllowed?.(`${strategyId}@1`) === false) {
       throw new Error("Operator policy blocks this instrument or strategy in the research workspace.");
     }
@@ -589,6 +627,7 @@ export class ResearchWorkspace {
     const sessionId = randomUUID();
     this.run = { id, sessionId, state: "running", instrumentId: dataset.instrumentId, interval: dataset.interval, source: dataset.source, strategyId, version: "1",
       datasetId: dataset.id, fingerprint: dataset.fingerprint, newsFingerprint: createHash("sha256").update(JSON.stringify(news)).digest("hex"),
+      ...(strategyId === MOMENTUM_SURGE_STRATEGY && { surgeThresholdsPercent: this.settings.surgeThresholdsPercent ?? defaultSurgeThresholds }),
       ...(selected && { futuresFee: selected }),
       capital: capital.toFixed(), trainPercent: train, bars: dataset.depth.length, processed: 0, error: null,
       inSample: null, outOfSample: null, directions: null, folds: [], curve: [] };
@@ -606,7 +645,7 @@ export class ResearchWorkspace {
         signal.throwIfAborted();
         const result = await backtest(dataset, strategyId, capital, train, news, signal, (processed) => {
           running.processed = processed;
-        }, selected ? { selected, selectedAt } : undefined);
+        }, selected ? { selected, selectedAt } : undefined, running.surgeThresholdsPercent);
         signal.throwIfAborted();
         Object.assign(running, result, { state: "completed" });
       } catch (error: unknown) {
@@ -708,7 +747,7 @@ export class ResearchWorkspace {
 
   home() {
     const view = this.snapshot(false);
-    return { signals: view.screen?.signals.slice(0, 6) ?? [], news: view.news.events.slice(0, 3),
+    return { signals: view.screen?.signals.filter((item) => item.strategyId !== MOMENTUM_SURGE_STRATEGY).slice(0, 6) ?? [], news: view.news.events.slice(0, 3),
       summaries: view.comparisons.slice(-6).flatMap((run) => run.outOfSample
         ? [{ strategyId: run.strategyId, source: run.source, trades: run.outOfSample.trades, netPnl: run.outOfSample.netPnl }] : []) };
   }

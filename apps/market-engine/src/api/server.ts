@@ -28,7 +28,7 @@ import { loadFuturesFees } from "../config/futures-fees.js";
 import { applyCapitalPolicy } from "../market/futures-capital-screen.js";
 import { createContinuousCatalogue } from "../market/continuous-catalogue.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
-import { continuousResearchProfile } from "../research/continuous-research-profile.js";
+import { continuousResearchProfile, standaloneResearchSessionDefaults } from "../research/continuous-research-profile.js";
 import { defaultContinuousNews } from "../research/global-news-registry.js";
 import { parseNewsSources } from "../research/news-evidence.js";
 import { paperAdmissionJournal } from "../portfolio/paper-admission-journal.js";
@@ -181,7 +181,8 @@ try {
       ...(researchCatalogue && { guardedResearch: researchCatalogue.evidence, discover: researchCatalogue.discover }),
       ...(continuous && { selectSymbols: () => selectedSpot, discover: continuous.discoverSpot, continuousRules: continuous.spotRules }),
       ...(experimental && continuous && { continuousResearch: true, guardedResearch: continuous.evidence,
-        trailingStop: (position, now) => research?.positionGuidance(position, now).researchGuidance?.stop ?? null }),
+        trailingStop: (position, now) => research?.positionGuidance(position, now).researchGuidance?.stop ?? null,
+        ...(research && { positionStructure: research.positionStructure.bind(research) }) }),
       integratedResearch: Boolean(integrated),
       researchManaged: (id) => research?.managesSpot(id) ?? false,
       researchDecision: (key, id, now, interval) => research?.paperDecision(key, id, "LONG", now, true, interval) ?? "unavailable",
@@ -204,6 +205,7 @@ try {
       ...(continuous && { onMarketUnavailable: (reason: string) => tradingSession?.futuresUnavailable(reason) ?? false, continuousEligible: futuresEligible }),
       ...(experimental && { trailingStop: (position: Parameters<ResearchWorkspace["positionGuidance"]>[0], now: number) =>
         research?.positionGuidance(position, now).researchGuidance?.stop ?? null,
+        ...(research && { positionStructure: research.positionStructure.bind(research) }),
         continuousResearch: {
           select: (symbols: readonly string[], at: number) => {
             const preferred = research?.shortlist("usdm", at) ?? [];
@@ -219,7 +221,7 @@ try {
       const limits = paperPortfolioLimits(environment);
       portfolio = new PaperTerminalPortfolio(spotRuntime, futuresSession?.runtime, productDatabase,
         limits.ceiling, limits.maxLoss, engineDatabase, limits.correlated, interactive && !guarded && (!packaged || !!experimental),
-        packagedResearchState && experimental ? { maxMinutes: 60, maxEntries: 5 } : undefined);
+        packagedResearchState && experimental ? standaloneResearchSessionDefaults : undefined);
     }
     const cataloguePath = (integrated?.environment ?? environment).ARBIX_BINANCE_CATALOGUE_PATH;
     const overview = continuous?.catalogue ?? (cataloguePath ? createReloadableBinanceCatalogue(cataloguePath, futuresFee) :
@@ -302,23 +304,25 @@ try {
       }, async () => {
         await research!.screen();
         const now = Date.now();
-        if (!continuous || !spotRuntime || spotRuntime.status.mode !== "running" || spotRuntime.status.openPositions ||
+        if (!continuous || !spotRuntime || spotRuntime.status.mode !== "running" || (!experimental && spotRuntime.status.openPositions) ||
             now < rotateAfter || !tradingSession?.publicSignal || tradingSession.blockEntry(now)) return;
         const preferred = research!.shortlist("spot", now);
         if (!preferred.length) return;
-        const next = selectSpot(now, preferred);
-        if (!next.length || next.every((symbol) => selectedSpot.includes(symbol))) return;
+        const next = selectSpot(now, preferred, experimental ? new Set(openPositions().map((id) =>
+          terminalInstrumentId("spot", id.split(":")[2]!))) : undefined);
+        const enrolled = new Set(spotRuntime.sessionInstruments());
+        if (!next.length || next.every((symbol) => enrolled.has(terminalInstrumentId("spot", `${symbol}USDT`)))) return;
         selectedSpot = next;
         rotateAfter = now + 30_000;
         timeline?.record([{ kind: "connectivity", at: now, scope: next.map((symbol) => terminalInstrumentId("spot", `${symbol}USDT`)),
-          summary: "Rotating flat Spot subscriptions to eligible shortlist.", detail: { next } }]);
-        await spotRuntime.rotateFlat(next);
+          summary: "Rotating idle Spot subscriptions to eligible shortlist.", detail: { next, retained: spotRuntime.marketWatchPositions() } }]);
+        await (experimental ? spotRuntime.rotateCandidates(next) : spotRuntime.rotateFlat(next));
       }, Date.now, researchCatalogue && { ...(integrated ?? guardedSpotScope), integrated: Boolean(integrated),
         prepare: researchCatalogue.prepare,
         evidenceTotals: () => spotRuntime!.researchEvidenceTotals() }, portfolio.operator ? {
         limits: () => ({ maxMinutes: portfolio!.operator!.policy.maxMinutes, maxEntries: portfolio!.operator!.policy.maxEntries }),
         risk: (now, waitingForMarket) => portfolio!.monthlyBlock(now, waitingForMarket),
-        entryPacing: () => ({ maxOpen: portfolio!.operator!.policy.maxOpenPositions ?? 10,
+        entryPacing: () => ({ maxOpen: Math.min(portfolio!.operator!.policy.maxOpenPositions ?? 10, experimental ? 10 : 50),
           cooldownMs: (portfolio!.operator!.policy.entryCooldownSeconds ?? 5) * 1000 }),
       } : undefined, resource.check, continuous && {
         experimental: Boolean(experimental),

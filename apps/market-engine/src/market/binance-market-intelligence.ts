@@ -328,7 +328,7 @@ export class BinanceMarketIntelligence {
     Promise<{ frames: PriceActionEvidence[]; minute?: MarketCandles }> {
     const row = this.catalogue.find(id);
     if (!row || !signal || !this.canRead()) return { frames: [] };
-    const intervals = (["1d", "4h", "1h", "15m", "5m", "1m"] as const).filter((interval) => interval !== primary);
+    const intervals = (["1d", "4h", "1h", "15m", "1m", "5m"] as const).filter((interval) => interval !== primary);
     const now = Date.now();
     const needsClose = intervals.find((interval) => {
       const stored = this.decisionFrames.get(`${id}/${interval}`);
@@ -348,8 +348,13 @@ export class BinanceMarketIntelligence {
       const stored = this.decisionFrames.get(`${id}/${interval}`);
       return stored?.evidence && stored.through === marketCandleStart(Date.now(), interval) ? [stored.evidence] : [];
     });
-    const minute = this.charts.peek(row.symbol, "1m", row.product);
-    return { frames, minute: minute && summarizeCandles(minute.candles, "1m", Date.now(), minute.observedAt, "cached") };
+    return { frames, minute: this.cachedMinute(id, Date.now()) };
+  }
+
+  cachedMinute(id: BinanceInstrumentId, at: number) {
+    const row = this.catalogue.find(id);
+    const minute = row && this.charts.peek(row.symbol, "1m", row.product);
+    return minute && summarizeCandles(minute.candles, "1m", at, minute.observedAt, "cached");
   }
 
   private withAnalysis(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: MarketCandles,

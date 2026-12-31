@@ -1,6 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { Decimal } from "decimal.js";
-import { RESEARCH_STRATEGIES, TERMINAL_CANDLE_LIMIT, type BinanceFuturesFee, type DirectionalResearchMetrics, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
+import { GUARDED_RESEARCH_STRATEGIES, MOMENTUM_SURGE_STRATEGY, TERMINAL_CANDLE_LIMIT, type BinanceFuturesFee, type DirectionalResearchMetrics, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
   type ResearchSignal, type ResearchStrategyId, type ShadowPosition } from "@arbix/shared-types";
 import { closePnl, futuresFill } from "../futures/futures-paper-model.js";
 import { marketCandleStart } from "../market/candle-window.js";
@@ -9,6 +9,7 @@ import type { RecordedStep, ReplayDataset } from "./replay-input.js";
 import { continueStrategy, evaluateStrategy, strategyDefinition, type StrategyVersion } from "./strategies.js";
 import { replayDetail, researchBookAge, strategyFrame, type StrategyFrame } from "./strategy-evidence.js";
 import { futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
+import { defaultSurgeThresholds, momentumSurge } from "./momentum-surge.js";
 
 interface Frame { step: RecordedStep; evidence: StrategyFrame | null }
 interface Holding {
@@ -243,7 +244,8 @@ function simulate(dataset: ReplayDataset, strategy: ResearchStrategyId, frames: 
     closedNetPnl: money(totals.long.net.plus(totals.short.net)), fills, openShadow, openMonitor, latest, decision };
 }
 
-async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void) {
+async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void,
+  surgeThresholdsPercent?: readonly number[]) {
   const tape = dataset.depth;
   const frames: Frame[] = [];
   const coverage = { bars: tape.length, indicatorReady: 0, structureReady: 0, bookFresh: 0, completeFrames: 0 };
@@ -263,11 +265,21 @@ async function prepareReplay(dataset: ReplayDataset, news: readonly ResearchNews
       higher.push(dataset.context.bars[nextHigher++]!.candle);
       if (higher.length > TERMINAL_CANDLE_LIMIT) higher.shift();
     }
-    const book = summarizeBook(item.book, item.book?.observedAt ?? null, item.availableAt, "cached",
-      item.execution?.minimum ?? dataset.minimum, researchBookAge);
+    const minimum = item.execution?.minimum ?? dataset.minimum;
+    let sample: string | null = minimum;
+    if (surgeThresholdsPercent && item.book) {
+      const bid = new Decimal(item.book.bids[0]!.price), ask = new Decimal(item.book.asks[0]!.price);
+      const grid = new Decimal(item.execution?.step ?? dataset.step);
+      const quote = Decimal.max(5, item.execution?.minNotional ?? dataset.minNotional);
+      const quantity = Decimal.max(minimum, quote.div(bid)).div(grid).ceil().mul(grid);
+      const maximum = Decimal.min(20, item.execution?.maximumNotional ?? 20);
+      sample = quantity.mul(ask).gt(maximum) || item.execution && quantity.gt(item.execution.maximum) ? null : quantity.toFixed();
+    }
+    const book = summarizeBook(item.book, item.book?.observedAt ?? null, item.availableAt, "cached", sample, researchBookAge);
     const detail = replayDetail(dataset.instrumentId, dataset.interval, [...candles], book, item.availableAt,
       dataset.context ? { interval: dataset.context.interval, candles: [...higher] } : undefined);
     const evidence = strategyFrame(detail, item.availableAt, news);
+    if (evidence && surgeThresholdsPercent) evidence.surge = momentumSurge(detail.series, book, item.availableAt, surgeThresholdsPercent);
     if (detail.series.indicators?.status === "ready") coverage.indicatorReady++;
     if (detail.structure.status === "ready" && detail.structure.freshness === "fresh") coverage.structureReady++;
     if (book.freshness === "fresh") coverage.bookFresh++;
@@ -302,7 +314,7 @@ async function evaluateReplay(dataset: ReplayDataset, strategy: ResearchStrategy
 
 export async function backtest(dataset: ReplayDataset, strategy: ResearchStrategyId, capital: Decimal, trainPercent: number,
   news: readonly ResearchNewsEvent[], signal: AbortSignal, progress: (count: number) => void,
-  feeInput?: { selected: BinanceFuturesFee; selectedAt: number }) {
+  feeInput?: { selected: BinanceFuturesFee; selectedAt: number }, surgeThresholdsPercent: readonly number[] = defaultSurgeThresholds) {
   if (!capital.isFinite() || capital.lte(0) || capital.gt(50) || !Number.isInteger(trainPercent) || trainPercent < 50 || trainPercent > 80) {
     throw new Error("Replay needs 0–50 USDT and a 50–80% chronological training split.");
   }
@@ -310,7 +322,9 @@ export async function backtest(dataset: ReplayDataset, strategy: ResearchStrateg
   if (futures && (!feeInput || !usableFuturesFee(feeInput.selected, dataset.instrumentId.slice("binance:usdm:".length), feeInput.selectedAt))) {
     throw new Error("Futures replay requires verified account rates or an explicit fee estimate.");
   }
-  const { frames } = await prepareReplay(dataset, news, signal, progress);
+  const surge = strategy === MOMENTUM_SURGE_STRATEGY;
+  if (surge && (dataset.interval !== "1m" || !dataset.depth.some(({ book }) => book))) throw new Error("Surge replay requires a 1m dataset with recorded depth.");
+  const { frames } = await prepareReplay(dataset, news, signal, progress, surge ? surgeThresholdsPercent : undefined);
   return evaluateReplay(dataset, strategy, frames, capital, trainPercent, signal, undefined, "1", futures ? feeInput?.selected : undefined);
 }
 
@@ -330,7 +344,7 @@ export async function spotResearchReplay(dataset: ReplayDataset, signal: AbortSi
     : frames.findIndex(({ step }) => step.book !== null);
   const capital = new Decimal(20);
   const results = [];
-  const selected = RESEARCH_STRATEGIES.map((strategy): [ResearchStrategyId, StrategyVersion] => [strategy, "1"]);
+  const selected = GUARDED_RESEARCH_STRATEGIES.map((strategy): [ResearchStrategyId, StrategyVersion] => [strategy, "1"]);
   if (compareBreakout) selected.push(["breakout", "2"]);
   for (const [strategy, version] of selected) {
     signal.throwIfAborted();

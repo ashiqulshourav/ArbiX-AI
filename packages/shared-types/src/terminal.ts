@@ -238,6 +238,7 @@ export interface TradingSessionView {
   managementEndsAt?: number;
   maxTrades: number | null;
   entries: number;
+  entriesPaused?: boolean;
   openPositions: number;
   issue: string | null;
   liveEnabled: false;

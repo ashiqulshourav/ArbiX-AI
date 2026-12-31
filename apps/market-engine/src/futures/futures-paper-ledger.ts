@@ -5,6 +5,8 @@ import { EngineDatabase } from "../persistence/database.js";
 import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
 import { futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
 import { closePnl, paperAmount, positionCollateral, sideSign, type FundingReceipt, type FuturesFill, type FuturesPosition } from "./futures-paper-model.js";
+import { createProfitAudit, partialProfitReason, recordProfitDecision, verifyProfitState,
+  type PositionStructureReview, type ProfitDecision } from "../portfolio/paper-profit-management.js";
 
 const applicationId = 1_095_918_170;
 const guardedApplicationId = 1_095_918_173;
@@ -29,7 +31,7 @@ export function openFuturesPaperDatabase(path: string, guardedResearch = false) 
         CREATE INDEX futures_receipt_position ON futures_receipts(position_id, at);
       `);
     },
-  }] } });
+  }, { version: 2, name: "futures_profit_decisions", up: createProfitAudit }] } });
 }
 
 interface Account {
@@ -87,22 +89,26 @@ export class FuturesPaperLedger {
   }
 
   private reconcileReceipts(state: Account): void {
-    type Totals = { quantity: Decimal; entry: boolean; net: Decimal; fees: Decimal; fundingAt: number | null };
+    type Totals = { quantity: Decimal; entry: boolean; net: Decimal; fees: Decimal; fundingAt: number | null;
+      initialQuantity: Decimal; entryFee: Decimal; partialAt?: number };
     const totals = new Map<number, Totals>();
     let realized = new Decimal(0), fees = new Decimal(0), funding = new Decimal(0);
     const evidence = this.guardedResearch ? "evidence" : "NULL AS evidence";
-    for (const row of this.db.prepare(`SELECT position_id,at,kind,quantity,net,fee,${evidence} FROM futures_receipts ORDER BY rowid`)
-      .iterate() as Iterable<{ position_id: number; at: number; kind: Receipt["kind"]; quantity: string; net: string; fee: string; evidence: string | null }>) {
+    for (const row of this.db.prepare(`SELECT r.position_id,r.at,r.kind,r.quantity,r.net,r.fee,${evidence},
+      CASE WHEN r.kind='exit' AND json_valid(r.evidence) THEN json_extract(r.evidence, '$.reason') END AS reason
+      FROM futures_receipts r
+      ORDER BY r.rowid`).iterate() as Iterable<{ position_id: number; at: number; kind: Receipt["kind"]; quantity: string;
+        net: string; fee: string; evidence: string | null; reason: string | null }>) {
       if (row.kind !== "funding") this.verifyDepthEvidence(row.evidence, row.at);
       const sum = totals.get(row.position_id) ?? { quantity: new Decimal(0), entry: false,
-        net: new Decimal(0), fees: new Decimal(0), fundingAt: null };
+        net: new Decimal(0), fees: new Decimal(0), fundingAt: null, initialQuantity: new Decimal(0), entryFee: new Decimal(0) };
       const quantity = paperAmount(row.quantity);
       const net = paperAmount(row.net);
       const fee = paperAmount(row.fee);
       if (quantity.lte(0) || fee.lt(0) || (row.kind === "entry") === sum.entry) {
         throw new Error("Futures receipt ordering does not reconcile.");
       }
-      if (row.kind === "entry") sum.quantity = quantity;
+      if (row.kind === "entry") { sum.quantity = sum.initialQuantity = quantity; sum.entryFee = fee; }
       else if (row.kind !== "funding") sum.quantity = sum.quantity.minus(quantity);
       else {
         if (sum.fundingAt !== null && row.at <= sum.fundingAt) throw new Error("Futures funding is out of sequence.");
@@ -110,6 +116,10 @@ export class FuturesPaperLedger {
         funding = funding.plus(net);
       }
       if (sum.quantity.lt(0)) throw new Error("Futures receipts exceed the position quantity.");
+      if (row.reason === partialProfitReason) {
+        if (sum.partialAt !== undefined || quantity.gt(sum.initialQuantity.div(2))) throw new Error("Futures profit slice does not reconcile.");
+        sum.partialAt = row.at;
+      }
       sum.entry = true;
       sum.net = sum.net.plus(net);
       sum.fees = sum.fees.plus(fee);
@@ -126,6 +136,8 @@ export class FuturesPaperLedger {
           sum.fundingAt !== null && position.nextFundingAt !== sum.fundingAt + position.terms.fundingIntervalMs) {
         throw new Error("Futures receipts and persisted position disagree.");
       }
+      if (position.profit) verifyProfitState(position.profit, { entry: position.entry, stop: position.stop, sign: sideSign(position.side),
+        initialQuantity: sum.initialQuantity, entryFee: sum.entryFee, enteredAt: position.enteredAt, partialAt: sum.partialAt });
       totals.delete(row.id);
     }
     if (totals.size || !realized.eq(state.realized) || !fees.eq(state.fees) || !funding.eq(state.funding)) {
@@ -246,11 +258,26 @@ export class FuturesPaperLedger {
     return next;
   }
 
-  tightenStop(position: FuturesPosition, stop: string, at: number): FuturesPosition {
+  tightenStop(position: FuturesPosition, stop: string, at: number, decision?: ProfitDecision): FuturesPosition {
     const next = { ...position, stop, trailing: { at } };
     if (position.exitReason || !paperAmount(stop).minus(position.stop).mul(sideSign(position.side)).gt(0) || !this.validProtection(next)) return position;
-    this.replace(next);
+    this.saveProtection(position, next, decision);
     return next;
+  }
+
+  reviewStructure(position: FuturesPosition, review: PositionStructureReview, at: number): FuturesPosition {
+    if (!position.profit || position.exitReason || position.profit.structureKey === review.key) return position;
+    const next = { ...position, profit: { ...position.profit, structureKey: review.key } };
+    this.saveProtection(position, next, { at, kind: "structure", detail: review });
+    return next;
+  }
+
+  private saveProtection(position: FuturesPosition, next: FuturesPosition, decision?: ProfitDecision): void {
+    this.db.transaction(() => {
+      if (JSON.stringify(this.position(position.id)) !== JSON.stringify(position)) throw new Error("Cannot change a stale Futures position.");
+      this.replace(next);
+      if (decision) recordProfitDecision(this.db, position.id, decision);
+    }).immediate();
   }
 
   private replace(next: FuturesPosition): void {
@@ -276,11 +303,12 @@ export class FuturesPaperLedger {
     }).immediate();
   }
 
-  reduce(id: number, fill: FuturesFill, at: number, revision: string, liquidation: boolean, evidence?: string): FuturesPosition {
+  reduce(id: number, fill: FuturesFill, at: number, revision: string, liquidation: boolean, evidence?: string,
+    partial?: ProfitDecision): FuturesPosition {
     this.verifyDepthEvidence(evidence, at);
     return this.db.transaction(() => {
       const position = this.position(id);
-      if (!position || position.closedAt !== null || !position.exitReason || at >= position.nextFundingAt ||
+      if (!position || position.closedAt !== null || (!partial && !position.exitReason) || at >= position.nextFundingAt ||
           fill.quantity.lte(0) || fill.quantity.gt(position.quantity) || !fill.quantity.mod(position.terms.step).isZero()) {
         throw new Error("Futures exit must reduce protected, funding-reconciled exposure.");
       }
@@ -293,13 +321,20 @@ export class FuturesPaperLedger {
       const pnl = Decimal.max(closePnl(position.side, position.entry, fill.price, fill.quantity).toDecimalPlaces(12, Decimal.ROUND_DOWN), cap.neg());
       const fee = Decimal.min(futuresTakerFee(fill.notional, position.terms.fee), pnl.plus(cap));
       const net = pnl.minus(fee);
+      if (partial && (!position.profit || position.profit.partialAt !== undefined || position.exitReason || liquidation || !evidence ||
+          this.account().control !== "armed" || partial.kind !== "partial" || at <= position.enteredAt || remaining.lte(0) || net.lte(0) ||
+          fill.quantity.gt(paperAmount(position.profit.initialQuantity).div(2)))) {
+        throw new Error("Futures partial take-profit must reduce funded, profitable exposure with existing protection.");
+      }
       const next = { ...position, quantity: remaining.toFixed(), closedAt: remaining.isZero() ? at : null,
         initialMargin: initial.toFixed(), exitReserve: reserve.toFixed(), funding: funding.toFixed(),
-        fees: new Decimal(position.fees).plus(fee).toFixed(), realized: new Decimal(position.realized).plus(net).toFixed() };
+        fees: new Decimal(position.fees).plus(fee).toFixed(), realized: new Decimal(position.realized).plus(net).toFixed(),
+        ...(partial && { profit: { ...position.profit!, partialAt: at } }) };
       this.writeReceipt(id, { key: `reduce:${id}:${revision}`, at, kind: liquidation ? "liquidation" : "exit",
         quantity: fill.quantity.toFixed(), net: net.toFixed(), fee: fee.toFixed(), price: fill.price.toFixed(),
-        closedPnl: remaining.isZero() ? next.realized : undefined, evidence: evidence ?? position.exitReason });
+        closedPnl: remaining.isZero() ? next.realized : undefined, evidence: evidence ?? position.exitReason ?? undefined });
       this.replace(next);
+      if (partial) recordProfitDecision(this.db, id, partial);
       this.accountDelta(this.account(), net, fee);
       return next;
     }).immediate();

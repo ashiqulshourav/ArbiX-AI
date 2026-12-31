@@ -211,6 +211,50 @@ it.each([["LONG", false], ["SHORT", false], ["LONG", true], ["SHORT", true]] as 
   if (continuous) expect(ledger.position(1)?.trailing?.at).toBe(trailedAt);
 });
 
+it.each(["LONG", "SHORT"] as const)("persists one guarded Futures %s profit slice and protects the remainder after restart", async (side) => {
+  database.close();
+  path = join(directory, "profit.sqlite");
+  database = openFuturesPaperDatabase(path, true);
+  ledger = new FuturesPaperLedger(database, "20");
+  const long = side === "LONG";
+  const signal = (symbol: string, at: number): ResearchSignal => ({ instrumentId: `binance:usdm:${symbol}`, version: "1", at,
+    interval: "15m", strategyId: "trend-following", confirmedAt: start, side, entry: long ? "100" : "99.9",
+    stop: long ? "99.5" : "100.4", target: long ? "104" : "96", decision: "conditional", expiresAt: start + 40_000,
+    reason: "Confirmed fixture", context: [], expectedNet: null, rank: null,
+    analysis: { source: "recorded", support: null, resistance: null, higherTimeframe: "1h", structure: [], scenarios: [],
+      economics: { quantity: "0.12", targetNet: "0.2", stopRisk: "0.20", rewardToRisk: "2", feeSource: "Test estimate",
+        adverseFunding: "0.01", futuresFee: fee(symbol, at)! } } });
+  const settings = { plans: [], guardedResearch: { symbols: () => ["SOLUSDT"], maxFundingRate: "0.001", signal },
+    positionStructure: () => ({ key: "fixture", reason: "Continuation supported", exit: false, trail: null, evidence: {} }) };
+  const first = engine(settings);
+  first.runtime.start();
+  await warm();
+  expect(position()).toMatchObject({ quantity: "0.12", side, profit: { initialQuantity: "0.12" } });
+  [bid, ask, mark] = long ? ["101", "101.1", "101"] : ["98.9", "99", "99"];
+  if (long) bidSize = "0.055"; else askSize = "0.055";
+  await sample();
+  expect(position()).toMatchObject({ quantity: "0.065", exitReason: null, profit: { partialAt: now } });
+  bidSize = askSize = "1";
+  await sample();
+  const held = position();
+  expect(new Decimal(held.stop).minus(held.entry).mul(long ? 1 : -1).gt("0.39")).toBe(true);
+  expect(database.connection.prepare("SELECT kind FROM paper_profit_decisions ORDER BY id").pluck().all())
+    .toEqual(["structure", "partial", "breakeven"]);
+  expect(database.connection.prepare("SELECT COUNT(*) FROM futures_receipts WHERE kind='exit'").pluck().get()).toBe(1);
+  await first.runtime.stop();
+  database.close();
+  database = openFuturesPaperDatabase(path, true);
+  ledger = new FuturesPaperLedger(database, "20");
+  expect(position()).toEqual(held);
+  const reopened = engine(settings);
+  reopened.runtime.resumeMonitoring();
+  await sample();
+  expect(position()).toEqual(held);
+  [bid, ask, mark] = long ? ["100.10", "100.20", "100.10"] : ["99.7", "99.8", "99.8"];
+  await sample();
+  expect(ledger.position(held.id)).toMatchObject({ quantity: "0", exitReason: "hard stop-loss" });
+});
+
 it("starts a single public observation without a plan and stops flat on the session timer", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { runtime, market, funding } = engine({ plans: [], automation: false, observation: { symbol: "BTCUSDT",
@@ -409,6 +453,36 @@ it("continues approved Futures after settlement and admits each confirmed setup 
   await sample();
   expect(ledger.openCount).toBe(0);
   expect(new Decimal(ledger.account().fees).gt(0)).toBe(true);
+});
+
+it("samples a second guarded Futures market while protecting the first and keeps both isolated reservations", async () => {
+  database.close();
+  path = join(directory, "guarded-concurrent.sqlite");
+  database = openFuturesPaperDatabase(path, true);
+  ledger = new FuturesPaperLedger(database, "20");
+  const selectedFee = loadFuturesFees("standard-estimate");
+  let symbols = ["SOLUSDT"];
+  const signal = (symbol: string, at: number): ResearchSignal => ({ instrumentId: `binance:usdm:${symbol}`, version: "1", at,
+    interval: "15m", strategyId: "trend-following", confirmedAt: start, side: "LONG", entry: "100", stop: "99", target: "102",
+    decision: "conditional", expiresAt: start + 40_000, reason: "Confirmed fixture", context: [], expectedNet: null, rank: null,
+    analysis: { source: "recorded", support: null, resistance: null, higherTimeframe: "1h", structure: [], scenarios: [],
+      economics: { quantity: "0.075", targetNet: "0.1", stopRisk: "0.25", rewardToRisk: "1", feeSource: "Test estimate",
+        adverseFunding: "0", futuresFee: selectedFee(symbol, at)! } } });
+  const { runtime, market } = engine({ plans: [], fee: selectedFee, continuousEligible: () => true,
+    guardedResearch: { symbols: () => symbols, maxFundingRate: "0.001", signal } });
+  runtime.start();
+  await warm();
+  const first = position();
+  expect(first).toMatchObject({ symbol: "SOLUSDT", stop: "99", takeProfit: "102" });
+  symbols = ["SOLUSDT", "XRPUSDT"];
+  for (let i = 0; i < 6; i++) await sample();
+  const second = [...ledger.openPositions()].find(({ symbol }) => symbol === "XRPUSDT")!;
+  expect(second).toMatchObject({ symbol: "XRPUSDT", stop: "99", takeProfit: "102" });
+  expect(ledger.openCount).toBe(2);
+  expect(ledger.position(first.id)).toEqual(first);
+  expect(new Decimal(runtime.risk(now).reserved).gt(first.initialMargin)).toBe(true);
+  expect(runtime.sessionReady(now)).toBe(true);
+  expect(market.mock.calls.slice(3).map(([symbol]) => symbol)).toEqual(expect.arrayContaining(symbols));
 });
 
 it("retains Futures margin without full executable depth at the management deadline", async () => {

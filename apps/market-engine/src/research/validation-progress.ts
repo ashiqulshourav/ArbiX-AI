@@ -1,6 +1,6 @@
 import { basename, dirname, join } from "node:path";
 import { Decimal } from "decimal.js";
-import { RESEARCH_STRATEGIES, type BinanceInstrumentId, type ResearchStrategyId, type StrategyValidation,
+import { GUARDED_RESEARCH_STRATEGIES, type BinanceInstrumentId, type ResearchStrategyId, type StrategyValidation,
   type ValidationMetrics } from "@arbix/shared-types";
 import { amount, instrument, integer, limited, object, readResearchFile, text } from "./research-input.js";
 import { archiveMinutes } from "./spot-depth-archive.js";
@@ -24,7 +24,7 @@ const hash = (value: unknown) => {
 };
 const decimal = (value: unknown) => amount(value, -1_000_000);
 const strategy = (value: unknown) => {
-  const id = RESEARCH_STRATEGIES.find((item) => item === value);
+  const id = GUARDED_RESEARCH_STRATEGIES.find((item) => item === value);
   if (!id) throw new Error("Invalid validation strategy.");
   return id;
 };
@@ -144,7 +144,7 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
   };
   const historical = limited(plan.historical, 24, object);
   const shadow = limited(plan.shadow, 16, object);
-  const rows = planned.flatMap((instrumentId) => RESEARCH_STRATEGIES.map((strategyId) => ({
+  const rows = planned.flatMap((instrumentId) => GUARDED_RESEARCH_STRATEGIES.map((strategyId) => ({
     instrumentId, strategyId, version: "1" as const, interval: "1m" as const, heldOut: totals(), shadow: totals(), priorityScore: null as string | null,
   })));
   const ranges = new Map<string, [number, number][]>();
@@ -194,7 +194,7 @@ export async function buildValidation(folder: string, signal: AbortSignal) {
       const simulated = kind === "shadow" ? object(result.shadow) : undefined;
       results.set(id, bookedMetrics(simulated?.metrics ?? result.heldOut, simulated?.fills ?? result.heldOutFills, simulated?.closedNetPnl));
     }
-    if (results.size !== RESEARCH_STRATEGIES.length) throw new Error("Validation report is missing strategy results.");
+    if (results.size !== GUARDED_RESEARCH_STRATEGIES.length) throw new Error("Validation report is missing strategy results.");
     for (const row of rows.filter((item) => item.instrumentId === instrumentId)) {
       const next = results.get(row.strategyId)!;
       const current = kind === "historical" ? row.heldOut : row.shadow;

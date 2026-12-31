@@ -1,5 +1,5 @@
 import { Decimal } from "decimal.js";
-import { RESEARCH_STRATEGIES, TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalInterval, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
+import { GUARDED_RESEARCH_STRATEGIES, TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalInterval, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
 import { fillPage, paperPerformance, performanceDayKey } from "../portfolio/paper-performance.js";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
@@ -8,6 +8,8 @@ import { EngineDatabase } from "../persistence/database.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
 import { guardedSpotScope } from "../research/guarded-spot-profile.js";
+import { createProfitAudit, partialProfitReason, recordProfitDecision, verifyProfitState, type PaperProfitState,
+  type PositionStructureReview, type ProfitDecision } from "../portfolio/paper-profit-management.js";
 
 const applicationId = 1_095_918_169;
 const researchApplicationId = 1_095_918_171;
@@ -57,6 +59,9 @@ researchSchema.migrations.push({ version: 4, name: "guarded_spot_fill_evidence",
 const integratedSchema = spotSchema(integratedApplicationId);
 integratedSchema.migrations.push(researchSchema.migrations.at(-1)!);
 schema.migrations.push(researchSchema.migrations.at(-1)!);
+for (const profile of [schema, researchSchema, integratedSchema]) {
+  profile.migrations.push({ version: 5, name: "spot_profit_decisions", up: createProfitAudit });
+}
 
 export interface SpotPosition {
   id: number;
@@ -82,6 +87,7 @@ export interface SpotPosition {
   researchInterval?: TerminalInterval;
   guardedResearch?: { receipt: string; sha256: string; conditionalPrice: string; evidence: string };
   dust?: { quantity: string; costBasis: string; step: string };
+  profit?: PaperProfitState;
 }
 
 export interface SpotFill {
@@ -143,7 +149,7 @@ export class SpotPaperLedger {
     let realized = new Decimal(0);
     let fees = new Decimal(0);
     let count = 0;
-    const fillHistory = database.connection.prepare(`SELECT side, quantity, notional, fee_asset, fee_amount, fee_quote, observed_at
+    const fillHistory = database.connection.prepare(`SELECT side, quantity, notional, fee_asset, fee_amount, fee_quote, observed_at, reason
       FROM spot_fills WHERE position_id = ? ORDER BY id`);
     for (const raw of database.connection.prepare("SELECT id, symbol, open, payload FROM spot_positions ORDER BY id").iterate() as Iterable<{
       id: number; symbol: string; open: number; payload: string;
@@ -176,8 +182,12 @@ export class SpotPaperLedger {
       let credits = new Decimal(0);
       let feeTotal = new Decimal(0);
       let priorTime = 0;
+      let initialQuantity = new Decimal(0);
+      let entryFee = new Decimal(0);
+      let partialAt: number | undefined;
       for (const fill of fillHistory.iterate(raw.id) as Iterable<{
-        side: "buy" | "sell"; quantity: string; notional: string; fee_asset: string; fee_amount: string; fee_quote: string; observed_at: number;
+        side: "buy" | "sell"; quantity: string; notional: string; fee_asset: string; fee_amount: string; fee_quote: string;
+        observed_at: number; reason: string;
       }>) {
         const buy = fill.side === "buy";
         const feeAsset = (buy ? position.fee.buy : position.fee.sell).asset === "base" ? base : "USDT";
@@ -196,12 +206,22 @@ export class SpotPaperLedger {
         if (buy) {
           debit = value.plus(quoteFee);
           inventory = lot.minus(baseFee);
+          initialQuantity = inventory;
+          entryFee = quotedFee;
         } else {
+          if (fill.reason === partialProfitReason) {
+            if (!position.profit || partialAt !== undefined || lot.plus(baseFee).gt(initialQuantity.div(2))) {
+              throw new Error("Spot profit slice does not reconcile.");
+            }
+            partialAt = fill.observed_at;
+          }
           credits = credits.plus(value.minus(quoteFee));
           inventory = inventory.minus(lot).minus(baseFee);
         }
         if (inventory.lt(0)) throw new Error("Spot fill history overdraws inventory.");
       }
+      if (position.profit) verifyProfitState(position.profit, { entry: position.entryPrice, stop: position.stopLoss, sign: 1,
+        initialQuantity, entryFee, enteredAt, partialAt });
       if (!debit.eq(entryCost) || !credits.eq(proceeds) || !feeTotal.eq(position.fees) ||
           !inventory.eq(new Decimal(quantity).plus(position.dust?.quantity ?? 0)) ||
           (exitedAt !== null && priorTime !== exitedAt)) throw new Error("Spot fills and position accounting disagree on restart.");
@@ -253,7 +273,7 @@ export class SpotPaperLedger {
   private verifyResearchPosition(position: Omit<SpotPosition, "id">): void {
     const evidence = position.guardedResearch;
     const scoped = this.integrated ? /^[A-Z0-9]{1,16}\/USDT$/.test(position.symbol) &&
-      RESEARCH_STRATEGIES.some((strategy) => position.strategyId === `research:${strategy}@1`) :
+      GUARDED_RESEARCH_STRATEGIES.some((strategy) => position.strategyId === `research:${strategy}@1`) :
       position.symbol === guardedSpotScope.symbol && position.strategyId === "research:breakout@1";
     if (this.research !== Boolean(evidence) || (!this.research && position.dust) || (this.research && (
       !scoped ||
@@ -286,12 +306,24 @@ export class SpotPaperLedger {
     return next;
   }
 
-  tightenStop(position: SpotPosition, stopLoss: string): SpotPosition {
+  tightenStop(position: SpotPosition, stopLoss: string, decision?: ProfitDecision): SpotPosition {
     if (position.exitReason || !new Decimal(stopLoss).gt(position.stopLoss) || !new Decimal(stopLoss).lt(position.takeProfit)) return position;
-    const next = { ...position, stopLoss };
-    const changed = this.database.connection.prepare("UPDATE spot_positions SET payload=? WHERE id=? AND open=1")
-      .run(JSON.stringify(next), position.id);
-    if (changed.changes !== 1) throw new Error("Cannot update protection for a closed Spot position.");
+    return this.saveProtection(position, { ...position, stopLoss }, decision);
+  }
+
+  reviewStructure(position: SpotPosition, review: PositionStructureReview, at: number): SpotPosition {
+    if (!position.profit || position.exitReason || position.profit.structureKey === review.key) return position;
+    return this.saveProtection(position, { ...position, profit: { ...position.profit, structureKey: review.key } },
+      { at, kind: "structure", detail: review });
+  }
+
+  private saveProtection(position: SpotPosition, next: SpotPosition, decision?: ProfitDecision): SpotPosition {
+    if (this.active.get(position.symbol) !== position) throw new Error("Cannot change a stale Spot position.");
+    this.database.transaction((db) => {
+      const changed = db.prepare("UPDATE spot_positions SET payload=? WHERE id=? AND open=1").run(JSON.stringify(next), next.id);
+      if (changed.changes !== 1) throw new Error("Cannot update protection for a closed Spot position.");
+      if (decision) recordProfitDecision(db, next.id, decision);
+    });
     this.active.set(next.symbol, next);
     return next;
   }
@@ -406,14 +438,20 @@ export class SpotPaperLedger {
     this.commit({ ...position, id: 0 }, fill, new Decimal(position.entryCost).neg());
   }
 
-  exit(position: SpotPosition, fill: SpotFill, step?: Decimal): void {
-    if (fill.side !== "sell" || this.state.control === "stopped" || this.active.get(position.symbol)?.id !== position.id) {
+  exit(position: SpotPosition, fill: SpotFill, step?: Decimal, partial?: ProfitDecision): void {
+    if (fill.side !== "sell" || this.state.control === "stopped" || this.active.get(position.symbol) !== position) {
       throw new Error("Spot exit requires the current open position and active protection.");
     }
     const basis = new Decimal(position.costBasis);
     const { remaining, proceeds, basisUsed } = exitAmounts(position.symbol.split("/")[0]!, new Decimal(position.quantity), basis, fill);
+    if (Boolean(partial) !== (fill.reason === partialProfitReason) || partial && (!position.profit || position.profit.partialAt !== undefined || position.exitReason ||
+        this.state.control !== "armed" || fill.reason !== partialProfitReason || partial.kind !== "partial" || !fill.proof ||
+        fill.time <= position.enteredAt || fill.update <= this.lastExitRevision(position.id) || remaining.lte(0) || proceeds.lte(basisUsed) ||
+        new Decimal(position.quantity).minus(remaining).gt(new Decimal(position.profit.initialQuantity).div(2)))) {
+      throw new Error("Spot partial take-profit must be a fresh, profitable reduction of the current open position.");
+    }
     // A completed legal sell may leave only sub-grid base commission residue. Retain it at zero realizable value.
-    const dust = step && fill.proof?.partial === false && this.canRetainDust(remaining, step)
+    const dust = !partial && step && fill.proof?.partial === false && this.canRetainDust(remaining, step)
       ? { quantity: remaining.toFixed(), costBasis: basis.minus(basisUsed).toFixed(), step: step.toFixed() } : undefined;
     const used = dust ? basis : basisUsed;
     const closed = remaining.isZero() || Boolean(dust);
@@ -421,12 +459,13 @@ export class SpotPaperLedger {
       proceeds: new Decimal(position.proceeds).plus(proceeds).toFixed(),
       realized: new Decimal(position.realized).plus(proceeds).minus(used).toFixed(),
       fees: new Decimal(position.fees).plus(fill.fee.quoteValue).toFixed(),
-      exitReason: fill.reason, exitedAt: closed ? fill.time : null, ...(dust && { dust }),
-    }, fill, proceeds, proceeds.minus(used));
+      exitReason: partial ? null : fill.reason, exitedAt: closed ? fill.time : null, ...(dust && { dust }),
+      ...(partial && { profit: { ...position.profit!, partialAt: fill.time } }),
+    }, fill, proceeds, proceeds.minus(used), partial);
     if (dust && position.symbol === "BTC/USDT") this.dust = this.dust.plus(dust.quantity);
   }
 
-  private commit(position: SpotPosition, fill: SpotFill, cashDelta: Decimal, pnl = new Decimal(0)): void {
+  private commit(position: SpotPosition, fill: SpotFill, cashDelta: Decimal, pnl = new Decimal(0), decision?: ProfitDecision): void {
     const open = new Decimal(position.quantity).gt(0);
     const isEntry = position.id === 0;
     const next = { ...this.state, cash: new Decimal(this.state.cash).plus(cashDelta).toFixed(),
@@ -448,6 +487,7 @@ export class SpotPaperLedger {
         }
       }
       if (proof) db.prepare("INSERT INTO spot_research_fill_receipts VALUES (?, ?)").run(result.lastInsertRowid, JSON.stringify(proof));
+      if (decision) recordProfitDecision(db, position.id, decision);
       db.prepare("UPDATE spot_account SET cash = ?, realized = ?, fees = ? WHERE id = 1").run(next.cash, next.realized, next.fees);
       return position;
     });

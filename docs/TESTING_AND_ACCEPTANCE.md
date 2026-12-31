@@ -1,5 +1,38 @@
 # Testing and acceptance
 
+## Momentum Surge and paper entry pause
+
+**Offline PASS** on Development base `25badca` with local changes. From `apps/market-engine`, ran the focused serial filter below. From `apps/dashboard`, used the same Vitest worker options on `src/pages/TradingTerminal.test.tsx`, first with `-t 'pauses and resumes|labels continuous|configured replay'`, then with `-t 'renders Momentum Surge'`. Shared Types, Market Engine and Dashboard passed `node ./node_modules/typescript/bin/tsc --noEmit` sequentially.
+
+```powershell
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/research/momentum-surge.test.ts src/research/research.test.ts src/sessions/paper-session.test.ts src/spot/spot-paper-runtime.test.ts -t 'surge|exact closed|upside and downside|pauses entry|entries are paused|reopened monitoring|six fixed|causal'
+```
+
+All 13 engine and four dashboard cases passed. Fixtures cover exact thresholds, larger custom tiers, all three windows, wick-only moves, low volume and turnover, exhaustion, thin books, spread, slippage, stale or pre-confirmation depth, and independent product directions. The held-out replay needed the next executable book to fill. The workspace kept surge output outside paper admission and the dashboard rendered all seven strategy definitions. API tests held both product positions open while pausing, retained the pause after a failed resume, and kept the original timer. A Spot SQLite fixture settled its existing position by take-profit while the session remained paused. The endpoint retained loopback and same-origin checks. No exchange request, application launch or build ran. Public-market evidence and release verification remain open. The running rc.11 session and its state were outside the work.
+
+## Advanced paper position management
+
+**Offline PASS** on Development base `25badca` with local changes. Ran the following from `apps/market-engine`.
+
+```powershell
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/spot/spot-paper-runtime.test.ts src/futures/futures-paper-runtime.test.ts src/sessions/binance-execution.test.ts src/research/research.test.ts -t 'profit slice|prices Spot breakeven|protection replacement|causal SMC|partial hard-stop|disconnected Spot position|latched Spot partial exit|management deadline|deduplicated partial reduce-only|SHORT mark and ask|public REST recovery|same-product evidence'
+node ./node_modules/typescript/bin/tsc --noEmit
+```
+
+The 17 selected tests passed. They cover partial fills, duplicate prevention, retained quantity and basis, quote and base fee rounding, zero realizable value for dust, minimum notional, long and short breakeven, monotonic trailing, confirmation-time structure, disconnect and REST protection, restart reconciliation and existing management deadlines. Native Spot and Futures fixtures prove that an unverified replacement performs only reads, keeps accepted IDs and retains the recovery latch when reconciliation is ambiguous. Binance documents that Spot cancel-replace can cancel the old order while the new order fails. That operation is excluded from the protection path. [Binance Spot trade API](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/trade)
+
+The management policy uses a one-risk-unit trigger and one optional slice of at most half the initial position. The remainder must have a legal exit size under reviewed rules. Modeled breakeven includes remaining cost basis or allocated Futures entry fees, booked Futures funding debits, projected exit fees, rounding and 20 bps of adverse execution. Realized breakeven depends on executable depth when the stop fires. The audit records applied changes, fills and changed structure verdicts. Fixture settlement is separate from operational market acceptance. Live replacement, real-market validation and standalone packaging remain open. No session, exchange request, orders or application build ran. rc.11 was outside verification.
+
+## Standalone rc.11 duration controls and concurrent execution
+
+**Package PASS on Development base `25badca` with local changes.** `prepare-dashboard.ts --verify` reused `build-1ePJb1`. Ran `stage-production.ts 0.1.0-rc.11` once through the existing scratch Node loader used for rc.10 packaging. `Start-Arbix.ps1 -Verify` passed all 1,439 files and native SQLite on ABI 137. Manifest SHA-256 is `10c53ca0e9e986d867f8d6d362d899c71b15523e23e8784e22be436b00db21ae`. Live trading is locked. [Publication and policy receipt](../tmp/rc11-acceptance/publication-receipt.json)
+
+**Isolated packaged workflow PASS.** Ran `node ./tmp/rc11-acceptance/check-packaged.mjs` against the staged release, using the transpiled executors, fixture depth and a Chromium browser that received packaged assets and in-process API responses. Verified the 30, 60, 120 and Manual Stop controls. A stopped, flat Settings save imposed the 60-minute limit and clearing it restored all four options. Reopened audit receipts showed only the duration cap changed and the five-entry default remained. In the combined fixture, two Spot and two Futures positions coexisted with the five-second entry cooldown, 20 USDT allocation per product and USD 50 ceiling. Existing Spot monitoring stayed connected through idle rotation. The independent Spot stop closed one position. The three remaining positions, their protection and both latches survived fixture reopen. Both writers released. No browser Start, operator-ledger open, market request or new configuration, backup, or live order occurred. Earlier engine suites were not repeated. Operational market capacity remains unverified. [Acceptance receipt](../tmp/rc11-acceptance/acceptance-receipt.json)
+
+## Continuous guarded paper duration and concurrent positions
+
+**Offline PASS on Development base `bd8cf0b` with local changes.** Confirmed both limitations in installed rc.10 code. Ran `node ./node_modules/typescript/bin/tsc --noEmit` in Market Engine. Ran `node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism` with selected cases from `paper-session.test.ts`, `spot-paper-runtime.test.ts`, `futures-paper-runtime.test.ts` and `research.test.ts`. All 16 selected cases passed. They cover 30/60/120 minutes and manual Stop, the saved-cap and five-entry rules, shared cooldown and combined ten-position admission, continued bounded scanning while holding, preserved Spot subscriptions, independent Spot SL settlement, concurrent Futures isolated reservations, and existing management and reopen paths. Market capacity at the maximum position count remains unverified. No financial state, market session or installed release was changed. [Handoff](CURRENT_HANDOFF.md#continuous-guarded-paper-duration-and-positions)
+
 ## Standalone rc.10 Timeline and history
 
 **Packaging PASS on Development base `bd8cf0b` with local changes.** `build-R9kHuC` had stale inputs. Ran the canonical `prepare-dashboard.ts` once and its `--verify` mode independently. Produced `build-1ePJb1` with artifact fingerprint `d7a46f977d2f42cada82f1edde85112bd25b2e7823722b31835cf3577abbf7c3`. The sandbox's Windows user lookup prevented `tsx` startup, so a scratch Node 24 loader invoked the same preparation and staging scripts. Staged `0.1.0-rc.10` once. The published `Start-Arbix.ps1 -Verify` passed all 1,439 files and native SQLite on Node ABI 137. Manifest SHA-256 is `59366d8c859369c54c8518c1efc58d15f38092b0bc8cc3e23f94a00e6635ff05`. The manifest has live trading disabled and ships neither developer tooling nor order-capable entry points. [Publication receipt](../tmp/rc10-acceptance/publication-receipt.json)

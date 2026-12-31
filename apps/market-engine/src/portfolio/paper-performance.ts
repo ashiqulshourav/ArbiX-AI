@@ -1,5 +1,6 @@
 import { Decimal } from "decimal.js";
 import { operatorDayKey, PAPER_EXIT_CATEGORIES, TERMINAL_PAGE_SIZE, type PaperExitBreakdown, type PaperExitCategory, type TerminalDailyActivity } from "@arbix/shared-types";
+import { structuralExitReason } from "./paper-profit-management.js";
 
 const dayMs = 86_400_000;
 export const utcDayStart = (now: number) => Math.floor(now / dayMs) * dayMs;
@@ -10,7 +11,7 @@ type RecordPnL = (at: number, net: string | Decimal, closed?: string, exitReason
 
 export function exitCategory(reason: string | null | undefined): PaperExitCategory {
   switch (reason) {
-    case "strategy exit": case "research strategy invalidated": case "maximum holding time": return "strategy";
+    case "strategy exit": case "research strategy invalidated": case structuralExitReason: case "maximum holding time": return "strategy";
     case "hard stop-loss": return "stop-loss";
     case "take-profit": return "take-profit";
     case "operator recovery": return "operator-recovery";

@@ -95,6 +95,27 @@ async function enable(adapter: BinanceExecutionAdapter) {
   adapter.enableTrading();
 }
 
+it.each([spot, futures])("refuses unverified native protection replacement for $product and preserves accepted IDs", async (intent) => {
+  const data = fixture(intent);
+  const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });
+  try {
+    const journal = new BinanceExecutionJournal(db);
+    const adapter = new BinanceExecutionAdapter(journal, data.transport, credentialRef, () => now);
+    await enable(adapter);
+    const original = await adapter.submit(intent);
+    expect(original.status).toBe("PROTECTED");
+    data.transport.request.mockClear();
+    expect(await adapter.reviewProtectionReplacement(intent.id, "99")).toMatchObject({ allowed: false,
+      receipt: { status: "PROTECTED", exchangeIds: original.exchangeIds } });
+    data.simulated.lookupFailed = true;
+    expect(await adapter.reviewProtectionReplacement(intent.id, "99")).toMatchObject({ allowed: false,
+      receipt: { status: "RECOVERY_REQUIRED", exchangeIds: original.exchangeIds } });
+    expect(data.transport.request.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+    expect(db.connection.prepare("SELECT COUNT(*) FROM binance_execution_controls WHERE action='protection-replacement-blocked'")
+      .pluck().get()).toBe(2);
+  } finally { db.close(); }
+});
+
 it("protects the actual Spot net base from a partial IOC with a confirmed native OCO", async () => {
   const data = fixture(spot);
   const db = new EngineDatabase({ path: ":memory:", schema: fixtureSchema });

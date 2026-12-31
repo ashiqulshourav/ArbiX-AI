@@ -7,7 +7,7 @@ import { terminalFixture } from "../../../market-engine/src/api/terminal-fixture
 import { binanceCatalogueFixture } from "../../../market-engine/src/market/binance-catalogue-fixture";
 import { readBinanceCatalogueQuery } from "../../../market-engine/src/market/binance-catalogue";
 import { TERMINAL_INTERVALS, type PaperOperatorPolicy, type TerminalProjection, type TradingSessionView } from "../../../../packages/shared-types/src/terminal";
-import type { ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
+import { MOMENTUM_SURGE_STRATEGY, RESEARCH_STRATEGIES, type ResearchWorkspaceView } from "../../../../packages/shared-types/src/strategy-research";
 import { DashboardRoutes } from "../App";
 import { BinanceAccount } from "./BinanceAccount";
 import { TradingSessionControl } from "./TradingSessionControl";
@@ -188,7 +188,30 @@ it("labels continuous guarded research and renders recorded session settlements"
   expect(control.getByText("Continuous guarded research")).toBeTruthy();
   expect(control.getByText(/2 settled · 1 wins · 1 losses/)).toBeTruthy();
   expect(control.getByText("0.15")).toBeTruthy();
-  expect(control.getByRole("button", { name: "Stop New Entries" })).toBeTruthy();
+  expect(control.getByRole("button", { name: "Stop & Drain" })).toBeTruthy();
+});
+
+it("pauses and resumes new entries without offering a liquidation confirmation", async () => {
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const session: TradingSessionView = { state: "RUNNING", startedAt: 15_000, endsAt: null, entries: 1, maxTrades: null,
+    openPositions: 1, issue: null, liveEnabled: false, marketReady: true, canRecover: false, canReset: false };
+  const fetcher = vi.fn(async (path: string, input?: RequestInit) => {
+    if (path.endsWith("/pause-entries") && input?.method === "POST") session.entriesPaused = true;
+    if (path.endsWith("/resume-entries") && input?.method === "POST") session.entriesPaused = false;
+    return Response.json(path === "/api/terminal" ? { ...terminalFixture(16_000), source: "portfolio-paper", session } : session);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  const control = within(await screen.findByRole("region", { name: "Paper trading session" }));
+  fireEvent.click(control.getByRole("button", { name: "Pause New Entries" }));
+  expect(await control.findByText("Entries paused. Position protection and the session timer continue.")).toBeTruthy();
+  expect(control.getByText("1 open")).toBeTruthy();
+  fireEvent.click(control.getByRole("button", { name: "Resume New Entries" }));
+  expect(await control.findByRole("button", { name: "Pause New Entries" })).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([, input]) => input?.method === "POST").map(([path]) => path))
+    .toEqual(["/api/terminal/session/pause-entries", "/api/terminal/session/resume-entries"]);
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it("opts into a position management window and decodes the distinct managing phase", async () => {
@@ -570,6 +593,19 @@ it("shows the Futures standard estimate independently of unavailable account-spe
   expect(screen.getByText(/Binance standard estimate/).textContent).toContain("Taker fraction 0.0005");
   expect(screen.queryByText("Account commission · BTCUSDT")).toBeNull();
   expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("renders Momentum Surge research-only alongside all six existing strategies", async () => {
+  const workspace: ResearchWorkspaceView = { interactive: false, datasets: [], news: { sources: [], events: [] }, screen: null, run: null,
+    comparisons: [], strategies: RESEARCH_STRATEGIES.map((id) => ({ id, version: "1",
+      label: id === MOMENTUM_SURGE_STRATEGY ? "Momentum Surge & High-Volume Breakout" : id,
+      entryRule: "Confirmed closed-candle fixture", continuationRule: "Fixture continuation", stopBps: 100, targetBps: 200, maxBars: 10,
+      ...(id === MOMENTUM_SURGE_STRATEGY && { researchOnly: true }) })) };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => Response.json(path === "/api/terminal/research" ? workspace : terminalFixture(16_000))));
+  open("/strategies");
+  const label = await screen.findByText(/Momentum Surge & High-Volume Breakout/);
+  expect(within(label.closest("tr")!).getByText("Research only")).toBeTruthy();
+  expect(within(label.closest("table")!).getAllByRole("row")).toHaveLength(8);
 });
 
 it("runs a configured replay through the existing app and shows held-out evidence and attributed news", async () => {

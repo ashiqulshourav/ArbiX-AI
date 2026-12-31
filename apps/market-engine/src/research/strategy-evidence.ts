@@ -4,6 +4,7 @@ import type { BinanceInstrumentId, MarketIntelligence, MarketBook, MarketRegime,
 import { summarizeCandles } from "../market/market-features.js";
 import { classifyMarketRegime } from "../market/market-regime.js";
 import { summarizeMarketStructure } from "../market/market-structure.js";
+import type { SurgeEvidence } from "./momentum-surge.js";
 
 const newsAge = 24 * 60 * 60 * 1000;
 export const researchBookAge = 15_000;
@@ -34,6 +35,7 @@ export interface StrategyFrame {
   book: { bid: Decimal; ask: Decimal; spread: Decimal; imbalance: Decimal; bidDepth: Decimal; askDepth: Decimal };
   news: ResearchNewsEvent[];
   validUntil: number;
+  surge?: SurgeEvidence | null;
 }
 
 export function relevantNews(events: readonly ResearchNewsEvent[], id: BinanceInstrumentId, now: number): ResearchNewsEvent[] {

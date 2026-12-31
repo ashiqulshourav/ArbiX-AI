@@ -1,6 +1,7 @@
 import { Decimal } from "decimal.js";
 import type { BinanceFuturesFee, TerminalInstrumentId } from "@arbix/shared-types";
 import type { PriceLevel } from "../orderbook/order-book.js";
+import type { PaperProfitState } from "../portfolio/paper-profit-management.js";
 import type { FuturesRiskAndLeverageManager, FuturesRiskInput, FuturesRiskTier,
   GuardedFuturesRiskEvidence } from "../risk/futures-risk-and-leverage-manager.js";
 
@@ -77,6 +78,7 @@ export interface FuturesPosition {
   researchInterval?: import("@arbix/shared-types").TerminalInterval;
   entryAudit?: object;
   trailing?: { at: number };
+  profit?: PaperProfitState;
   terms: FuturesTerms;
   decision: Decision;
 }

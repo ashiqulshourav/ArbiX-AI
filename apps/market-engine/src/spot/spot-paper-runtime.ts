@@ -10,7 +10,8 @@ import { fetchBinanceMarkets, type SpotMarket } from "../market/market-discovery
 import { canReplaceMarketRules, MARKET_METADATA_MAX_AGE_MS, MARKET_METADATA_REFRESH_MS } from "../market/market-rule-metadata.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
-import { maximumSpotEntryLoss as maximumEntryLoss, planSpotEntry, priceSpotFill, spotFee } from "./spot-paper-pricing.js";
+import { maximumSpotEntryLoss as maximumEntryLoss, planSpotEntry, priceSpotFill, spotFee, spotProfitProtection } from "./spot-paper-pricing.js";
+import { partialProfitReason, profitSlice, profitStop, structuralExitReason } from "../portfolio/paper-profit-management.js";
 import type { PaperAdmissionEvidence } from "../portfolio/paper-admission-journal.js";
 import { sharedQuantityGrid } from "../market/quantity-grid.js";
 import { type SpotPaperLedger, type SpotPosition } from "./spot-paper-ledger.js";
@@ -24,6 +25,7 @@ import type { ResearchWorkspace } from "../research/research-workspace.js";
 import type { PaperDrainReason } from "../sessions/paper-session.js";
 
 const watchLimit = 2;
+const protectedWatchLimit = 10;
 const bookAge = 2_000;
 const sampleInterval = 1_000;
 const sampleWindow = 12;
@@ -50,6 +52,7 @@ interface SpotOptions {
   discover?: typeof fetchBinanceMarkets;
   discoverProtectionRules?: typeof fetchBinanceMarkets;
   selectSymbols?: () => readonly string[];
+  continuousResearch?: boolean;
   continuousRules?: () => { markets: readonly SpotMarket[]; observedAt: number } | undefined;
   admissionEvidence?: (item: PaperAdmissionEvidence) => void;
   feed?: (markets: readonly SpotMarket[]) => SpotFeed;
@@ -72,6 +75,7 @@ interface SpotOptions {
   sessionFault?: (reason: string) => void;
   onEntry?: () => void;
   trailingStop?: (position: TerminalPosition, now: number) => string | null;
+  positionStructure?: ResearchWorkspace["positionStructure"];
 }
 interface MarketState {
   rules: SpotMarket;
@@ -97,6 +101,7 @@ export class SpotPaperRuntime {
   private readonly detach: (() => void)[] = [];
   private controller?: AbortController;
   private adapter?: SpotFeed;
+  private readonly scopedFeeds = new Map<string, { adapter: SpotFeed; detach?: () => void }>();
   private startup?: Promise<void>;
   private stopping?: Promise<void>;
   private metadataTask?: Promise<void>;
@@ -177,10 +182,7 @@ export class SpotPaperRuntime {
       this.enrolled = scope ?? this.options.selectSymbols?.() ?? this.options.symbols;
       const wanted = recover ? new Set([...this.ledger.openPositions()].map(({ symbol }) => symbol))
         : new Set(this.enrolled.map((asset) => `${asset}/USDT`));
-      const select = (catalog: readonly SpotMarket[]) => catalog.filter((market) => wanted.has(market.symbol) && market.exchange === "binance" &&
-        market.quoteAsset === "USDT" && market.symbol === `${market.baseAsset}/USDT` && market.exchangeSymbol === `${market.baseAsset}USDT` &&
-        market.priceTickSize && market.minNotional && market.minQuantity && market.quantityStepSize && canReplaceMarketRules(market, market) &&
-        (recover ? this.ledger.get(market.symbol) : this.options.fees("binance", market.symbol)));
+      const limit = recover && this.options.continuousResearch ? protectedWatchLimit : watchLimit;
       let selected: SpotMarket[];
       let retryDelay = 2_000;
       for (;;) {
@@ -188,12 +190,12 @@ export class SpotPaperRuntime {
           const catalog = snapshot?.markets ?? (recover && this.options.continuousRules
             ? await this.recoveryRules(wanted, signal) : await (this.options.discover ?? fetchBinanceMarkets)(signal));
           signal.throwIfAborted();
-          selected = select(catalog);
-          if (selected.length && selected.length <= watchLimit && new Set(selected.map(({ symbol }) => symbol)).size === selected.length &&
+          selected = this.selectMarkets(catalog, wanted, recover);
+          if (selected.length && selected.length <= limit && new Set(selected.map(({ symbol }) => symbol)).size === selected.length &&
               (!(recover || this.options.sessionEntry) || selected.length === wanted.size)) break;
           throw new SpotRulesUnavailable("No complete, uniquely scoped Binance Spot rules and fees for the paper watchlist.");
         } catch (error) {
-          if (!recover || wanted.size > watchLimit || signal.aborted) throw error;
+          if (!recover || wanted.size > limit || signal.aborted) throw error;
           this.issue = "Position protection is waiting for current Binance Spot rules.";
           await sleep(retryDelay, undefined, { signal });
           retryDelay = Math.min(30_000, retryDelay * 2);
@@ -211,14 +213,13 @@ export class SpotPaperRuntime {
       }
       this.ledger.saveControl(recover ? "latched" : "armed");
       const feed = this.options.feed ?? ((markets) => new BinanceOrderBookClient([...markets]));
-      this.adapter = feed(selected);
-      for (const { symbol } of selected) {
-        const book = this.manager.get("binance", symbol);
-        if (!book) throw new Error(`Missing shared Binance order book for ${symbol}.`);
-        this.detach.push(book.onUpdate(() => this.onBook(symbol)));
+      if (!this.options.continuousResearch) {
+        this.adapter = feed(selected);
+        for (const { symbol } of selected) this.detach.push(this.connectBook(symbol));
       }
       this.mode = purpose === "monitor" ? "monitoring" : recover ? "recovering" : "running";
-      this.adapter.start();
+      if (this.options.continuousResearch) for (const market of selected) this.startScopedFeed(market, feed);
+      else this.adapter!.start();
       if (!snapshot) this.scheduleRefresh(signal);
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -231,6 +232,28 @@ export class SpotPaperRuntime {
       throw error;
     }
   }
+
+  private selectMarkets(catalogue: readonly SpotMarket[], wanted: ReadonlySet<string>, recovering: boolean) {
+    return catalogue.filter((market) => wanted.has(market.symbol) && market.exchange === "binance" &&
+      market.quoteAsset === "USDT" && market.symbol === `${market.baseAsset}/USDT` && market.exchangeSymbol === `${market.baseAsset}USDT` &&
+      market.priceTickSize && market.minNotional && market.minQuantity && market.quantityStepSize && canReplaceMarketRules(market, market) &&
+      (recovering ? this.ledger.get(market.symbol) : this.options.fees("binance", market.symbol)));
+  }
+
+  private connectBook(symbol: string) {
+    const book = this.manager.get("binance", symbol);
+    if (!book) throw new Error(`Missing shared Binance order book for ${symbol}.`);
+    return book.onUpdate(() => this.onBook(symbol));
+  }
+
+  private startScopedFeed(market: SpotMarket, feed = this.options.feed ?? ((markets: readonly SpotMarket[]) => new BinanceOrderBookClient([...markets]))) {
+    const scope: { adapter: SpotFeed; detach?: () => void } = { adapter: feed([market]) };
+    this.scopedFeeds.set(market.symbol, scope);
+    scope.detach = this.connectBook(market.symbol);
+    scope.adapter.start();
+  }
+
+  private feedFor(symbol: string) { return this.scopedFeeds.get(symbol)?.adapter ?? this.adapter; }
 
   private scheduleRefresh(signal: AbortSignal): void {
     this.refreshTimer = setTimeout(() => {
@@ -334,17 +357,17 @@ export class SpotPaperRuntime {
         }
       }
       if (position) {
-        if (sample && !position.exitReason && !this.draining && this.mode === "running" && market &&
-            this.freshRules(now)) {
-          const proposal = this.options.trailingStop?.(this.value(position, now), now);
-          if (proposal && bid.gt(proposal) && new Decimal(proposal).mod(market.priceTickSize!).isZero()) {
-            position = this.ledger.tightenStop(position, proposal);
-          }
-        }
         if (sample || !this.watch.has(symbol)) watch("SELL", position.stopLoss, position.strategyName, "Persisted stop-loss",
           position.exitReason ?? "Waiting for a protected exit.", position.stopLoss, position.takeProfit);
         const strategy = this.options.strategies.get(position.strategyId, position.strategyVersion);
         let reason = this.protectionReason(position, bid, now);
+        const manageProfit = sample && !reason && !this.draining && this.mode === "running" && market && this.freshRules(now);
+        const review = manageProfit && position.profit && position.researchInterval &&
+          this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit.initialStop, now);
+        if (review) {
+          position = this.ledger.reviewStructure(position, review, now);
+          if (review.exit) reason = structuralExitReason;
+        }
         if (!reason && this.mode === "running" && position.researchInterval && position.strategyId.startsWith("research:") &&
             this.options.researchDecision?.(position.strategyId.slice(9), instrumentId, now, position.researchInterval) === "exit") {
           reason = "research strategy invalidated";
@@ -363,9 +386,15 @@ export class SpotPaperRuntime {
           } catch { this.issue = "Spot strategy evaluation failed."; }
         }
         if (reason) this.protectExit(position, state, reason, bids ?? book.getBids(12), update, observed, now, "websocket");
+        else if (manageProfit && position.profit) this.manageProfit(position, market, bids ?? book.getBids(12), update, observed, now,
+          review ? review.trail : null);
+        else if (manageProfit) {
+          const proposal = this.options.trailingStop?.(this.value(position, now), now);
+          if (proposal && bid.gt(proposal) && new Decimal(proposal).mod(market.priceTickSize!).isZero()) this.ledger.tightenStop(position, proposal);
+        }
         return;
       }
-      if ((state.sampleCount ?? 0) < minimumSamples || !market || this.mode !== "running" || this.managing || this.draining || !this.options.automation ||
+      if ((state.sampleCount ?? 0) < minimumSamples || !market || this.mode !== "running" || this.rotating || this.managing || this.draining || !this.options.automation ||
           !this.options.resourceAvailable?.() || !this.freshRules(now)) return;
       const strategyLabel = this.options.integratedResearch ? "Integrated guarded research" :
         this.options.guardedResearch ? "Breakout v1" : "Spot trend following";
@@ -458,6 +487,8 @@ export class SpotPaperRuntime {
           entryPrice: fill.average.toFixed(), quantity: quantity.toFixed(), costBasis: entryCost, entryCost,
           proceeds: "0", realized: "0", fees: fill.fee.quoteValue, stopLoss: stop.toFixed(), takeProfit: target.toFixed(),
           enteredAt: submittedAt, expiresAt: submittedAt + strategy.risk.maxHoldMs, exitedAt: null, exitReason: null,
+          ...(this.options.positionStructure && "researchInterval" in strategy && { profit: { initialStop: stop.toFixed(),
+            initialQuantity: quantity.toFixed(), entryFee: fill.fee.quoteValue } }),
           ...("researchAt" in strategy && { researchAt: strategy.researchAt, researchInterval: strategy.researchInterval }),
           ...(receipt && "researchAt" in strategy && { guardedResearch: { ...receipt, conditionalPrice: strategy.limit, evidence: strategy.signalEvidence } }),
         }, { side: "buy", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
@@ -493,6 +524,43 @@ export class SpotPaperRuntime {
     return position.exitReason ?? (this.mode === "recovering" ? "operator recovery" : deadline ? undefined : this.draining) ??
       (this.options.exitProtection?.(now) ? "portfolio maximum loss" : bid.lte(position.stopLoss) ? "hard stop-loss"
       : bid.gte(position.takeProfit) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" : deadline ? this.draining! : null);
+  }
+
+  private manageProfit(position: SpotPosition, market: SpotMarket, bids: PriceLevel[], update: number, observed: number,
+    now: number, trail: string | null): void {
+    const grid = sharedQuantityGrid([market]);
+    if (!grid || !bids.length) return;
+    const profit = position.profit!;
+    const fee = restoreBinanceSpotFee(position.fee, position.symbol);
+    const inventory = new Decimal(position.quantity);
+    const basis = new Decimal(position.costBasis);
+    const protection = (qty: Decimal, cost: Decimal, stop: string) => spotProfitProtection(market, fee, qty, cost, stop,
+      (remainder, step) => this.ledger.canRetainDust(remainder, step));
+    const mark = new Decimal(bids[0]!.price);
+    const slice = profitSlice(position.entryPrice, position.takeProfit, profit, 1, market.priceTickSize!, grid.step);
+    if (slice && mark.gte(slice.trigger) && update > this.ledger.lastExitRevision(position.id)) {
+      const eligible = bids.filter(({ price }) => new Decimal(price).gte(slice.trigger));
+      const fill = priceSpotFill("sell", market, fee, eligible, inventory.div(2), true, slice.quantity);
+      if (fill) {
+        const basisUsed = basis.mul(fill.input).div(inventory);
+        const net = fill.notional.minus(fill.fee.asset === "USDT" ? fill.fee.amount : "0").minus(basisUsed);
+        const remainder = protection(inventory.minus(fill.input), basis.minus(basisUsed), position.stopLoss);
+        if (net.gt(0) && fill.input.lte(inventory.div(2)) && remainder && net.plus(remainder.stressedNet).gte(maximumEntryLoss.neg())) {
+          this.ledger.exit(position, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(), fee: fill.fee,
+            time: now, update, session: this.sessionId, reason: partialProfitReason, proof: { bookObservedAt: observed, market,
+              levels: eligible, partial: fill.partial, source: "websocket", decisionSession: this.options.decisionSession?.(),
+              decisionSessionId: this.options.decisionSessionId?.() } }, grid.step,
+          { at: now, kind: "partial", detail: { trigger: slice.trigger, requested: slice.quantity, filled: fill.quantity, net, update, observed } });
+          return;
+        }
+      }
+    }
+    if (!trail && profit.partialAt === undefined) return;
+    const breakeven = profit.partialAt === undefined ? null : protection(inventory, basis, position.stopLoss)?.breakeven ?? null;
+    const stop = profitStop({ stop: position.stopLoss, target: position.takeProfit, mark, executable: mark,
+      sign: 1, tick: market.priceTickSize!, breakeven, trail });
+    if (stop && protection(inventory, basis, stop.stop)) this.ledger.tightenStop(position, stop.stop,
+      { kind: stop.kind, at: now, detail: { from: position.stopLoss, to: stop.stop, breakeven, trail, update, observed } });
   }
 
   private protectExit(position: SpotPosition, state: MarketState, reason: string, levels: PriceLevel[],
@@ -574,11 +642,15 @@ export class SpotPaperRuntime {
 
   sessionReady(now: number): boolean {
     if (this.mode !== "running" && this.mode !== "monitoring" || this.writeFailed || !this.freshRules(now)) return false;
-    return this.enrolled.length > 0 && this.enrolled.every((asset) => {
+    const ready = (asset: string) => {
       const symbol = `${asset}/USDT`;
       return this.markets.has(symbol) && this.freshBook(symbol, now) &&
         (!this.ledger.get(symbol) || this.valueFresh(symbol, now));
-    });
+    };
+    if (this.options.continuousResearch && this.ledger.openCount) {
+      return Array.from(this.ledger.openPositions()).every(({ symbol }) => ready(symbol.split("/")[0]!));
+    }
+    return this.enrolled.length > 0 && this.enrolled.every(ready);
   }
 
   private valueFresh(symbol: string, now: number): boolean {
@@ -602,13 +674,15 @@ export class SpotPaperRuntime {
   marketIssue(now: number): string {
     if (this.mode === "starting") return this.issue ?? "Waiting for rotated Binance Spot rules and synchronized depth.";
     if (!this.freshRules(now)) return "Binance Spot /api/v3/exchangeInfo catalogue unavailable or expired.";
-    const asset = this.enrolled.find((base) => this.failedMarket(base, now));
+    const held = Array.from(this.ledger.openPositions(), ({ symbol }) => symbol.split("/")[0]!);
+    const asset = held.find((base) => this.failedMarket(base, now) || !this.valueFresh(`${base}/USDT`, now)) ??
+      this.enrolled.find((base) => this.failedMarket(base, now));
     if (!asset) return this.issue ?? "Spot market data unavailable.";
     const symbol = `${asset}/USDT`;
     if (!this.markets.has(symbol)) return `Binance Spot /api/v3/exchangeInfo no longer supplies complete rules for ${symbol}.`;
     const status = this.manager.getConnectionState("binance", symbol) ?? "unregistered";
     const last = this.manager.get("binance", symbol)?.getLastUpdatedAt() ?? 0;
-    return `Binance Spot ${symbol} depth unavailable (WebSocket ${status}, last book ${last > 0 ? new Date(last).toISOString() : "unavailable"}). ${this.adapter?.diagnostic?.(symbol) ?? ""}`.trim();
+    return `Binance Spot ${symbol} depth unavailable (WebSocket ${status}, last book ${last > 0 ? new Date(last).toISOString() : "unavailable"}). ${this.feedFor(symbol)?.diagnostic?.(symbol) ?? ""}`.trim();
   }
 
   failedMarket(asset: string, now: number): boolean {
@@ -628,7 +702,7 @@ export class SpotPaperRuntime {
       const fallback = state?.fallback;
       return { symbol, connection: this.manager.getConnectionState("binance", symbol) ?? "disconnected",
         lastFreshAt: state?.bid?.time ?? null, degraded: !synchronized || !state || !this.exitRules(symbol, state, now),
-        ...(this.adapter?.retryStatus?.(symbol) ?? { retries: 0, nextRetryAt: null }),
+        ...(this.feedFor(symbol)?.retryStatus?.(symbol) ?? { retries: 0, nextRetryAt: null }),
         fallback: this.mode === "stopped" || synchronized ? "inactive" : fallback === "fresh" && now - (state?.restAt ?? 0) > bookAge
           ? "waiting" : fallback ?? "waiting" };
     });
@@ -640,7 +714,8 @@ export class SpotPaperRuntime {
     for (const asset of this.enrolled) {
       const symbol = `${asset}/USDT`;
       if (this.freshBook(symbol, now)) this.nudged.delete(symbol);
-      else if ((this.ledger.get(symbol) || !protectedPositions && !this.nudged.has(symbol)) && this.adapter?.reconnectStale?.(symbol)) this.nudged.add(symbol);
+      else if ((this.ledger.get(symbol) || !this.nudged.has(symbol) && (!protectedPositions || this.options.continuousResearch)) &&
+          this.feedFor(symbol)?.reconnectStale?.(symbol)) this.nudged.add(symbol);
     }
     if (!protectedPositions) return;
     try {
@@ -655,7 +730,7 @@ export class SpotPaperRuntime {
     if (!signal || signal.aborted || this.protectionTask || now < this.nextProtectionAt) return;
     const positions = [...this.ledger.openPositions()].filter(({ symbol }) => {
       const state = this.states.get(symbol);
-      return state && (!this.freshBook(symbol, now) && this.adapter?.protectionDepth ||
+      return state && (!this.freshBook(symbol, now) && this.feedFor(symbol)?.protectionDepth ||
         !this.exitRules(symbol, state, now) && now >= (state.retryRulesAt ?? 0));
     });
     if (!positions.length) return;
@@ -681,10 +756,11 @@ export class SpotPaperRuntime {
       } catch { /* Preserve the pending exit until current trading rules can be verified. */ }
       return;
     }
-    if (this.freshBook(symbol, at) || !this.adapter?.protectionDepth) return;
+    const adapter = this.feedFor(symbol);
+    if (this.freshBook(symbol, at) || !adapter?.protectionDepth) return;
     state.fallback = "requesting";
     let depth: BinanceProtectionDepth | undefined;
-    try { depth = await this.adapter.protectionDepth(symbol, signal); }
+    try { depth = await adapter.protectionDepth(symbol, signal); }
     catch { state.fallback = "unavailable"; return; }
     const now = Date.now();
     const current = this.ledger.get(symbol);
@@ -709,6 +785,49 @@ export class SpotPaperRuntime {
 
   observationRecovering(now: number): boolean {
     return now < this.rotationDeadline && !this.ledger.openCount && !this.status.latched && !this.teardownFailed;
+  }
+
+  rotateCandidates(next: readonly string[]): Promise<void> {
+    const signal = this.controller?.signal;
+    const snapshot = this.options.continuousRules?.();
+    if (!this.options.continuousResearch || !signal || signal.aborted || !snapshot || !this.freshRules(Date.now(), snapshot.observedAt) ||
+        this.mode !== "running" || this.managing || this.draining || this.rotating || !next.length) return Promise.resolve();
+    const held = new Set(Array.from(this.ledger.openPositions(), ({ symbol }) => symbol));
+    const idleLimit = Math.min(watchLimit, protectedWatchLimit - held.size);
+    if (idleLimit <= 0) return Promise.resolve();
+    const idle = [...new Set(next.map((asset) => `${asset}/USDT`))].filter((symbol) => !held.has(symbol)).slice(0, idleLimit);
+    const markets = this.selectMarkets(snapshot.markets, new Set(idle), false);
+    if (markets.length !== idle.length || new Set(markets.map(({ symbol }) => symbol)).size !== idle.length) return Promise.resolve();
+    const nextScope = new Set([...held, ...idle]);
+    const retired = [...this.scopedFeeds.keys()].filter((symbol) => !nextScope.has(symbol));
+    const added = markets.filter(({ symbol }) => !this.scopedFeeds.has(symbol));
+    if (!retired.length && !added.length) return Promise.resolve();
+    this.rotationDeadline = Date.now() + 15_000;
+    return this.rotating = Promise.resolve().then(async () => {
+      for (const symbol of retired) {
+        const current = this.scopedFeeds.get(symbol)!;
+        current.detach?.();
+        await current.adapter.stop();
+        this.scopedFeeds.delete(symbol);
+        this.states.delete(symbol);
+        this.markets.delete(symbol);
+        this.watch.delete(symbol);
+        this.nudged.delete(symbol);
+        this.enrolled = this.enrolled.filter((asset) => `${asset}/USDT` !== symbol);
+      }
+      if (signal.aborted || this.managing || this.draining || !this.freshRules(Date.now(), snapshot.observedAt)) return;
+      this.refreshSessionRules();
+      // A newer catalogue may have arrived during teardown. Only enroll the exact catalogue checked above.
+      if (this.rulesAt !== snapshot.observedAt) return;
+      for (const market of added) {
+        this.markets.set(market.symbol, market);
+        this.states.set(market.symbol, { rules: market, samples: [], sampled: 0, processed: null });
+        this.startScopedFeed(market);
+        this.enrolled = [...this.enrolled, market.baseAsset];
+      }
+    }).catch((error: unknown) => {
+      if (!signal.aborted) this.processingFailure(error);
+    }).finally(() => { this.rotating = undefined; });
   }
 
   rotateFlat(next: readonly string[]): Promise<void> {
@@ -741,6 +860,13 @@ export class SpotPaperRuntime {
     for (const detach of this.detach.splice(0)) detach();
     if (this.adapter) await this.adapter.stop();
     this.adapter = undefined;
+    const stopped = await Promise.allSettled([...this.scopedFeeds].map(async ([symbol, scope]) => {
+      scope.detach?.();
+      await scope.adapter.stop();
+      this.scopedFeeds.delete(symbol);
+    }));
+    const failure = stopped.find((item) => item.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
   }
 
   stop(emergency = false): Promise<void> {

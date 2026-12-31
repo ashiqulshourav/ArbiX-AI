@@ -4,6 +4,12 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 
 ## Binance product roadmap
 
+Development has offline evidence for research-only momentum surges and a non-draining paper entry pause. Surge evaluation uses existing minute candles and depth. The next supervised validation or release needs separate authorization. [Handoff](CURRENT_HANDOFF.md#momentum-surge-research-and-entry-pause)
+
+Development has offline evidence for guarded paper partial profit-taking, modeled breakeven, structure-based protection and per-position recovery. A later release and supervised market verification remain separate. Production protection replacement stays blocked until a Binance-native handoff can be independently verified. [Handoff](CURRENT_HANDOFF.md#advanced-paper-position-management)
+
+Standalone rc.11 resolves the rc.10 duration and candidate serialization limits. Packaged browser verification covers editable saved caps. The isolated execution fixture covered four concurrent positions across both products. Operator-state startup and supervised concurrent market operation remain pending. [Current handoff](CURRENT_HANDOFF.md#continuous-guarded-paper-duration-and-positions)
+
 Standalone rc.10 packages the enhanced Trading Decision Timeline. Packaged browser and copied-ledger checks verified UUID-scoped history, settled strategy reporting and operator time preferences. The independent frozen depth-backed validation snapshot still has insufficient samples for strategy approval. The first launch against operator state and supervised market acceptance remain pending. [Current handoff](CURRENT_HANDOFF.md#trading-decision-timeline-and-held-out-snapshot)
 
 RC.9 is verified as a standalone guarded paper candidate on a populated copy. The isolated Spot Testnet scenario passed entry, native protection, exchange-side stop and idempotent settlement. Spot Production source preparation is staged under the live lock. Next review independent held-out and settled paper results, then separately approve the remaining Spot safety and account-integration verification. USDⓈ-M Demo is deferred. [Current handoff](CURRENT_HANDOFF.md#spot-production-readiness-and-shared-market-intelligence)

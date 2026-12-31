@@ -57,7 +57,8 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
       </div>
       {(issue ?? current.issue) && <span className="engine-control__error" role="alert">{issue ?? current.issue}</span>}
       <div className="engine-control__shutdown" id={controlHelp}>
-        {canStop && <div><strong>Stop New Entries</strong> starts a drain. Open positions can close at current executable prices before SL or TP.</div>}
+        {current.entriesPaused && <div role="status">Entries paused. Position protection and the session timer continue.</div>}
+        {canStop && <div><strong>Stop &amp; Drain</strong> can close open positions at current executable prices before SL or TP.</div>}
         {current.canResumeMonitoring && <div><strong>Reconnect &amp; Resume Monitoring</strong> restores protection with the existing SL/TP and keeps new entries blocked.</div>}
         {current.state === "MONITORING" && <div>{current.marketReady ? "Position data synchronized." : "Position data reconnecting."} Existing protection remains active and new entries are blocked.</div>}
         {current.state === "MANAGING_POSITIONS" && <div>New entries are closed. Existing positions continue under their protection and holding limits.</div>}
@@ -89,11 +90,14 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         {current.continuous && current.experimental && <label>Position management minutes <input name="management" type="number" min={1} max={15} placeholder="Off" /></label>}
         <button className="engine-control__button engine-control__button--start" type="submit" disabled={stale || pending}>{research || current.experimental ? "Start Research Session" : "Start Session"}</button>
       </form>}
+      {current.state === "RUNNING" && <button type="button" className="engine-control__button" aria-describedby={controlHelp}
+        disabled={stale || pending} onClick={() => void send(current.entriesPaused ? "resume-entries" : "pause-entries")}>
+        {current.entriesPaused ? "Resume New Entries" : "Pause New Entries"}</button>}
       {canStop && <button type="button" className="engine-control__button engine-control__button--stop"
         aria-describedby={controlHelp} disabled={pending} onClick={() => {
           if (!current.openPositions) void send("stop");
-          else if (confirmDrain("Stop New Entries")) void send("stop", { confirmExit: true });
-        }}>Stop New Entries</button>}
+          else if (confirmDrain("Stop & Drain")) void send("stop", { confirmExit: true });
+        }}>Stop &amp; Drain</button>}
       <button type="button" className="engine-control__button engine-control__button--emergency"
         aria-describedby={controlHelp} onClick={() => void send("emergency-stop")}>Emergency Stop</button>
       {current.canResumeMonitoring && <button type="button" className="engine-control__button" aria-describedby={controlHelp} disabled={stale || pending}

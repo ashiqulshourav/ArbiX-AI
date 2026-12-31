@@ -15,13 +15,13 @@ import { ResearchWorkspace } from "./research-workspace.js";
 import { relevantNews, type StrategyFrame } from "./strategy-evidence.js";
 import { globalNewsSources } from "./global-news-registry.js";
 import { observeNewsReaction } from "./news-reaction.js";
-import { explainSetup, reviewProtection } from "./unified-decision.js";
+import { explainSetup, reviewPositionStructure, reviewProtection } from "./unified-decision.js";
 import { continueStrategy, evaluateStrategy, researchStrategies } from "./strategies.js";
 import { loadFuturesFees } from "../config/futures-fees.js";
 import { guardedSpotCatalogue } from "./guarded-spot-catalogue.js";
 import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
 import type { PaperDecisionCapture } from "../portfolio/paper-decision-timeline.js";
-import { priceAction } from "./price-action.js";
+import { priceAction, type PriceActionEvidence } from "./price-action.js";
 import { invalidatesNews, replayDetail } from "./strategy-evidence.js";
 import type { BinanceCatalogueInstrument, BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalInterval, TerminalPosition } from "@arbix/shared-types";
 
@@ -62,8 +62,10 @@ it("reuses scoped Spot preflight rules for the guarded executor without another 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 it("evaluates the six fixed rule families with real market fields and independent product directions", () => {
-  expect(researchStrategies).toHaveLength(6);
-  for (const { id: strategy } of researchStrategies) {
+  const baseline = researchStrategies.filter((rule) => !rule.researchOnly);
+  expect(baseline).toHaveLength(6);
+  expect(researchStrategies.find(({ id: key }) => key === "momentum-surge")).toMatchObject({ researchOnly: true, version: "1" });
+  for (const { id: strategy } of baseline) {
     const input: StrategyFrame = strategy === "mean-reversion"
       ? { ...frame, rsi: number(29), regime: "SIDEWAYS", sma: number(101) } : frame;
     expect(evaluateStrategy(strategy, id, "1m", start, input)).toMatchObject({
@@ -144,6 +146,32 @@ it("explains modeled net economics and gives monotone paper protection advice fr
   expect(reviewProtection(position, { ...holding, structure: "bearish" }, "0.01", start)).toMatchObject({ stop: null, target: null });
   expect(reviewProtection(position, { ...holding, id: future }, "0.01", start)).toBeUndefined();
   expect(reviewProtection(position, holding, "0.01", frame.validUntil)).toBeUndefined();
+});
+
+it("requires causal SMC and higher-timeframe evidence for a managed structure exit or trail", () => {
+  const position: TerminalPosition = { id: "paper-test", instrumentId: id, product: "spot", symbol: "BTCUSDT", side: "LONG",
+    entry: "100", mark: "105", quantity: "0.12", exposure: "12.6", unrealizedPnl: "0.6", stopLoss: "100.5", takeProfit: "110",
+    liquidationPrice: null, freshness: "fresh", paper: { costBasis: "12", realizedPnl: "0", fees: "0.012", strategy: "breakout",
+      state: "open", enteredAt: start - 60_000, exitedAt: null, detail: null } };
+  const primary: PriceActionEvidence = { interval: "15m", confirmedAt: start, direction: "bearish", support: "102", resistance: "108",
+    supportLine: null, resistanceLine: null, pattern: "bearish reversal", previousDay: null, zones: [],
+    breakout: { kind: "CHOCH", status: "confirmed", priorDirection: "bullish", direction: "bearish", closedCount: 2,
+      confirmedAt: start, eventTime: start - 900_000, price: "101",
+      reference: { kind: "SWING_LOW", status: "confirmed", price: "102", eventTime: start - 3_600_000, confirmedAt: start - 1_800_000 } } };
+  const higher = { ...primary, interval: "1h", breakout: undefined } as const;
+  const current = { ...frame, interval: "15m" as const, confirmedAt: start, rangeLow: number(102), rangeHigh: number(108),
+    book: { ...frame.book, bid: number(105) } };
+  const review = (evidence: readonly PriceActionEvidence[], data = current, at = start) =>
+    reviewPositionStructure(position, data, evidence, "0.01", "98", at);
+  expect(review([primary, higher])).toMatchObject({ exit: true, trail: null });
+  expect(review([primary, { ...higher, direction: "bullish" }])).toMatchObject({ exit: false });
+  expect(review([{ ...primary, breakout: { ...primary.breakout!, confirmedAt: start + 1 } }, higher]).exit).toBe(false);
+  expect(review([{ ...primary, breakout: { ...primary.breakout!, confirmedAt: start - 60_000 } }, higher]).exit).toBe(false);
+  expect(review([primary, { ...higher, confirmedAt: start - 3_600_000 }])).toMatchObject({ key: "unavailable", exit: false });
+  expect(review([primary, higher], { ...current, id: future }).key).toBe("unavailable");
+  expect(review([primary, higher], current, current.validUntil).key).toBe("unavailable");
+  expect(review([{ ...primary, direction: "bullish", breakout: undefined }, { ...higher, direction: "bullish" }]))
+    .toMatchObject({ exit: false, trail: "101.25" });
 });
 
 it("bounds Global Crypto & Technology news acquisition and measures contiguous observed reactions without assigning cause", async () => {
@@ -376,6 +404,27 @@ it("removes guarded decision levels immediately on drain or earlier market evide
   } finally { await workspace.close(); }
 });
 
+it("continues bounded enrolled and broad candidate analysis alongside guarded open positions", async () => {
+  const base = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 });
+  const rows = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"].map((symbol) => ({ ...base.rows[0]!,
+    id: `binance:spot:${symbol}` as const, symbol, quoteAsset: "USDT" }));
+  const result = { ...base, rows, total: rows.length };
+  const catalogue = Object.assign(() => result, { source: "cached" as const, find: (id: string) => rows.find((row) => row.id === id),
+    isEligible: (id: string) => rows.some((row) => row.id === id) });
+  const market = { detail: vi.fn(async (_id: string) => null), screen: vi.fn(async () => result) };
+  const held = rows.slice(0, 2).map(({ id }) => id);
+  let now = start;
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue, market, clock: () => now,
+    prioritized: () => [...held, "binance:spot:SOLUSDT"], continuous: { experimental: true, open: () => held } });
+  try {
+    for (let i = 0; i < 12; i++) { now += 5_000; await workspace.screen(); }
+    const observed = market.detail.mock.calls.map(([id]) => id);
+    expect(observed).toHaveLength(12);
+    expect(observed.filter((id) => held.includes(id as typeof held[number]))).toHaveLength(8);
+    expect(observed).toEqual(expect.arrayContaining(rows.map(({ id }) => id)));
+  } finally { await workspace.close(); }
+});
+
 it("captures the screened instruments and all six abstentions when recorded books are stale", async () => {
   const query = { product: "spot" as const, eligibility: "all" as const, search: "", page: 1 };
   const page = binanceCatalogueFixture(query);
@@ -427,6 +476,29 @@ const run = (raw: unknown, abort = new AbortController(), progress = (_bars: num
   return backtest(dataset, "breakout", number(30), 60, [], abort.signal, progress,
     selected ? { selected, selectedAt: start } : undefined);
 };
+
+it("replays a held-out surge from confirmed minutes and uses a later executable book", async () => {
+  const fixture = tape();
+  fixture.bars = fixture.bars.map((row, index) => {
+    const close = index < 75 ? 100 : index === 75 ? 120 : index === 76 ? 119.9 : 124.2;
+    const open = index === 75 ? 100 : index === 76 ? 120 : index === 77 ? 119.9 : close;
+    return { ...row, open: open.toFixed(2), close: close.toFixed(2), high: (Math.max(open, close) + 0.02).toFixed(2),
+      low: (Math.min(open, close) - 0.02).toFixed(2), volume: index === 75 ? "250" : "10",
+      book: { ...row.book, bids: [[(close - 0.02).toFixed(2), "4"]], asks: [[(close + 0.02).toFixed(2), "2"]] } };
+  });
+  const dataset = parse(fixture);
+  dataset.depth = dataset.depth.map((item, index) => index >= 77 ? { ...item, entriesBlocked: true } : item);
+  const signal = new AbortController().signal;
+  const result = await backtest(dataset, "momentum-surge", number(20), 60, [], signal, () => {}, undefined, [10, 20, 30, 45]);
+  expect(result.inSample.trades).toBe(0);
+  expect(result.outOfSample.trades).toBe(1);
+  expect(result.directions.short.trades).toBe(0);
+  const delayed = await backtest({ ...dataset, depth: dataset.depth.map((item, index) => index === 76 ? { ...item, book: null } : item) },
+    "momentum-surge", number(20), 60, [], signal, () => {}, undefined, [10, 20, 30, 45]);
+  expect(delayed.outOfSample.trades).toBe(0);
+  await expect(backtest({ ...dataset, depth: dataset.depth.map((item) => ({ ...item, book: null })) },
+    "momentum-surge", number(20), 60, [], signal, () => {})).rejects.toThrow(/depth/);
+});
 
 it("replays Spot and Futures with costs, disjoint held-out windows, and causal fill decisions", async () => {
   const spot = await run(tape());

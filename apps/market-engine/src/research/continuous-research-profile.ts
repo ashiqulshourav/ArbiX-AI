@@ -1,6 +1,8 @@
 import { isAbsolute, join, relative } from "node:path";
 import { readOnlyPreviewEnabled } from "../api/server-config.js";
 
+export const standaloneResearchSessionDefaults = { maxMinutes: null, maxEntries: 5 } as const;
+
 export function continuousResearchPaths(directory: string) {
   return {
     spot: join(directory, "continuous-research-spot.sqlite"),
