@@ -374,6 +374,12 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
             <div><dt>Lifetime realized P&L</dt><dd><PaperPnl value={projection.total.realizedPnl} /></dd></div>
             <div><dt>Current unrealized P&L</dt><dd><PaperPnl value={projection.total.unrealizedPnl} /></dd></div>
           </dl>
+          {paper?.capitalContributions?.length ? <dl className="terminal-account">
+            {paper.capitalContributions.map((receipt) => <div key={receipt.product}>
+              <dt>{receipt.product === "spot" ? "Spot" : "Futures"} simulated capital contribution</dt>
+              <dd>+{display(receipt.contribution)} USDT · <OperatorTimestamp at={receipt.at} /> · Outside trading P&L</dd>
+            </div>)}
+          </dl> : null}
         </SectionCard>}
         <div className="terminal-home-lead">
           <PaperEquity points={(demo ? projection.demoOverview : paper)?.equity} demo={demo} to="/performance" />

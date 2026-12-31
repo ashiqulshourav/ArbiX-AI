@@ -1,6 +1,7 @@
 import { Decimal } from "decimal.js";
 
 const HARD_MAXIMUM_CAPITAL_LIMIT = "50";
+export const expandedResearchCapital = { wallet: "100", ceiling: "200", contribution: "80" } as const;
 
 function parseDecimal(value: string, name: string): Decimal {
   const literal = typeof value === "string" ? value.trim() : "";
@@ -25,4 +26,11 @@ export function validateMaximumSafetyCapitalLimit(value: string): Decimal {
     throw new Error(`Maximum safety capital limit cannot exceed the USD ${HARD_MAXIMUM_CAPITAL_LIMIT} hard maximum.`);
   }
   return maximum;
+}
+
+/** Only the explicitly isolated expanded simulation may call this validator. */
+export function validatePaperResearchCapital(value: string): Decimal {
+  const amount = parsePositive(value, "expanded paper capital");
+  if (amount.gt(expandedResearchCapital.ceiling)) throw new Error("Expanded research capital exceeds 200 USDT.");
+  return amount;
 }

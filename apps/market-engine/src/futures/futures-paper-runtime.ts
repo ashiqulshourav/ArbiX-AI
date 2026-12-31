@@ -44,6 +44,8 @@ interface Options {
   trailingStop?: (position: TerminalPosition, now: number) => string | null;
   positionStructure?: ResearchWorkspace["positionStructure"];
   policy: FuturesRiskPolicy;
+  leverageReview?: (symbol: string, strategy: string, side: FuturesPosition["side"]) =>
+    (import("../risk/futures-risk-and-leverage-manager.js").GuardedFuturesLeverageReview & { highApprovalId?: string }) | undefined;
   capacity: () => boolean;
   portfolio: () => PaperPeerRisk & { drawdown: string | null };
   now?: () => number;
@@ -378,9 +380,15 @@ export class FuturesPaperRuntime {
     const levels = sign === 1 ? market.asks : market.bids;
     const price = Decimal.max(limit, levels[0]!.price);
     const available = paperAmount(own.available);
-    const maximumLeverage = plan.research ? 1 : Math.min(terms.maxLeverage, this.options.policy.tiers[plan.requestedTier ?? "NORMAL"].maxLeverage);
+    const reviewedLeverage = plan.research && this.options.policy.expandedPaper ? this.options.leverageReview?.(plan.symbol, plan.strategy, plan.side) : undefined;
+    const leverageReview = reviewedLeverage?.takerFee === terms.fee && reviewedLeverage.expiresAt > now ? reviewedLeverage : undefined;
+    const requestedTier = leverageReview?.maximumLeverage === 5 ? "HIGH" : leverageReview?.maximumLeverage === 3 ? "MEDIUM" : plan.requestedTier;
+    const maximumLeverage = Math.min(terms.maxLeverage, plan.research ? leverageReview?.maximumLeverage ?? 1 :
+      this.options.policy.tiers[requestedTier ?? "NORMAL"].maxLeverage);
+    const leverageOptions = this.options.policy.expandedPaper ? [1, 2, 3, 5].filter((value) => value <= maximumLeverage) :
+      Array.from({ length: maximumLeverage }, (_, index) => index + 1);
     const feeRate = paperAmount(terms.fee);
-    const maxBudget = available.div(new Decimal(1).div(maximumLeverage).plus(feeRate.mul(2)));
+    const maxBudget = available.div(new Decimal(1).div(leverageOptions.at(-1)!).plus(feeRate.mul(2)));
     const maxNotional = Decimal.min(plan.notional, terms.maxNotional, maxBudget,
       new Decimal(this.options.policy.correlatedExposureLimit).minus(gross));
     if (maxNotional.lte(0)) return deny("No remaining Futures notional or collateral budget.");
@@ -423,18 +431,25 @@ export class FuturesPaperRuntime {
     const maximumLoss = new Decimal(this.options.policy.drawdownLimit).minus(peer.drawdown).minus(loss);
     if (maximumLoss.lte(0)) return deny("Combined maximum-loss allowance is exhausted.");
     const volatility = Decimal.max(...marks).minus(Decimal.min(...marks)).div(mark).mul(10_000);
-    const scenarios = Array.from({ length: maximumLeverage }, (_, i) => {
-      const leverage = i + 1;
+    const context = entrySignal && this.options.policy.expandedPaper ? this.options.researchEvidence?.(instrumentId,
+      entrySignal.interval, now, entrySignal.confirmedAt ?? undefined) : undefined;
+    const derivatives = context?.derivatives;
+    const derivativesEvidence = derivatives && derivatives.basisBps !== undefined && derivatives.nextFundingAt === market.nextFundingAt
+      ? { observedAt: derivatives.observedAt, openInterestNotional: paperAmount(derivatives.openInterest).mul(derivatives.markPrice).toFixed(),
+        basisBps: derivatives.basisBps } : undefined;
+    const scenarios = leverageOptions.map((leverage) => {
       const initial = fill.notional.div(leverage).toDecimalPlaces(12, Decimal.ROUND_UP);
       return { leverage, initialMargin: initial.toFixed(), maintenanceMargin: fill.notional.mul(terms.maintenance).toFixed(),
         liquidationPrice: liquidationPrice(plan.side, fill.price, fill.quantity, initial, terms.maintenance, terms.fee)?.toFixed() ?? null };
     });
-    const decision = this.manager.evaluate({ requestedTier: plan.requestedTier, instrumentId, strategyId: plan.strategy, side: plan.side,
+    const decision = this.manager.evaluate({ requestedTier, instrumentId, strategyId: plan.strategy, side: plan.side,
       quantity: fill.quantity.toFixed(), entryPrice: fill.price.toFixed(), stopPrice: plan.stop, stressedExitPrice: stressed.toFixed(),
       stopProtectionId: plan.id, roundTripFees: fee.plus(reserve).toFixed(), adverseFundingCost: funding.toFixed(), now,
-      evidence, highApproval: plan.highApproval,
+      evidence, leverageReview, highApproval: leverageReview?.highApprovalId ? { id: leverageReview.highApprovalId,
+        policyVersion: this.options.policy.version, strategyId: plan.strategy, instrumentId, expiresAt: leverageReview.expiresAt } : plan.highApproval,
       market: { revision: market.revision, observedAt: market.observedAt, synchronized: true,
-        regime: volatility.gt(this.options.policy.tiers.MEDIUM.maxVolatilityBps) ? "elevated" : "normal", volatilityBps: volatility.toFixed(),
+        regime: context?.technical.regime === "HIGH_VOLATILITY" || volatility.gt(this.options.policy.tiers.MEDIUM.maxVolatilityBps) ? "elevated" : "normal",
+        volatilityBps: volatility.toFixed(), derivatives: derivativesEvidence,
         spreadBps: new Decimal(market.asks[0]!.price).minus(market.bids[0]!.price).div(mark).mul(10_000).toFixed(),
         signalScore: "1", executableDepth: fill.notional.toFixed() },
       instrument: { rulesVersion: terms.revision, observedAt: terms.observedAt, maxLeverage: maximumLeverage,
@@ -446,7 +461,9 @@ export class FuturesPaperRuntime {
     if (!decision.allowed) return deny(decision.reason);
     const submittedAt = this.now();
     if (!this.fresh(market, submittedAt) || submittedAt - terms.observedAt > this.options.policy.maxRulesAgeMs ||
-        feeEvidence.expiresAt != null && submittedAt >= feeEvidence.expiresAt || submittedAt >= market.nextFundingAt) {
+        feeEvidence.expiresAt != null && submittedAt >= feeEvidence.expiresAt || submittedAt >= market.nextFundingAt ||
+        this.options.policy.expandedPaper && (!derivativesEvidence || submittedAt - derivativesEvidence.observedAt > 60_000) ||
+        decision.leverage > 1 && leverageReview && submittedAt >= leverageReview.expiresAt) {
       return deny("Futures depth, funding, fees or rules expired before submission.");
     }
     const gate = this.options.sessionEntry?.(submittedAt) ?? this.options.operatorGuard?.({ product: "usdm", id: instrumentId,
@@ -497,7 +514,8 @@ export class FuturesPaperRuntime {
     const review = profitReady && position.researchInterval &&
       this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit!.initialStop, now);
     if (review) {
-      position = this.ledger.reviewStructure(position, review, now);
+      position = this.ledger.reviewStructure(position, review, now, { decisionSession: this.options.decisionSession?.(),
+        decisionSessionId: this.options.decisionSessionId?.() });
       if (review.exit) reason = structuralExitReason;
     }
     if (!reason && this.mode === "running" && position.strategy.startsWith("research:") && this.options.researchDecision?.(position.strategy.slice(9),
@@ -578,6 +596,7 @@ export class FuturesPaperRuntime {
     const liquidation = liquidationPrice(position.side, paperAmount(position.entry), quantity, positionCollateral(position), position.terms.maintenance, position.terms.fee);
     if (liquidation && paperAmount(stop.stop).minus(liquidation).mul(sign).lte(0)) return;
     this.ledger.tightenStop(position, stop.stop, now, { at: now, kind: stop.kind,
+      decisionSession: this.options.decisionSession?.(), decisionSessionId: this.options.decisionSessionId?.(),
       detail: { from: position.stop, to: stop.stop, breakeven, trail, revision: market.revision, observed: market.observedAt } });
   }
 

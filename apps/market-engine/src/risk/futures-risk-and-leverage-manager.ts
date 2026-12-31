@@ -1,9 +1,10 @@
 import { Decimal } from "decimal.js";
 import type { TerminalInstrumentId } from "@arbix/shared-types";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
+import { validateMaximumSafetyCapitalLimit, validatePaperResearchCapital } from "../portfolio/paper-capital-limit.js";
 
 const tiers = ["NORMAL", "MEDIUM", "HIGH"] as const;
 export type FuturesRiskTier = typeof tiers[number];
+export const expandedPaperLeverages = [1, 2, 3, 5] as const;
 
 export interface FuturesRiskPolicy {
   version: string;
@@ -15,6 +16,7 @@ export interface FuturesRiskPolicy {
   maxMarketAgeMs: number;
   maxRulesAgeMs: number;
   maxEvidenceAgeMs: number;
+  expandedPaper?: boolean;
   tiers: Readonly<Record<FuturesRiskTier, {
     maxLeverage: number;
     minBacktestSamples: number;
@@ -49,6 +51,7 @@ export interface FuturesRiskInput {
   market: {
     revision: string; observedAt: number; synchronized: boolean; regime: "normal" | "elevated" | "blocked";
     volatilityBps: string; spreadBps: string; signalScore: string; executableDepth: string;
+    derivatives?: { observedAt: number; openInterestNotional: string; basisBps: string };
   };
   instrument: {
     rulesVersion: string; observedAt: number; maxLeverage: number; minNotional: string; maxNotional: string;
@@ -72,7 +75,16 @@ export type GuardedFuturesRiskEvidence = {
   confirmedAt: number;
   expiresAt: number;
 };
-type FuturesRiskEvaluation = Omit<FuturesRiskInput, "evidence"> & { evidence: FuturesRiskInput["evidence"] | GuardedFuturesRiskEvidence };
+export interface GuardedFuturesLeverageReview {
+  id: string;
+  expiresAt: number;
+  maximumLeverage: 2 | 3 | 5;
+  minimumOpenInterestNotional: string;
+  takerFee: string;
+  evidence: FuturesRiskInput["evidence"];
+}
+type FuturesRiskEvaluation = Omit<FuturesRiskInput, "evidence"> & { evidence: FuturesRiskInput["evidence"] | GuardedFuturesRiskEvidence;
+  leverageReview?: GuardedFuturesLeverageReview };
 
 function amount(value: string, positive = false): Decimal {
   if (!/^\d+(?:\.\d+)?$/.test(value)) throw new Error("Invalid risk amount.");
@@ -95,7 +107,8 @@ export class FuturesRiskAndLeverageManager {
   private readonly policy: FuturesRiskPolicy;
 
   constructor(policy: FuturesRiskPolicy, private readonly guardedResearch = false) {
-    this.grossLimit = validateMaximumSafetyCapitalLimit(policy.grossExposureLimit);
+    if (policy.expandedPaper && !guardedResearch) throw new Error("Expanded leverage applies only to isolated guarded paper research.");
+    this.grossLimit = (policy.expandedPaper ? validatePaperResearchCapital : validateMaximumSafetyCapitalLimit)(policy.grossExposureLimit);
     if (!policy.version || ![policy.maxMarketAgeMs, policy.maxRulesAgeMs, policy.maxEvidenceAgeMs].every(positiveInteger) ||
         amount(policy.correlatedExposureLimit, true).gt(this.grossLimit)) throw new Error("Invalid Futures risk policy.");
     amount(policy.positionLossLimit, true);
@@ -127,6 +140,8 @@ export class FuturesRiskAndLeverageManager {
     const requestedTier = input.requestedTier ?? "NORMAL";
     const evidence = input.evidence;
     const research = "kind" in evidence;
+    const expanded = research && this.policy.expandedPaper;
+    const review = expanded ? input.leverageReview : undefined;
     const audit = {
       requestedTier, evaluatedAt: input.now, policyVersion: this.policy.version, strategyId: input.strategyId,
       instrumentId: input.instrumentId, marketRevision: input.market.revision, portfolioRevision: input.portfolio.revision,
@@ -135,7 +150,7 @@ export class FuturesRiskAndLeverageManager {
     };
     const reject = (reason: string) => ({ allowed: false as const, reason, audit });
     try {
-      if (research !== this.guardedResearch || research && (requestedTier !== "NORMAL" || input.highApproval ||
+      if (research !== this.guardedResearch || research && ((!expanded && (requestedTier !== "NORMAL" || input.highApproval)) ||
           evidence.kind !== "guarded-paper-research" || evidence.version !== "guarded-paper-research-v1" ||
           !positiveInteger(evidence.confirmedAt) || evidence.confirmedAt > evidence.observedAt ||
           !positiveInteger(evidence.expiresAt) || evidence.expiresAt <= input.now)) {
@@ -156,6 +171,9 @@ export class FuturesRiskAndLeverageManager {
       if (!input.portfolio.hasProcessingCapacity || (input.market.regime !== "normal" && input.market.regime !== "elevated")) {
         return reject("Processing capacity or market regime blocks new risk.");
       }
+      const derivatives = input.market.derivatives;
+      if (expanded && (!derivatives || !freshAt(derivatives.observedAt, input.now, 60_000) || !amount(derivatives.openInterestNotional).gt(0) ||
+          !new Decimal(derivatives.basisBps).isFinite())) return reject("Fresh Futures open interest and mark/index evidence are required.");
 
       const entry = amount(input.entryPrice, true);
       const stop = amount(input.stopPrice, true);
@@ -185,13 +203,18 @@ export class FuturesRiskAndLeverageManager {
       const highApproved = !!approval?.id && approval.policyVersion === audit.policyVersion &&
         approval.strategyId === audit.strategyId && approval.instrumentId === audit.instrumentId &&
         Number.isSafeInteger(approval.expiresAt) && approval.expiresAt > input.now;
+      const qualifiesSample = (validation: FuturesRiskInput["evidence"], band: FuturesRiskPolicy["tiers"][FuturesRiskTier]) =>
+        [validation.backtest, validation.outOfSample, validation.paper].every((sample, i) => positiveInteger(sample.samples) &&
+          sample.samples >= [band.minBacktestSamples, band.minOutOfSampleSamples, band.minPaperSamples][i]! &&
+          new Decimal(sample.netAfterCosts).isFinite() && new Decimal(sample.netAfterCosts).gt(0));
+      const reviewed = !!(review && derivatives && review.id && review.expiresAt > input.now &&
+        freshAt(review.evidence.observedAt, input.now, this.policy.maxEvidenceAgeMs) &&
+        new Decimal(derivatives.basisBps).abs().lte(100) &&
+        amount(derivatives.openInterestNotional).gte(amount(review.minimumOpenInterestNotional, true)));
       const qualifies = (tier: FuturesRiskTier) => {
         const band = this.policy.tiers[tier];
-        return (tier !== "HIGH" || highApproved) && (research ? tier === "NORMAL" :
-          [evidence.backtest, evidence.outOfSample, evidence.paper].every((sample, i) =>
-            positiveInteger(sample.samples) && sample.samples >=
-              [band.minBacktestSamples, band.minOutOfSampleSamples, band.minPaperSamples][i]! &&
-            new Decimal(sample.netAfterCosts).isFinite() && new Decimal(sample.netAfterCosts).gt(0))) &&
+        return (tier !== "HIGH" || highApproved) && (research ? tier === "NORMAL" || reviewed && qualifiesSample(review!.evidence, band) :
+          qualifiesSample(evidence, band)) &&
           amount(input.market.volatilityBps).lte(band.maxVolatilityBps) && amount(input.market.spreadBps).lte(band.maxSpreadBps) &&
           funding.lte(band.maxFundingCost) && amount(input.market.signalScore).gte(band.minSignalScore);
       };
@@ -206,11 +229,14 @@ export class FuturesRiskAndLeverageManager {
       for (const scenario of input.instrument.scenarios) {
         if (!positiveInteger(scenario.leverage) || seen.has(scenario.leverage)) return reject("Invalid or duplicate leverage evidence.");
         seen.add(scenario.leverage);
-        if (research && scenario.leverage !== 1 || scenario.leverage > input.instrument.maxLeverage ||
+        if (expanded && !expandedPaperLeverages.some((level) => level === scenario.leverage) ||
+            research && scenario.leverage !== 1 && (!reviewed || scenario.leverage > review!.maximumLeverage || input.market.regime !== "normal") ||
+            scenario.leverage > input.instrument.maxLeverage ||
             (selected && scenario.leverage >= selected.leverage)) continue;
         const tier = tiers.find((name, i) => scenario.leverage <= this.policy.tiers[name].maxLeverage &&
           (i === 0 || scenario.leverage > this.policy.tiers[tiers[i - 1]!].maxLeverage));
         if (!tier || !eligibleTiers.includes(tier)) continue;
+        if (research && scenario.leverage > 1 && !qualifiesSample(review!.evidence, this.policy.tiers[tier])) continue;
         const initial = amount(scenario.initialMargin, true);
         const maintenance = amount(scenario.maintenanceMargin, true);
         if (scenario.liquidationPrice === null && (input.side !== "LONG" || initial.lt(notional))) continue;
@@ -227,6 +253,7 @@ export class FuturesRiskAndLeverageManager {
       if (!selected || !selectedTier) return reject("No eligible leverage meets margin and liquidation protection.");
       return { allowed: true as const, leverage: selected.leverage, tier: selectedTier, audit: {
         ...audit, highApprovalId: selectedTier === "HIGH" ? approval!.id : null, stopPrice: input.stopPrice,
+        ...(expanded && { leverageReviewId: selected.leverage > 1 ? review!.id : null, derivatives }),
         notional: notional.toFixed(), stressedLoss: stressedLoss.toFixed(),
         initialMargin: selected.initialMargin, maintenanceMargin: selected.maintenanceMargin,
         liquidationPrice: selected.liquidationPrice, liquidationBufferBps, eligibleTiers,

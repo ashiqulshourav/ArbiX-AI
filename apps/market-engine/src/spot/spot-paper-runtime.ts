@@ -365,7 +365,8 @@ export class SpotPaperRuntime {
         const review = manageProfit && position.profit && position.researchInterval &&
           this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit.initialStop, now);
         if (review) {
-          position = this.ledger.reviewStructure(position, review, now);
+          position = this.ledger.reviewStructure(position, review, now, { decisionSession: this.options.decisionSession?.(),
+            decisionSessionId: this.options.decisionSessionId?.() });
           if (review.exit) reason = structuralExitReason;
         }
         if (!reason && this.mode === "running" && position.researchInterval && position.strategyId.startsWith("research:") &&
@@ -560,7 +561,8 @@ export class SpotPaperRuntime {
     const stop = profitStop({ stop: position.stopLoss, target: position.takeProfit, mark, executable: mark,
       sign: 1, tick: market.priceTickSize!, breakeven, trail });
     if (stop && protection(inventory, basis, stop.stop)) this.ledger.tightenStop(position, stop.stop,
-      { kind: stop.kind, at: now, detail: { from: position.stopLoss, to: stop.stop, breakeven, trail, update, observed } });
+      { kind: stop.kind, at: now, decisionSession: this.options.decisionSession?.(), decisionSessionId: this.options.decisionSessionId?.(),
+        detail: { from: position.stopLoss, to: stop.stop, breakeven, trail, update, observed } });
   }
 
   private protectExit(position: SpotPosition, state: MarketState, reason: string, levels: PriceLevel[],
@@ -951,6 +953,7 @@ export class SpotPaperRuntime {
   }
 
   availableCash() { return this.ledger.account().cash; }
+  capitalContribution() { return this.ledger.capitalContribution(); }
   performance(now: number, timeZone = "UTC") { return this.ledger.performance(now, timeZone); }
   fills(offset: number) { return this.ledger.fills(offset); }
 

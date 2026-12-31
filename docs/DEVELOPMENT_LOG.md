@@ -291,3 +291,7 @@ This initial history was reconstructed from first-parent Git history and source 
 
 - Added research-only 1m, 5m and 15m surge evaluation and confirmation-time replay using shared candle and depth caches. The existing version 1 manifest configures thresholds. The six-strategy guarded and historical workflows retain their prior scope.
 - Added a session-scoped pause at the common admission gate with an explicit resume and a separately confirmed drain. On base `25badca`, 13 engine and four dashboard tests and all three affected typechecks passed. No build, market session or access to rc.11 occurred. [Evidence](TESTING_AND_ACCEPTANCE.md#momentum-surge-and-paper-entry-pause)
+
+## 2026-12-31 | Consolidated standalone rc.12 and isolated capital migration
+
+- Reconciled the stopped rc.11 session on copies. Preserved its four closes and −0.27308468 USDT session result. On Development base `dd6f591`, added paired contribution auditing, expanded paper policy, reviewed 1×/2×/3×/5× leverage, and durable profit-management projections. Released rc.12 with `build-oG8zSH`, verified populated rollback on rc.11 copies and backed up the separate successor state. The stopped package served eleven routes and exited cleanly without market requests or Start. Reviewed Futures and Production acceptance remain open. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc12-expanded-guarded-research)

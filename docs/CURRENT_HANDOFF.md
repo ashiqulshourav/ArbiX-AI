@@ -2,7 +2,24 @@
 
 ## Active product boundary
 
-ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Run one launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers, manual Start and the combined USD 50 ceiling. The standalone release offers an explicitly selected guarded research profile alongside ordinary paper operation. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
+ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Run one launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers and manual Start. The ordinary paper ceiling is USD 50. Standalone rc.12 offers an explicitly isolated 200 USDT expanded guarded simulation alongside the ordinary profiles. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
+
+## Standalone rc.12 expanded guarded research
+
+**Reconciled rc.11.** Session `6be50020-7ab0-4166-8d7d-ea0c5d02098f` settled four Spot positions for **−0.27308468 USDT net** with **0.069219937 USDT** fee-equivalent. ENJ and both ENA positions closed by SL. The final PUMP exit was a session drain at `2026-12-31T06:06:22.715Z` (12:06:22 PM Dhaka). Spot finished flat with 19.37888334 USDT cash and −0.62111666 USDT cumulative realized P&L. Futures finished flat with 20 USDT, zero fills, fees or funding. Both ledgers were stopped with no active writer or unresolved exposure. The original hashes remained stable. [Reconciliation and migration receipt](../tmp/rc12-consolidated-acceptance/migration-receipt.json)
+
+**Expanded balances.** The isolated rc.12 state carries forward every position, fill, receipt, session and loss. Two separately audited +80 USDT simulated contributions create 100 USDT allocations. Spendable Spot cash is 99.37888334 USDT after its existing losses. Futures available margin is 100 USDT. The combined exposure cap is 200 USDT with at most ten open positions and at least five seconds between admissions. The existing 0.30 USDT Spot and 0.50 USDT Futures position loss ceilings and 2 USDT portfolio loss guard keep applying. Monthly locks, reservations and the UTC risk clock retain their meaning. Home labels the contributions outside trading P&L.
+
+**Leverage and strategy scope.** Expanded paper considers 1× Conservative, 2× Normal, 3× Strong and 5× High Confidence for the same candidate notional and stressed loss, choosing the lowest eligible level. Higher bands need a fresh, fee-matched, independently reviewed symbol, strategy version and direction. They use current market regime, volatility, spread, liquidity, open interest, mark/index basis, funding, available margin and liquidation distance. 5× also needs explicit scoped approval. Without a matching review, at most 1× may qualify. Futures is parked in the prepared state because fresh reviewed contract terms were unavailable. The six prior strategy workflows continue. Momentum Surge remains research and replay only. Advanced SL/TP management, the distinct entry pause and the session-scoped decision timeline ship in rc.12.
+
+**Launch.** rc.12 is staged with its external research copy and a verified expanded-state backup. The immutable package and native SQLite verification passed. It served all 11 routes with the application stopped, released the API port and writers on graceful exit, and sent no exchange requests. The rc.11 release and original state remain available as the rollback pair. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc12-expanded-guarded-research) · [Operator guide and rollback](PRODUCTION_RELEASE_RUNBOOK.md#rc12-expanded-guarded-paper)
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.12'
+.\Start-Arbix.ps1 -ExpandedGuardedResearch
+```
+
+Open [Home](http://127.0.0.1:5173/) and confirm **STOPPED**, the allocations and the retained loss before any manual Start. Supervised rc.12 market behavior, elevated Futures leverage with actual reviewed evidence, Futures Demo, and Production order replacement and acceptance remain open. Live trading stays locked.
 
 ## Momentum Surge research and entry pause
 

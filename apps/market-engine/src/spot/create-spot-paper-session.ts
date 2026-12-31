@@ -3,7 +3,7 @@ import { freemem } from "node:os";
 import { performance } from "node:perf_hooks";
 import { assertTerminalProductEnvironment, readOnlyPreviewEnabled, resolveMarketSymbols } from "../api/server-config.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
+import { expandedResearchCapital, validateMaximumSafetyCapitalLimit, validatePaperResearchCapital } from "../portfolio/paper-capital-limit.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { createSpotStrategies } from "./strategies.js";
@@ -21,6 +21,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
     selectSymbols?: ConstructorParameters<typeof SpotPaperRuntime>[1]["selectSymbols"];
     integratedResearch?: boolean;
     continuousResearch?: boolean;
+    expandedResearch?: boolean;
     fees?: ConstructorParameters<typeof SpotPaperRuntime>[1]["fees"];
     admissionEvidence?: ConstructorParameters<typeof SpotPaperRuntime>[1]["admissionEvidence"];
     continuousRules?: NonNullable<ConstructorParameters<typeof SpotPaperRuntime>[1]["continuousRules"]>;
@@ -43,12 +44,14 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   const configured = resolveMarketSymbols(environment.ARBIX_MARKET_SYMBOLS) ?? ["BTC"];
   const symbols = hooks.selectSymbols ? configured.slice(0, 2) : configured;
   if (symbols.length > 2) throw new Error("The initial Spot paper session supports up to two enrolled instruments.");
-  const ceiling = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50");
-  const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_SPOT_PAPER_BUDGET ?? ceiling.toFixed()).toFixed();
+  const expanded = !!(hooks.continuousResearch && hooks.expandedResearch);
+  const validate = expanded ? validatePaperResearchCapital : validateMaximumSafetyCapitalLimit;
+  const ceiling = validate(expanded ? expandedResearchCapital.ceiling : environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50");
+  const budget = validate(environment.ARBIX_SPOT_PAPER_BUDGET ?? ceiling.toFixed()).toFixed();
   if (ceiling.lt(budget)) throw new Error("Spot allocation exceeds the configured hard ceiling.");
   const database = openSpotPaperDatabase(path, hooks.integratedResearch || hooks.continuousResearch ? "integrated" : Boolean(hooks.guardedResearch));
   try {
-    const ledger = new SpotPaperLedger(database, budget, readOnly);
+    const ledger = new SpotPaperLedger(database, budget, readOnly, expanded);
     if (hooks.integratedResearch && database.connection.prepare("SELECT 1 FROM spot_positions WHERE symbol <> ? LIMIT 1").get(`${symbols[0]}/USDT`)) {
       throw new Error("Restore the original guarded Spot instrument for this ledger.");
     }

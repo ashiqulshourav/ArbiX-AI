@@ -44,8 +44,9 @@ if (mode === "--verify") {
   } finally { db.close(); }
   console.info(`Verified ArbiX release ${manifest.version} with native SQLite.`);
 } else {
-  const research = mode === "--continuous-guarded-research" || mode === "--backup-continuous-guarded-research";
-  const backupMode = mode === "--backup" || mode === "--backup-continuous-guarded-research";
+  const expanded = mode === "--expanded-guarded-research" || mode === "--backup-expanded-guarded-research";
+  const research = expanded || mode === "--continuous-guarded-research" || mode === "--backup-continuous-guarded-research";
+  const backupMode = mode === "--backup" || mode === "--backup-continuous-guarded-research" || mode === "--backup-expanded-guarded-research";
   if (!research && !["--run", "--preview", "--backup"].includes(mode)) throw new Error("Invalid Production launcher action.");
   if (process.env.ARBIX_LIVE_TRADING !== undefined && process.env.ARBIX_LIVE_TRADING !== "0") throw new Error("Live trading is locked.");
   const state = resolve(release, "..", "..", "state");
@@ -62,10 +63,11 @@ if (mode === "--verify") {
     }
   };
   for (const folder of [state, ...["config", "database", "logs", "backups"].map((name) => join(state, name))]) ensureDirectory(folder);
-  const configPath = join(state, "config", research ? "continuous-guarded-research.json" : "paper.json");
+  const researchProfile = expanded ? "expanded-guarded-research" : "continuous-guarded-research";
+  const configPath = join(state, "config", research ? `${researchProfile}.json` : "paper.json");
   refuseLinks(configPath);
   const configStat = result(configPath);
-  if (research && !configStat) throw new Error("Continuous Guarded Research requires state/config/continuous-guarded-research.json.");
+  if (research && !configStat) throw new Error(`Guarded research requires state/config/${researchProfile}.json.`);
   if (configStat && (!configStat.isFile() || configStat.size > 32768)) throw new Error("Invalid Production paper configuration.");
   const config = configStat ? JSON.parse(readFileSync(configPath, "utf8")) : {};
   const names = new Set(research ? ["ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS"] :
@@ -77,7 +79,7 @@ if (mode === "--verify") {
         value.length > (research && key === "ARBIX_SPOT_FEES" ? 24576 : 8192))) {
     throw new Error("Production paper configuration contains an unsupported setting.");
   }
-  const researchDirectory = join(state, "continuous-guarded-research");
+  const researchDirectory = join(state, researchProfile);
   let paths = { spot: join(state, "database", "spot.sqlite"), futures: join(state, "database", "futures.sqlite") };
   if (research) {
     const { continuousResearchPaths } = await import("./apps/market-engine/src/research/continuous-research-profile.js");
@@ -108,7 +110,7 @@ if (mode === "--verify") {
         finally { copy.close(); }
         files.push(basename(file));
       }
-      const backup = join(state, "backups", `backup-${research ? "continuous-guarded-research-" : ""}${new Date().toISOString().replace(/[^0-9]/g, "")}-${basename(staging).slice(-6)}`);
+      const backup = join(state, "backups", `backup-${research ? `${researchProfile}-` : ""}${new Date().toISOString().replace(/[^0-9]/g, "")}-${basename(staging).slice(-6)}`);
       const receipts = [];
       if (research && result(paths.terms)) copyFileSync(paths.terms, join(staging, basename(paths.terms)));
       const catalogue = join(researchDirectory, "catalogue");
@@ -123,7 +125,7 @@ if (mode === "--verify") {
         }
       }
       writeFileSync(join(staging, "backup.json"), JSON.stringify({ version: manifest.version, at: new Date().toISOString(),
-        ...(research && { profile: "continuous-guarded-research", receipts }), ledgers: files, config },
+        ...(research && { profile: researchProfile, receipts }), ledgers: files, config },
         null, 2), { flag: "wx" });
       renameSync(staging, backup);
       console.info(`Verified backup saved at ${backup}`);
@@ -132,8 +134,9 @@ if (mode === "--verify") {
     for (const key of Object.keys(process.env)) {
       if (/^ARBIX_/i.test(key) || key === "API_HOST" || key === "API_PORT" || key === "MAX_SAFETY_CAPITAL_LIMIT") delete process.env[key];
     }
-    if (!research) {
-      const staticFiles = { ARBIX_FUTURES_PAPER_MANIFEST: "futures.json", ARBIX_RESEARCH_CONFIG: "research.json", ARBIX_BINANCE_CATALOGUE_PATH: "catalogue.json" };
+    if (!research || expanded) {
+      const staticFiles = expanded ? { ARBIX_RESEARCH_CONFIG: "expanded-research-workspace.json" } :
+        { ARBIX_FUTURES_PAPER_MANIFEST: "futures.json", ARBIX_RESEARCH_CONFIG: "research.json", ARBIX_BINANCE_CATALOGUE_PATH: "catalogue.json" };
       for (const [key, name] of Object.entries(staticFiles)) {
         const path = join(state, "config", name);
         refuseLinks(path);
@@ -142,6 +145,7 @@ if (mode === "--verify") {
     }
     Object.assign(process.env, config, {
       ARBIX_PRODUCTION_STATE: state, ARBIX_LIVE_TRADING: "0",
+      ...(expanded && { ARBIX_EXPANDED_GUARDED_PAPER: "1" }),
       ...(research ? { ARBIX_CONTINUOUS_RESEARCH_DIR: researchDirectory } : { ARBIX_SPOT_PAPER_DB: spot, ARBIX_FUTURES_PAPER_DB: futures }),
     });
     if (mode === "--preview" || !configStat) process.argv.push("--preview");

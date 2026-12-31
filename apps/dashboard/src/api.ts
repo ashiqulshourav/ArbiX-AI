@@ -979,6 +979,12 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
     const row = requireRecord(value, "paper portfolio overview");
     const risk = allowNull(row.risk, requireRecord, "combined risk");
     return { equity: equity(row.equity), open: list(row.open, 24).map(readPosition),
+    ...(row.capitalContributions !== undefined && { capitalContributions: list(row.capitalContributions, 2).map((input) => {
+      const receipt = requireRecord(input, "simulated capital contribution");
+      return { product: requireOneOf(receipt.product, ["spot", "usdm"] as const, "capital product"),
+        at: requireTimestamp(receipt.at, "capital contribution time"), contribution: requirePositiveNumericString(receipt.contribution, "capital contribution"),
+        migrationId: requireNonEmptyString(receipt.migrationId, "capital migration identity") };
+    }) }),
     recent: list(row.recent, 12).map((item) => {
       const fill = requireRecord(item, "paper receipt");
       const id = requireString(fill.instrumentId, "receipt instrument").split(":");

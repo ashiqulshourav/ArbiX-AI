@@ -4,34 +4,36 @@ import { Decimal } from "decimal.js";
 import { terminalInstrumentId } from "@arbix/shared-types";
 import { readOnlyPreviewEnabled } from "../api/server-config.js";
 import { futuresFeeSymbol, type FuturesFeeResolver } from "../config/futures-fees.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
-import type { FuturesRiskPolicy } from "../risk/futures-risk-and-leverage-manager.js";
+import { expandedResearchCapital, validateMaximumSafetyCapitalLimit, validatePaperResearchCapital } from "../portfolio/paper-capital-limit.js";
+import type { FuturesRiskPolicy, GuardedFuturesLeverageReview } from "../risk/futures-risk-and-leverage-manager.js";
 import { binanceFuturesPaperData, type ReviewedFuturesTerms } from "./futures-paper-data.js";
 import { FuturesPaperLedger, openFuturesPaperDatabase } from "./futures-paper-ledger.js";
 import { paperAmount, type FuturesPlan } from "./futures-paper-model.js";
 import { FuturesPaperRuntime, type PaperPeerRisk } from "./futures-paper-runtime.js";
 
-export function paperRiskPolicy(ceiling: string, maxLoss: string, correlatedLimit = ceiling): FuturesRiskPolicy {
+export function paperRiskPolicy(ceiling: string, maxLoss: string, correlatedLimit = ceiling, expandedPaper = false): FuturesRiskPolicy {
   return {
-    version: "binance-paper-risk-v1", grossExposureLimit: ceiling, correlatedExposureLimit: correlatedLimit,
+    version: expandedPaper ? "expanded-paper-risk-v1" : "binance-paper-risk-v1", grossExposureLimit: ceiling, correlatedExposureLimit: correlatedLimit,
+    ...(expandedPaper && { expandedPaper }),
     positionLossLimit: Decimal.min("0.50", maxLoss).toFixed(), drawdownLimit: maxLoss, minimumLiquidationBufferBps: "100",
     maxMarketAgeMs: 5_000, maxRulesAgeMs: 300_000, maxEvidenceAgeMs: 30 * 86_400_000,
     tiers: {
       NORMAL: { maxLeverage: 2, minBacktestSamples: 20, minOutOfSampleSamples: 10, minPaperSamples: 5,
         maxVolatilityBps: "100", maxSpreadBps: "25", maxFundingCost: "0.15", minSignalScore: "1" },
-      MEDIUM: { maxLeverage: 4, minBacktestSamples: 100, minOutOfSampleSamples: 40, minPaperSamples: 20,
+      MEDIUM: { maxLeverage: expandedPaper ? 3 : 4, minBacktestSamples: 100, minOutOfSampleSamples: 40, minPaperSamples: 20,
         maxVolatilityBps: "65", maxSpreadBps: "15", maxFundingCost: "0.10", minSignalScore: "1" },
-      HIGH: { maxLeverage: 6, minBacktestSamples: 250, minOutOfSampleSamples: 100, minPaperSamples: 50,
+      HIGH: { maxLeverage: expandedPaper ? 5 : 6, minBacktestSamples: 250, minOutOfSampleSamples: 100, minPaperSamples: 50,
         maxVolatilityBps: "40", maxSpreadBps: "8", maxFundingCost: "0.06", minSignalScore: "1" },
     },
   };
 }
 
-export function paperPortfolioLimits(environment: NodeJS.ProcessEnv) {
-  const ceiling = validateMaximumSafetyCapitalLimit(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50").toFixed();
-  const correlated = validateMaximumSafetyCapitalLimit(environment.ARBIX_PAPER_CORRELATED_LIMIT ?? ceiling).toFixed();
+export function paperPortfolioLimits(environment: NodeJS.ProcessEnv, expanded = false) {
+  const validate = expanded ? validatePaperResearchCapital : validateMaximumSafetyCapitalLimit;
+  const ceiling = expanded ? expandedResearchCapital.ceiling : validate(environment.MAX_SAFETY_CAPITAL_LIMIT ?? "50").toFixed();
+  const correlated = validate(environment.ARBIX_PAPER_CORRELATED_LIMIT ?? ceiling).toFixed();
   if (new Decimal(correlated).gt(ceiling)) throw new Error("Correlated paper exposure limit exceeds the hard capital ceiling.");
-  return { ceiling, correlated, maxLoss: decimal(environment.ARBIX_PAPER_MAX_LOSS ?? "2", 0, 5) };
+  return { ceiling, correlated, maxLoss: decimal(environment.ARBIX_PAPER_MAX_LOSS ?? "2", 0, expanded ? 2 : 5) };
 }
 
 function record(input: unknown): Record<string, unknown> {
@@ -51,7 +53,37 @@ function decimal(input: unknown, min: number, max: number, inclusive = false): s
   if ((inclusive ? value.lt(min) : value.lte(min)) || value.gt(max)) throw new Error("Futures decimal exceeds its allowed range.");
   return value.toFixed();
 }
-function manifest(path: string) {
+type LeverageReview = GuardedFuturesLeverageReview & { highApprovalId?: string };
+
+function leverageReviews(input: unknown, terms: ReadonlyMap<string, ReviewedFuturesTerms>, expanded: boolean) {
+  const reviews = new Map<string, LeverageReview>();
+  if (input === undefined) return reviews;
+  if (!expanded || !Array.isArray(input) || input.length > 48) throw new Error("Leverage reviews require expanded guarded paper research.");
+  for (const row of input) {
+    const value = record(row);
+    const symbol = label(value.symbol), strategy = label(value.strategy);
+    const side = value.side, maximumLeverage = value.maximumLeverage;
+    const key = `${symbol}:${strategy}:${side}`;
+    if (!terms.has(symbol) || !/^research:(trend-following|mean-reversion|breakout|momentum|volatility|smc)@1$/.test(strategy) ||
+        side !== "LONG" && side !== "SHORT" || maximumLeverage !== 2 && maximumLeverage !== 3 && maximumLeverage !== 5 || reviews.has(key)) {
+      throw new Error("Invalid or duplicate directional Futures leverage review.");
+    }
+    const evidence = record(value.evidence);
+    const sample = (name: string) => {
+      const item = record(evidence[name]);
+      return { samples: number(item.samples, 1, 1_000_000), netAfterCosts: paperAmount(item.netAfterCosts).toFixed() };
+    };
+    const observedAt = number(evidence.observedAt, 1, Date.now());
+    reviews.set(key, { id: label(value.id), expiresAt: number(value.expiresAt, observedAt + 1, Number.MAX_SAFE_INTEGER), maximumLeverage,
+      minimumOpenInterestNotional: decimal(value.minimumOpenInterestNotional, 0, 1_000_000_000_000),
+      takerFee: decimal(value.takerFee, 0, 0.01, true), evidence: { version: label(evidence.version), observedAt,
+        backtest: sample("backtest"), outOfSample: sample("outOfSample"), paper: sample("paper") },
+      ...(maximumLeverage === 5 && { highApprovalId: label(value.highApprovalId) }) });
+  }
+  return reviews;
+}
+
+function manifest(path: string, expanded: boolean) {
   const handle = openSync(path, "r");
   let root: Record<string, unknown>;
   try {
@@ -111,7 +143,7 @@ function manifest(path: string) {
         expiresAt: number(approval.expiresAt, 1, Number.MAX_SAFE_INTEGER) } };
   });
   const guardedFunding = root.guardedMaxFundingRate === undefined ? undefined : decimal(root.guardedMaxFundingRate, 0, 0.0015, true);
-  return { terms, plans, observationSymbol, guardedFunding };
+  return { terms, plans, observationSymbol, guardedFunding, reviews: leverageReviews(root.leverageReviews, terms, expanded) };
 }
 
 export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBudget: string,
@@ -126,6 +158,7 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
     continuousEligible?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["continuousEligible"];
     onMarketUnavailable?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["onMarketUnavailable"];
     trailingStop?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["trailingStop"];
+    expandedResearch?: boolean;
     positionStructure?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["positionStructure"];
     integratedResearch?: Pick<NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>, "symbol" | "signal">;
     continuousResearch?: { select: (symbols: readonly string[], at: number) => readonly string[];
@@ -139,11 +172,13 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
   if (!path?.trim() || path.trim() === ":memory:" || !config && !hooks.continuousEligible || !["0", "1"].includes(automation)) {
     throw new Error("Futures paper requires an isolated ledger, reviewed manifest and explicit automation setting.");
   }
-  const { ceiling, correlated, maxLoss } = paperPortfolioLimits(environment);
-  const budget = validateMaximumSafetyCapitalLimit(environment.ARBIX_FUTURES_PAPER_BUDGET ?? "");
+  const expanded = !!(hooks.continuousResearch && hooks.expandedResearch);
+  const { ceiling, correlated, maxLoss } = paperPortfolioLimits(environment, expanded);
+  const budget = (expanded ? validatePaperResearchCapital : validateMaximumSafetyCapitalLimit)(environment.ARBIX_FUTURES_PAPER_BUDGET ?? "");
   if (budget.plus(spotBudget).gt(ceiling)) throw new Error("Combined Spot/Futures allocations exceed the paper ceiling.");
-  const { terms, plans, observationSymbol, guardedFunding } = hooks.continuousEligible && (!config || !existsSync(config))
-    ? { terms: new Map<string, ReviewedFuturesTerms>(), plans: [], observationSymbol: undefined, guardedFunding: undefined } : manifest(config!);
+  const { terms, plans, observationSymbol, guardedFunding, reviews } = hooks.continuousEligible && (!config || !existsSync(config))
+    ? { terms: new Map<string, ReviewedFuturesTerms>(), plans: [], observationSymbol: undefined, guardedFunding: undefined,
+      reviews: new Map<string, LeverageReview>() } : manifest(config!, expanded);
   if (hooks.continuousEligible && observationSymbol) throw new Error("Continuous paper requires reviewed Futures plans, not observation settings.");
   if (observationSymbol && automation !== "0") throw new Error("Futures observation requires automation off.");
   const integrated = hooks.integratedResearch;
@@ -155,7 +190,7 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
   }
   const database = openFuturesPaperDatabase(path, !!(integrated || research));
   try {
-    const ledger = new FuturesPaperLedger(database, budget.toFixed());
+    const ledger = new FuturesPaperLedger(database, budget.toFixed(), expanded);
     if (integrated && database.connection.prepare("SELECT 1 FROM futures_positions WHERE symbol <> ? LIMIT 1").get(integrated.symbol)) {
       throw new Error("Restore the original guarded Futures instrument for this ledger.");
     }
@@ -172,7 +207,8 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
       ...(research && { guardedResearch: { signal: research.signal, maxFundingRate: guardedFunding ?? "0",
         symbols: (at: number) => research.select([...terms].filter(([, entry]) => entry.observedAt <= at &&
           at - entry.observedAt <= 86_400_000).map(([symbol]) => symbol), at) } }),
-      policy: paperRiskPolicy(ceiling, maxLoss, correlated), capacity: () => freemem() >= 1.5 * 1024 ** 3,
+      policy: paperRiskPolicy(ceiling, maxLoss, correlated, expanded), capacity: () => freemem() >= 1.5 * 1024 ** 3,
+      ...(expanded && { leverageReview: (symbol: string, strategy: string, side: "LONG" | "SHORT") => reviews.get(`${symbol}:${strategy}:${side}`) }),
     });
     return { runtime, database, observationSymbol, fundingInterval: (symbol: string, now: number) => {
       const reviewed = terms.get(symbol);

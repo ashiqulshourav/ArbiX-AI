@@ -3,13 +3,14 @@ import { GUARDED_RESEARCH_STRATEGIES, TERMINAL_PAGE_SIZE, type TerminalDailyActi
 import { fillPage, paperPerformance, performanceDayKey } from "../portfolio/paper-performance.js";
 import type { SpotFeeRecord } from "../config/spot-fee-config.js";
 import { restoreBinanceSpotFee } from "../config/spot-fee-config.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
+import { expandedResearchCapital, validateMaximumSafetyCapitalLimit, validatePaperResearchCapital } from "../portfolio/paper-capital-limit.js";
+import { auditPaperCapitalContribution, createPaperCapitalAudit, recordPaperCapitalContribution } from "../portfolio/paper-capital-contribution.js";
 import { EngineDatabase } from "../persistence/database.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
 import { guardedSpotScope } from "../research/guarded-spot-profile.js";
 import { createProfitAudit, partialProfitReason, recordProfitDecision, verifyProfitState, type PaperProfitState,
-  type PositionStructureReview, type ProfitDecision } from "../portfolio/paper-profit-management.js";
+  type PositionStructureReview, type ProfitDecision, type ProfitDecisionSession } from "../portfolio/paper-profit-management.js";
 
 const applicationId = 1_095_918_169;
 const researchApplicationId = 1_095_918_171;
@@ -61,6 +62,7 @@ integratedSchema.migrations.push(researchSchema.migrations.at(-1)!);
 schema.migrations.push(researchSchema.migrations.at(-1)!);
 for (const profile of [schema, researchSchema, integratedSchema]) {
   profile.migrations.push({ version: 5, name: "spot_profit_decisions", up: createProfitAudit });
+  profile.migrations.push({ version: 6, name: "spot_capital_contributions", up: createPaperCapitalAudit });
 }
 
 export interface SpotPosition {
@@ -132,12 +134,13 @@ export class SpotPaperLedger {
   private readonly research: boolean;
   private readonly integrated: boolean;
 
-  constructor(private readonly database: EngineDatabase, budget: string, readOnly = false) {
-    const amount = validateMaximumSafetyCapitalLimit(budget).toFixed();
+  constructor(private readonly database: EngineDatabase, budget: string, private readonly readOnly = false, expanded = false) {
+    const amount = (expanded ? validatePaperResearchCapital : validateMaximumSafetyCapitalLimit)(budget).toFixed();
     const identity = database.connection.pragma("application_id", { simple: true });
     this.integrated = identity === integratedApplicationId;
     this.research = this.integrated || identity === researchApplicationId;
-    if (this.research && amount !== guardedSpotScope.budget) throw new Error("Guarded research ledger requires exactly 20 USDT.");
+    if (expanded && (!this.integrated || amount !== expandedResearchCapital.wallet)) throw new Error("Expanded Spot paper requires an isolated 100 USDT wallet.");
+    if (!expanded && this.research && amount !== guardedSpotScope.budget) throw new Error("Guarded research ledger requires exactly 20 USDT.");
     const existing = database.connection.prepare("SELECT budget, cash, realized, fees, control FROM spot_account").get() as SpotState | undefined;
     if (!existing && readOnly) throw new Error("Spot paper ledger has no existing account to preview.");
     if (!existing) {
@@ -145,6 +148,7 @@ export class SpotPaperLedger {
     }
     this.state = existing ?? { budget: amount, cash: amount, realized: "0", fees: "0", control: "stopped" };
     if (this.state.budget !== amount) throw new Error("Spot paper budget must match the existing ledger.");
+    auditPaperCapitalContribution(database.connection, amount);
     let cash = new Decimal(amount);
     let realized = new Decimal(0);
     let fees = new Decimal(0);
@@ -244,6 +248,22 @@ export class SpotPaperLedger {
   }
 
   account(): Readonly<SpotState> { return this.state; }
+  capitalContribution() { return auditPaperCapitalContribution(this.database.connection, this.state.budget); }
+
+  expandReconciledResearchWallet(at: number, migrationId: string): void {
+    if (!this.integrated || this.readOnly || this.state.budget !== "20" || this.state.control !== "stopped" || this.active.size) {
+      throw new Error("Spot expansion requires the original 20 USDT research wallet stopped, flat and reconciled.");
+    }
+    const next = { ...this.state, budget: expandedResearchCapital.wallet,
+      cash: new Decimal(this.state.cash).plus(expandedResearchCapital.contribution).toFixed() };
+    this.database.transaction((db) => {
+      const changed = db.prepare("UPDATE spot_account SET budget=?,cash=? WHERE id=1 AND budget=? AND cash=? AND control='stopped' AND NOT EXISTS (SELECT 1 FROM spot_positions WHERE open=1)")
+        .run(next.budget, next.cash, this.state.budget, this.state.cash);
+      if (changed.changes !== 1) throw new Error("Spot account changed during contribution.");
+      recordPaperCapitalContribution(db, at, migrationId);
+    });
+    this.state = next;
+  }
   get(symbol: string): SpotPosition | undefined { return this.active.get(symbol); }
   openPositions(): Iterable<SpotPosition> { return this.active.values(); }
   get openCount(): number { return this.active.size; }
@@ -311,10 +331,10 @@ export class SpotPaperLedger {
     return this.saveProtection(position, { ...position, stopLoss }, decision);
   }
 
-  reviewStructure(position: SpotPosition, review: PositionStructureReview, at: number): SpotPosition {
+  reviewStructure(position: SpotPosition, review: PositionStructureReview, at: number, session?: ProfitDecisionSession): SpotPosition {
     if (!position.profit || position.exitReason || position.profit.structureKey === review.key) return position;
     return this.saveProtection(position, { ...position, profit: { ...position.profit, structureKey: review.key } },
-      { at, kind: "structure", detail: review });
+      { at, kind: "structure", detail: review, ...session });
   }
 
   private saveProtection(position: SpotPosition, next: SpotPosition, decision?: ProfitDecision): SpotPosition {

@@ -1,5 +1,21 @@
 # Testing and acceptance
 
+## Standalone rc.12 expanded guarded research
+
+**Reconciliation PASS.** SQLite integrity passed on byte-matched copies of both stopped rc.11 ledgers. The latest session (`6be50020-7ab0-4166-8d7d-ea0c5d02098f`) settled four Spot positions for −0.27308468 USDT net and 0.069219937 USDT fee-equivalent. ENJ and two ENA positions hit hard SL. PUMP closed by session drain at `2026-12-31T06:06:22.715Z`. Futures had no fills, funding or exposure. rc.11 Spot cash was 19.37888334 USDT, cumulative net −0.62111666 USDT, and cumulative fee-equivalent 0.2368602244 USDT. Both controls were stopped and neither ledger had a live writer marker. The original file hashes were identical after verification and backup. [Migration receipt](../tmp/rc12-consolidated-acceptance/migration-receipt.json)
+
+**Isolated migration and rollback PASS.** The staged pair retained hashes of every original position, all 22 Spot fills, all fill evidence and all checked session, decision, policy and monthly lock records. Both copied original ledgers reopened under the rc.11 packaged runtime. The new pair reopened under rc.12 with one +80 USDT contribution per product, 99.37888334 USDT Spot cash and 100 USDT Futures margin. Realized P&L, historical equity, zero reserves, original drawdown and 1.37888334 USDT remaining portfolio loss headroom reconciled. The packaged expanded backup succeeded under `standalone/state/backups/backup-expanded-guarded-research-20261231063435622-Q7RncK`. The original release and original research state remain the rollback pair.
+
+**Focused source checks PASS on `dd6f591` with local changes.** Market Engine passed the selected expanded leverage, capital isolation, profit-slice and portfolio binding regressions. The final focused run below passed all four cases, covering both Futures sides, fixed stressed loss at 1×/2×/3×/5×, stale open interest, missing approval, fail-closed capital migration, and session-filtered profit-management pagination without duplicate settlement. Shared Types, Market Engine and Dashboard passed `node ./node_modules/typescript/bin/tsc --noEmit`. Earlier Momentum Surge and pause tests remain recorded below.
+
+```powershell
+node ./node_modules/vitest/vitest.mjs run --maxWorkers 1 --no-file-parallelism src/portfolio/expanded-paper-research.test.ts src/portfolio/paper-decision-timeline.test.ts -t 'expanded.paper|expanded capital|durable profit-management'
+```
+
+**Package PASS.** The existing dashboard receipt reported stale inputs. The `tsx` launcher hit the Windows user lookup error, so the existing Development-only Node loader ran the canonical prepare command, then `--verify`, then `stage-production.ts 0.1.0-rc.12`. The only build was `build-oG8zSH`. `Start-Arbix.ps1 -Verify` passed for all 1,442 files and native SQLite. Manifest SHA-256 is `aec11fd87d3a0918396ba9700d493dbde16e55d5ff1f8f8996e69a68ad2f452b`. Packaged plain Node served all eleven route shells and referenced assets on port 5173. The stopped API showed both wallets, seven strategy definitions, contribution receipts and four session-scoped settlements. A deny-network guard observed no exchange call. Graceful supervisor shutdown returned code 0 and released the port and writer markers. [Package receipt](../tmp/rc12-consolidated-acceptance/publication-receipt.json)
+
+**Not observed.** A supervised rc.12 market session, actual accepted higher Futures leverage, Futures Demo, new native protection replacement and populated Production execution. No fresh reviewed Futures terms are in the prepared expanded state. Live execution remains locked. No market Start was sent.
+
 ## Momentum Surge and paper entry pause
 
 **Offline PASS** on Development base `25badca` with local changes. From `apps/market-engine`, ran the focused serial filter below. From `apps/dashboard`, used the same Vitest worker options on `src/pages/TradingTerminal.test.tsx`, first with `-t 'pauses and resumes|labels continuous|configured replay'`, then with `-t 'renders Momentum Surge'`. Shared Types, Market Engine and Dashboard passed `node ./node_modules/typescript/bin/tsc --noEmit` sequentially.

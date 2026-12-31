@@ -6,6 +6,7 @@ import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
 import { openFuturesPaperDatabase } from "../futures/futures-paper-ledger.js";
 import { paperAdmissionJournal } from "./paper-admission-journal.js";
 import { paperDecisionTimeline } from "./paper-decision-timeline.js";
+import { recordProfitDecision } from "./paper-profit-management.js";
 import { buildApiApp } from "../api/app.js";
 
 const first = Date.UTC(2026, 11, 30, 13);
@@ -97,4 +98,29 @@ it("persists unique session IDs at equal timestamps and reports each position on
     .toEqual(["operator-recovery", "session-drain", "take-profit", "take-profit"]);
   expect(result.settlements?.rows).toEqual([{ product: "spot", strategy: "smc@1", sampleSize: 3, net: "0.2",
     expectancy: "0.066666666666666666667", drawdown: "0.8" }]);
+});
+
+it("projects durable profit-management reasons and session filters without duplicating a partial exit", () => {
+  const { spot, futures, timeline } = fixture();
+  const sessionId = "9db5b4b5-3e5f-4138-af55-ae1567590ee3";
+  const scope = { decisionSession: first, decisionSessionId: sessionId };
+  timeline.register({ id: sessionId, startedAt: first, mode: "guarded-research" });
+  spot.connection.prepare("INSERT INTO spot_positions VALUES(1,'BTC/USDT',1,?)")
+    .run(JSON.stringify({ strategyId: "research:smc@1", researchInterval: "15m", stopLoss: "104", takeProfit: "112" }));
+  futures.connection.prepare("INSERT INTO futures_positions VALUES(1,'test','SOLUSDT',1,?)")
+    .run(JSON.stringify({ strategy: "research:breakout@1", researchInterval: "15m" }));
+  recordProfitDecision(spot.connection, 1, { ...scope, at: first + 1, kind: "partial", detail: { filled: "0.07" } });
+  spot.connection.prepare("INSERT INTO spot_fills VALUES(1,1,'sell',?,5,'receipt','0.07','7.35','USDT','0.00735','0.00735','partial take-profit')")
+    .run(first + 1);
+  spot.connection.prepare("INSERT INTO spot_research_fill_receipts VALUES(1,?)").run(JSON.stringify(scope));
+  recordProfitDecision(futures.connection, 1, { ...scope, at: first + 2, kind: "breakeven", detail: { from: "98", to: "101" } });
+  for (let i = 0; i < 24; ++i) recordProfitDecision(spot.connection, 1,
+    { ...scope, at: first + 3, kind: "trailing", detail: { from: String(101 + i), to: String(102 + i) } });
+  const top = timeline.page({ session: sessionId });
+  expect(top.rows).toHaveLength(24);
+  expect(top.rows[0]).toMatchObject({ sessionId, kind: "continuation", summary: "Trailing protection tightened",
+    detail: { positionId: 1, managementDecision: "trailing" } });
+  const next = timeline.page({ session: sessionId, before: top.next! });
+  expect(next.rows.map(({ summary }) => summary)).toEqual(["Fee-aware breakeven protection tightened", "partial take-profit"]);
+  expect(next.settlements?.rows).toEqual([]);
 });

@@ -22,6 +22,7 @@ export class PaperTerminalPortfolio {
   private readonly charts: BinanceChartData;
   marketChartCache() { return this.charts; }
   private readonly profile: string;
+  private readonly capitalContributions: NonNullable<TerminalPaperOverview["capitalContributions"]>;
   private readonly productHistory: Record<TerminalProduct, Point[]> = { spot: [], usdm: [] };
   readonly operator?: PaperOperatorSettings;
 
@@ -32,7 +33,17 @@ export class PaperTerminalPortfolio {
     if (new Decimal(this.budget).gt(ceiling)) throw new Error("Paper product budgets exceed the combined capital ceiling.");
     this.peak = new Decimal(this.budget);
     this.charts = spot?.marketChartCache() ?? new BinanceChartData();
-    this.profile = spotDatabase && futures ? `combined:${spotDatabase.path}` : futures ? "futures" : "spot";
+    const spotContribution = spot?.capitalContribution();
+    const futuresContribution = futures?.ledger.capitalContribution();
+    const relocated = storage.connection.prepare("SELECT 1 FROM sqlite_master WHERE name='paper_portfolio_relocation' AND type='table'").get()
+      ? storage.connection.prepare("SELECT original_profile,spot_path,futures_path,migration_id FROM paper_portfolio_relocation WHERE id=1").get() as
+        { original_profile: string; spot_path: string; futures_path: string; migration_id: string } | undefined : undefined;
+    if (relocated && (relocated.spot_path !== spotDatabase?.path || relocated.futures_path !== futures?.ledger.database.path ||
+        relocated.migration_id !== spotContribution?.migrationId || relocated.migration_id !== futuresContribution?.migrationId) ||
+        !relocated && (spotContribution || futuresContribution)) throw new Error("Expanded capital requires the verified paired research migration.");
+    this.profile = relocated?.original_profile ?? (spotDatabase && futures ? `combined:${spotDatabase.path}` : futures ? "futures" : "spot");
+    this.capitalContributions = [...(spotContribution ? [{ product: "spot" as const, ...spotContribution }] : []),
+      ...(futuresContribution ? [{ product: "usdm" as const, ...futuresContribution }] : [])];
     if (!spot?.status.readOnly) {
       storage.connection.exec(`
         CREATE TABLE IF NOT EXISTS paper_terminal_equity (
@@ -132,7 +143,7 @@ export class PaperTerminalPortfolio {
   guardSpot(exposure: string, loss: string, now: number): string | null {
     const { risk } = this.snapshotRisk(now);
     if (risk.issue || risk.gross === null || risk.remainingLoss === null) return risk.issue ?? "Combined risk evidence is unavailable.";
-    if (new Decimal(risk.gross).plus(exposure).gt(this.correlatedLimit) || new Decimal(risk.remainingLoss).lt(loss)) {
+    if (new Decimal(risk.gross).plus(exposure).gt(Decimal.min(this.ceiling, this.correlatedLimit)) || new Decimal(risk.remainingLoss).lt(loss)) {
       return "Combined exposure or maximum-loss allowance would be exceeded.";
     }
     return null;
@@ -232,7 +243,7 @@ export class PaperTerminalPortfolio {
         exits: combinePaperExits(spot?.daily?.exits, combined?.exits) },
       openSummary: { count: (spot?.openSummary?.count ?? 0) + futuresRows.length,
         exitPending: (spot?.openSummary?.exitPending ?? 0) + futuresRows.filter((row) => row.exitReason).length, exposure: risk.gross },
-      paperOverview: { risk, equity: this.history,
+      paperOverview: { risk, equity: this.history, ...(this.capitalContributions.length && { capitalContributions: this.capitalContributions }),
         open: [...(spotJournal?.open ?? []), ...futuresRows.slice(0, 12).map((row) => this.futures!.value(row, now))].slice(0, 24),
         recent: [...(spotJournal?.recent ?? []), ...(this.futures?.ledger.recent() ?? [])].sort((a, b) => b.at - a.at).slice(0, 12),
         watchlist: [...(spotJournal?.watchlist ?? []), ...(this.futures?.watchlist() ?? [])] },

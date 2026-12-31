@@ -4,6 +4,8 @@ The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [develo
 
 ## Binance product roadmap
 
+Standalone rc.12 verified an expanded guarded copy of the stopped rc.11 portfolio with preserved losses and independently audited capital contributions, plus the matching rc.11 rollback. The next market acceptance still requires manual Start and a separate decision to unpark Futures after current terms and market evidence. Live execution and exchange-native replacement remain gated. [Current handoff](CURRENT_HANDOFF.md#standalone-rc12-expanded-guarded-research)
+
 Development has offline evidence for research-only momentum surges and a non-draining paper entry pause. Surge evaluation uses existing minute candles and depth. The next supervised validation or release needs separate authorization. [Handoff](CURRENT_HANDOFF.md#momentum-surge-research-and-entry-pause)
 
 Development has offline evidence for guarded paper partial profit-taking, modeled breakeven, structure-based protection and per-position recovery. A later release and supervised market verification remain separate. Production protection replacement stays blocked until a Binance-native handoff can be independently verified. [Handoff](CURRENT_HANDOFF.md#advanced-paper-position-management)

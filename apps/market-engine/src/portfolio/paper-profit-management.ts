@@ -17,7 +17,8 @@ export interface PositionStructureReview {
   evidence: object | null;
 }
 
-export type ProfitDecision = { at: number; kind: "structure" | "partial" | "breakeven" | "trailing"; detail: object };
+export type ProfitDecisionSession = { decisionSession?: number | null; decisionSessionId?: string | null };
+export type ProfitDecision = ProfitDecisionSession & { at: number; kind: "structure" | "partial" | "breakeven" | "trailing"; detail: object };
 
 export const partialProfitReason = "partial take-profit";
 export const structuralExitReason = "multi-timeframe structure invalidated";
@@ -62,7 +63,8 @@ export function createProfitAudit(db: EngineDatabase["connection"]) {
 
 export function recordProfitDecision(db: EngineDatabase["connection"], id: number, decision: ProfitDecision) {
   db.prepare("INSERT INTO paper_profit_decisions(position_id, at, kind, detail) VALUES(?, ?, ?, ?)")
-    .run(id, decision.at, decision.kind, JSON.stringify(decision.detail));
+    .run(id, decision.at, decision.kind, JSON.stringify({ ...decision.detail,
+      decisionSession: decision.decisionSession, decisionSessionId: decision.decisionSessionId }));
 }
 
 export function verifyProfitState(state: PaperProfitState, input: { entry: string; stop: string; sign: 1 | -1;

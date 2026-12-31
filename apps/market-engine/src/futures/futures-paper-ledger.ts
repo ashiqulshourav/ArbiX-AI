@@ -2,11 +2,12 @@ import { Decimal } from "decimal.js";
 import { TERMINAL_PAGE_SIZE, type TerminalDailyActivity, type TerminalPaperOverview, type TerminalPaperFillPage } from "@arbix/shared-types";
 import { fillPage, paperPerformance, performanceDayKey } from "../portfolio/paper-performance.js";
 import { EngineDatabase } from "../persistence/database.js";
-import { validateMaximumSafetyCapitalLimit } from "../portfolio/paper-capital-limit.js";
+import { expandedResearchCapital, validateMaximumSafetyCapitalLimit, validatePaperResearchCapital } from "../portfolio/paper-capital-limit.js";
+import { auditPaperCapitalContribution, createPaperCapitalAudit, recordPaperCapitalContribution } from "../portfolio/paper-capital-contribution.js";
 import { futuresTakerFee, usableFuturesFee } from "../config/futures-fees.js";
 import { closePnl, paperAmount, positionCollateral, sideSign, type FundingReceipt, type FuturesFill, type FuturesPosition } from "./futures-paper-model.js";
 import { createProfitAudit, partialProfitReason, recordProfitDecision, verifyProfitState,
-  type PositionStructureReview, type ProfitDecision } from "../portfolio/paper-profit-management.js";
+  type PositionStructureReview, type ProfitDecision, type ProfitDecisionSession } from "../portfolio/paper-profit-management.js";
 
 const applicationId = 1_095_918_170;
 const guardedApplicationId = 1_095_918_173;
@@ -31,7 +32,8 @@ export function openFuturesPaperDatabase(path: string, guardedResearch = false) 
         CREATE INDEX futures_receipt_position ON futures_receipts(position_id, at);
       `);
     },
-  }, { version: 2, name: "futures_profit_decisions", up: createProfitAudit }] } });
+  }, { version: 2, name: "futures_profit_decisions", up: createProfitAudit },
+  { version: 3, name: "futures_capital_contributions", up: createPaperCapitalAudit }] } });
 }
 
 interface Account {
@@ -49,10 +51,11 @@ type Receipt = {
 
 export class FuturesPaperLedger {
   private readonly guardedResearch: boolean;
-  constructor(readonly database: EngineDatabase, budget: string) {
-    const verified = validateMaximumSafetyCapitalLimit(budget).toFixed();
+  constructor(readonly database: EngineDatabase, budget: string, private readonly expanded = false) {
+    const verified = (expanded ? validatePaperResearchCapital : validateMaximumSafetyCapitalLimit)(budget).toFixed();
     this.guardedResearch = this.db.pragma("application_id", { simple: true }) === guardedApplicationId;
-    if (this.guardedResearch && verified !== "20") throw new Error("Guarded Futures ledger requires exactly 20 USDT.");
+    if (expanded && (!this.guardedResearch || verified !== expandedResearchCapital.wallet)) throw new Error("Expanded Futures paper requires an isolated 100 USDT wallet.");
+    if (!expanded && this.guardedResearch && verified !== "20") throw new Error("Guarded Futures ledger requires exactly 20 USDT.");
     const initial: Account = { budget: verified, wallet: verified, realized: "0", fees: "0", funding: "0", control: "stopped" };
     this.db.prepare("INSERT OR IGNORE INTO futures_account VALUES(1, ?)").run(JSON.stringify(initial));
     const state = this.account();
@@ -60,6 +63,7 @@ export class FuturesPaperLedger {
         !paperAmount(state.budget).plus(paperAmount(state.realized)).eq(paperAmount(state.wallet)) || paperAmount(state.wallet).lt(0) ||
         paperAmount(state.fees).lt(0)) throw new Error("Futures ledger balance, budget or lifecycle is inconsistent.");
     paperAmount(state.funding);
+    auditPaperCapitalContribution(this.db, verified);
     this.reconcileReceipts(state);
     let reserved = new Decimal(0);
     for (const position of this.openPositions()) {
@@ -146,6 +150,20 @@ export class FuturesPaperLedger {
   }
 
   private get db() { return this.database.connection; }
+
+  capitalContribution() { return auditPaperCapitalContribution(this.db, this.account().budget); }
+
+  expandReconciledResearchWallet(at: number, migrationId: string): void {
+    this.db.transaction(() => {
+      const state = this.account();
+      if (!this.guardedResearch || state.budget !== "20" || state.control !== "stopped" || this.openCount) {
+        throw new Error("Futures expansion requires the original 20 USDT research wallet stopped, flat and reconciled.");
+      }
+      this.writeAccount({ ...state, budget: expandedResearchCapital.wallet,
+        wallet: paperAmount(state.wallet).plus(expandedResearchCapital.contribution).toFixed() });
+      recordPaperCapitalContribution(this.db, at, migrationId);
+    }).immediate();
+  }
   private unpack(row: { id: number; payload: string }): FuturesPosition {
     return { ...JSON.parse(row.payload) as FuturesPosition, id: row.id };
   }
@@ -213,8 +231,12 @@ export class FuturesPaperLedger {
 
   private verifyResearch(position: Omit<FuturesPosition, "id">) {
     const research = position.research;
+    const { leverage, tier, audit } = position.decision;
+    const guardedLeverage = leverage === 1 && tier === "NORMAL" || this.expanded && audit.policyVersion === "expanded-paper-risk-v1" &&
+      !!audit.leverageReviewId && (leverage === 2 && tier === "NORMAL" || leverage === 3 && tier === "MEDIUM" ||
+        leverage === 5 && tier === "HIGH" && !!audit.highApprovalId);
     if (this.guardedResearch !== !!research || research && (!position.planId.startsWith("guarded:") ||
-      position.decision.leverage !== 1 || position.decision.tier !== "NORMAL" || !position.terms.feeEvidence ||
+      !guardedLeverage || !position.terms.feeEvidence ||
       research.kind !== "guarded-paper-research" || research.version !== "guarded-paper-research-v1" || research.takerFee !== position.terms.fee ||
       research.confirmedAt > research.observedAt || research.observedAt > position.enteredAt ||
       research.expiresAt <= position.enteredAt || !paperAmount(research.targetNet).gt(0))) {
@@ -265,10 +287,10 @@ export class FuturesPaperLedger {
     return next;
   }
 
-  reviewStructure(position: FuturesPosition, review: PositionStructureReview, at: number): FuturesPosition {
+  reviewStructure(position: FuturesPosition, review: PositionStructureReview, at: number, session?: ProfitDecisionSession): FuturesPosition {
     if (!position.profit || position.exitReason || position.profit.structureKey === review.key) return position;
     const next = { ...position, profit: { ...position.profit, structureKey: review.key } };
-    this.saveProtection(position, next, { at, kind: "structure", detail: review });
+    this.saveProtection(position, next, { at, kind: "structure", detail: review, ...session });
     return next;
   }
 

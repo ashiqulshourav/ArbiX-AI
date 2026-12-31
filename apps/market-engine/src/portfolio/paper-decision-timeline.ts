@@ -60,6 +60,18 @@ const futuresRows = `SELECT 'futures-' || r.rowid AS key, CASE r.kind WHEN 'entr
     'receipt',CASE WHEN json_valid(r.evidence) THEN json(r.evidence) END) AS detail, NULL AS scope
   FROM futures_receipts r JOIN futures_positions p ON p.id=r.position_id`;
 
+function profitRows(product: "spot" | "futures") {
+  return `SELECT '${product}-profit-' || d.id AS key, 'continuation' AS kind, d.at,
+    json_extract(d.detail,'$.decisionSession') AS session, json_extract(d.detail,'$.decisionSessionId') AS sessionId,
+    'binance:${product === "spot" ? "spot" : "usdm"}:' || replace(p.symbol,'/','') AS instrument,
+    replace(json_extract(p.payload,'$.${product === "spot" ? "strategyId" : "strategy"}'),'research:','') AS strategy,
+    json_extract(p.payload,'$.researchInterval') AS timeframe,
+    CASE d.kind WHEN 'trailing' THEN 'Trailing protection tightened' WHEN 'breakeven' THEN 'Fee-aware breakeven protection tightened'
+      ELSE json_extract(d.detail,'$.reason') END AS summary,
+    json_set(d.detail,'$.positionId',p.id,'$.managementDecision',d.kind) AS detail, NULL AS scope
+    FROM paper_profit_decisions d JOIN ${product}_positions p ON p.id=d.position_id WHERE d.kind!='partial'`;
+}
+
 function parseQuery(value: Record<string, unknown>) {
   function field(key: string, pattern: RegExp): string | null {
     const item = value[key];
@@ -73,7 +85,7 @@ function parseQuery(value: Record<string, unknown>) {
   const timeframe = field("timeframe", /^[a-z0-9]{2,3}$/i);
   if (timeframe && !TERMINAL_INTERVALS.includes(timeframe as TerminalInterval)) throw new Error("Invalid timeline timeframe.");
   const session = field("session", /^(?:\d{13}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|unknown)$/);
-  const before = field("before", /^\d{13}:(?:spot|futures|capture|admission)-\d{1,12}$/);
+  const before = field("before", /^\d{13}:(?:spot(?:-profit)?|futures(?:-profit)?|capture|admission)-\d{1,12}$/);
   const [boundary, boundaryKey] = before?.split(":") ?? [];
   return { from, until: date ? from + dayMs : Number.MAX_SAFE_INTEGER,
     instrument: field("instrument", /^(?:(?:binance:(?:spot|usdm):)?[a-z0-9]{2,30})$/i)?.toUpperCase() ?? null,
@@ -133,6 +145,11 @@ export function paperDecisionTimeline(db: EngineDatabase, spot: EngineDatabase |
   const queries = [pageQuery(db, decisionRows), pageQuery(db, admissionRows)];
   if (spot) queries.push(pageQuery(spot, spotRows));
   if (futures) queries.push(pageQuery(futures, futuresRows));
+  for (const [product, ledger] of [["spot", spot], ["futures", futures]] as const) {
+    if (ledger?.connection.prepare("SELECT 1 FROM sqlite_master WHERE name='paper_profit_decisions' AND type='table'").get()) {
+      queries.push(pageQuery(ledger, profitRows(product)));
+    }
+  }
   const sessions = connection.prepare("SELECT DISTINCT session FROM paper_decision_timeline WHERE session_id IS NULL ORDER BY session DESC LIMIT 32").pluck();
   const identities = connection.prepare("SELECT id, startedAt, mode FROM paper_decision_sessions ORDER BY startedAt DESC, rowid DESC LIMIT 32");
   const closes = [spot && [spot, spotRows], futures && [futures, futuresRows]].flatMap((item) => {

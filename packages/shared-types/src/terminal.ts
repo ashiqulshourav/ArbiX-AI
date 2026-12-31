@@ -267,6 +267,7 @@ export interface TerminalOpportunity {
 }
 
 export interface TerminalPaperOverview {
+  capitalContributions?: readonly { product: TerminalProduct; at: number; contribution: string; migrationId: string }[];
   equity: readonly { at: number; value: string }[];
   open: readonly TerminalPosition[];
   recent: readonly { positionId: string; instrumentId: TerminalInstrumentId; at: number; kind: string; quantity: string; net: string | null }[];
