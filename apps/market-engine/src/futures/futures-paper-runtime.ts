@@ -4,17 +4,44 @@ import { terminalInstrumentId, type FuturesDataDiagnostic, type PositionConnecti
 import { FuturesRiskAndLeverageManager, type FuturesRiskPolicy } from "../risk/futures-risk-and-leverage-manager.js";
 import { OrderBook } from "../orderbook/order-book.js";
 import { researchStrategies, strategyDefinition } from "../research/strategies.js";
+import { credibleStructuralReward } from "../research/structure-entry.js";
+import { legalEntryLimit, stressedEntryPrice } from "../market/entry-price.js";
 import type { ResearchWorkspace } from "../research/research-workspace.js";
 import type { FuturesPaperLedger } from "./futures-paper-ledger.js";
 import type { PaperAdmissionEvidence } from "../portfolio/paper-admission-journal.js";
 import type { PaperDrainReason } from "../sessions/paper-session.js";
 import { futuresTakerFee, usableFuturesFee, type FuturesFeeResolver } from "../config/futures-fees.js";
 import { FuturesPublicError, futuresDiagnostic } from "../market/futures-public-data.js";
+import { binancePublicCooldown } from "../market/binance-public-cooldown.js";
 import { closePnl, futuresFill, liquidationPrice, paperAmount, positionCollateral, sideSign,
   type FundingReceipt, type FuturesMarket, type FuturesMarketTerms, type FuturesPlan, type FuturesPosition, type FuturesTerms } from "./futures-paper-model.js";
 import { partialProfitReason, profitSlice, profitStop, profitStress, structuralExitReason } from "../portfolio/paper-profit-management.js";
 
 export const futuresMarketAge = 5_000;
+
+function futuresForwardLoss(position: Pick<FuturesPosition, "side" | "quantity" | "entry" | "stop" | "exitReserve" | "terms" |
+  "nextFundingAt" | "expiresAt" | "forwardRisk">, market: FuturesMarket): Decimal | null {
+  const model = position.forwardRisk;
+  if (!model) return null;
+  const quantity = paperAmount(position.quantity);
+  const mark = paperAmount(market.mark);
+  const long = position.side === "LONG";
+  const sign = sideSign(position.side);
+  const fill = futuresFill(long ? market.bids : market.asks, long ? "sell" : "buy", quantity, position.terms.step);
+  if (!fill?.quantity.eq(quantity)) return null;
+  const stress = paperAmount(model.stressBps);
+  const rate = paperAmount(model.fundingRate);
+  if (stress.lte(0) || stress.gt(500) || rate.lt(0) || rate.gt("0.1")) return null;
+  const reference = long ? Decimal.min(position.stop, fill.price) : Decimal.max(position.stop, fill.price);
+  const stressedExit = reference.mul(new Decimal(1).minus(stress.mul(sign).div(10_000)));
+  const markedExitFee = futuresTakerFee(mark.mul(quantity), position.terms.fee);
+  const stressedExitFee = Decimal.max(position.exitReserve, futuresTakerFee(stressedExit.mul(quantity), position.terms.fee));
+  const remainingEvents = Math.max(1, Math.floor((position.expiresAt - position.nextFundingAt) / position.terms.fundingIntervalMs) + 1);
+  const futureFunding = Decimal.max(rate, paperAmount(market.indicativeFundingRate).mul(sign))
+    .mul(Decimal.max(position.entry, mark, stressedExit)).mul(quantity).mul(remainingEvents);
+  // Equity already includes paid fees/funding and the marked close fee. Reserve only additional downside.
+  return Decimal.max(0, mark.minus(stressedExit).mul(sign).mul(quantity).plus(stressedExitFee).minus(markedExitFee).plus(futureFunding));
+}
 const observationRecoveryMs = 15_000;
 const observationResamples = 2;
 export interface PaperPeerRisk {
@@ -47,18 +74,23 @@ interface Options {
   leverageReview?: (symbol: string, strategy: string, side: FuturesPosition["side"]) =>
     (import("../risk/futures-risk-and-leverage-manager.js").GuardedFuturesLeverageReview & { highApprovalId?: string }) | undefined;
   capacity: () => boolean;
-  portfolio: () => PaperPeerRisk & { drawdown: string | null };
+  portfolio: () => PaperPeerRisk & { drawdown: string | null; remaining?: string | null; entryIssue?: string | null; exitForLoss?: boolean };
   now?: () => number;
   intervalMs?: number | null;
   onSample?: (now: number) => void;
   researchDecision?: ResearchWorkspace["paperDecision"];
   operatorGuard?: (input: Parameters<import("../portfolio/paper-operator-settings.js").PaperOperatorSettings["entryGate"]>[0]) => string | null;
+  entryGuard?: (exposure: string, loss: string, now: number) => string | null;
   sessionEntry?: (now: number) => string | null;
   decisionSession?: () => number | null;
   decisionSessionId?: () => string | null;
   researchEvidence?: ResearchWorkspace["entryEvidence"];
+  experimentalRR?: import("../research/structure-entry.js").ExperimentalRR;
+  validateGuardedEntry?: ResearchWorkspace["validateGuardedEntry"];
+  invalidateGuardedEntry?: ResearchWorkspace["invalidateGuardedEntry"];
   admissionEvidence?: (item: PaperAdmissionEvidence) => void;
   continuousEligible?: (symbol: string, now: number) => boolean;
+  persistentMarketRecovery?: boolean;
   onMarketUnavailable?: (reason: string) => boolean;
   sessionFault?: (reason: string) => void;
   onEntry?: () => void;
@@ -86,6 +118,8 @@ export class FuturesPaperRuntime {
   private failures = 0;
   private nextRetryAt: number | null = null;
   private protectionUnavailable = new Map<string, { retries: number; nextAt: number }>();
+  private candidateRetry = new Map<string, { retries: number; nextAt: number }>();
+  private marketRetryAt = 0;
   private lastProtection = new Map<string, number>();
   private samplingSymbol?: string;
   private observationSuspended = false;
@@ -140,6 +174,7 @@ export class FuturesPaperRuntime {
     this.failures = 0;
     this.nextRetryAt = null;
     this.protectionUnavailable.clear();
+    this.candidateRetry.clear();
     this.lastProtection.clear();
     this.observationSuspended = false;
     this.mode = purpose === "monitor" ? "monitoring" : recover ? "recovering" : "running";
@@ -153,6 +188,7 @@ export class FuturesPaperRuntime {
     if (this.protectingOpenPositions() && this.protectionUnavailable.size) {
       retryAt = Math.min(...[...this.ledger.openPositions()].map(({ symbol }) => this.protectionUnavailable.get(symbol)?.nextAt ?? retryAt));
     }
+    if (this.options.persistentMarketRecovery) retryAt = Math.max(retryAt, this.marketRetryAt, binancePublicCooldown(fetch, "usdm")?.until ?? 0);
     this.nextRetryAt = retryAt > this.now() ? retryAt : null;
     this.timer = setTimeout(() => {
       void this.refresh().finally(() => this.schedule());
@@ -166,6 +202,10 @@ export class FuturesPaperRuntime {
       const endpoint = error.endpoint === "ticker/24hr" || error.endpoint === "ticker/bookTicker" ? fallback : error.endpoint;
       this.diagnostic = futuresDiagnostic(error, endpoint, symbol, now);
       this.issue = error.message;
+      if (this.options.persistentMarketRecovery && (error.status === 418 || error.status === 429)) {
+        this.marketRetryAt = Math.max(this.marketRetryAt, now + (error.status === 418 ? 900_000 : 300_000),
+          binancePublicCooldown(fetch, "usdm")?.until ?? 0);
+      }
       if (endpoint !== "fundingRate" && this.protectingOpenPositions()) {
         const tries = Math.min((this.protectionUnavailable.get(symbol)?.retries ?? 0) + 1, Number.MAX_SAFE_INTEGER);
         const maximum = Math.min(30_000, 2_000 * 2 ** Math.min(tries - 1, 4));
@@ -181,10 +221,18 @@ export class FuturesPaperRuntime {
         if (this.failures <= observationResamples && this.observationRecovering(now)) return;
       }
     } else this.issue = "Reviewed Futures terms or public market data are unavailable.";
+    if (this.options.persistentMarketRecovery && symbol !== "Futures") {
+      const retries = Math.min((this.candidateRetry.get(symbol)?.retries ?? 0) + 1, 5);
+      this.candidateRetry.delete(symbol);
+      this.candidateRetry.set(symbol, { retries, nextAt: now + Math.min(30_000, 2_000 * 2 ** (retries - 1)) });
+      if (this.candidateRetry.size > 24) this.candidateRetry.delete(this.candidateRetry.keys().next().value!);
+      this.reasons.set(symbol, this.issue);
+      return;
+    }
     this.recoveringUntil = 0;
     if (this.options.observation) this.observationSuspended = true;
     this.reasons.set(symbol, this.issue);
-    if (!this.options.onMarketUnavailable?.(this.issue)) this.options.sessionFault?.(this.issue);
+    if (!this.options.persistentMarketRecovery && !this.options.onMarketUnavailable?.(this.issue)) this.options.sessionFault?.(this.issue);
   }
 
   refresh(): Promise<void> {
@@ -195,6 +243,7 @@ export class FuturesPaperRuntime {
 
   private async sample(signal: AbortSignal): Promise<void> {
     const nowAtSelection = this.now();
+    if (this.options.persistentMarketRecovery && (nowAtSelection < this.marketRetryAt || binancePublicCooldown(fetch, "usdm"))) return;
     const open = [...this.ledger.openPositions()];
     if (this.mode !== "running" && !open.length) return;
     const watched = new Set(open.map(({ symbol }) => symbol));
@@ -206,13 +255,16 @@ export class FuturesPaperRuntime {
       (this.quotes.get(next.symbol)?.market.observedAt ?? 0) < (this.quotes.get(prior.symbol)?.market.observedAt ?? 0) ? next : prior, undefined);
     const observation = this.options.observation;
     const singleScope = observation?.symbol;
-    const candidates = this.mode === "running" && !this.managing && !this.draining ? singleScope ? [singleScope] :
-      this.options.guardedResearch ? this.guardedSymbols(nowAtSelection).filter((symbol) => !watched.has(symbol)).slice(0, 1) : [...this.plans.values()].filter((plan) =>
+    const eligible = this.mode === "running" && !this.managing && !this.draining ? singleScope ? [singleScope] :
+      this.options.guardedResearch ? this.guardedSymbols(nowAtSelection).filter((symbol) => !watched.has(symbol)) : [...this.plans.values()].filter((plan) =>
       !watched.has(plan.symbol) && (!this.options.sessionEntry || !this.options.automation || this.reviewed(plan, nowAtSelection)) &&
       (!this.options.continuousEligible || this.options.continuousEligible(plan.symbol, nowAtSelection)))
       .map((plan) => plan.symbol) : [];
-    if (this.options.guardedResearch?.symbols && !watched.size && !candidates.length && !this.managing && !this.draining) {
-      this.dataFailure(this.quotes.keys().next().value ?? "Futures", new Error("Reviewed terms unavailable."), "exchangeInfo");
+    const freshCandidates = eligible.filter((symbol) => (this.candidateRetry.get(symbol)?.nextAt ?? 0) <= nowAtSelection);
+    const candidates = this.options.guardedResearch ? freshCandidates.slice(0, 1) : freshCandidates;
+    if (this.options.guardedResearch?.symbols && !watched.size && !eligible.length && !this.managing && !this.draining) {
+      this.dataFailure(this.options.persistentMarketRecovery ? "Futures" : this.quotes.keys().next().value ?? "Futures",
+        new Error("Reviewed terms unavailable."), "exchangeInfo");
       return;
     }
     const symbols = candidates.length && !this.protectionUnavailable.size ? candidates : watched.size ? due.map(({ symbol }) => symbol) : this.options.continuousEligible && !this.managing && !this.draining
@@ -279,6 +331,7 @@ export class FuturesPaperRuntime {
       this.issue = null;
       if (position) this.lastProtection.set(symbol, now);
       this.protectionUnavailable.delete(symbol);
+      this.candidateRetry.delete(symbol);
       this.lastFreshAt = now;
       this.recoveringUntil = 0;
       this.failures = 0;
@@ -316,23 +369,27 @@ export class FuturesPaperRuntime {
     const scope = this.options.guardedResearch!;
     const signal = scope.signal(symbol, now);
     const economics = signal?.analysis?.economics;
+    const interval = scope.symbols && this.options.experimentalRR && signal?.entryPolicy?.version === "fast-volume-v1" &&
+      (signal.interval === "1m" || signal.interval === "3m" || signal.interval === "5m") ? signal.interval :
+      scope.symbols && signal?.strategyId === "momentum-surge" && signal.entryPolicy?.version === "fast-volume-v1"
+      ? "1m" : scope.symbols ? "15m" : "1m";
     if (scope.symbol && symbol !== scope.symbol || !signal || (signal.side !== "LONG" && signal.side !== "SHORT") || signal.version !== "1" ||
-        signal.instrumentId !== terminalInstrumentId("usdm", symbol) || signal.interval !== (scope.symbols ? "15m" : "1m") || signal.decision !== "conditional" ||
+        signal.instrumentId !== terminalInstrumentId("usdm", symbol) || signal.interval !== interval || signal.decision !== "conditional" ||
         !signal.entry || !signal.stop || !signal.target || !signal.expiresAt || signal.expiresAt <= now || !signal.confirmedAt ||
         signal.analysis?.source !== "recorded" || !economics?.futuresFee || !new Decimal(economics.targetNet).gt(0)) return null;
     const rule = strategyDefinition(signal.strategyId);
     const sign = sideSign(signal.side);
     const tick = paperAmount(terms.tick);
     const snap = (price: string, mode: Decimal.Rounding) => paperAmount(price).div(tick).toDecimalPlaces(0, mode).mul(tick).toFixed();
-    const entry = snap(signal.entry, sign === 1 ? Decimal.ROUND_FLOOR : Decimal.ROUND_CEIL);
+    const entry = legalEntryLimit(paperAmount(signal.entry), tick, sign).toFixed();
     const stop = snap(signal.stop, sign === 1 ? Decimal.ROUND_CEIL : Decimal.ROUND_FLOOR);
     const takeProfit = snap(signal.target, sign === 1 ? Decimal.ROUND_CEIL : Decimal.ROUND_FLOOR);
     return { id: `guarded:${symbol}:${signal.strategyId}:${signal.confirmedAt}`, symbol, side: signal.side,
       strategy: `research:${signal.strategyId}@1`, entry, stop, takeProfit, requestedTier: "NORMAL", notional: "20",
-      stressBps: "100", maxFundingRate: scope.maxFundingRate, maxHoldingMs: rule.maxBars * 60_000 * (scope.symbols ? 15 : 1),
+      stressBps: "100", maxFundingRate: scope.maxFundingRate, maxHoldingMs: rule.maxBars * 60_000 * Number.parseInt(interval, 10),
       research: { kind: "guarded-paper-research", version: "guarded-paper-research-v1", confirmedAt: signal.confirmedAt,
-        observedAt: signal.at, expiresAt: signal.expiresAt, quantityLimit: economics.quantity,
-        takerFee: economics.futuresFee.taker, targetNet: economics.targetNet, context: signal.analysis.structure } };
+        signalId: signal.signalId, observedAt: signal.at, expiresAt: signal.expiresAt, quantityLimit: economics.quantity,
+        takerFee: economics.futuresFee.taker, targetNet: economics.targetNet, interval, context: signal.analysis.structure } };
   }
 
   private enter(plan: FuturesPlan, market: FuturesMarket, marketTerms: FuturesMarketTerms, marks: readonly Decimal[], now: number) {
@@ -342,8 +399,8 @@ export class FuturesPaperRuntime {
     const deny = (reason: string) => {
       this.reasons.set(plan.symbol, reason);
       if (diagnostic && review) this.options.admissionEvidence?.({ product: "usdm", instrument: instrumentId,
-        strategy: plan.strategy, confirmation: review.confirmedAt, at: now, reason,
-        detail: () => ({ ...diagnostic, interval: this.options.guardedResearch?.symbols ? "15m" : "1m",
+        strategy: plan.strategy, signalId: review.signalId, confirmation: review.confirmedAt, at: now, reason,
+        detail: () => ({ ...diagnostic, interval: review.interval ?? (this.options.guardedResearch?.symbols ? "15m" : "1m"),
           side: plan.side, entry: plan.entry, stop: plan.stop, target: plan.takeProfit, evidence: review,
           mark: market.mark, bookAt: market.observedAt, revision: market.revision, fundingRate: market.indicativeFundingRate,
           bids: market.bids.slice(0, 12), asks: market.asks.slice(0, 12) }) });
@@ -378,6 +435,14 @@ export class FuturesPaperRuntime {
     if (![limit, stop, target].every((price) => price.mod(terms.tick).isZero())) return deny("Entry or protection price is off the exchange tick.");
     const side = sign === 1 ? "buy" : "sell";
     const levels = sign === 1 ? market.asks : market.bids;
+    if (plan.research && paperAmount(levels[0]!.price).minus(limit).mul(sign).gt(0)) {
+      const expired = this.options.guardedResearch?.signal(plan.symbol, now);
+      if (expired?.entryPolicy && expired.confirmedAt === plan.research.confirmedAt && expired.side === plan.side) {
+        this.options.invalidateGuardedEntry?.({ id: instrumentId, strategy: expired.strategyId, confirmedAt: expired.confirmedAt,
+          at: now, interval: expired.interval });
+        return deny("Executable Futures price exceeded the limit. Awaiting a fresh independent setup.");
+      }
+    }
     const price = Decimal.max(limit, levels[0]!.price);
     const available = paperAmount(own.available);
     const reviewedLeverage = plan.research && this.options.policy.expandedPaper ? this.options.leverageReview?.(plan.symbol, plan.strategy, plan.side) : undefined;
@@ -408,28 +473,52 @@ export class FuturesPaperRuntime {
           (plan.research && (decision.confirmedAt !== plan.research.confirmedAt || !decision.expiresAt || decision.expiresAt <= now)) ||
           fill.price.minus(decision.entry).mul(sign).gt(0)) return deny("Fresh reviewed research entry conditions are unavailable or invalidated.");
       const rule = strategyDefinition(decision.strategyId);
-      if (fill.price.minus(stop).mul(sign).div(fill.price).mul(10_000).gt(rule.stopBps) ||
-          target.minus(fill.price).mul(sign).div(fill.price).mul(10_000).lt(rule.targetBps) ||
-          decision.interval !== (this.options.guardedResearch?.symbols ? "15m" : "1m") ||
-          plan.maxHoldingMs > rule.maxBars * 60_000 * (this.options.guardedResearch?.symbols ? 15 : 1)) {
+      const interval = plan.research?.interval ?? (this.options.guardedResearch?.symbols ? "15m" : "1m");
+      const riskPrice = decision.entryPolicy?.version === "fast-volume-v1" ? limit : fill.price;
+      if (riskPrice.minus(stop).mul(sign).div(riskPrice).mul(10_000).gt(rule.stopBps) ||
+          (decision.entryPolicy ? !target.eq(decision.target!) : target.minus(fill.price).mul(sign).div(fill.price).mul(10_000).lt(rule.targetBps)) ||
+          decision.interval !== interval || plan.research?.interval === "1m" && this.options.guardedResearch?.symbols &&
+            decision.entryPolicy?.version !== "fast-volume-v1" ||
+          plan.maxHoldingMs > rule.maxBars * 60_000 * Number.parseInt(interval, 10)) {
         return deny("Configured protection or holding time exceeds the research rule envelope.");
       }
       entrySignal = decision;
     }
+    const fast = entrySignal?.entryPolicy?.version === "fast-volume-v1";
+    if (fast && (!entrySignal?.entryPolicy?.quote || stressedEntryPrice(fill.price, sign).minus(limit).mul(sign).gt(0))) {
+      return deny("Stressed executable VWAP exceeds the fast entry limit.");
+    }
+    const riskPrice = fast ? limit : fill.price;
     const stressed = stop.mul(new Decimal(1).minus(paperAmount(plan.stressBps).mul(sign).div(10_000)));
     const fee = futuresTakerFee(fill.notional, feeRate);
-    const reserve = futuresTakerFee(Decimal.max(stressed, target, fill.price).mul(fill.quantity), feeRate);
+    const riskNotional = Decimal.max(fill.notional, riskPrice.mul(fill.quantity));
+    const riskFee = fast ? futuresTakerFee(riskNotional, feeRate) : fee;
+    const reserve = futuresTakerFee(Decimal.max(stressed, target, riskPrice, fill.price).mul(fill.quantity), feeRate);
     const quotedFunding = paperAmount(market.indicativeFundingRate).mul(sign);
     const fundingLimit = paperAmount(plan.maxFundingRate);
     if (quotedFunding.gt(fundingLimit)) return deny("Indicative funding exceeds the reviewed loss allowance.");
-    const funding = fill.notional.mul(fundingLimit).mul(Math.ceil(plan.maxHoldingMs / terms.fundingIntervalMs) + 1);
+    const funding = riskNotional.mul(fundingLimit).mul(Math.ceil(plan.maxHoldingMs / terms.fundingIntervalMs) + 1);
     if (diagnostic) Object.assign(diagnostic, { fee, exitFeeReserve: reserve, adverseFunding: funding, stressedPrice: stressed });
-    if (plan.research && target.mul(new Decimal(1).minus(new Decimal(sign).mul("0.0003"))).minus(fill.price)
-      .mul(sign).mul(fill.quantity).minus(fee).minus(reserve).minus(funding).lte(0)) {
+    const netTarget = target.mul(new Decimal(1).minus(new Decimal(sign).mul("0.0003"))).minus(riskPrice)
+      .mul(sign).mul(fill.quantity).minus(riskFee).minus(reserve).minus(funding);
+    const stressedLoss = riskPrice.minus(stressed).mul(sign).mul(fill.quantity).plus(riskFee).plus(reserve).plus(funding);
+    if (fast && (stressedLoss.gt(this.options.policy.positionLossLimit) || riskNotional.gt(maxNotional) ||
+        riskPrice.mul(fill.quantity).lt(terms.minNotional))) {
+      return deny("Fast entry limit exceeds stressed-loss or notional limits.");
+    }
+    if (entrySignal?.entryPolicy && !credibleStructuralReward(netTarget, stressedLoss, this.options.guardedResearch?.symbols ? this.options.experimentalRR : undefined)) {
+      return deny("Structural Futures reward-to-risk is too low after stress, fees and funding.");
+    }
+    if (plan.research && netTarget.lte(0)) {
       return deny("Guarded Futures target is non-positive after execution stress, fees and funding.");
     }
-    const maximumLoss = new Decimal(this.options.policy.drawdownLimit).minus(peer.drawdown).minus(loss);
+    if (peer.entryIssue) return deny(peer.entryIssue);
+    const maximumLoss = peer.remaining === undefined ? new Decimal(this.options.policy.drawdownLimit).minus(peer.drawdown).minus(loss)
+      : new Decimal(peer.remaining ?? 0);
     if (maximumLoss.lte(0)) return deny("Combined maximum-loss allowance is exhausted.");
+    if (peer.remaining !== undefined && stressedLoss.gt(maximumLoss)) {
+      return deny(`Futures stressed loss of ${stressedLoss.toFixed()} USDT exceeds effective cohort headroom of ${maximumLoss.toFixed()} USDT.`);
+    }
     const volatility = Decimal.max(...marks).minus(Decimal.min(...marks)).div(mark).mul(10_000);
     const context = entrySignal && this.options.policy.expandedPaper ? this.options.researchEvidence?.(instrumentId,
       entrySignal.interval, now, entrySignal.confirmedAt ?? undefined) : undefined;
@@ -459,6 +548,9 @@ export class FuturesPaperRuntime {
         grossExposure: gross.toFixed(), remainingLossBudget: maximumLoss.toFixed(), drawdown: peer.drawdown, hasProcessingCapacity: true } });
     if (diagnostic) diagnostic.risk = decision;
     if (!decision.allowed) return deny(decision.reason);
+    if (fast && riskNotional.div(decision.leverage).plus(riskFee).plus(reserve).gt(available)) {
+      return deny("Fast entry limit exceeds available margin after fees.");
+    }
     const submittedAt = this.now();
     if (!this.fresh(market, submittedAt) || submittedAt - terms.observedAt > this.options.policy.maxRulesAgeMs ||
         feeEvidence.expiresAt != null && submittedAt >= feeEvidence.expiresAt || submittedAt >= market.nextFundingAt ||
@@ -466,10 +558,32 @@ export class FuturesPaperRuntime {
         decision.leverage > 1 && leverageReview && submittedAt >= leverageReview.expiresAt) {
       return deny("Futures depth, funding, fees or rules expired before submission.");
     }
-    const gate = this.options.sessionEntry?.(submittedAt) ?? this.options.operatorGuard?.({ product: "usdm", id: instrumentId,
+    if (entrySignal?.entryPolicy) {
+      if (!this.options.validateGuardedEntry) return deny("Structural entry verification is unavailable.");
+      const invalid = this.options.validateGuardedEntry({ id: instrumentId, strategy: entrySignal.strategyId, side: plan.side, interval: entrySignal.interval,
+        confirmedAt: entrySignal.confirmedAt!, target: plan.takeProfit, at: submittedAt, observedAt: market.observedAt,
+        bids: [...market.bids], asks: [...market.asks], quantity: fill.quantity.toFixed(), price: fill.price });
+      if (invalid) return deny(invalid);
+    }
+    const exposure = Decimal.max(riskNotional, mark.mul(fill.quantity)).toFixed();
+    const forwardRisk = { stressBps: plan.stressBps, fundingRate: plan.maxFundingRate };
+    const expiresAt = submittedAt + plan.maxHoldingMs;
+    let proposedLoss = Decimal.max(decision.audit.stressedLoss, stressedLoss).toFixed();
+    if (this.options.entryGuard) {
+      const forward = futuresForwardLoss({ side: plan.side, entry: fill.price.toFixed(), quantity: fill.quantity.toFixed(),
+        stop: plan.stop, exitReserve: reserve.toFixed(), terms, nextFundingAt: market.nextFundingAt, expiresAt, forwardRisk }, market);
+      if (forward === null) return deny("Futures cohort requires executable exit depth for the proposed size.");
+      const immediateMarkdown = fee.plus(futuresTakerFee(mark.mul(fill.quantity), feeRate))
+        .minus(closePnl(plan.side, fill.price.toFixed(), mark, fill.quantity));
+      proposedLoss = Decimal.max(proposedLoss, Decimal.max(0, immediateMarkdown).plus(forward)).toFixed();
+      if (diagnostic) Object.assign(diagnostic, { immediateMarkdown, forwardReserve: forward, proposedLoss });
+    }
+    const gate = this.options.sessionEntry?.(submittedAt) ??
+      this.options.entryGuard?.(exposure, proposedLoss, submittedAt) ??
+      this.options.operatorGuard?.({ product: "usdm", id: instrumentId,
       strategy: plan.strategy, now: submittedAt, observedAt: market.observedAt, leverage: decision.leverage, tier: decision.tier,
       committed: new Decimal(own.reserved).plus(decision.audit.initialMargin).plus(reserve).plus(fee).toFixed(),
-      exposure: Decimal.max(fill.notional, mark.mul(fill.quantity)).toFixed(), loss: decision.audit.stressedLoss });
+      exposure, loss: decision.audit.stressedLoss });
     if (gate) return deny(gate);
     const sessionId = this.options.decisionSessionId?.();
     const timeframe = entrySignal?.interval;
@@ -483,8 +597,10 @@ export class FuturesPaperRuntime {
     this.ledger.enter({ planId: plan.id, instrumentId, symbol: plan.symbol, side: plan.side, strategy: plan.strategy,
       quantity: fill.quantity.toFixed(), entry: fill.price.toFixed(), stop: plan.stop, takeProfit: plan.takeProfit,
       initialMargin: decision.audit.initialMargin, exitReserve: reserve.toFixed(), terms, decision, fees: fee.toFixed(),
-      funding: "0", realized: fee.neg().toFixed(), enteredAt: submittedAt, expiresAt: submittedAt + plan.maxHoldingMs,
-      closedAt: null, nextFundingAt: market.nextFundingAt, exitReason: null, ...(plan.research && { research: plan.research }),
+      funding: "0", realized: fee.neg().toFixed(), enteredAt: submittedAt, expiresAt,
+      closedAt: null, nextFundingAt: market.nextFundingAt, exitReason: null,
+      forwardRisk,
+      ...(plan.research && { research: plan.research }),
       ...(this.options.positionStructure && plan.research && timeframe && { profit: { initialStop: plan.stop,
         initialQuantity: fill.quantity.toFixed(), entryFee: fee.toFixed() } }),
       ...(timeframe && { researchInterval: timeframe }), ...(entryAudit && { entryAudit }) }, fill, fee,
@@ -503,23 +619,25 @@ export class FuturesPaperRuntime {
     const collateral = positionCollateral(position);
     const liquidation = collateral.plus(closePnl(position.side, position.entry, mark, quantity))
       .lte(mark.mul(quantity).mul(paperAmount(position.terms.maintenance).plus(position.terms.fee)));
-    const drawdown = this.options.portfolio().drawdown;
+    const portfolio = this.options.portfolio();
+    const drawdown = portfolio.drawdown;
+    const exitForLoss = portfolio.exitForLoss ?? (drawdown !== null && paperAmount(drawdown).gte(this.options.policy.drawdownLimit));
     const deadline = this.draining === "management deadline";
     let reason = liquidation ? "isolated liquidation" : position.exitReason ??
-      (this.mode === "recovering" ? "operator recovery" : deadline ? undefined : this.draining) ?? (drawdown !== null && paperAmount(drawdown).gte(this.options.policy.drawdownLimit)
+      (this.mode === "recovering" ? "operator recovery" : deadline ? undefined : this.draining) ?? (exitForLoss
         ? "portfolio maximum loss" : mark.minus(position.stop).mul(sign).lte(0) ? "hard stop-loss"
         : mark.minus(position.takeProfit).mul(sign).gte(0) ? "take-profit" : now >= position.expiresAt ? "maximum holding time" : null);
     const profitReady = !reason && position.profit && !this.draining && this.mode === "running" && this.fresh(market, now) &&
       now < position.nextFundingAt && position.nextFundingAt === market.nextFundingAt && terms.step === position.terms.step;
     const review = profitReady && position.researchInterval &&
-      this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit!.initialStop, now);
+      this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit!.initialStop, now, position.strategy);
     if (review) {
       position = this.ledger.reviewStructure(position, review, now, { decisionSession: this.options.decisionSession?.(),
         decisionSessionId: this.options.decisionSessionId?.() });
       if (review.exit) reason = structuralExitReason;
     }
     if (!reason && this.mode === "running" && position.strategy.startsWith("research:") && this.options.researchDecision?.(position.strategy.slice(9),
-      position.instrumentId, position.side, now, true) === "exit") reason = "research strategy invalidated";
+      position.instrumentId, position.side, now, true, position.researchInterval) === "exit") reason = "research strategy invalidated";
     if (!reason && deadline) reason = this.draining!;
     if (!reason) {
       if (position.nextFundingAt !== market.nextFundingAt) this.issue = "Futures funding schedule differs from the durable position.";
@@ -645,7 +763,8 @@ export class FuturesPaperRuntime {
       }
       return true;
     }
-    return [...this.quotes.values()].some(({ market }) => this.fresh(market, now));
+    const candidates = this.options.persistentMarketRecovery && this.options.guardedResearch ? this.guardedSymbols(now) : undefined;
+    return [...this.quotes.values()].some(({ market }) => (!candidates || candidates.includes(market.symbol)) && this.fresh(market, now));
   }
 
   observationRecovering(now: number): boolean {
@@ -757,21 +876,25 @@ export class FuturesPaperRuntime {
   risk(now: number): PaperPeerRisk & { reserved: string; available: string } {
     let gross = new Decimal(0), loss = new Decimal(0), unrealized = new Decimal(0), reserved = new Decimal(0);
     let fresh = true;
+    let riskAvailable = true;
     for (const position of this.ledger.openPositions()) {
       const row = this.value(position, now);
+      const market = this.quotes.get(position.symbol)?.market;
       reserved = reserved.plus(positionCollateral(position)).plus(position.exitReserve);
       fresh &&= row.freshness === "fresh" && now < position.nextFundingAt &&
-        this.quotes.get(position.symbol)?.market.nextFundingAt === position.nextFundingAt;
+        market?.nextFundingAt === position.nextFundingAt;
       gross = gross.plus(Decimal.max(row.exposure ?? 0, new Decimal(position.quantity).mul(position.entry)));
-      loss = loss.plus(new Decimal(position.decision.audit.stressedLoss).mul(position.quantity)
-        .mul(position.entry).div(position.decision.audit.notional));
+      const reserve = position.forwardRisk ? market && fresh ? futuresForwardLoss(position, market) : null
+        : new Decimal(position.decision.audit.stressedLoss).mul(position.quantity).mul(position.entry).div(position.decision.audit.notional);
+      riskAvailable &&= reserve !== null;
+      loss = loss.plus(reserve ?? 0);
       unrealized = unrealized.plus(row.unrealizedPnl ?? 0);
     }
     const account = this.ledger.account();
-    return { gross: fresh ? gross.toFixed() : null, loss: fresh ? loss.toFixed() : null,
+    return { gross: fresh ? gross.toFixed() : null, loss: fresh && riskAvailable ? loss.toFixed() : null,
       equity: fresh ? new Decimal(account.wallet).plus(unrealized).toFixed() : null, realized: account.realized,
       available: Decimal.max(0, Decimal.min(account.budget, account.wallet).minus(reserved)).toFixed(), reserved: reserved.toFixed(),
-      blocked: !fresh || this.status.latched || this.mode === "recovering" };
+      blocked: !fresh || !riskAvailable || this.status.latched || this.mode === "recovering" };
   }
 
   account(now: number): TerminalAccountProjection {

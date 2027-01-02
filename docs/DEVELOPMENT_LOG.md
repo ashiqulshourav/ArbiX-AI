@@ -1,5 +1,47 @@
 # Development log
 
+## 2027-01-02 | rc.24 experimental exit selection
+
+Prepared standalone rc.24, isolated ATR variants, strategy overrides, model attribution and stressed-price protection fix. See TESTING_AND_ACCEPTANCE.md for offline scope. No market session.
+
+
+## 2027-01-02 | Controlled exit benchmark
+
+Isolated exit benchmark, scoped Futures review staging and fee attribution / launcher output fixes. See TESTING_AND_ACCEPTANCE.md. No release.
+
+
+## 2027-01-02 | rc.23 reassessment
+
+Added experimental decision attribution and reviewed-contract scheduling, separated confirmed reversals from continuation bias, and compared independent reference rules on archived books. [Verification and limits](TESTING_AND_ACCEPTANCE.md#decision-reassessment). No package or activation.
+
+## 2027-01-02 | rc.23 Experimental Paper intervals
+
+rc.22 already calculated range-edge rejection, sweep and directional pattern evidence. It selected only the 15m experimental frame. The optional 1m route selected Momentum Surge alone. This explains excluded timeframes, not the precise reason for every reported abstention. rc.23 independently scores closed 1m, UTC-aligned 3m from contiguous minutes, 5m and 15m. Short momentum uses the matching high-volume continuation window with live book revalidation. Higher context, structural targets, cost and portfolio gates remain mandatory. Signals and invalidation are scoped by instrument, strategy and interval. Strict entry selection is unchanged.
+
+Working tree 0388ba6. Seven focused Vitest checks passed serially (--maxWorkers 1 --no-file-parallelism) in research.test.ts, spot-paper-runtime.test.ts and futures-paper-runtime.test.ts. With no 15m candles, a synthetic book and closed bars yielded three eligible breakout intervals. Invalidating the winner retained a different interval. The guarded Spot executor recorded a buy and sale in temporary SQLite. Separate Futures fixtures covered 3m LONG and 5m SHORT with independent reserves. These tests do not demonstrate market performance or actual exchange fills. Engine and dashboard tsc --noEmit passed. prepare-dashboard.ts verified build-jqh8lP. stage-production.ts 0.1.0-rc.23 and Start-Arbix.ps1 -Verify passed. Isolated Fastify injection with network denied at R:R 1.0 returned STOPPED, 100/100, caps 5/5/10, exposure budget 200, position cap 10, cooldown 5s, zero network attempts. No market session started.
+
+## 2027-01-02 | rc.22 Experimental Paper Trading
+
+Offline functional verification only. Five competing 15m variants share the guarded scanner, book revalidation and executors in each isolated cohort. The strategy IDs map breakout to breakout, mean-reversion to confirmed range boundary, smc to liquidity sweep, momentum to high-volume continuation and trend-following to top-down SMC or pattern evidence. One eligible setup per instrument competes on stressed economics. This is not a paired backtest. Strict and shadow thresholds remain unchanged. No automatic promotion or market Start. Futures Demo deferred and live locked.
+
+Working tree 0388ba6. Serial Vitest with --maxWorkers 1 --no-file-parallelism. Scoped research.test.ts and paper-decision-timeline.test.ts checks covered the three floors, 0.01 USDT net minimum, directional evidence, signal invalidation and partial-close deduplication. The original broad support exceeded the momentum stop envelope. A confirming-bar invalidation and a valid wick fixture exercised admission without increasing the limit. Spot and Futures runtime and paper-cohort-risk fixtures passed. Both Futures sides rejected the first 2.20 price-distance fixture on stressed economics including fees and funding. Separate 2.40 fixture targets cleared that check and still required fresh revalidation. Two TradingTerminal.test.tsx rendering checks passed. Market engine and dashboard node node_modules/typescript/bin/tsc --noEmit --pretty false passed.
+
+Canonical prepare-dashboard.ts produced build-CxhAmg. stage-production.ts 0.1.0-rc.22 and Start-Arbix.ps1 -Verify passed with native SQLite, 1459 manifest files and live false. Manifest SHA256 08C28EB9F884083C802C4AFC5A16D045A30A76CA099F17CBD4BBA3E3CEDA62B4. Isolated tmp/rc22-verification/probe.mjs used Fastify injection with sockets and fetch blocked. All three PowerShell selections opened distinct STOPPED cohorts with 100 USDT each side, 5/5/10 loss limits, 200 exposure budget, zero entries or reservations, 10 positions maximum, 5s cooldown and zero network attempts. Reopening 0.75 retained the UUID. Its isolated backup verified. Real-market fills, comparative returns and current contract terms were not verified.
+
+## 2027-01-02 · Shadow-only shortlist
+
+Removed early structural screening from paper selection. Compared existing breakout versions on chart-selected historical examples. See [offline evidence](TESTING_AND_ACCEPTANCE.md#offline-chart-comparison).
+
+## Structural room first
+
+Added a structural shortlist and guarded invalidated confirmations against quote-only revival. Focused tests and paired forward replay recorded in [acceptance](TESTING_AND_ACCEPTANCE.md#structural-room-first). No release.
+
+## Profit room screen
+
+Development added cost-aware activity ranking, structural room checks and directional shortlist evidence. [Focused comparison](TESTING_AND_ACCEPTANCE.md#profit-room-screen) recorded no fills. Standalone unchanged.
+
+**2027-01-02** · Adjusted Development shadow freshness, target selection and confirmation handling. [Focused replay](TESTING_AND_ACCEPTANCE.md#shadow-v2-replay) recorded zero fills. Standalone rc.21 unchanged.
+
 This log records implementation and evidence for the Binance Spot and USDⓈ-M Futures product. Earlier checkpoints and original verdicts are in the historical log. [Current handoff](CURRENT_HANDOFF.md) · [Roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Historical development log](archive/DEVELOPMENT_LOG.md)
 
 Append entries in chronological order. Retain previous entries and append a correction when a later review changes the evidence. Record dates with the tested commit or worktree scope, registry IDs, changed paths, decisions, safety effects, actual commands and results, limitations, and remaining work.
@@ -295,3 +337,90 @@ This initial history was reconstructed from first-parent Git history and source 
 ## 2026-12-31 | Consolidated standalone rc.12 and isolated capital migration
 
 - Reconciled the stopped rc.11 session on copies. Preserved its four closes and −0.27308468 USDT session result. On Development base `dd6f591`, added paired contribution auditing, expanded paper policy, reviewed 1×/2×/3×/5× leverage, and durable profit-management projections. Released rc.12 with `build-oG8zSH`, verified populated rollback on rc.11 copies and backed up the separate successor state. The stopped package served eleven routes and exited cleanly without market requests or Start. Reviewed Futures and Production acceptance remain open. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc12-expanded-guarded-research)
+
+## 2026-12-31 | Standalone rc.13 continuous recovery and strategy audit
+
+- Confirmed rc.12's preflight timeout and one-shot recovery on the existing read-only session records. Continuous guarded research now waits and retries with bounded recovery and keeps open positions protected. The expanded session count defaults to unlimited and accepts ten entries. The concurrent cap and sizing, leverage and financial risk limits remain authoritative.
+- Audited all seven strategies and verified the 13 original holdout hashes. No strategy promotion or threshold change. On base `0388ba6`, focused engine and dashboard checks and typechecks passed. Staged `build-jpyJWt` in rc.13 and verified the package and compiled recovery on fixtures and isolated ledger copies. No operator state writes or market Start. [Evidence](TESTING_AND_ACCEPTANCE.md#rc13-continuous-recovery-and-strategy-audit)
+
+## 2026-12-31 | Running rc.13 scanner inspection and Home activity
+
+- Read-only session evidence showed continuing Spot and Futures research and idle Spot rotation. At the inspection cutoff, no conditional entry had reached admission. The Timeline contained seven-strategy abstention evidence while Home displayed only recent signals.
+- Added bounded scanner session counters in `research-workspace.ts`, initialized by `server.ts`, and projected them through `strategy-research.ts`, the dashboard decoder and Home. The panel uses the existing terminal refresh. The focused tests in `research.test.ts` and `TradingTerminal.test.tsx` and both application typechecks passed on `0388ba6` with local changes. Publication and live browser verification of the panel are pending. The rc.13 process and state were untouched. [Evidence and commands](TESTING_AND_ACCEPTANCE.md#rc13-running-session-and-scanner-activity)
+
+## 2026-12-31 | Standalone rc.14 market evidence coverage
+
+- Traced the 191 rc.13 candle and depth abstentions to a shared evidence gate and documented the limits of historical attribution. Updated `binance-chart-data.ts`, `binance-market-intelligence.ts` and `research-workspace.ts` for early 1m warmup, reuse-aware cache eviction, bounded gap retries, idle post-warmup depth and fair flat catalogue detail. Ten targeted fixture cases and the Market Engine typecheck passed on `0388ba6` with local changes.
+- Verified `build-irkQhg`, staged and verified rc.14, and exercised its packaged engine and Home scanner assets without launching a listener. rc.13 stayed in place. Operator-started rc.14 market coverage and resource results are pending. [Evidence](TESTING_AND_ACCEPTANCE.md#rc14-market-evidence-and-scanner-activity)
+
+## 2026-12-31 | High-activity discovery and structural guarded entries
+
+- Added bounded market activity ranking and the `structure-activity-v1` policy for continuous experimental Spot and USDⓈ-M Futures paper. Spot and Futures executors recheck executable direction and drift before admitting a structural target. The existing capital and protection paths remain authoritative. Added directional 3m surge coverage and defended continuation, pullback and rejection setups without changing the seven-strategy registry.
+- On `0388ba6` with local changes, twelve focused serial tests and the Market Engine, Dashboard and Shared Types typechecks passed. Verified and replayed all 13 frozen Spot windows with an actual second, same-confirmation depth sample for both variants. The sample gave three baseline Breakout closes and zero revised fills after the existing cost assumptions. No package or standalone session change. [Comparison and methods](TESTING_AND_ACCEPTANCE.md#high-activity-discovery-and-structural-guarded-entries)
+
+## 2026-12-31 | Structural zero-fill diagnosis and independent activity evidence
+
+- Added distinct offline replay rejection counters and structural evidence reasons without changing thresholds. Confirmed structural levels or protection governed 64 setup rejections. The remaining 71 intents all failed the price limit at the raw quote or after modeled execution stress. The Market Engine typecheck passed on base `0388ba6` with local changes.
+- Collected five independent high-turnover gainer and loser windows with paired Spot books, plus a separate candle-only volatile sample. Verified rc.14 PUMPUSDT partial take-profit, fee-aware breakeven and final take-profit with read-only receipts. The reviewed Futures manifest is still missing and the available XAUT terms expired. No build, package or session control. [Evidence](TESTING_AND_ACCEPTANCE.md#structural-replay-gates-independent-coverage-and-pump-settlement)
+
+## 2026-12-31 | Independent reconfirmation and three-contract Futures preflight
+
+- Added scoped rejection of obsolete entry confirmations and a causal multi-timeframe target search. Recovered two conditional setups in a new 108-pair chronological holdout. The existing stressed limit rejected every variant's intents. Spot and both Futures sides retain the existing risk and protection checks.
+- Reused the Binance read-only service in a scoped console mode to review STRKUSDT, HOMEUSDT and ICNTUSDT without starting a listener. Staged their reviewed terms in a separate Development manifest and verified both directions at 1× and the stopped loader with expiry. No release or rc.14 change. [Evidence](TESTING_AND_ACCEPTANCE.md#independent-entry-reconfirmation-and-futures-screen)
+
+## 2026-12-31 | Standalone rc.15 guarded paper and writer recovery
+
+- Recovered two verified original-host markers after PID 9276 exited. The six database and journal hashes matched. Open Spot exposure, realized losses and recovery state were retained. Added explicit packaged writer-lock maintenance and verified Windows write-handle rejection and recovery on copies.
+- Packaged canonical dashboard `build-9tIbX6`, guarded entry quote validation, multi-timeframe structure and existing profit protection in rc.15. The price-grid replay retained zero fills under 3 bps stress. Refreshed public checks for three scoped Futures contracts and installed their reviewed external terms. Closed the isolated smoke launcher with three preserved recovery positions and zero exchange requests. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc15-guarded-paper-and-recovery)
+
+## 2026-12-31 | Spot stressed remainder sizing
+
+- Read-only PUMPUSDT investigation confirmed a partial IOC entry and a gapped stop exit below the current 5 USDT filter. Added stressed remainder sizing and specific exit refusal diagnostics in Development. Nine focused cases and the Market Engine typecheck passed. Existing paper exposure remains monitored for a legal executable price. [Evidence](TESTING_AND_ACCEPTANCE.md#rc15-pumpusdt-pending-exit-and-partial-sizing)
+
+## 2026-12-31 | Spot partial IOC and audited residual analysis
+
+- Added a second exit stress allowance to the fee-adjusted minimum-notional check for depth-limited simulated Spot buys and their adaptive retries. The captured PUMP-sized fill fails before booking under the new rule. Added explicit guarded residual analysis that retains the on-ledger position, recovery latch and entry lock. Focused Engine and Dashboard fixtures passed. rc.15 was left untouched. [Evidence](TESTING_AND_ACCEPTANCE.md#partial-ioc-entry-and-residual-analysis)
+
+## 2026-12-31 | Standalone rc.16 guarded Spot residual quarantine
+
+- Added explicit paper-only authorization after current ledger and execution-receipt reconciliation. Reserved the full marked downside while preserving open positions and legal exit monitoring. The affected checks passed for a denied ambiguous receipt, denied loss budget, admitted unrelated Spot fill and restart recovery. Packaged and verified rc.16. The existing launcher and state were left intact. [Acceptance](TESTING_AND_ACCEPTANCE.md#standalone-rc16-paper-residual-quarantine)
+
+## 2026-12-31 | Standalone rc.17 isolated paper cohort risk
+
+- Bound three fixed-at-creation loss limits and high-water marks to a separate paired cohort. Added synchronous Spot and Futures risk charges with post-fill headroom checks, the marked Futures downside calculation, explicit Home reporting and a dedicated standalone profile with backup and recovery. Six focused engine cases, one Home case, both typechecks and package verification passed. The prior expanded profile was left in place for PUMP recovery. [Acceptance](TESTING_AND_ACCEPTANCE.md#rc17-isolated-paper-cohort-risk) · [Operator launch](CURRENT_HANDOFF.md#standalone-rc17-isolated-paper-cohort)
+
+## 2027-01-01 | Guarded Futures joins after evidence recovers
+
+- Observed WLDUSDT enter Spot after the operator's zero-entry snapshot. Confirmed a stopped Futures runtime could pass current admission preflight while it remained outside the active session scope. Added bounded Futures warmup with a scope-aware entry guard and exposed the reviewed capital screen without requiring a chart selection. Four focused tests and the Market Engine typecheck passed. rc.17 continued running without a release change. [Evidence](TESTING_AND_ACCEPTANCE.md#rc17-parked-futures-and-spot-admission)
+
+## 2027-01-01 | Overnight reconciliation and standalone rc.18
+
+- Reconciled the rc.17 WLDUSDT stop on copies and separated strategy abstentions, inventory-only signals and execution attempts. Verified product-separated gainers/losers and guarded Futures LONG and SHORT through existing execution and protection. Engine typecheck, five focused tests and package verification passed. Reused the dashboard and retained the operator ledgers and writer markers. [Acceptance](TESTING_AND_ACCEPTANCE.md#rc18-overnight-and-guarded-futures-acceptance)
+
+## 2027-01-01 | Fast-volume timeframe research
+
+- Verified the existing 15m admission restriction and added a separate default-off 1m guarded research variant. Normalized impulse against prior ATR and executable spread, and retained the same depth, structural and price-limit gates. The six-window recorded Spot comparison found four fast BUY intents and no fast fills. Preserved rc.18 and deferred publication. [Evidence](TESTING_AND_ACCEPTANCE.md#fast-volume-timeframe-research)
+
+## 2027-01-01 | Fast-entry stress and independent Futures evidence
+
+- Separated the raw signal quote from the tick-rounded cap and modeled fees and stressed loss at that cap. Five focused tests and both affected typechecks passed. The matched Spot holdout rejected the corrected entries on structural economics. Archived Futures LONG and SHORT comparisons did not reach funded execution. [Evidence](TESTING_AND_ACCEPTANCE.md#fast-entry-execution-pricing-audit)
+
+## 2027-01-01 | Funded-window comparison and standalone rc.19
+
+- Prescreened legal lots, then compared fast and 15m strategy decisions on seven timestamped Spot and Futures windows with matched depth. No fills were observed. Added the cohort-only fast research switch and verified it in both staged launcher modes. Four focused cases, both typechecks and the published release manifest passed. [Evidence](TESTING_AND_ACCEPTANCE.md#rc19-capital-screened-fast-entry-replay)
+
+## 2027-01-01 | rc.19 scanner follow-up in Development
+
+- Added bounded expiry revisits, pre-admission outcomes, separate Surge evidence diagnostics, ranked detail selection receipts and freshness-first presentation. Focused serial Engine and dashboard checks passed. rc.19 continued unchanged. [Evidence](TESTING_AND_ACCEPTANCE.md#rc19-scanner-follow-up)
+
+## 2027-01-01 | Standalone rc.20 publication
+
+- Packaged the five scanner fixes after rc.19 closed. Verified the published artifact, Chromium navigation and the populated cohort backup, upgrade and rollback on copies. Seventeen focused tests and both typechecks passed. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc20-scanner-evidence)
+
+## 2027-01-02 | Closed-candle pattern research
+
+- Added the strategy gap matrix, opt-in top-down research projection, chart and candle formations, and staged SMC evidence. Matched guarded replay on frozen archives returned zero fills for baseline and pattern-conditioned variants. Twenty-five focused cases and the Engine typecheck passed. [Evidence](TESTING_AND_ACCEPTANCE.md#consolidated-pattern-research)
+
+## 2027-01-02 | Standalone rc.21 pattern shadow
+
+- Integrated manual public pattern capture, paired quote comparisons and bounded tapes. Attributed all 12 historical rejections, corrected shadow book timing and verified the package with an isolated STOPPED profile. Ten focused cases and both typechecks passed. Public forward acceptance remains open. [Evidence](TESTING_AND_ACCEPTANCE.md#standalone-rc21-pattern-shadow)

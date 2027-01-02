@@ -85,6 +85,11 @@ export class FuturesPaperLedger {
 
   private validProtection(position: FuturesPosition): boolean {
     const direction = sideSign(position.side), original = position.decision.audit.stopPrice;
+    if (position.forwardRisk !== undefined) {
+      const stress = paperAmount(position.forwardRisk?.stressBps);
+      const funding = paperAmount(position.forwardRisk?.fundingRate);
+      if (stress.lte(0) || stress.gt(500) || funding.lt(0) || funding.gt("0.1")) return false;
+    }
     return paperAmount(original).minus(position.entry).mul(direction).lt(0) &&
       paperAmount(position.takeProfit).minus(position.stop).mul(direction).gt(0) &&
       paperAmount(position.takeProfit).minus(position.entry).mul(direction).gt(0) &&

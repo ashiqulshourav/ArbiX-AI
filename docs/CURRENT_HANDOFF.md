@@ -1,8 +1,320 @@
 # Current handoff
 
+## 2027-01-02 | rc.24 experimental exit selection
+
+Packaged and verified 0.1.0-rc.24 under tmp/rc12-consolidated-acceptance/standalone/releases, dashboard build-LLKLDY. From that release directory use `.\Start-Arbix.ps1 -ExperimentalPaper -RewardRisk 1.0 -ExitModel ATR`. Check Home for STOPPED, ATR and loss headroom before manual Start. See TRADING_SESSION_RUNBOOK.md for per-strategy overrides. Legacy cohorts and rc.23 remain intact.
+
+Six reviewed contracts were copied to the new state/experimental-paper-1.0-aaaaa/futures-research.json only, with no entry plans. STRK/HOME/ICNT expire from 2027-01-03 10:01 UTC (4:01 PM Dhaka), BANK/INIT/XPL from 12:33 UTC (6:33 PM Dhaka). Refresh expired terms and revalidate applicability. Other mixes require their own terms. Live locked, Demo deferred. No operator session started. Next supervised acceptance must check actual market decisions, costs and settlements. Fixture results do not demonstrate profitability.
+
+
+## 2027-01-02 | Controlled exit benchmark
+
+Retain rc.23. The offline ATR alternative admitted nine additional candle cases, all STRK Futures. Only one setup qualified under both target policies and both lost identically. Separate depth evidence supported no cost-qualified setups. See [benchmark](TESTING_AND_ACCEPTANCE.md#2027-01-02--controlled-exit-benchmark). No promotion or session.
+
+Development fixes align estimated exit fees to the adverse target notional used in net reward and emit masked-launcher terms receipts only after restoring the caller's working directory. Six reviewed contracts staged at tmp/rc23-reassessment/futures-research.json (not installed). STRK/HOME/ICNT expire from 2027-01-03 10:01:26 UTC. BANK/INIT/XPL expire from 12:33:18 UTC that day. Refresh expired terms before any later integration and recheck public cadence and applicable fees. Existing standalone state unchanged. Next require matching executable entry and exit books for independent candidate histories before changing TP policy.
+
+
+## 2027-01-02 | Decision reassessment after rc.23
+
+Retain rc.23. Development now reserves experimental Futures entry detail for contracts with current reviewed terms, keeps held instruments under observation and handles confirmed range and sweep reversals separately from trend alignment. Signal identifiers link the bounded technical, selection and admission evidence. Historical receipts remain unchanged. See [paired replay and limitations](TESTING_AND_ACCEPTANCE.md#decision-reassessment).
+
+Both copied ledgers were flat by fill count. Only partial session telemetry survived. Two ENAUSDT 3m attempts failed actual cost or price checks. The paired archive yielded zero cost passes for both model families. Keep strict rules, loss budgets and live lock. No new session or package. Next compare the cost screen against executable size on longer independent archives containing synchronized depth, reviewed terms and funding. Do not substitute stale account terms, extrapolate fills or extend targets beyond barriers.
+
+## rc.23 Experimental Paper 1.0 terms staging
+
+The masked FuturesTermsOnly reader prints JSON lines without persisting them. The 1.0 ledger directory had no futures-research.json. Other saved bracket reviews expired by 2027-01-01 16:21:54 UTC. The current public funding observation was 4h for STRK, HOME and ICNT. Do not reuse the old ICNT 1h assumption. rc.23 reads the manifest once at launch. No active state was edited.
+
+The operator supplied the three sanitized receipts. Tier-1 extracts and digest-pinned futures-research.json are staged under tmp/rc23-verification/terms-1798884086345. The actual packaged loader accepted all three in an isolated STOPPED database, verified 4h per symbol and rejected expired terms. Standard estimates remain the selected fee provenance and match the observed 0.0002/0.0005. Guarded funding ceiling 0.001, no approved plans or higher leverage reviews. The first review expires 2027-01-03 10:01:26 UTC. No active state modified because writer markers remain.
+
+After safe shutdown run `node .\scripts\Stage-ArbixExperimentalTerms.mjs --install-staged` from Development before expiry. Only after verified readback use the 1.0 launcher below. The command refuses existing manifests and active locks. Installation and market eligibility remain unverified.
+
+## 2027-01-02 | rc.23 Experimental Paper intervals
+
+rc.22 already calculated range-edge rejection, sweep and directional pattern evidence. It selected only the 15m experimental frame. The optional 1m route selected Momentum Surge alone. This explains excluded timeframes, not the precise reason for every reported abstention. rc.23 independently scores closed 1m, UTC-aligned 3m from contiguous minutes, 5m and 15m. Short momentum uses the matching high-volume continuation window with live book revalidation. Higher context, structural targets, cost and portfolio gates remain mandatory. Signals and invalidation are scoped by instrument, strategy and interval. Strict entry selection is unchanged.
+
+Only after safe closure of the prior launcher, run the following from Development, matching the prior ratio. Keep the same state directory and all receipts. A short-frame open position requires rc.23 for recovery. Do not downgrade with exposure.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.23\Start-Arbix.ps1 -ExperimentalPaper -RewardRisk 1.0
+~~~
+
+The public /fapi/v1/fundingInfo GET reported 4h for STRKUSDT, HOMEUSDT and ICNTUSDT. No fresh authenticated terms received. The read-only -FuturesTermsOnly workflow needs local masked input. Keep Futures parked until scoped brackets and fees are verified, the guarded funding limit reviewed and the correct cohort manifest staged with the engine closed. Live locked. Futures Demo deferred.
+
+## 2027-01-02 | rc.22 Experimental Paper Trading
+
+Offline functional verification only. Five competing 15m variants share the guarded scanner, book revalidation and executors in each isolated cohort. The strategy IDs map breakout to breakout, mean-reversion to confirmed range boundary, smc to liquidity sweep, momentum to high-volume continuation and trend-following to top-down SMC or pattern evidence. One eligible setup per instrument competes on stressed economics. This is not a paired backtest. Strict and shadow thresholds remain unchanged. No automatic promotion or market Start. Futures Demo deferred and live locked.
+
+Use a separate PowerShell with the previous engine safely closed and port 5173 free. Select exactly one R:R floor per launch (0.75, 1.0 or 1.25, default 1.25). The command below selects 1.0.
+
+~~~powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.22'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-Arbix.ps1 -ExperimentalPaper -RewardRisk 1.0
+~~~
+
+Open http://127.0.0.1:5173/ and check STOPPED, Experimental Paper Trading and the chosen ratio. Choose duration and entry limits and manually select **Start Research Session**. Use Home for cohort risk and sessions, Positions for current exposure and the Trading Decision Timeline for receipts and directional strategy settlements. Stop safely and reconcile before switching profiles. Do not switch cohorts to avoid a lock or leave a position unmanaged.
+
+Each ratio persists its own receipt, Spot and Futures ledgers under state/experimental-paper-<ratio>. Never mix their files. Use the same flags plus -Backup while stopped. The launcher supplies standard fee estimates and all three 5% limits when no configuration exists. Optional state/config/experimental-paper-<ratio>.json uses cohort keys with each percentage set to the string "5". Put fresh reviewed futures-research.json inside the chosen ledger directory. Missing terms park Futures. Higher leverage reviews require independent evidence for this variant and direction and an ID starting with experimental-<ratio>-. No credentials or approvals are inherited.
+
+Dashboard build-CxhAmg and isolated restart and backup verified. See TESTING_AND_ACCEPTANCE.md. No experimental market outcomes yet.
+
+## 2027-01-02 · Shadow-only shortlist
+
+The early structural room shortlist now only reports a shadow timeline observation. It cannot skip strategies, reorder markets or invalidate signals. Existing post-plan gates remain in force. [Offline chart comparison](TESTING_AND_ACCEPTANCE.md#offline-chart-comparison) found no evidence to prefer breakout v2. No new collection, packaging or promotion.
+
+## Structural room first
+
+Development only. Structural room now precedes pattern and strategy work for flat experimental instruments. The paired forward replay would have evaluated 5 of 140 books, with no qualifying plans or hypothetical fills in either arm. One tape was interrupted and the final window stopped on sustained host CPU. Do not restart automatically. Keep unpackaged pending independent positive controls and enough closures to measure opportunity retention.
+
+## Profit room screen
+
+Development only. MarketActivity now ranks both directions by multi-window displacement and estimated trading friction. The guarded structural scanner checks fresh two-sided depth and stressed structural reward before shortlisting, reports separate BUY/LONG/SHORT ranks and caches top-down pattern evidence. Pattern context remains research-only. No release or trading session. See [focused evidence](TESTING_AND_ACCEPTANCE.md#profit-room-screen). Next capture synchronized market-wide rankings, closed bars and executable books on independent dates. Neither policy produced fills in the reused windows.
+
+## 2027-01-02 · Development pattern shadow v2, unpackaged
+
+Closed-bar validity now follows UTC boundaries in shadow only. The prior 198 populated 5m misses arose from applying a 30-second snapshot lifetime to a five-minute cache. No rc.21 tape reread. Confirmed retests, pullbacks and structural target selection remain experimental. The later 593 archived books yielded 126 → 212 side observations, 58 → 49 distinct setups, 68 → 32 independent attempts and zero fills in either model. Expectancy and trade drawdown remain unknown. See [acceptance](TESTING_AND_ACCEPTANCE.md#shadow-v2-replay). Next obtain independent depth through multiple confirmations and exits, particularly 3m triggers, before promotion. No packaging, session launch or financial state changes. Live stays locked.
+
+## Standalone rc.21 pattern shadow
+
+Verified standalone `0.1.0-rc.21` with dashboard `build-2q0TZW`, 1,456 manifest files, native SQLite and live locked. The exclusive public research mode uses the existing Strategies page, one optional symbol per product, separate Spot BUY and Futures LONG/SHORT comparisons and bounded replay tapes in `state/pattern-shadow-research`. The packaged STOPPED fixture rejected paper Start and made zero network attempts. The active release, ledgers, backups and recovery state were left in place. Futures Demo remains deferred.
+
+After the prior launcher finishes its monitoring obligations and closes cleanly, use a separate PowerShell window with port 5173 free.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.21'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -PatternShadowResearch
+```
+
+Open [Strategies](http://127.0.0.1:5173/strategies), confirm STOPPED, choose eligible symbols and duration, then manually select **Start Pattern Shadow**. Capture independent dates and check closed daily and 4H coverage, distinct books, costs and closed sample sizes. **Stop Pattern Shadow** ends collection. Preserve the UUID tapes for separate review.
+
+Nine focused Engine cases, one dashboard case and both typechecks passed. The 12 historical plans represented five symbol/time/direction observations. Six failed the stressed entry floor, four failed net reward-to-risk and two exceeded fee-inclusive simulated funding. A same-side confirmation requirement retained 0/21 technical signals. The neutral-allowed comparison retained 21/21 before financial checks. All variants had zero closes, so expectancy is unavailable. Public forward capture and performance validation remain pending. [Acceptance](TESTING_AND_ACCEPTANCE.md#standalone-rc21-pattern-shadow) · [Operating limits](RESEARCH_WORKSPACE.md#pattern-shadow-research)
+
+## Consolidated pattern research
+
+Development includes a timestamp-aligned 1D to 1m analysis pipeline, objective chart and candle detectors, and four directional SMC lifecycle models. A default-off `patternResearch` workspace option records diagnostic evidence in experimental guarded research using existing caches. All seven strategy and execution decisions retain their existing rules. The feature audit, rule definitions and validation limits are in the [pattern research guide](PATTERN_RESEARCH.md).
+
+Twenty-five focused cases and the Engine typecheck passed. Four diagnostic holdout windows gave 21 Futures entry conditions at 15m, 12 structural plans and zero simulated fills. The fast rule had zero entry conditions, and the pattern filter had no qualifying additional execution evidence. No expectancy or promotion decision can be supported. Next, acquire independently dated depth tapes with sufficient daily and 4H startup history, verify event frequency and enough after-cost fills, then seek separate approval for forward research. The standalone release and existing state were left in place. [Acceptance](TESTING_AND_ACCEPTANCE.md#consolidated-pattern-research)
+
+## Standalone rc.20 scanner evidence
+
+Published and verified `0.1.0-rc.20` with dashboard `build-nfZJii`. It includes all five scanner follow-up fixes. Seventeen focused tests, both typechecks, all 11 Chromium routes and a paired rc.19 backup, rc.20 upgrade and rc.19 rollback rehearsal passed. Both versions opened restored copies in STOPPED and closed cleanly with zero exchange attempts. The confirmed live lock and the existing 200 USDT combined cap apply.
+
+The verified rc.19 rollback backup is `state/backups/backup-cohort-guarded-research-20270101042022104-N21E8X`. Spot retained its 100 USDT allocation, 99.87028924 USDT cash, two historical fill receipts and −0.12971076 USDT realized P&L. Futures retained its 100 USDT wallet. Ledger schema versions remained Spot 6 and Futures 3. All eight checked original ledger, configuration and recovery files kept their hashes. The package did not open the working ledgers. [Package receipt](../tmp/rc20-verification/published-release.json) · [Restore evidence](../tmp/rc20-verification/restoration.json) · [Chromium receipt](../tmp/rc20-verification/browser-and-launch.json)
+
+With port 5173 free, use the verified release and the existing external cohort:
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.20'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -CohortGuardedResearch -FastEntryResearch
+```
+
+Open `http://127.0.0.1:5173/` and confirm STOPPED. Fresh reviewed contract terms are still required before any Futures entry. For rollback, close rc.20 and retain its complete state before restoring the pre-upgrade backup to the original profile path. Use rc.19 with the same launcher flags after verifying that release. No market session was started for this package. [Release runbook](PRODUCTION_RELEASE_RUNBOOK.md#rc20-scanner-evidence) · [Acceptance](TESTING_AND_ACCEPTANCE.md#standalone-rc20-scanner-evidence)
+
+## rc.19 scanner follow-up in Development
+
+Guarded continuous research now records pre-admission outcomes separately from general observations. Spot SELL is tagged inventory-only. Eligible entries record executor selection, expiry, replacement or invalidation as observed. A bounded revisit can use one existing detail slot every three turns, with open-position priority retained. An expired setup may be recalculated with fresh evidence inside its confirmed band. Price invalidation still requires a newer closed candle. Momentum Surge reports missing closed minutes separately from missing post-close depth, and ranked candidates prioritize minute warmup in the existing request budget. Detailed selections carry the available signed move, rank, horizon and selection reason. Home and strategy rows put fresh evidence first and hide expired levels.
+
+Focused serial checks passed for the scanner, persistence and dashboard. The running rc.19 release and ledgers were left in place. The changes are Development-only. [Verification](TESTING_AND_ACCEPTANCE.md#rc19-scanner-follow-up)
+
+## Standalone rc.19 fast-entry research
+
+Published `0.1.0-rc.19` with verified dashboard `build-A23Va6`. Both packaged cohort paths opened the same isolated fixture in STOPPED with the 100/100 USDT allocations, 200 USDT ceiling and live locked. The explicit flag activated fast research. The ordinary launch retained the default-off setting and ignored an inherited enable flag. No listener or external market request was opened by the verification. The active release and operator ledgers were left in place. [Package receipt](../tmp/rc19-replay/published-release.json)
+
+Seven capital-screened, depth-backed windows included high-turnover STRKUSDT gains and losses, separate HOMEUSDT Futures evidence and XRPUSDT Spot. Fast had zero entry signals in 490 observations. The 15m baseline had 27 Futures technical conditions, 12 structural plans and zero entries. Both samples lack net expectancy. Closed impulse and wick confirmation dominate fast rejections. Structural room, fresh executable prices and after-cost reward filter the baseline. Keep the strategy experimental and retain all safeguards. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#rc19-capital-screened-fast-entry-replay)
+
+After rc.18 reaches a safe shutdown and releases its writers, verify, back up and open the existing cohort:
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.19'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -CohortGuardedResearch -Backup
+.\Start-Arbix.ps1 -CohortGuardedResearch -FastEntryResearch
+```
+
+Open `http://127.0.0.1:5173/` and verify STOPPED and reconciliation. Fresh terms gate Futures. Decide separately when to use Start Research Session. Keep `rc.18` and the verified backup for rollback.
+
+## Fast-entry execution pricing audit
+
+The default-off 1m Development policy separates the signal quote from the tick-rounded IOC cap. It budgets the existing 3 bps once, sizes and tests structural reward at the cap, and rechecks stressed executable VWAP before submission. Spot and Futures retain their own fees, funding and risk gates. The prior 324-minute Spot comparison now fails three setups on negative fee-adjusted target reward and a fourth on structure. No fast fill occurred. The unchanged comparator's replay pricing still limits the interpretation of its results.
+
+Independent SOLUSDT Futures archive evidence gave 16 LONG and 22 SHORT structural observations for the 15m baseline and zero for fast 1m. The historical lot required at least 172.55 USDT at 1× across the sample, above guarded funding. Neither side produced expectancy evidence. Keep the variant default-off. For the next comparison, freeze chronological windows for contracts whose verified historical lots fit guarded capital and collect executable depth for entry and exit. rc.18 was left running and no package was prepared. [Evidence](TESTING_AND_ACCEPTANCE.md#fast-entry-execution-pricing-audit)
+
+## Fast-volume entry research
+
+rc.18 continuous admissions require a 15m primary frame. Its 1m and 5m evidence can inform activity, structure and the existing Surge strategy, and derived 3m evidence can inform ranking and targets. None provides an independent entry clock. A later 1,024-record timeline slice contained 576 technical abstentions and 72 entry-drift abstentions on 15m. Mean Reversion, Breakout and Momentum accounted for 122, 113 and 103 technical abstentions respectively. The 19 retained conditionals were Spot inventory exits. No admission was recorded in that session at capture. [Retained telemetry](../tmp/fast-volume-research/retained-rc18.json)
+
+Development adds an opt-in `fastVolumeResearch: true` in the research workspace JSON for continuous experimental paper only. The separately tagged fast variant uses closed 1m execution evidence with rolling 1m, 3m and 5m impulses, a prior ATR and spread floor, existing relative volume and executable book checks, and structural targets and stops. Its entry and holding confirmation use the minute frame. The six existing families and the original Momentum Surge rule remain available. No active configuration was changed.
+
+Six frozen Spot holdouts supplied 324 minutes. Classical 1m baselines closed one Breakout trade at −0.025795768596 USDT after modeled costs. The structural comparator and fast variant closed zero. The fast variant produced four independent BUY intents, each denied by the same 3 bps price-limit stress. Futures SHORT passed deterministic admission and revalidation fixtures. Chronological paired-depth Futures evidence and meaningful after-cost expectancy are pending. Keep the fast option off by default. No release was prepared. [Evidence](TESTING_AND_ACCEPTANCE.md#fast-volume-timeframe-research)
+## Standalone rc.18 overnight reconciliation
+
+The rc.17 cohort recorded one WLDUSDT Mean Reversion v1 entry at 12:05:32 AM Bangladesh time on January 1, 2027. It bought 53 WLD at 0.2262 USDT. The hard stop sold 52.9 WLD at 0.2244 at 01:00:02 AM. Net was −0.12971076 USDT, including the two fees and 0.047 WLD sub-lot residue at zero realizable value. Spot reconciled flat at 99.87028924 USDT and Futures flat at 100 USDT with zero Futures receipts. The last retained record is 02:02:29 AM Bangladesh time. Spot control was still armed and no clean shutdown receipt was found. Both SQLite evidence copies passed integrity checks. Combined loss headroom on the flat books was 9.79226794 USDT with no cohort loss lock. [Reconciliation](../tmp/rc18-verification/overnight/reconciliation.json)
+
+The final deduplicated retention window contains 498 Spot and 357 Futures strategy abstentions. Technical predicates account for 411 and 259 respectively. The nine retained conditionals were Spot inventory exits. There were no execution rejections in the full session admission journal. The confirmed Futures parking defect separately removed execution coverage. Entry drift rejected 3 Spot and 14 Futures observations. The buffered target at or behind entry rejected 1 Spot and 15 Futures observations. Fee-adjusted reward rejected 4 Spot and 11 Futures observations. These gates can eliminate otherwise technically valid high-activity candidates. This live slice establishes scarcity and does not establish better outcomes under looser rules.
+
+rc.18 ships the guarded Futures activation fix and reuses dashboard `build-1Rj0Ra`. Focused checks passed for product-separated gainer/loser ranking, independent guarded LONG and SHORT entries, warmup and retry, and Spot-only quarantine. The packaged verifier checked 1,449 files and native SQLite. A stopped isolated smoke and a packaged reopen of the copied overnight ledgers passed. The original database and WAL hashes matched. The existing rc.17 state and the earlier expanded profile remain available. [Publication](../tmp/rc18-verification/published-release.json) · [Acceptance](TESTING_AND_ACCEPTANCE.md#rc18-overnight-and-guarded-futures-acceptance)
+
+The two cohort writer markers refer to absent PID 21248 on the original host. Port 5173 was free when checked. Use the same host and the guarded recovery launcher, which checks exclusive access before clearing stale markers. The historical Spot latch must be reviewed after launch. It is separate from the cohort loss locks.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.18'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -CohortGuardedResearch -RecoverWriterLocks
+.\Start-Arbix.ps1 -CohortGuardedResearch -Backup
+.\Start-Arbix.ps1 -CohortGuardedResearch
+```
+
+Open `http://127.0.0.1:5173/` and reconcile the flat balances and recorded loss before authorizing any recovery reset or manual Start. Reviewed terms still expire independently. Live stays locked and Futures Demo remains deferred.
+
+## rc.17 running-session admission audit
+
+The December 31 18:04:52 UTC snapshot showed clear cohort risk and zero entries. The subsequent read-only timeline copy retained 379 Spot and 462 Futures strategy abstentions. There were 27 Spot SELL conditionals and one Spot BUY in that deduplicated slice, and zero Futures conditionals. Neither product recorded an execution rejection. Spot established its first guarded entry when WLDUSDT BUY passed at 18:05:32 UTC. A Spot SELL signal requires existing inventory. Keep cumulative scanner counts separate from the bounded timeline and admission journal.
+
+Futures was stopped and unlatched while its runtime reported `canStart`. STRKUSDT and HOMEUSDT passed the current public capital screen with active reviewed terms. ICNTUSDT lacked the required sampled liquidity. rc.17 selects its active products at Start and does not retry a parked product when evidence improves. The particular unavailable input at the original Start was not retained. The Futures page also required an observation or chart symbol to show its capital screen.
+
+Development now rechecks parked Futures during an operator-started guarded session with bounded backoff. It keeps Futures outside entry scope until synchronized and revalidated, leaves Spot available during warmup and keeps Spot-only residual recovery scoped to Spot. The Futures page can show capital evidence for an eligible reviewed contract without a chart selection. Four focused session cases and the Market Engine typecheck passed. The running rc.17 was left in place. No build, package or market restart. [Evidence](TESTING_AND_ACCEPTANCE.md#rc17-parked-futures-and-spot-admission)
+
+## Standalone rc.17 isolated paper cohort
+
+Published `0.1.0-rc.17` with dashboard `build-1Rj0Ra`. The separate cohort starts with 100 USDT per product, a 200 USDT combined exposure cap and fixed 5% starting-capital budgets of 5 USDT per product and 10 USDT combined. Current equity drawdown from durable high-water marks and forward downside consume headroom. Breached limits are latched to their scope through restarts. Product-specific blocks leave a healthy peer eligible when shared risk permits. The shared cap is ten open positions and the minimum cooldown is five seconds. Spot and Futures retain 0.30 and 0.50 USDT per-trade stressed-loss caps, respectively. Futures can use 1×, 2×, 3× or 5× only through the existing review gates.
+
+For new Futures positions, paid fees, funding and current mark losses are reflected in equity. The open risk reserve estimates the additional move to a stressed executable exit, the incremental exit fee and prospective funding. Missing executable depth blocks entries until risk is available. Pre-submit checks include the expected mark-down and post-fill reserve. Legacy Futures positions lacking persisted forward inputs retain their earlier conservative reserve. Home shows cohort equity P&L, drawdown, reserves, headroom and exact current blocks alongside the latest recorded admissions.
+
+The rc.16 listener remained on port 5173. Its expanded profile retains the original loss budget, historical losses and PUMP recovery obligation. Keep monitoring there while the residual requires active supervision. The new release and external cohort configuration are staged separately. The new ledgers are created only on the first stopped launch. The copied STRKUSDT, HOMEUSDT and ICNTUSDT Futures terms retain their original evidence timestamps and expire individually around 16:21 UTC on January 1, 2027. Expired or otherwise insufficient evidence parks Futures. [Runbook](PRODUCTION_RELEASE_RUNBOOK.md#rc17-isolated-paper-risk-cohort)
+
+After rc.16 can close safely and the canonical port is free:
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.17'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -CohortGuardedResearch
+```
+
+Open `http://127.0.0.1:5173/`, confirm **STOPPED**, both 100 USDT wallets and the three loss budgets before considering **Start Research Session**. Package verification passed 1,449 files and native SQLite. The isolated stopped and restart receipts and paired backup passed. No market session ran. Supervised cohort performance, Futures Demo and live activation remain open. [Publication receipt](../tmp/rc17-verification/published-release.json) · [Acceptance](TESTING_AND_ACCEPTANCE.md#rc17-isolated-paper-cohort-risk)
+
 ## Active product boundary
 
-ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Run one launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers and manual Start. The ordinary paper ceiling is USD 50. Standalone rc.12 offers an explicitly isolated 200 USDT expanded guarded simulation alongside the ordinary profiles. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
+ArbiX-AI supports Binance Spot and USDⓈ-M Futures exclusively. Run one launcher on `127.0.0.1:5173` with explicitly selected paper profiles, separate ledgers and manual Start. The ordinary paper ceiling is USD 50. Standalone rc.13 offers an explicitly isolated 200 USDT expanded guarded simulation alongside the ordinary profiles. Live execution is build-locked. Current supervised execution, strategy evidence and Production acceptance remain open. [Current roadmap](DEVELOPMENT_ROADMAP.md#binance-product-roadmap) · [Session runbook](TRADING_SESSION_RUNBOOK.md) · [Historical archive](archive/README.md)
+
+## Standalone rc.16 paper residual quarantine
+
+rc.16 packages the Spot partial-IOC entry and partial-exit safeguards with explicit guarded-paper residual quarantine. The approval replays the Spot account and position ledger, checks every retained fill against its depth receipt, venue filters and fees, and verifies a fresh below-minimum quote for each pending residual. A failed reconciliation, active or latched Futures account, stale market, full position cap or portfolio loss denial keeps entries blocked. Successful approval re-arms only the authorized Spot session, records the exact residuals and retains their positions and protective exits. Futures stays stopped. This paper policy has no Production order or recovery path.
+
+Each retained quantity, cost basis, fee, mark and P&L remains on the existing ledger. The residual still counts as an open position and against exposure. The preflight and per-entry risk calculations reserve its full marked value as possible further downside, with the existing per-position minimum reserve. If PUMP still has the previously observed valuation around 4.77 USDT, that reserve alone exceeds the unchanged 2 USDT portfolio loss budget. Use ordinary monitoring or analysis-only in that case. Only fresh executable depth can fill the retained exit. There is no rescue order or write-off. Restart requires reconciliation and new authorization.
+
+Published `0.1.0-rc.16` with dashboard `build-4Qzme4`. `-Verify` passed 1,448 files and native SQLite. Manifest SHA-256 `2eec6f57e8f3f9ba62a1aebcfba4eacb052490f26eba31d2fcf845d5c8b32e3`. An isolated packaged API fixture served all 11 routes, required explicit authorization, preserved fills and retained inventory, and restored recovery after Stop with zero external requests. rc.15 remained listening. Shared ledgers and configuration were not opened or modified by rc.16 verification. [Package](../tmp/rc16-verification/published-release.json) · [Fixture](../tmp/rc16-verification/packaged-quarantine.json) · [Acceptance](TESTING_AND_ACCEPTANCE.md#standalone-rc16-paper-residual-quarantine)
+
+After rc.15 closes and releases its writers, use the same external guarded paper state:
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.16'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -ExpandedGuardedResearch
+```
+
+Open `http://127.0.0.1:5173/` and select **Reconnect & Resume Monitoring** if recovery is required. **Quarantine Residual & Start Spot Paper** is a separate manual approval and may be refused by current evidence or risk. Backup and rollback continue to use the paired state and existing release tools. [Operator procedure](PRODUCTION_RELEASE_RUNBOOK.md#rc16-guarded-spot-residual-quarantine)
+
+## Partial IOC entry and residual analysis
+
+Development checks the actual simulated IOC buy quantity after base fees and sell-lot rounding before booking a fill. A depth-limited entry keeps the existing exit economics and must also clear the market filters and cover the inventory at an additional 20 bps of minimum-notional stress. Adaptive resizing cannot bypass that check. The archived PUMP entry had 5.005415 USDT of legal lot notional at 20 bps. The extra allowance takes the same lot to 4.994751 USDT, so Development rejects it before recording a buy. A market gap can still create a below-minimum position from a legal fill.
+
+On the updated Development dashboard, reopen a retained position with **Reconnect & Resume Monitoring**. **Review Residual & Continue Analysis** requires confirmation, a Spot-only recovery scope, a durable pending exit and a current synchronized book and venue rules that prove the sellable lot is below the minimum. Review records the order rules, quote, quantity, exposure, fees, basis and P&L in the paper timeline. The existing bounded scanner can then collect analytical evidence while protective monitoring continues. New paper entries stay blocked and all open-position and risk accounting remains in force. **Stop Residual Analysis** stops screening and leaves protection running. Only an actual legal paper sell can close the position. No rescue buy, inventory write-off, reset or accounting adjustment is part of the workflow. rc.15 remains unchanged. [Verification](TESTING_AND_ACCEPTANCE.md#partial-ioc-entry-and-residual-analysis)
+
+## rc.15 PUMPUSDT minimum-notional recovery
+
+PUMPUSDT `spot-20` is in **EXIT PENDING** with a durable hard stop-loss request. Its sole fill was a 1,335 PUMP partial IOC buy at 0.003824 USDT less 1.335 PUMP base fee. PUMP `spot-15` was a separate completed trade. Current Binance rules require a 1 PUMP lot step and 5 USDT market minimum. The 1,333 PUMP legal lot was worth 4.765475 USDT at the sampled bid with ample depth. The packaged quote replay returned `minNotional`. The original stop with 20 bps stress left 5.005415 USDT of executable notional, which the later price gap took below the minimum. [Position and rules](../tmp/rc15-pump-exit-review/position20-receipt.json) · [Quote replay](../tmp/rc15-pump-exit-review/quote-rejection.json)
+
+Keep rc.15 in **MONITORING** with the original hard-stop request and recovery latch. Once fresh executable depth and current filters allow the full 1,333 PUMP sell for at least 5 USDT, the existing paper engine can settle it. The first single-price bid tick is 0.003751 USDT. After a recorded sell, the existing guarded accounting can record 0.665 PUMP as zero-realizable sub-lot residue. Verify the receipt, fees, realized loss and closed position before any subsequent reset. Keep the position unresolved if the market supplies no legal exit. The last read-only observation still showed no sell and entries blocked. [Monitoring evidence](../tmp/rc15-pump-exit-review/current-monitoring.json)
+
+Development sizes profit and depth-limited protective reductions to leave a legal/reconcilable remainder at the stressed price. It defers infeasible splits and displays the exact rejected exit rule on open rows. Full legal exits still use existing executable depth. Nine focused cases and the Market Engine typecheck passed. The running rc.15 process and ledger remained in place. No build or deployment ran. [Verification](TESTING_AND_ACCEPTANCE.md#rc15-pumpusdt-pending-exit-and-partial-sizing)
+
+## Standalone rc.15 guarded paper and lock recovery
+
+Recovered the rc.14 expanded Spot and Futures writer markers belonging to absent PID 9276 on `ashiqulshourav`. Deny-write handles covered both databases and their WAL and SHM files while the recovery command ran. The six original file hashes matched after recovery. Read-only integrity on the evidence copies passed. Spot retained ENAUSDT, TAOUSDT and PUMPUSDT with their original protection, 69.70718766 USDT cash and −1.19092534 USDT cumulative realized P&L. The interrupted Spot control remains armed on disk for restart recovery. Futures was flat with a 100 USDT wallet. No latch was reset and no fill or balance was edited. [Reconciliation](../tmp/rc14-writer-evidence-20261231-162842/reconciliation.json)
+
+rc.15 packages high-activity discovery, causal 1m/3m/5m/15m and higher context, structural TP, independent entry reconfirmation, advanced position management, persistent reconnect, Pause New Entries and Dhaka local time. The combined ten-position limit, 100 USDT allocations, 200 USDT exposure ceiling and existing 1×–5× review gates remain in force. The packaged `-RecoverWriterLocks` is a separate maintenance command and rejects active or ambiguous locks before removing markers. Release verification passed 1,448 files and native SQLite. Dashboard `build-9tIbX6`. Manifest SHA-256 `b38ea585b8289fd634518229f642fd3901cc107302b47c7a02887dc9a9b05cd1`. [Acceptance](TESTING_AND_ACCEPTANCE.md#standalone-rc15-guarded-paper-and-recovery) · [Runbook](PRODUCTION_RELEASE_RUNBOOK.md#rc15-expanded-guarded-paper-and-writer-recovery)
+
+Refreshed unsigned rules, funding cadence, executable depth, mark and open interest for STRKUSDT, HOMEUSDT and ICNTUSDT. The December 31 16:21 UTC operator-provided authenticated brackets remain valid for 24 hours from each original timestamp. The external profile now has their reviewed manifest with an explicit Binance standard paper-fee estimate. All six 1× sizing diagnostics passed. The current market and strategy gate still applies at admission. Futures Demo stays deferred and live stays locked. [Public preflight](../tmp/rc15-futures-public/futures-directional-check.json)
+
+From PowerShell, launch only when ready to supervise:
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.15'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -ExpandedGuardedResearch
+```
+
+Open `http://127.0.0.1:5173/`. Expect **RECOVERY REQUIRED** with the three retained Spot positions. Select **Reconnect & Resume Monitoring** to keep managing their saved SL/TP. Review their reconciliation and the refreshed Futures gates before any manual Start. Use `-ExpandedGuardedResearch -RecoverWriterLocks` only after a confirmed stale lock on the original host. Preserve rc.14 and the paired backup for rollback. The smoke session used copies and exited with code 1 because the three positions were retained. It released the listener and both writers. No market session was started.
+
+## Independent entry reconfirmation and Futures review
+
+Development `structure-activity-v2` invalidates a moved or directionally rejected entry and hides its stale levels. A separate, newer closed-candle confirmation can generate a new setup at current executable prices under the original entry limit and capital checks. Target search now uses closed 1m, derived 3m, 5m, 15m and available higher-timeframe swings, trendlines, active SMC zones and previous-day levels. The nearest obstacle, four-ATR envelope, fee-inclusive reward-to-risk and all existing loss limits still apply. The seven strategy rules and position management retain their existing behavior.
+
+An independent matched holdout of 108 ETHUSDT and ADAUSDT minute pairs had three baseline intents, one v1 intent and three v2 intents. All failed after the existing 3 bps execution stress and there were no fills. Eight 15m checkpoints had zero conditional buys across the variants. More executable 15m evidence is needed before judging performance or reconsidering the price model.
+
+STRKUSDT, HOMEUSDT and ICNTUSDT now have operator-provided December 31 read-only Binance bracket and commission evidence. Scoped public depth confirmed 1× minimum-size LONG and SHORT diagnostics for all three, with 5.002592–5.238 USDT initial margin and 0.1455917148–0.167475195 USDT stressed loss. The reviewed terms file passed the actual loader in a stopped, isolated 100/100 USDT fixture. It expires per symbol after 24 hours. A future Development trial must revalidate live public prices, rules, funding, strategy and total portfolio risk. Elevated leverage still needs its existing strategy-, contract- and side-scoped review. Use the staged manifest in a separate Development cohort, after explicit approval and when the canonical port is free. rc.14 was left alone. No package or session Start. [Manifest](../tmp/activity-entry-followup/futures-research.json) · [Acceptance](TESTING_AND_ACCEPTANCE.md#independent-entry-reconfirmation-and-futures-screen)
+
+## Structural replay gate follow-up and rc.14 PUMP settlement
+
+The frozen 1m replay had later paired books for all 702 held-out bars. Structural planning rejected 64 of 135 baseline Spot buys. Fifty-six had no confirmed level ahead of entry, six had a buffered target at or behind entry, and two had an invalid protective stop. The four-ATR distance limit never bound. Of the 71 revised entry intents, 68 exceeded the original limit after 3 bps of modeled execution stress and three exceeded the limit at the raw best quote. No revised intent reached the fee-adjusted reward-to-risk check. Five new independent depth-backed windows yielded 270 held-out minutes. Their baseline closed one trade for −0.04365438 USDT after costs and the revised policy had zero fills. Twenty 15m checkpoints provide signal evidence. The separate August 2024 candle sample adds 25 high-volatility 15m observations without simulated fills. [Detailed evidence and receipts](TESTING_AND_ACCEPTANCE.md#structural-replay-gates-independent-coverage-and-pump-settlement)
+
+rc.14 PUMPUSDT position 15 completed a 1,649-unit partial take-profit at 0.003668, tightened its stop to fee-aware breakeven at 0.003651 and sold the remaining 1,650-unit legal lot at 0.003699. Settlement was **+0.13993111 USDT**. No trailing change occurred. The running session and its ledgers were left alone.
+
+Prioritize the Futures reviewed manifest before a combined operator trial. The known XAUTUSDT terms are dated December 23, 2026 and expired under the 24-hour review limit. The running expanded state has no local Futures manifest. Bring fresh scoped bracket, margin and funding cadence evidence through the existing authorized read-only workflow, select the applicable fee source, and stage the reviewed terms separately in Development. Use NORMAL 1× initially. The existing LONG/SHORT, liquidation, fee and leverage gates remain authoritative. Futures Demo stays deferred. No package was prepared. [Paper manifest](FUTURES_PAPER_RUNBOOK.md#configuration)
+
+## High-activity discovery and structural guarded entries
+
+Development implements `structure-activity-v1` for continuous experimental paper research. Discovery ranks gainers and losers from the existing per-product bulk ticker batches at 1m, 3m, 5m and 15m. Detailed ranking incorporates contiguous closed-minute relative volume, conservative turnover, volatility and executable liquidity. Open positions keep their priority. The scanner still uses the existing subscription and detail budgets.
+
+The seven strategy families share the new ranking. New experimental entries need a volatility-buffered objective level, at least 0.01 USDT modeled net and a 1.25 fee-adjusted reward-to-stressed-risk ratio. The quote, direction, confirmation, structural target and price band are checked again before simulated submission. Momentum Surge now covers directional continuation, defended pullbacks and rejection setups on the four windows. Spot downside stays inventory-only. Reviewed Futures paper can open LONG or SHORT independently under the existing margin, funding, liquidation and 1×–5× review gates. Accept matching terms through the existing Development Futures manifest. Futures without current reviewed terms stays parked.
+
+Twelve focused serial checks and all three affected typechecks passed. The matched replay used 702 low-volatility Spot minutes across 13 frozen windows. Baseline Breakout closed three trades for −0.052967131232 USDT after costs. The revised variant had zero fills, so its expectancy remains unavailable. No bundle or release was built. Review the independent replay and fixture results before approving a package. Validate separately with 15m, multi-timeframe, high-activity and reviewed Futures evidence. The 100 USDT allocations, 200 USDT exposure cap and combined ten-position maximum still apply. [Verification and comparison](TESTING_AND_ACCEPTANCE.md#high-activity-discovery-and-structural-guarded-entries) · [Reviewed Futures manifest](TRADING_SESSION_RUNBOOK.md#continuous-guarded-paper-research)
+
+## rc.14 supervised paper performance checkpoint
+
+The read-only December 31 sample had five Spot entries, two open longs (PUMPUSDT Momentum and ENAUSDT SMC), and three settlements totaling **−0.43119450 USDT**. TAOUSDT Breakout and STRKUSDT Volatility hit hard stops. TAOUSDT Momentum exited on a confirmed negative five-bar return above SL. All six fills used recorded full-size executable WebSocket quotes. No partial take-profit, breakeven or trailing change was recorded in the five audited positions. TAOUSDT's watchlist SELL shows the exit action of a Spot long. The original files, session and positions were left alone.
+
+Thirteen archived Spot windows now include a fixed Momentum Surge replay with zero closes, alongside the six prior strategy results. These 1m samples do not validate the runtime's 15m setups. Next predeclare an independent depth-backed comparison of price displacement at entry, structural versus first-reversal exits and fixed versus structure-aware targets. Keep all strategy, promotion and risk rules in place until review. [Trade and replay audit](TESTING_AND_ACCEPTANCE.md#rc14-running-trading-performance-audit)
+
+## Standalone rc.14 market evidence and Home scanner activity
+
+rc.14 is verified and staged at `tmp/rc12-consolidated-acceptance/standalone/releases/0.1.0-rc.14`. It ships the Home scanner panel and the market evidence fixes. The 191 earlier abstentions comprised 161 general candle/depth rejections and 30 additional Momentum Surge input rejections. The original records do not identify the exact upstream cause for each. Development verified three coverage issues: warmup favored slower intervals over the required 1m history, unusable idle shared books could suppress a fresh depth sample, and the three-cycle analysis cadence could alias a six-page catalogue. Feed retirement removes the old executable book and runtime samples. Shared candles and completed context survive independently until their existing cache eviction or freshness boundary.
+
+The fix keeps closed 1m warmup within the existing context budget, revisits flat catalogue pages fairly, and samples idle depth after candle acquisition when needed. Candle caches retain actively reused windows within the original eight-series cap and can retry an incomplete window after five seconds. Open-position protection, strategy rules, capital and live lock still apply. Ten focused engine checks, the engine typecheck, packaged scanner and evidence fixtures, asset checks and `-Verify` passed. Active rc.14 coverage and RSS are unmeasured. The running rc.13 session, release and ledgers were left alone. [Acceptance evidence](TESTING_AND_ACCEPTANCE.md#rc14-market-evidence-and-scanner-activity)
+
+After rc.13 reaches **SAFE TO EXIT** and the operator closes its launcher, run from the Development root:
+
+```powershell
+Set-Location -LiteralPath '.\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.14'
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -ExpandedGuardedResearch -Backup
+.\Start-Arbix.ps1 -ExpandedGuardedResearch
+```
+
+At `http://127.0.0.1:5173/`, review the stopped profile and start manually when ready. rc.13 and the backup remain available for rollback after a clean stop. [Runbook](PRODUCTION_RELEASE_RUNBOOK.md#rc14-market-evidence-and-scanner-activity)
+
+## rc.13 running-session inspection and Home scanner activity
+
+December 31 read-only inspection of expanded session `2746d697-2841-4f35-b9b8-a7898d754343` found the scanner and publisher checks advancing. At `10:25:53.102Z` the scanner completed a cycle with 75 of 139 eligible catalogue rows screened in the current pass. Idle Spot candidates rotated during recovery. Futures produced analysis while its executor stayed parked. The session had zero entries and order-admission attempts at the later check. At `10:22:05Z`, the retained session Timeline had 513 strategy decisions, all abstentions. The detailed reasons and measurement limits are recorded in acceptance. [Running-session evidence](TESTING_AND_ACCEPTANCE.md#rc13-running-session-and-scanner-activity)
+
+Development Home now shows pass progress, in-flight and completed cycle times, the latest strategy evaluation, counts and abstention reasons. It uses the existing terminal refresh and bounded in-memory session counters. The running standalone bundle, process and paper ledgers were left alone. Focused engine and dashboard checks passed. The panel is source-only. Review it in Development after the operator ends the existing standalone session and releases port 5173.
+
+## Standalone rc.13 continuous recovery and strategy audit
+
+rc.12 applied a 60-second startup deadline even with Manual Stop, required both idle Spot books to be fresh when flat, and did not nudge stale sockets during preflight. The separate running outage path allowed one rotation before drain. The operator's incident was reproduced as a read-only `SAFE_TO_EXIT` snapshot with the preflight timeout message, zero entries and zero exposure. A prior session captured stale PUMP/USDT depth and a WebSocket 1006 close before the one replacement attempt. The individual socket diagnosis for each preflight timeout and the upstream cause of the disconnect remain unknown. [rc.12 read-only observation](../tmp/rc13-reliability-acceptance/rc12-session-observation.json)
+
+rc.13 keeps operator-started continuous guarded research waiting while initial evidence is missing, then reconnecting if live paper observation loses freshness. It uses the existing session cadence with bounded backoff, coalesced public refresh, product-scoped REST cooldowns and rotation of unavailable idle candidates. Open-position feeds, recovery and exits remain active. Entries still require synchronized, scoped evidence and current risk checks. The explicit Stop, financial risk limits, recovery latches, RAM/CPU guards and any chosen paper duration still apply. The expanded profile default supports ten session entries or a blank entry limit in Manual Stop. A tighter saved operator cap still applies. The separate ten-position concurrency cap and 5-second minimum shared cooldown are enforced.
+
+Audited all seven strategy paths and verified the hashes of all 13 existing holdout reports. Four original rules recorded no closed holdout trades. Breakout closed four at +0.059324658256 USDT expectancy per close. SMC closed twenty at −0.054561919628 USDT per close with one unresolved simulation separate from closed P&L. Momentum Surge has no independent holdout result and remains deliberately research-only. Fixed strategy targets, overlapping gates, sparse multi-timeframe evidence and modeled fee assumptions still limit interpretation. No strategy rule or promotion gate changed. [Strategy audit and verification](TESTING_AND_ACCEPTANCE.md#rc13-continuous-recovery-and-strategy-audit)
+
+The package verified 1,443 files and native SQLite. Packaged recovery ran on deterministic fixtures and opened only copies of the expanded backup. The running rc.12 launcher and its ledgers were left alone. After it reports **SAFE TO EXIT**, press Enter in its original terminal. Confirm code 0, then back up and start rc.13 on the same external state. Open Home and select **Manual Stop** with the desired **Max entries** value. Blank means unlimited when no saved cap applies. No market Start was sent during verification. Supervised rc.13 connectivity and strategy performance remain unverified. Futures Demo is deferred and live trading stays locked.
+
+```powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.13'
+.\Start-Arbix.ps1 -ExpandedGuardedResearch -Backup
+.\Start-Arbix.ps1 -ExpandedGuardedResearch
+```
 
 ## Standalone rc.12 expanded guarded research
 

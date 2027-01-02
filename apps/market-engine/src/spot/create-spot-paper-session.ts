@@ -10,10 +10,13 @@ import { createSpotStrategies } from "./strategies.js";
 import { fetchBinanceMarkets } from "../market/market-discovery.js";
 
 export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
-  hooks: { entryGuard?: (exposure: string, loss: string, now: number) => string | null;
+  hooks: { entryGuard?: ConstructorParameters<typeof SpotPaperRuntime>[1]["entryGuard"];
     operatorGuard?: ConstructorParameters<typeof SpotPaperRuntime>[1]["operatorGuard"];
     exitProtection?: (now: number) => boolean; onSample?: (now: number) => void;
     researchEntries?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchEntries"];
+    experimentalRR?: import("../research/structure-entry.js").ExperimentalRR;
+  validateGuardedEntry?: ConstructorParameters<typeof SpotPaperRuntime>[1]["validateGuardedEntry"];
+    invalidateGuardedEntry?: ConstructorParameters<typeof SpotPaperRuntime>[1]["invalidateGuardedEntry"];
     researchManaged?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchManaged"];
     researchDecision?: ConstructorParameters<typeof SpotPaperRuntime>[1]["researchDecision"];
     guardedResearch?: ConstructorParameters<typeof SpotPaperRuntime>[1]["guardedResearch"];
@@ -51,7 +54,7 @@ export function createSpotPaperSession(environment: NodeJS.ProcessEnv,
   if (ceiling.lt(budget)) throw new Error("Spot allocation exceeds the configured hard ceiling.");
   const database = openSpotPaperDatabase(path, hooks.integratedResearch || hooks.continuousResearch ? "integrated" : Boolean(hooks.guardedResearch));
   try {
-    const ledger = new SpotPaperLedger(database, budget, readOnly, expanded);
+    const ledger = new SpotPaperLedger(database, budget, readOnly, expanded, !!hooks.experimentalRR);
     if (hooks.integratedResearch && database.connection.prepare("SELECT 1 FROM spot_positions WHERE symbol <> ? LIMIT 1").get(`${symbols[0]}/USDT`)) {
       throw new Error("Restore the original guarded Spot instrument for this ledger.");
     }

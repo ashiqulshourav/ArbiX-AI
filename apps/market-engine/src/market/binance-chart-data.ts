@@ -1,11 +1,13 @@
 import { Decimal } from "decimal.js";
 import { TERMINAL_CANDLE_LIMIT, TERMINAL_CHART_MAX_AGE, type TerminalCandle, type TerminalChart,
   type FuturesDataDiagnostic, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
-import { marketCandleStart } from "./candle-window.js";
+import { inspectCandleWindow, marketCandleStart } from "./candle-window.js";
 import { FuturesPublicError, futuresDiagnostic, readFuturesPublic } from "./futures-public-data.js";
+import { binancePublicCooldown, observeBinancePublicLimit } from "./binance-public-cooldown.js";
 
 type Series = { candles: TerminalCandle[]; observedAt: number; marketMark?: TerminalChart["marketMark"] };
 const cacheLimit = 8;
+const incompleteRetryMs = 5_000;
 const decimal = /^\d+(\.\d+)?$/;
 
 export class BinanceChartData {
@@ -13,7 +15,7 @@ export class BinanceChartData {
   private pending?: { key: string; task: Promise<Series | undefined> };
   private readonly issues = new Map<string, FuturesDataDiagnostic>();
 
-  constructor(private readonly request: typeof fetch = fetch) {}
+  constructor(private readonly request: typeof fetch = fetch, private readonly capacity = cacheLimit) {}
 
   peek(symbol: string, interval: TerminalInterval, product: TerminalProduct): Series | undefined {
     return this.cache.get(`${product}:${symbol}:${interval}`);
@@ -23,10 +25,15 @@ export class BinanceChartData {
     includeMark = true): Promise<Series | undefined> {
     const key = `${product}:${symbol}:${interval}`;
     const cached = this.peek(symbol, interval, product);
+    if (!signal || signal.aborted) return Promise.resolve(cached);
     const reusable = cached && cached.observedAt <= now && now - cached.observedAt < TERMINAL_CHART_MAX_AGE &&
-      marketCandleStart(cached.observedAt, interval) === marketCandleStart(now, interval);
-    if (!signal || signal.aborted || reusable &&
-        (product === "spot" || !includeMark || cached.marketMark !== undefined)) return Promise.resolve(cached);
+      marketCandleStart(cached.observedAt, interval) === marketCandleStart(now, interval) &&
+      (now - cached.observedAt < incompleteRetryMs || inspectCandleWindow(cached.candles, interval, now, cached.observedAt).freshness === "fresh");
+    if (reusable && (product === "spot" || !includeMark || cached.marketMark !== undefined)) {
+      this.cache.delete(key);
+      this.cache.set(key, cached);
+      return Promise.resolve(cached);
+    }
     if (this.pending) return this.pending.key === key ? this.pending.task : Promise.resolve(cached);
     const load = reusable && product === "usdm" && includeMark
       ? this.loadMark(symbol, AbortSignal.any([signal, AbortSignal.timeout(3_500)]))
@@ -36,7 +43,7 @@ export class BinanceChartData {
       if (signal.aborted || !result) return cached;
       this.cache.delete(key);
       this.cache.set(key, result);
-      if (this.cache.size > cacheLimit) this.cache.delete(this.cache.keys().next().value!);
+      if (this.cache.size > this.capacity) this.cache.delete(this.cache.keys().next().value!);
       return result;
     }).finally(() => { this.pending = undefined; });
     this.pending = { key, task };
@@ -67,9 +74,11 @@ export class BinanceChartData {
       let raw: unknown;
       if (product === "usdm") raw = await readFuturesPublic(this.request, "klines", params, signal);
       else {
+        if (binancePublicCooldown(this.request, "spot")) return undefined;
         const response = await this.request(`https://data-api.binance.vision/api/v3/klines?${new URLSearchParams(params)}`,
           { signal: requestSignal, redirect: "error" });
         if (!response.ok) {
+          observeBinancePublicLimit(this.request, "spot", response);
           await response.body?.cancel().catch(() => {});
           throw new FuturesPublicError("klines", "upstream", response.status);
         }
@@ -124,13 +133,7 @@ export class BinanceChartData {
 
   private async loadMark(symbol: string, signal: AbortSignal): Promise<NonNullable<Series["marketMark"]> | null> {
     try {
-      const query = new URLSearchParams({ symbol });
-      const response = await this.request(`https://fapi.binance.com/fapi/v1/premiumIndex?${query}`, { signal, redirect: "error" });
-      if (!response.ok) {
-        await response.body?.cancel();
-        return null;
-      }
-      const mark = await response.json() as { symbol?: unknown; markPrice?: unknown; time?: unknown };
+      const mark = await readFuturesPublic(this.request, "premiumIndex", { symbol }, signal) as { symbol?: unknown; markPrice?: unknown; time?: unknown };
       if (mark.symbol !== symbol || typeof mark.markPrice !== "string" || !decimal.test(mark.markPrice) ||
           !new Decimal(mark.markPrice).gt(0) || typeof mark.time !== "number" || !Number.isSafeInteger(mark.time) ||
           mark.time <= 0 || mark.time > Date.now() + 5_000) return null;

@@ -1,6 +1,54 @@
 # ArbiX Production release candidate
 
+## rc.24 selectable Experimental Paper exits
+
+From the standalone release directory in PowerShell, run ` .\Start-Arbix.ps1 -ExperimentalPaper -RewardRisk 1.0 -ExitModel ATR`. Confirm Experimental Paper Trading, ATR and STOPPED on Home. Start manually only after checking loss headroom, terms and resources. Live is locked. New profile directories have independent 100 USDT simulated wallets, 5/5/10 loss limits and the 200 USDT cap. Never use a profile change to evade a loss lock or abandon a position.
+
+- Structural keeps structural TP/SL and strategy exits.
+- ATR fixes TP at three closed-frame ATR and SL at 1.5 ATR capped by the strategy envelope at admission. Partial TP and cost-aware breakeven remain enabled.
+- ATR-Signal adds the strategy's own continuation exit.
+- ATR-Trail allows the existing validated trailing protection. All variants retain protective structure exits, news veto, loss, holding, recovery and operator controls.
+
+Append `-StrategyExits @{'smc'='Structural';'momentum'='ATR-Signal'}` for overrides. Slots in the state directory suffix are breakout, mean-reversion, smc, momentum and trend-following, using s/a/i/t respectively for Structural/ATR/ATR-Signal/ATR-Trail. The all-ATR example uses state/experimental-paper-1.0-aaaaa. Use the identical options to reopen, back up or recover that cohort. Omitting ExitModel reopens the legacy Experimental Paper profile with its original controls. A reviewed futures-research.json belongs inside the selected profile. Missing or expired reviews park Futures. No production approval follows from research settlements.
+
+
+## 2027-01-02 | rc.23 Experimental Paper intervals
+
+Only after safe closure of the prior launcher, run the following from Development, matching the prior ratio. Keep the same state directory and all receipts. A short-frame open position requires rc.23 for recovery. Do not downgrade with exposure.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.23\Start-Arbix.ps1 -ExperimentalPaper -RewardRisk 1.0
+~~~
+
+The public /fapi/v1/fundingInfo GET reported 4h for STRKUSDT, HOMEUSDT and ICNTUSDT. No fresh authenticated terms received. The read-only -FuturesTermsOnly workflow needs local masked input. Keep Futures parked until scoped brackets and fees are verified, the guarded funding limit reviewed and the correct cohort manifest staged with the engine closed. Live locked. Futures Demo deferred.
+
+## 2027-01-02 | rc.22 Experimental Paper Trading
+
+Use a separate PowerShell with the previous engine safely closed and port 5173 free. Select exactly one R:R floor per launch (0.75, 1.0 or 1.25, default 1.25). The command below selects 1.0.
+
+~~~powershell
+Set-Location -LiteralPath 'D:\Dream\arbix-ai-starter\arbix-ai\tmp\rc12-consolidated-acceptance\standalone\releases\0.1.0-rc.22'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-Arbix.ps1 -ExperimentalPaper -RewardRisk 1.0
+~~~
+
+Open http://127.0.0.1:5173/ and check STOPPED, Experimental Paper Trading and the chosen ratio. Choose duration and entry limits and manually select **Start Research Session**. Use Home for cohort risk and sessions, Positions for current exposure and the Trading Decision Timeline for receipts and directional strategy settlements. Stop safely and reconcile before switching profiles. Do not switch cohorts to avoid a lock or leave a position unmanaged.
+
+Each ratio persists its own receipt, Spot and Futures ledgers under state/experimental-paper-<ratio>. Never mix their files. Use the same flags plus -Backup while stopped. The launcher supplies standard fee estimates and all three 5% limits when no configuration exists. Optional state/config/experimental-paper-<ratio>.json uses cohort keys with each percentage set to the string "5". Put fresh reviewed futures-research.json inside the chosen ledger directory. Missing terms park Futures. Higher leverage reviews require independent evidence for this variant and direction and an ID starting with experimental-<ratio>-. No credentials or approvals are inherited.
+
 Production files go outside the Development checkout under `ArbiX-Production\releases\<version>`. Mutable configuration, databases, logs and backups belong under the separate `ArbiX-Production\state` directory. Use the system Node runtime with the ABI in the release manifest. Each release carries its dashboard, transpiled runtime and installed runtime dependencies. It uses no files from the active Development tree. The launcher refuses live trading.
+
+## rc.21 public pattern shadow
+
+Wait for the preceding release to finish its monitoring obligations and close cleanly. Use a separate PowerShell window in the rc.21 release directory. Run the second command only after verification passes.
+
+```powershell
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -PatternShadowResearch
+```
+
+Open [Strategies](http://127.0.0.1:5173/strategies). Confirm **Pattern Shadow Research** shows **STOPPED**. Choose a USDT Spot pair, a USDT perpetual contract or both. Leave a field blank to skip that product. Choose 1–20 minutes and click **Start Pattern Shadow** once to authorize the public reads. **Stop Pattern Shadow** finishes the evidence tape. Wait for STOPPED, then press Enter in the launcher to close.
+
+The mode is exclusive. It opens the standalone single-instance guard, uses public data with explicitly estimated fees, and keeps both paper executors and private account reads disabled. Preserve the external `state/pattern-shadow-research` directory when archiving or rolling back. The previous release and its cohort configuration and ledgers remain available for their original workflows. [Research evidence and limits](RESEARCH_WORKSPACE.md#pattern-shadow-research)
 
 ## Continuous Production and native protection
 
@@ -142,3 +190,70 @@ The isolated successor uses `-ExpandedGuardedResearch`. Its external configurati
 The prepared external state has 100 USDT of simulated contributed capital per product and a 200 USDT aggregate exposure cap. Its initial available balances reflect all previous P&L. `.\Start-Arbix.ps1 -ExpandedGuardedResearch -Backup` takes a verified copy after a clean stop. Keep expanded backups with rc.12 and the original unmodified state with rc.11. rc.11 rejects the newer schemas. Rollback returns to the original rc.11 state and release. Preserve any later rc.12 trades in the rc.12 ledger and its backups. The two cohorts never run at the same time.
 
 Futures remains parked until a scoped and fresh `futures-research.json` is available in the expanded state directory. For higher paper leverage, its optional `leverageReviews` array accepts records with `id`, `symbol`, `strategy` such as `research:breakout@1`, `side`, `maximumLeverage` (2, 3 or 5), `minimumOpenInterestNotional`, `takerFee`, `expiresAt` and `evidence`. The evidence contains a version, observation time, and backtest, out-of-sample and paper sample counts with positive net results. A 5× review also requires `highApprovalId`. Use reviewed independent evidence for each direction. Settings can cap leverage or tier further. The manager prefers 1× when it funds the existing qualifying size. Higher leverage requires normal market conditions and never raises the allowed loss. No higher-tier review was supplied for this release. Futures Demo and Production activation require separate approval and acceptance.
+
+## rc.13 recovery and Manual Stop
+
+rc.13 uses the same expanded paper schemas and external state. Wait for rc.12 to reach **SAFE TO EXIT**, press Enter in its original terminal and verify clean shutdown. Use the rc.13 backup command before the first launch, and keep rc.12 available for rollback. Avoid running both releases against the same state. In rc.13, **WAITING FOR MARKET DATA** describes initial synchronization and **RECONNECTING** describes an active session with entry admission paused. The recovery loop continues until valid evidence returns, the operator stops or a mandatory financial or resource guard acts. Preflight waiting does not consume the chosen entry window. The chosen window continues during an outage after **RUNNING**.
+
+For the expanded profile, set **Max entries** to `10` for a ten-entry session, or leave it blank in **Manual Stop** for no fixed count. Clear a saved **Session entry limit** in stopped, flat Settings if you want a blank session value to be unlimited. The separate ten-position cap and shared cooldown continue to apply. [Exact launch and backup commands](CURRENT_HANDOFF.md#standalone-rc13-continuous-recovery-and-strategy-audit)
+
+## rc.14 market evidence and scanner activity
+
+Use the same expanded research state directory and paper limits as rc.13. Wait for the running release to reach **SAFE TO EXIT** and close its launcher cleanly before starting the successor. From the new version directory, run `./Start-Arbix.ps1 -Verify`, `./Start-Arbix.ps1 -ExpandedGuardedResearch -Backup`, then `./Start-Arbix.ps1 -ExpandedGuardedResearch`. Verify Home shows scanner activity after an explicit session Start. The backup and the rc.13 package remain available for rollback after a clean stop. Keep both releases from opening the same state concurrently.
+
+rc.14 samples flat catalogue pages in a rotating order, warms fresh 1m history alongside the 15m primary analysis, and refreshes idle research depth after candle acquisition when the shared book is unusable. The existing candle, depth, subscription and financial limits apply. The existing open-position protection path remains authoritative. Spot and Futures strategy requirements and the live lock still apply.
+
+## rc.15 expanded guarded paper and writer recovery
+
+From the staged rc.15 release directory, run the existing verifier and expanded profile launcher. The launcher uses the sibling standalone state shared with rc.14. Always close the previous launcher before opening this state.
+
+```powershell
+.\Start-Arbix.ps1 -Verify
+.\Start-Arbix.ps1 -ExpandedGuardedResearch
+```
+
+For a stale writer marker on the original Windows host, use the matching profile with `-RecoverWriterLocks` as its own command after closing the owner. It verifies the release, acquires the profile session guard, holds deny-write handles on the application databases and present WAL/SHM files, and verifies recorded hosts and PID status before removing any marker. Active, foreign, legacy or ambiguous ownership blocks recovery. This command leaves the ledgers and position recovery latches in place and exits without running the engine. Run it only when needed. Run `-Backup` separately after recovery and before migrations or a rollback.
+
+With retained exposure after startup, use **Reconnect & Resume Monitoring**. Verify the retained SL/TP and the existing recovery gates before considering a new session. Healthy, flat Futures can use the scoped STRKUSDT, HOMEUSDT and ICNTUSDT terms in `state/expanded-guarded-research/futures-research.json`. Review the read-only brackets every 24 hours. The engine revalidates public rules, book, mark and funding at the relevant paper gates. Missing terms block that contract. Live remains locked and Futures Demo stays deferred.
+
+## rc.16 guarded Spot residual quarantine
+
+Close the prior launcher before opening the same external state in rc.16. If the old release retains exposure on exit, preserve its recovery latch and both ledgers. Ensure the old writer has released its files. Run `-Verify`, then the same `-ExpandedGuardedResearch` launcher mode. Retain rc.15 and the verified paired backup for rollback.
+
+Open **Reconnect & Resume Monitoring** for retained Spot inventory. Once the held book and current rules synchronize, **Quarantine Residual & Start Spot Paper** is a separate authorization for unrelated simulated Spot entries. The action replays the paper ledger, verifies the retained fills and depth receipts, and requires the market filters to establish that the sellable lot is below the minimum. It also checks reservations, position capacity, current valuations and the existing portfolio and monthly loss limits. The full marked residual value is reserved as additional downside. If the portfolio cannot carry that downside, use ordinary monitoring or **Review Residual & Continue Analysis**. Futures stays stopped for the quarantine session.
+
+## rc.17 isolated paper risk cohort
+
+Select `-CohortGuardedResearch` only when the canonical port is free and the prior cohort's monitoring obligations are resolved or explicitly addressed. Keep the older expanded profile, ledgers, locks and receipts together. Return to that profile for PUMP recovery. The new profile has its own external `state/cohort-guarded-research` directory and starts stopped.
+
+Before the first launch, create `state/config/cohort-guarded-research.json` with the approved configuration. The distribution directory already has this file staged.
+
+```json
+{
+  "ARBIX_SPOT_FEES": "standard-estimate",
+  "ARBIX_FUTURES_FEES": "standard-estimate",
+  "ARBIX_COHORT_SPOT_LOSS_PERCENT": "5",
+  "ARBIX_COHORT_FUTURES_LOSS_PERCENT": "5",
+  "ARBIX_COHORT_COMBINED_LOSS_PERCENT": "5"
+}
+```
+
+The percentages are independent and fixed to the cohort at creation. Each budget is the approved percentage of starting capital. Headroom deducts high-water drawdown and remaining open-position downside. Admission also covers the proposed fill's immediate markdown and reserve. A product drawdown breach locks that product for the cohort. A combined breach locks both. Reopening or clearing a financial recovery latch cannot clear a cohort loss lock. A reserve that consumes the budget blocks entries while position protection continues. Spot and Futures draw from separate wallets. Execution still requires fresh shared risk, venue terms and eligible evidence. Home shows three scopes and the latest recorded admission diagnostics. Use the matching `futures-research.json` for applicable contracts. Expired or missing terms park Futures.
+
+Use `-CohortGuardedResearch -Backup` with the launcher stopped. The backup contains the paired ledgers, cohort identity receipt, external risk configuration and reviewed research inputs. Restore the complete backup into its original profile directory while stopped, preserving later trading and recovery records separately. The previous release is for the previous profile. It does not open the new cohort. `-CohortGuardedResearch -RecoverWriterLocks` uses the existing host and exclusive-access checks for the cohort only.
+
+## rc.18 guarded Futures activation
+
+rc.18 uses the same external cohort configuration and ledger paths as rc.17. The prior expanded profile remains separate. Verify the release before opening the cohort. If startup reports the two stale rc.17 writer markers, first confirm the old launcher is closed on the original host, then run `-CohortGuardedResearch -RecoverWriterLocks`. The maintenance action verifies exclusive access and leaves financial data and recovery latches in place. Back up the paired cohort, open it, and review flat-ledger reconciliation before any manual Start. [Exact commands](CURRENT_HANDOFF.md#standalone-rc18-overnight-reconciliation)
+
+## rc.19 optional fast-entry research
+
+After the preceding launcher closes cleanly, verify the new release and back up the existing cohort. Use `-CohortGuardedResearch -FastEntryResearch` to add the experimental closed-1m Momentum Surge variant to the normal 15m scan. Its continuation and pullback logic uses rolling 1m, 3m and 5m windows. The flag applies for one launch, leaves the configuration and financial records in place, and cannot be combined with backup or writer recovery. Omit the flag to use the existing workspace setting, which defaults to off. Both modes open stopped and require the operator to start a session in Home. Keep the previous version and paired backup for rollback. [Replay and acceptance](TESTING_AND_ACCEPTANCE.md#rc19-capital-screened-fast-entry-replay)
+
+## rc.20 scanner evidence
+
+Use the existing cohort state and the same launch flags. Verify the immutable release with `-Verify`, retain the rc.19 backup made after its clean shutdown, and open rc.20 with `-CohortGuardedResearch -FastEntryResearch` to keep fast research enabled. Confirm **STOPPED** and reconcile before any separately authorized Start. The paper ledger schema versions stay at Spot 6 and Futures 3. rc.20 adds a decision event type, so rollback to rc.19 uses the pre-upgrade backup and the original profile path. Preserve newer state separately, including any later fills and recovery events, before restoring the earlier backup. [Handoff](CURRENT_HANDOFF.md#standalone-rc20-scanner-evidence)
+
+When an operator-started session has opted into Futures, the engine can recheck a parked profile and join it after current reviewed terms, market synchronization and portfolio risk pass. Spot keeps its normal admission checks during Futures warmup. Futures needs its own confirmed LONG or SHORT. Missing or expired reviewed terms keep Futures parked. Spot-only residual quarantine remains a separate recovery scope. The same strategy, execution and risk limits apply.
+
+Quarantined inventory remains open and counts toward exposure and position limits. Its original exit request stays active and a fresh legal sell uses ordinary guarded settlement. A stale quote, ambiguous evidence or newly marketable but unsettled residual blocks unrelated entries. Each quarantine authorization applies only to the current paper session. A restart requires reconciliation and another explicit authorization. Keep existing Recovery and Emergency Stop actions available. Live execution remains locked.

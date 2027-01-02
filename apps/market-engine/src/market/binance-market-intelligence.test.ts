@@ -30,6 +30,103 @@ function candle(interval: TerminalInterval, offset: number, close: string) {
 
 afterEach(() => vi.useRealTimers());
 
+it("samples separate pattern-shadow books inside the confirmation window for both serial products", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const books: string[] = [];
+  const request: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/depth")) {
+      books.push(url.pathname);
+      return Response.json({ lastUpdateId: books.length, T: Date.now(), bids: rawBids, asks: rawAsks });
+    }
+    const interval = url.searchParams.get("interval") as TerminalInterval;
+    return Response.json(Array.from({ length: 60 }, (_, i) => {
+      const bar = candle(interval, i - 60, "100");
+      return [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime];
+    }));
+  };
+  const capture = new AbortController();
+  const service = new BinanceMarketIntelligence(catalogue, { publicReads: true, continuous: true, request,
+    hasCapacity: () => true, publicReadSignal: () => capture.signal });
+  try {
+    for (const offset of [0, 1_000, 4_000]) {
+      vi.setSystemTime(now + offset);
+      for (const id of [spotId, futuresId] as const) {
+        const sample = await service.samplePatternShadow(id, capture.signal);
+        expect(sample?.depth.observedAt).toBe(now + (offset === 4_000 ? offset : 0));
+      }
+    }
+    expect(books).toEqual(["/api/v3/depth", "/fapi/v1/depth", "/api/v3/depth", "/fapi/v1/depth"]);
+    capture.abort();
+    expect(await service.samplePatternShadow(spotId, capture.signal)).toBeNull();
+  } finally { await service.close(); }
+});
+
+it("warms 1m before slower contexts and samples executable depth after slow 15m warmup", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const books = new OrderBook();
+  books.loadSnapshot({ updateId: 1, bids, asks }, now);
+  const request = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/depth")) return Response.json({ lastUpdateId: 2, bids: rawBids, asks: rawAsks });
+    const interval = url.searchParams.get("interval") as TerminalInterval;
+    if (interval === "15m") vi.setSystemTime(now + 16_000);
+    return Response.json(Array.from({ length: 90 }, (_, i) => {
+      const bar = candle(interval, i - 90, "100");
+      return [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime];
+    }));
+  });
+  const service = new BinanceMarketIntelligence(catalogue, { publicReads: true, continuous: true,
+    request, hasCapacity: () => true, sharedBook: () => books });
+  const signal = new AbortController().signal;
+  try {
+    const context = await service.strategyContext(spotId, "15m", signal);
+    expect(context.minute).toMatchObject({ freshness: "fresh", missingIntervals: 0 });
+    expect(context.minute?.candles).toHaveLength(90);
+    const detail = await service.detail(spotId, "15m");
+    expect(detail).toMatchObject({ book: { freshness: "fresh", observedAt: now + 16_000, bestBid: "99", source: "live" },
+      series: { freshness: "fresh", missingIntervals: 0, indicators: { status: "ready" } } });
+    for (const offset of [17_000, 18_000, 19_000, 20_000]) {
+      vi.setSystemTime(now + offset);
+      await service.strategyContext(spotId, "15m", signal);
+    }
+    expect(request.mock.calls.map(([input]) => {
+      const url = new URL(String(input));
+      return url.searchParams.get("interval") ?? url.pathname;
+    })).toEqual(["1m", "15m", "/api/v3/depth", "1d", "4h", "1h", "5m"]);
+    books.loadSnapshot({ updateId: 3, bids: [{ price: "100", quantity: "1" }], asks }, now + 20_000);
+    expect(await service.detail(spotId, "15m")).toMatchObject({ book: { bestBid: "100", freshness: "fresh" } });
+    expect(request).toHaveBeenCalledTimes(7);
+    expect(service.cacheUsage().series).toBe(6);
+  } finally { await service.close(); }
+});
+
+it("refreshes ranked minute evidence ahead of slower context without adding a request per turn", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const request = vi.fn<typeof fetch>(async (input) => {
+    const interval = new URL(String(input)).searchParams.get("interval") as TerminalInterval;
+    return Response.json(Array.from({ length: 90 }, (_, i) => {
+      const time = marketCandleStart(Date.now(), interval, i - 90);
+      const closeTime = marketCandleStart(Date.now(), interval, i - 89) - 1;
+      return [time, "99", "101", "98", "100", "7", closeTime];
+    }));
+  });
+  const service = new BinanceMarketIntelligence(catalogue, { publicReads: true, continuous: true, request, hasCapacity: () => true });
+  const signal = new AbortController().signal;
+  try {
+    await service.strategyContext(spotId, "15m", signal, true);
+    vi.setSystemTime(now + 1_000);
+    await service.strategyContext(spotId, "15m", signal, true);
+    vi.setSystemTime(now + 60_000);
+    const view = await service.strategyContext(spotId, "15m", signal, true);
+    expect(view.minute).toMatchObject({ freshness: "fresh", missingIntervals: 0 });
+    expect(request.mock.calls.map(([input]) => new URL(String(input)).searchParams.get("interval"))).toEqual(["1m", "1d", "1m"]);
+  } finally { await service.close(); }
+});
+
 it("reuses a fresh catalogue ticker batch without duplicate product requests", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);

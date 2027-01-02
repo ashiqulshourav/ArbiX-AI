@@ -200,8 +200,7 @@ function canonicalDatabasePath(path: string): string {
     : join(realpathSync(dirname(path)), basename(path));
 }
 
-/** Explicit recovery of a local sidecar. The application database is never opened here. */
-export function recoverStaleWriterLock(path: string): number | null {
+function recoveryPaths(path: string) {
   const requested = resolveDatabasePath(path);
   if (requested === ":memory:" || !existsSync(requested)) {
     throw new Error("Specify an existing local file-backed database.");
@@ -212,6 +211,39 @@ export function recoverStaleWriterLock(path: string): number | null {
     throw new Error("Writer lock recovery requires a regular database file with a single filesystem link.");
   }
   const lockPath = `${databasePath}.writer.lock`;
+  return { databasePath, lockPath };
+}
+
+function requireAbsentOwner(owner: WriterLockOwner, strictHost: boolean): void {
+  if (strictHost && owner.host !== hostname()) throw new Error("Writer lock is missing a matching recorded host.");
+  const state = getWriterOwnerState(owner);
+  if (state !== "absent") throw new Error(state === "present"
+    ? `Writer lock owner PID ${owner.pid} exists. Stop that process before recovery.`
+    : `Cannot establish the status of writer lock owner PID ${owner.pid} on this host.`);
+}
+
+function sameOwner(current: WriterLockOwner, expected: WriterLockOwner) {
+  return current.token === expected.token && current.pid === expected.pid &&
+    current.createdAt === expected.createdAt && current.host === expected.host;
+}
+
+/** Explicit recovery of a local sidecar. The application database is never opened here. */
+export function recoverStaleWriterLock(path: string): number | null {
+  return recoverWriterMarker(recoveryPaths(path).lockPath);
+}
+
+/** The standalone launcher holds the session guard and Windows deny-write handles for this batch. */
+export function recoverStandaloneWriterLocks(paths: readonly string[]): Array<number | null> {
+  const batch = paths.map((path) => {
+    const { lockPath } = recoveryPaths(path);
+    const owner = lstatSync(lockPath, { throwIfNoEntry: false }) ? readWriterLockOwner(lockPath) : null;
+    if (owner) requireAbsentOwner(owner, true);
+    return { lockPath, owner };
+  });
+  return batch.map(({ lockPath, owner }) => owner ? recoverWriterMarker(lockPath, owner) : null);
+}
+
+function recoverWriterMarker(lockPath: string, expected?: WriterLockOwner): number | null {
   if (!lstatSync(lockPath, { throwIfNoEntry: false })) return null;
 
   // SQLite serializes concurrent recovery commands using OS locks, which drop on process exit.
@@ -230,17 +262,11 @@ export function recoverStaleWriterLock(path: string): number | null {
       }
       if (!lstatSync(lockPath, { throwIfNoEntry: false })) return null;
       const owner = readWriterLockOwner(lockPath);
-      const state = getWriterOwnerState(owner);
-      if (state !== "absent") {
-        throw new Error(state === "present"
-          ? `Writer lock owner PID ${owner.pid} exists. Stop that process before recovery.`
-          : `Cannot establish the status of writer lock owner PID ${owner.pid} on this host.`);
-      }
+      if (expected && !sameOwner(owner, expected)) throw new Error("Writer lock ownership changed before recovery.");
+      requireAbsentOwner(owner, !!expected);
       const current = readWriterLockOwner(lockPath);
-      if (current.token !== owner.token || current.pid !== owner.pid ||
-          current.createdAt !== owner.createdAt || current.host !== owner.host) {
-        throw new Error("Writer lock ownership changed during recovery.");
-      }
+      if (!sameOwner(current, owner)) throw new Error("Writer lock ownership changed during recovery.");
+      requireAbsentOwner(current, !!expected);
       rmSync(lockPath);
       return owner.pid;
     }).immediate();

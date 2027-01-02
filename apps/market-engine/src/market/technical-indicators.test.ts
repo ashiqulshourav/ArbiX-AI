@@ -113,6 +113,30 @@ it("refreshes a cached forming bar on the first requested read after its close",
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("retries incomplete candles within the same slot and retains reused series within the eight-window limit", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const rows = (series: TerminalCandle[]) => Response.json(series.map((bar) =>
+    [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime]));
+  const request = vi.fn<typeof fetch>(async () => rows(candles())).mockImplementationOnce(async () => rows(candles().slice(0, -1)));
+  const cache = new BinanceChartData(request);
+  const signal = new AbortController().signal;
+  const incomplete = await cache.get("SOLUSDT", "1m", now, signal);
+  vi.setSystemTime(now + 4_999);
+  expect(await cache.get("SOLUSDT", "1m", Date.now(), signal)).toBe(incomplete);
+  vi.setSystemTime(now + 5_000);
+  const warmed = await cache.get("SOLUSDT", "1m", Date.now(), signal);
+  expect(warmed).not.toBe(incomplete);
+  expect(summarizeIndicators(warmed!.candles, "1m", Date.now(), warmed!.observedAt, "cached", defaults).values).toEqual(expected);
+  for (let i = 0; i < 7; i++) await cache.get(`ALT${i}USDT`, "1m", Date.now(), signal);
+  expect(await cache.get("SOLUSDT", "1m", Date.now(), signal)).toBe(warmed);
+  await cache.get("OTHERUSDT", "1m", Date.now(), signal);
+  expect(cache.peek("ALT0USDT", "1m", "spot")).toBeUndefined();
+  expect(cache.peek("SOLUSDT", "1m", "spot")).toBe(warmed);
+  expect(cache.cacheUsage()).toEqual({ series: 8, candles: 40 });
+  expect(request).toHaveBeenCalledTimes(10);
+});
+
 it("does not treat a pre-close payload as finalized when the response arrives after rollover", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const before = boundary - 500;

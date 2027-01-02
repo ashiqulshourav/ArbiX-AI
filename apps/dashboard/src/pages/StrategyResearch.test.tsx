@@ -3,11 +3,29 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { loadResearchWorkspace } from "../api";
-import { ForwardShadow, NewsEvents, SavedValidation, StrategyDecisions } from "./StrategyResearch";
+import { ForwardShadow, NewsEvents, PatternShadow, SavedValidation, StrategyDecisions } from "./StrategyResearch";
 import { PaperWatchlist } from "./PaperEvidence";
 import { ShadowPositions } from "./ShadowPositions";
+import type { ResearchSignal } from "../../../../packages/shared-types/src/strategy-research";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("selects pattern-shadow capture explicitly and separates Spot BUY from Futures LONG and SHORT", async () => {
+  const value = { state: "stopped", observations: 0, id: null, issue: null, sides: ["BUY", "LONG", "SHORT"].map((side) => ({ side,
+    baseline: 0, assisted: 0, withSupport: 0, baselineCloses: 0, assistedCloses: 0, baselineExpectancy: null, assistedExpectancy: null })) };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ interactive: true, strategies: [], news: { sources: [], events: [] },
+    screen: null, run: null, datasets: [], comparisons: [], patternShadow: value })));
+  const state = (await loadResearchWorkspace(new AbortController().signal)).patternShadow!;
+  const action = vi.fn();
+  const { rerender } = render(<PatternShadow view={state} working={false} act={action} />);
+  expect(action).not.toHaveBeenCalled();
+  for (const side of ["BUY", "LONG", "SHORT"]) expect(screen.getByText(side)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Start Pattern Shadow" }));
+  expect(action).toHaveBeenCalledWith("pattern-shadow-start", { spot: "XRPUSDT", futures: "STRKUSDT", minutes: 15 });
+  rerender(<PatternShadow view={{ ...state, state: "running" }} working={false} act={action} />);
+  fireEvent.click(screen.getByRole("button", { name: "Stop Pattern Shadow" }));
+  expect(action).toHaveBeenLastCalledWith("pattern-shadow-stop");
+});
 
 it("renders blank Spot diagnostics without a direction and independently expires displayed levels", async () => {
   vi.useFakeTimers();
@@ -37,6 +55,30 @@ it("renders blank Spot diagnostics without a direction and independently expires
     expect(within(strategyTable!).getByText("Detailed evidence expired.")).toBeTruthy();
     expect(within(strategyTable!).queryByText(/SL 98/)).toBeNull();
     expect(within(strategyTable!).queryByText(/Modeled target net/)).toBeNull();
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+it("orders recent evidence ahead of expired rows and reorders at the expiry deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const at = Date.now();
+    const base: ResearchSignal = { instrumentId: "binance:spot:BTCUSDT", interval: "15m", strategyId: "smc", version: "1", at,
+      confirmedAt: at - 1000, side: "BUY", entry: "100", stop: "98", target: "102", decision: "conditional",
+      reason: "Fresh fixture", context: ["Volatility-buffered target 102"], expectedNet: null, rank: null };
+    render(<StrategyDecisions entries={[
+      { ...base, instrumentId: "binance:spot:XRPUSDT", expiresAt: at },
+      { ...base, instrumentId: "binance:spot:SOLUSDT", at: at - 300, expiresAt: at + 1000 },
+      { ...base, expiresAt: at + 500 },
+    ]} />);
+    const rows = () => screen.getAllByRole("row").slice(1);
+    expect(rows().map((row) => row.querySelector("td")?.textContent)).toEqual(["BTCUSDT Spot · 15m", "SOLUSDT Spot · 15m", "XRPUSDT Spot · 15m"]);
+    await act(async () => { vi.advanceTimersByTime(500); });
+    expect(rows()[0]!.textContent).toContain("SOLUSDT Spot");
+    expect(within(rows()[1]!).getByText("Abstain")).toBeTruthy();
+    expect(within(rows()[1]!).queryByText(/BUY|target 102|SL 98/)).toBeNull();
   } finally {
     cleanup();
     vi.useRealTimers();

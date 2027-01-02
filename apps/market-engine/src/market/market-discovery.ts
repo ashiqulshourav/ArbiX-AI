@@ -1,4 +1,5 @@
 import { Decimal } from "decimal.js";
+import { binancePublicCooldown, observeBinancePublicLimit } from "./binance-public-cooldown.js";
 
 export interface SpotMarket {
   exchange: "binance";
@@ -47,6 +48,8 @@ interface BinanceExchangeInfo {
 }
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const cooldown = binancePublicCooldown(fetch, "spot");
+  if (cooldown) throw new Error("Binance Spot public requests are cooling down.");
   const timeout = AbortSignal.timeout(15_000);
   const response = await fetch(url, {
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -56,6 +59,8 @@ async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   });
 
   if (!response.ok) {
+    observeBinancePublicLimit(fetch, "spot", response);
+    await response.body?.cancel().catch(() => {});
     throw new Error(`HTTP ${response.status} from ${new URL(url).hostname}`);
   }
 

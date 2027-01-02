@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import Database from "better-sqlite3";
 import { Decimal } from "decimal.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
+import { summarizeCandles } from "../market/market-features.js";
+import { ResearchWorkspace } from "../research/research-workspace.js";
+import { replayDetail } from "../research/strategy-evidence.js";
+import type { PaperDecisionCapture } from "../portfolio/paper-decision-timeline.js";
 import { buildApiApp } from "../api/app.js";
 import { assertTerminalProductEnvironment, binanceAccountReadAllowed } from "../api/server-config.js";
 import { loadSpotFeeConfig } from "../config/spot-fee-config.js";
@@ -13,7 +18,7 @@ import { openFuturesPaperDatabase } from "../futures/futures-paper-ledger.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import { openSpotPaperDatabase, SpotPaperLedger } from "./spot-paper-ledger.js";
-import { planSpotEntry, priceSpotFill, spotProfitProtection } from "./spot-paper-pricing.js";
+import { fitSpotPartialExit, planSpotEntry, priceSpotFill, spotProfitProtection } from "./spot-paper-pricing.js";
 import { paperAdmissionJournal } from "../portfolio/paper-admission-journal.js";
 import { SpotPaperRuntime } from "./spot-paper-runtime.js";
 import { BinanceChartData } from "../market/binance-chart-data.js";
@@ -29,6 +34,27 @@ const nativeFee = loadSpotFeeConfig({ ARBIX_SPOT_FEES: "standard-estimate" })("b
 const fees = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([{
   ...nativeFee.record, buy: { ...nativeFee.record.buy, asset: "quote" },
 }]) });
+
+it("admits a legal fast Spot lot with cost reserved at the cap and rejects a moving stressed VWAP", () => {
+  const input = { market, fee: nativeFee, asks: [{ price: "100", quantity: "5" }], bids: [{ price: "99.95", quantity: "5" }],
+    available: new Decimal("10.10"), stopBps: 160, targetBps: 320,
+    structuralStop: "99", structuralTarget: "105", fastEntryLimit: "100.03", adaptive: true };
+  const { plan } = planSpotEntry(input);
+  expect(plan?.fill.average.toFixed()).toBe("100");
+  expect(plan?.fill.quantity.toFixed()).toBe("0.1");
+  expect(plan?.stress?.gt(0)).toBe(true);
+  expect(planSpotEntry({ ...input, structuralTarget: "104", adaptive: false, available: new Decimal("10.01") }).reason)
+    .toMatch(/reward-to-risk/);
+  expect(planSpotEntry({ ...input, asks: [{ price: "100.02", quantity: "5" }] }).reason).toMatch(/Stressed executable VWAP/);
+});
+it("isolates experimental paper Spot sizing after fees, stress and sellable lot rounding", () => {
+  const input = { market, fee: nativeFee, asks: [{ price: "100", quantity: "5" }], bids: [{ price: "99.95", quantity: "5" }],
+    available: new Decimal("10.01"), stopBps: 160, targetBps: 320, structuralStop: "99", structuralTarget: "104",
+    fastEntryLimit: "100.03", adaptive: false };
+  expect(planSpotEntry(input).reason).toMatch(/reward-to-risk/);
+  expect(planSpotEntry({ ...input, experimentalRR: "0.75" }).plan?.stress?.lte("0.30")).toBe(true);
+  expect(planSpotEntry({ ...input, experimentalRR: "0.75", bids: [] }).plan).toBeNull();
+});
 let directory: string;
 let database: EngineDatabase;
 let runtime: SpotPaperRuntime | undefined;
@@ -201,6 +227,32 @@ it("keeps a flat rotation with missing replacement rules closed to entry without
   expect(manager.getCount()).toBe(0);
   await engine.stop();
   expect(ledger.account().control).toBe("stopped");
+});
+
+it("requires a revalidated structural Spot target and preserves the exact selected tick in the paper ledger", async () => {
+  const confirmedAt = Date.now();
+  let reviewed = false;
+  let limit = "99.99";
+  const invalidate = vi.fn();
+  const validation = vi.fn(() => reviewed ? null : "Fixture changed before submission.");
+  const engine = openRuntime({}, { sessionEntry: () => null, validateGuardedEntry: validation, invalidateGuardedEntry: invalidate,
+    researchEntries: (id) => [{ id, price: limit, strategy: "trend-following", interval: "15m", confirmedAt,
+      structuralTarget: "104", structuralStop: "99.5", expiresAt: confirmedAt + 60_000, evidence: "Structural fixture" }] });
+  await engine.start();
+  await rising();
+  expect(invalidate).toHaveBeenCalledWith(expect.objectContaining({ strategy: "trend-following", confirmedAt }));
+  expect(validation).not.toHaveBeenCalled();
+  expect(fills()).toHaveLength(0);
+  limit = "101";
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("100.35", "100.40");
+  expect(validation).toHaveBeenCalledWith(expect.objectContaining({ side: "BUY", target: "104", price: expect.any(Decimal) }));
+  expect(fills()).toHaveLength(0);
+  reviewed = true;
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("100.35", "100.40");
+  expect(fills()).toHaveLength(1);
+  expect(ledger.get(market.symbol)).toMatchObject({ takeProfit: "104" });
 });
 
 it("commits one reviewed Spot entry through the session and drains it with the existing fee-aware executor", async () => {
@@ -674,21 +726,22 @@ it("retains buy-base fee dust and prevents resetting or trading through an unsel
   expect(current().positions?.rows[0]).toMatchObject({ quantity: "0.000881", paper: { state: "exit pending" } });
   await vi.advanceTimersByTimeAsync(1_000);
   depth("104", "104.05");
-  expect(current().positions?.rows[0]?.paper?.detail).toMatch(/sellable lot/);
+  expect(current().positions?.rows[0]?.paper?.detail).toMatch(/Funded order quantity is below the market minimum/);
   expect(fills()).toHaveLength(2);
   await spot.stop();
   expect(spot.status).toMatchObject({ latched: true, canReset: false, openPositions: 1 });
 });
 
-it("persists a partial hard-stop exit, keeps retained basis through restart and recovers exposure before reset", async () => {
+it("resizes a partial hard-stop exit, keeps retained basis through restart and recovers exposure before reset", async () => {
   await openRuntime().start();
   await rising();
   expect(current().positions?.rows[0]?.quantity).toBe("0.119");
   await vi.advanceTimersByTimeAsync(1_000);
-  depth("98.95", "99", "0.06");
+  depth("98.95", "99", "0.08");
   const reduced = current().positions!.rows[0]!;
-  expect(reduced.quantity).toBe("0.059");
-  expect(reduced.paper).toMatchObject({ state: "exit pending", detail: "hard stop-loss", costBasis: "5.9295236" });
+  expect(reduced.quantity).toBe("0.051");
+  expect(reduced.paper).toMatchObject({ state: "exit pending", detail: "hard stop-loss", costBasis: "5.1255204" });
+  expect(fills().at(-1)).toMatchObject({ reason: "hard stop-loss", quantity: "0.068" });
   expect(fills()).toHaveLength(2);
   const path = database.path;
   await runtime!.stop(true);
@@ -773,6 +826,170 @@ it("prices Spot breakeven with rounded quote fees or base debit and excludes uns
   expect(baseProtected.breakeven.gt(quoteProtected.breakeven)).toBe(true);
   expect(spotProfitProtection(market, baseSell, inventory, basis, "100.4", () => false)).toBeNull();
   expect(spotProfitProtection(market, quote, new Decimal("0.04"), new Decimal("4"), "100.4", allowDust)).toBeNull();
+});
+
+it("caps a profitable split at the stressed remainder and skips a split when both legs cannot meet the minimum", () => {
+  const fee = fees("binance", market.symbol)!;
+  const bids = [{ price: "103", quantity: "1" }];
+  const check = (quantity: string) => {
+    const inventory = new Decimal(quantity);
+    const proposed = priceSpotFill("sell", market, fee, bids, inventory.div(2))!;
+    expect(proposed).toBeTruthy();
+    return fitSpotPartialExit({ market, fee, bids, inventory, proposed, anchor: "99.5", capImpact: true, remainingIsDust: () => false });
+  };
+  expect(check("0.101")?.quantity.toFixed()).toBe("0.05");
+  expect(check("0.100")?.quantity.toFixed()).toBe("0.049");
+  expect(check("0.099")).toBeNull();
+});
+
+it("keeps the PUMP-sized residual below notional pending and identifies the first legal full exit tick", () => {
+  const pump: SpotMarket = { ...market, symbol: "PUMP/USDT", exchangeSymbol: "PUMPUSDT", baseAsset: "PUMP",
+    quantityStepSize: "1", minQuantity: "1", priceTickSize: "0.000001", marketMaxQuantity: "27987887.15" };
+  const fee = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([{ ...nativeFee.record, symbol: pump.symbol }]) })("binance", pump.symbol)!;
+  const inventory = new Decimal("1333.665");
+  const reason = vi.fn();
+  const sell = (price: string) => priceSpotFill("sell", pump, fee, [{ price, quantity: "107066" }], inventory, false, undefined, reason);
+  expect(sell("0.003575")).toBeNull();
+  expect(reason).toHaveBeenLastCalledWith(expect.stringMatching(/minNotional: .*5 USDT.*4\.765475 USDT/));
+  expect(sell("0.003750")).toBeNull();
+  const first = sell("0.003751")!;
+  expect(first.quantity.toFixed()).toBe("1333");
+  expect(first.notional.toFixed()).toBe("5.000083");
+  expect(inventory.minus(first.input).toFixed()).toBe("0.665");
+});
+
+it("rejects a borderline partial IOC BUY using the delivered base lot and buffered exit notional", () => {
+  const pump: SpotMarket = { ...market, symbol: "PUMP/USDT", exchangeSymbol: "PUMPUSDT", baseAsset: "PUMP",
+    quantityStepSize: "1", minQuantity: "1", priceTickSize: "0.000001", marketMaxQuantity: "27987887.15" };
+  const fee = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([{ ...nativeFee.record, symbol: pump.symbol }]) })("binance", pump.symbol)!;
+  const size = (quantity: string, adaptive = false) => planSpotEntry({ market: pump, fee, asks: [{ price: "0.003824", quantity }],
+    bids: [{ price: "0.003823", quantity: "3000" }], available: new Decimal("12"), stopBps: 160, targetBps: 320, adaptive,
+    dustAllowed: (remainder, step) => remainder.lt(step) });
+  const rejected = size("1335");
+  expect(rejected.plan).toBeNull();
+  expect(rejected.reason).toMatch(/Partial IOC rejected before fill.*minNotional.*4\.994751 USDT/);
+  expect(rejected.attempts[0]?.stressExit?.notional.toFixed()).toBe("5.005415");
+  expect(rejected.attempts[0]?.partialCheck).toMatchObject({ price: "0.003747", netInventory: "1333.665", quantity: "1333", gross: "4.994751" });
+  const resized = size("1335", true);
+  expect(resized.plan).toBeNull();
+  expect(resized.attempts[1]).toMatchObject({ fill: { partial: false }, partialCheck: { price: "0.003747" },
+    reason: expect.stringMatching(/Partial IOC rejected before fill/) });
+  const accepted = size("1340").plan!;
+  expect(accepted.fill.partial).toBe(true);
+  expect(accepted.partialCheck).toMatchObject({ netInventory: "1338.66", quantity: "1338", gross: "5.013486" });
+});
+
+it("audits previously recorded below-minimum paper inventory and retains its latch and accounting until a legal sell", async () => {
+  database.close();
+  database = openSpotPaperDatabase(join(directory, "retained.sqlite"), "integrated");
+  ledger = new SpotPaperLedger(database, "20");
+  const time = Date.now();
+  ledger.saveControl("armed");
+  const receipt = { receipt: "spot-catalogue-2026-12-22T12-00-00-000Z.receipts.json", sha256: "1".repeat(64) };
+  ledger.enter({ symbol: market.symbol, strategyId: "research:breakout@1", strategyName: "Breakout", strategyVersion: "1",
+    fee: nativeFee.record, entryPrice: "100.4", quantity: "0.051948", costBasis: "5.2208", entryCost: "5.2208", proceeds: "0",
+    realized: "0", fees: "0.0052208", stopLoss: "98", takeProfit: "104", enteredAt: time, expiresAt: time + 60_000, exitedAt: null,
+    exitReason: null, researchAt: time, researchInterval: "1m", guardedResearch: { ...receipt, conditionalPrice: "100.4", evidence: "fixture" } },
+  { side: "buy", quantity: "0.052", notional: "5.2208", fee: { amount: "0.000052", asset: "BTC", quoteValue: "0.0052208" },
+    time, update: ++sequence, session: "fixture", reason: "partial entry IOC", proof: { market, bookObservedAt: time,
+      levels: [{ price: "100.4", quantity: "0.052" }], partial: true } }, new Decimal("5.2208"));
+  const spot = openRuntime({ feeLookup: () => nativeFee }, { continuousResearch: true, guardedResearch: () => receipt });
+  await spot.resumeMonitoring();
+  expect(() => spot.auditResidualAnalysis(Date.now())).toThrow(/pending exit, fresh synchronized depth/);
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("95", "95.05");
+  const pending = ledger.get(market.symbol);
+  const account = ledger.account();
+  spot.auditResidualAnalysis(Date.now());
+  const decision = database.connection.prepare("SELECT kind, detail FROM paper_profit_decisions").get() as { kind: string; detail: string };
+  expect(decision.kind).toBe("residual-review");
+  expect(JSON.parse(decision.detail)).toMatchObject({ blockReason: "below minimum notional", inventory: "0.051948", lot: "0.051",
+    exposure: "4.93506", costBasis: "5.2208", realized: "0", maximumTicketAtBid: "4.845", newEntriesBlocked: true });
+  expect(ledger.get(market.symbol)).toEqual(pending);
+  expect(ledger.account()).toEqual(account);
+  expect(spot.availableRisk(Date.now())).toMatchObject({ gross: "5.2208", blocked: true });
+  expect(spot.status).toMatchObject({ latched: true, canReset: false, openPositions: 1 });
+  expect(fills()).toHaveLength(1);
+  const portfolio = new PaperTerminalPortfolio(spot, undefined, database, "50", "2", database);
+  expect(() => spot.authorizeResidualQuarantine(Date.now(), (risk, basis) => portfolio.residualQuarantinePreflight(Date.now(), risk, basis),
+    () => ({ decisionSessionId: "fixture" }))).toThrow(/Portfolio exposure or loss budget/);
+  expect(spot.status).toMatchObject({ mode: "monitoring", latched: true, openPositions: 1 });
+  expect(ledger.account()).toEqual(account);
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("100", "100.05");
+  expect(fills()).toMatchObject([{ side: "buy" }, { side: "sell", reason: "hard stop-loss", quantity: "0.051" }]);
+  expect(ledger.guardedEvidence(1).position).toMatchObject({ dust: { quantity: "0.000948" }, realized: "-0.1259" });
+});
+
+it("quarantines only reconciled protected residuals, reserves their value and allows an unrelated guarded Spot fill", async () => {
+  database.close();
+  database = openSpotPaperDatabase(join(directory, "quarantine.sqlite"), "integrated");
+  ledger = new SpotPaperLedger(database, "20");
+  const time = Date.now();
+  ledger.saveControl("armed");
+  const receipt = { receipt: "spot-catalogue-2026-12-22T12-00-00-000Z.receipts.json", sha256: "1".repeat(64) };
+  const initialFee = fees("binance", market.symbol)!;
+  ledger.enter({ symbol: market.symbol, strategyId: "research:breakout@1", strategyName: "Breakout", strategyVersion: "1",
+    fee: initialFee.record, entryPrice: "100.4", quantity: "0.06", costBasis: "6.030024", entryCost: "6.030024", proceeds: "0",
+    realized: "0", fees: "0.006024", stopLoss: "99", takeProfit: "104", enteredAt: time, expiresAt: time + 60_000, exitedAt: null,
+    exitReason: null, researchAt: time, researchInterval: "1m", guardedResearch: { ...receipt, conditionalPrice: "100.4", evidence: "fixture" } },
+  { side: "buy", quantity: "0.06", notional: "6.024", fee: { amount: "0.006024", asset: "USDT", quoteValue: "0.006024" },
+    time, update: ++sequence, session: "fixture", reason: "strategy entry", proof: { market, bookObservedAt: time,
+      levels: [{ price: "100.4", quantity: "0.06" }], partial: false } }, new Decimal("6.030024"));
+  const pending = ledger.requestExit(ledger.get(market.symbol)!, "hard stop-loss");
+  ledger.exit(pending, { side: "sell", quantity: "0.05", notional: "5", fee: { amount: "0.005", asset: "USDT", quoteValue: "0.005" },
+    time, update: ++sequence, session: "fixture", reason: "hard stop-loss", proof: { market, bookObservedAt: time,
+      levels: [{ price: "100", quantity: "0.05" }], partial: true } });
+  const ada = { ...market, symbol: "ADA/USDT", exchangeSymbol: "ADAUSDT", baseAsset: "ADA" };
+  const lookup = loadSpotFeeConfig({ ARBIX_SPOT_FEES: JSON.stringify([initialFee.record, { ...initialFee.record, symbol: ada.symbol }]) });
+  let portfolio: PaperTerminalPortfolio;
+  const spot = openRuntime({ feeLookup: lookup }, { continuousResearch: true, guardedResearch: () => receipt,
+    discoverProtectionRules: async () => [market], continuousRules: () => ({ observedAt: Date.now(), markets: [market, ada] }),
+    feed: ([rule]) => {
+      const symbol = rule!.symbol;
+      manager.register("binance", symbol, new OrderBook());
+      return { start: () => manager.setConnectionState("binance", symbol, "connected"), stop: async () => { manager.remove("binance", symbol); } };
+    },
+    sessionEntry: () => null, entryGuard: (gross, loss, now) => portfolio.guardSpot(gross, loss, now),
+    researchEntries: (id, at) => [{ id, price: "101", strategy: "trend-following", interval: "15m", confirmedAt: at - 1,
+      expiresAt: at + 30_000, evidence: "fixture" }],
+  });
+  portfolio = new PaperTerminalPortfolio(spot, undefined, database, "50", "2", database);
+  await spot.resumeMonitoring();
+  await vi.advanceTimersByTimeAsync(1_000);
+  depth("95", "95.05");
+  const held = ledger.get(market.symbol)!;
+  const account = ledger.account();
+  const authorize = () => spot.authorizeResidualQuarantine(Date.now(), (risk, basis) => portfolio.residualQuarantinePreflight(Date.now(), risk, basis),
+    () => ({ decisionSession: Date.now(), decisionSessionId: "fixture-scope" }));
+  const clearProof = database.connection.prepare("UPDATE spot_research_fill_receipts SET payload=json_set(payload,'$.levels',json('[]')) WHERE fill_id=2");
+  const original = database.connection.prepare("SELECT payload FROM spot_research_fill_receipts WHERE fill_id=2").pluck().get() as string;
+  clearProof.run();
+  expect(authorize).toThrow(/ambiguous execution evidence/);
+  expect(ledger.account()).toEqual(account);
+  expect(spot.status.latched).toBe(true);
+  database.connection.prepare("UPDATE spot_research_fill_receipts SET payload=? WHERE fill_id=2").run(original);
+  authorize();
+  expect(ledger.get(market.symbol)).toEqual(held);
+  expect(ledger.account()).toEqual({ ...account, control: "armed" });
+  expect(spot.status).toMatchObject({ openPositions: 1, quarantinedPositions: 1, mode: "running", canReset: false });
+  expect(spot.availableRisk(Date.now())).toMatchObject({ gross: "1.005004", loss: "0.95", blocked: false });
+  expect(portfolio.guardSpot("49", "0.1", Date.now())).toMatch(/exposure/);
+  expect(fills()).toHaveLength(2);
+  expect(database.connection.prepare("SELECT kind FROM paper_profit_decisions").pluck().all()).toEqual(["residual-quarantine"]);
+
+  await spot.rotateCandidates(["ADA"]);
+  for (let i = 0; i < 8; i++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    depth("95", "95.05");
+    manager.get("binance", ada.symbol)!.loadSnapshot({ updateId: ++sequence,
+      bids: [{ price: "100.39", quantity: "1" }], asks: [{ price: "100.40", quantity: "1" }] }, Date.now());
+  }
+  expect(ledger.get(ada.symbol)).toBeDefined();
+  expect(ledger.get(market.symbol)).toEqual(held);
+  expect(fills()).toHaveLength(3);
+  await spot.stopForProcessExit();
+  expect(spot.status).toMatchObject({ openPositions: 2, latched: true, canReset: false, canStart: false });
 });
 
 it.each([["98", "hard stop-loss"], ["104", "take-profit"]])(
@@ -966,4 +1183,68 @@ it("rejects preview and cross-origin Start and keeps legacy and Spot ledgers inc
   } finally {
     await app.close();
   }
+});
+
+it.each([["1m","aaaaa"],["3m","iiiii"],["5m","ttttt"],["1m","sssss"]])("routes independent experimental %s %s through scanner, revalidation and guarded Spot settlement without 15m", async (interval, experimentalExits) => {
+  database.close();
+  database = openSpotPaperDatabase(join(directory, "lanes.sqlite"), "integrated");
+  ledger = new SpotPaperLedger(database, "100", false, true, true);
+  const start = Date.now();
+  const id = "binance:spot:BTCUSDT";
+  const template = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 }).rows[0]!;
+  const row = { ...template, id, product: "spot", symbol: "BTCUSDT", quoteAsset: "USDT",
+    fee: { source: "Fixture fee", buyTaker: "0.001", sellTaker: "0.001" },
+    rules: { ...template.rules, priceTick: "0.01", quantityStep: "0.001", marketQuantityStep: "0.001",
+      minQuantity: "0.001", marketMinQuantity: "0.001", marketMinNotional: "5", maxQuantity: "100", marketMaxQuantity: "100" } } as const;
+  const catalogue = Object.assign((...args: Parameters<typeof binanceCatalogueFixture>) => binanceCatalogueFixture(...args), { source: "cached" as const, find: () => row, isEligible: () => true });
+  const events: PaperDecisionCapture[] = [];
+  const series = (interval: "1m" | "5m") => {
+    const width = interval === "1m" ? 60_000 : 300_000;
+    return summarizeCandles(Array.from({ length: 90 }, (_, i) => {
+      const time = start - (90 - i) * width;
+      const close = i === 89 ? 100 : 98 + i * 0.01;
+      return { time, closeTime: time + width - 1, open: String(close - 0.1), close: String(close),
+        high: String(close + 0.65), low: String(close - 0.65), volume: i === 89 ? "400" : "100" };
+    }), interval, Date.now(), Date.now(), "cached");
+  };
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue, experimentalRR: "0.75", experimentalExits,
+    strategyAllowed: key => key === "breakout@1",
+    continuous: { experimental: true, structureEntries: true, open: () => [], timeline: items => events.push(...items) },
+    market: { screen: async page => ({ ...page, rows: [row], total: 1 }),
+      detail: async () => ({ ...replayDetail(id, "15m", [], { source: "live", freshness: "fresh", observedAt: Date.now(),
+        bestBid: "99.99", bestAsk: "100", spread: "0.01", spreadBps: "1", imbalance: "0.4", bidDepth: "3", askDepth: "1",
+        sampleQuantity: "0.1", buySlippageBps: "0", sellSlippageBps: "0", liquidity: "sufficient" }, Date.now()),
+        version: 1, ticker: null, openPosition: false }),
+      cachedPatternSeries: () => [series("5m")], cachedMinute: () => series("1m"),
+      strategyContext: async () => ({ frames: [{ interval: "1h", confirmedAt: start, direction: "bullish", support: "97", resistance: "103.5",
+        supportLine: null, resistanceLine: null, pattern: "no confirmed pattern", breakout: undefined, previousDay: null, zones: [] }],
+        minute: series("1m") }) } });
+  try {
+    const engine = openRuntime({}, { continuousResearch: true, experimentalRR: "0.75", sessionEntry: () => null,
+      guardedResearch: () => ({ receipt: "spot-catalogue-20261222T120000Z.receipts.json", sha256: "a".repeat(64) }),
+      continuousRules: () => ({ observedAt: Date.now(), markets: [market] }),
+      researchEntries: (symbol, now) => workspace.integratedSpotEntries(symbol, now),
+      validateGuardedEntry: quote => workspace.validateGuardedEntry(quote) });
+    await engine.start();
+    await rising();
+    await workspace.screen();
+    const eligible = events.filter(e => e.kind === "pre-admission" && e.summary.includes("eligible for executor"));
+    expect(eligible.map(e => e.timeframe).sort(), JSON.stringify(events.filter(e => e.strategy === "breakout@1").map(e => e.summary))).toEqual(["1m","3m","5m"]);
+    let next = workspace.guardedSignal(id, Date.now())!;
+    for (let i = 0; next.interval !== interval && i < 2; i++) {
+      workspace.invalidateGuardedEntry({ id, strategy: "breakout", interval: next.interval, at: Date.now(), confirmedAt: start });
+      next = workspace.guardedSignal(id, Date.now())!;
+    }
+    expect(next.interval).toBe(interval);
+    expect(next.signalId).toContain("/" + interval + "/");
+    expect(next.entryPolicy?.targetSource.includes("3x closed ATR")).toBe(experimentalExits !== "sssss");
+    await vi.advanceTimersByTimeAsync(1000);
+    depth("99.99","100","3","1");
+    expect(ledger.get(market.symbol)).toMatchObject({ researchInterval: next.interval, strategyId: "research:breakout@1", stopLoss: next.stop, takeProfit: next.target });
+    expect(fills()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    depth("105","105.01","3","1");
+    expect(fills()).toHaveLength(2);
+    expect([...ledger.openPositions()]).toHaveLength(0);
+  } finally { await workspace.close(); }
 });

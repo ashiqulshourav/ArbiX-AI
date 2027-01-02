@@ -10,6 +10,7 @@ const newsAge = 24 * 60 * 60 * 1000;
 export const researchBookAge = 15_000;
 
 export interface StrategyFrame {
+  experiment?: ReturnType<typeof import("./experimental-paper.js").experimentalSetups>;
   id: BinanceInstrumentId;
   interval: TerminalInterval;
   at: number;
@@ -35,6 +36,7 @@ export interface StrategyFrame {
   book: { bid: Decimal; ask: Decimal; spread: Decimal; imbalance: Decimal; bidDepth: Decimal; askDepth: Decimal };
   news: ResearchNewsEvent[];
   validUntil: number;
+  fastVolume?: boolean;
   surge?: SurgeEvidence | null;
 }
 

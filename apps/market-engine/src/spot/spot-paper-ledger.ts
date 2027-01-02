@@ -8,6 +8,9 @@ import { auditPaperCapitalContribution, createPaperCapitalAudit, recordPaperCapi
 import { EngineDatabase } from "../persistence/database.js";
 import type { SpotMarket } from "../market/market-discovery.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
+import { calculateBuyVwap, calculateSellVwap } from "../market/depth-vwap.js";
+import { validateMarketOrderRules } from "../market/trading-rules.js";
+import { spotFee } from "./spot-paper-pricing.js";
 import { guardedSpotScope } from "../research/guarded-spot-profile.js";
 import { createProfitAudit, partialProfitReason, recordProfitDecision, verifyProfitState, type PaperProfitState,
   type PositionStructureReview, type ProfitDecision, type ProfitDecisionSession } from "../portfolio/paper-profit-management.js";
@@ -134,7 +137,7 @@ export class SpotPaperLedger {
   private readonly research: boolean;
   private readonly integrated: boolean;
 
-  constructor(private readonly database: EngineDatabase, budget: string, private readonly readOnly = false, expanded = false) {
+  constructor(private readonly database: EngineDatabase, budget: string, private readonly readOnly = false, private readonly expanded = false, private readonly experimentalFrames = false) {
     const amount = (expanded ? validatePaperResearchCapital : validateMaximumSafetyCapitalLimit)(budget).toFixed();
     const identity = database.connection.pragma("application_id", { simple: true });
     this.integrated = identity === integratedApplicationId;
@@ -267,6 +270,75 @@ export class SpotPaperLedger {
   get(symbol: string): SpotPosition | undefined { return this.active.get(symbol); }
   openPositions(): Iterable<SpotPosition> { return this.active.values(); }
   get openCount(): number { return this.active.size; }
+
+  recordResidualReview(entries: readonly { position: SpotPosition; decision: ProfitDecision }[]): void {
+    this.requireResidualInventory(entries, "residual-review");
+    this.database.transaction((db) => {
+      for (const { position, decision } of entries) recordProfitDecision(db, position.id, decision);
+    });
+  }
+
+  /** The scoped simulator commits fills synchronously; there is no submitted-order queue to abandon. */
+  quarantineResiduals(entries: readonly { position: SpotPosition; decision: ProfitDecision }[], preflight: () => void,
+    session: () => ProfitDecisionSession): void {
+    this.requireResidualInventory(entries, "residual-quarantine");
+    const dataVersion = this.database.connection.pragma("data_version", { simple: true });
+    this.database.transaction(() => {
+      const reconciled = new SpotPaperLedger(this.database, this.state.budget, true, this.expanded);
+      const account = reconciled.account();
+      if (Object.keys(account).some((key) => account[key as keyof SpotState] !== this.state[key as keyof SpotState]) ||
+          reconciled.count !== this.count || reconciled.openCount !== this.openCount) {
+        throw new Error("Spot paper account changed during residual reconciliation.");
+      }
+      for (const { position } of entries) {
+        const evidence = reconciled.guardedEvidence(position.id);
+        if (JSON.stringify(evidence.position) !== JSON.stringify(position) || !evidence.fills.length) {
+          throw new Error("Retained Spot inventory does not reconcile to the current paper ledger.");
+        }
+        const model = restoreBinanceSpotFee(position.fee, position.symbol);
+        for (const { depthReceipt: proof, side, observed_at, quantity, notional, fee_asset, fee_amount, fee_quote } of evidence.fills) {
+          if (!proof || proof.market?.symbol !== position.symbol || proof.market.exchange !== "binance" ||
+              proof.market.quoteAsset !== "USDT" || proof.market.baseAsset + "/USDT" !== position.symbol ||
+              !Array.isArray(proof.levels) || !proof.levels.length || proof.levels.length > 12 || typeof proof.partial !== "boolean" ||
+              !Number.isSafeInteger(proof.bookObservedAt) || typeof observed_at !== "number" ||
+              proof.bookObservedAt > observed_at || observed_at - proof.bookObservedAt > 2_000 ||
+              (side !== "buy" && side !== "sell") || typeof quantity !== "string" || typeof notional !== "string") {
+            throw new Error("Retained Spot fill has incomplete or ambiguous execution evidence.");
+          }
+          const fill = (side === "buy" ? calculateBuyVwap : calculateSellVwap)([...proof.levels], quantity);
+          const rules = validateMarketOrderRules(proof.market, quantity, fill.totalCost, proof.levels.map(({ price }) => price));
+          const fee = spotFee(side, proof.market, model, new Decimal(quantity), new Decimal(notional));
+          if (!fill.fullyFilled || !new Decimal(fill.totalCost).eq(notional) || !rules.complete || !rules.valid ||
+              fee.asset !== fee_asset || typeof fee_amount !== "string" || !new Decimal(fee.amount).eq(fee_amount) ||
+              typeof fee_quote !== "string" || !new Decimal(fee.quoteValue).eq(fee_quote)) {
+            throw new Error("Retained Spot fill, venue rules or fees did not reconcile to its receipt.");
+          }
+        }
+      }
+    });
+    // Keep any portfolio-loss latch written by preflight durable even if authorization is denied.
+    preflight();
+    this.database.transaction((db) => {
+      if (db.pragma("data_version", { simple: true }) !== dataVersion) throw new Error("Spot paper ledger changed during residual review.");
+      const ids = session();
+      if (!ids.decisionSessionId) throw new Error("Residual quarantine requires a durable operator authorization session.");
+      for (const { position, decision } of entries) recordProfitDecision(db, position.id, { ...decision, ...ids });
+      if (db.prepare("UPDATE spot_account SET control='armed' WHERE id=1 AND control='latched'").run().changes !== 1) {
+        throw new Error("Spot recovery control changed during residual authorization.");
+      }
+    });
+    this.state = { ...this.state, control: "armed" };
+  }
+
+  private requireResidualInventory(entries: readonly { position: SpotPosition; decision: ProfitDecision }[], kind: ProfitDecision["kind"]): void {
+    if (!this.integrated || this.readOnly || this.state.control !== "latched" || !entries.length ||
+        entries.length !== this.active.size || new Set(entries.map(({ position }) => position.id)).size !== entries.length ||
+        entries.some(({ position, decision }) => this.active.get(position.symbol) !== position || !position.exitReason ||
+          decision.kind !== kind || decision.at < position.enteredAt)) {
+      throw new Error("Residual review requires the current latched guarded paper inventory and pending exits.");
+    }
+  }
+
   lastEntryAt(): number {
     return (this.database.connection.prepare("SELECT observed_at FROM spot_fills WHERE side='buy' ORDER BY id DESC LIMIT 1").pluck().get() as number | undefined) ?? 0;
   }
@@ -281,7 +353,8 @@ export class SpotPaperLedger {
     const fills = this.database.connection.prepare(`SELECT f.side, f.observed_at, f.book_update, f.book_session,
       f.quantity, f.notional, f.fee_asset, f.fee_amount, f.fee_quote, f.reason, r.payload
       FROM spot_fills f JOIN spot_research_fill_receipts r ON r.fill_id=f.id WHERE f.position_id=? ORDER BY f.id`)
-      .all(id) as ({ payload: string } & Record<string, unknown>)[];
+      .all(id) as ({ payload: string } & Record<"side" | "observed_at" | "book_update" | "book_session" | "quantity" | "notional" |
+        "fee_asset" | "fee_amount" | "fee_quote" | "reason", unknown>)[];
     return { position, fills: fills.map(({ payload, ...fill }) => ({ ...fill, depthReceipt: JSON.parse(payload) as SpotFill["proof"] })),
       account: this.account(), results: this.closedResults(), dustBtc: this.researchDust };
   }
@@ -297,7 +370,7 @@ export class SpotPaperLedger {
       position.symbol === guardedSpotScope.symbol && position.strategyId === "research:breakout@1";
     if (this.research !== Boolean(evidence) || (!this.research && position.dust) || (this.research && (
       !scoped ||
-      position.strategyVersion !== "1" || (position.researchInterval !== "1m" && !(this.integrated && position.researchInterval === "15m")) ||
+      position.strategyVersion !== "1" || (position.researchInterval !== "1m" && !(this.integrated && (position.researchInterval === "15m" || this.experimentalFrames && (position.researchInterval === "3m" || position.researchInterval === "5m")))) ||
       !Number.isSafeInteger(position.researchAt) || position.researchAt! > position.enteredAt || position.researchAt! <= 0 ||
       !evidence || !/^spot-catalogue-[\dTZ-]+\.receipts\.json$/.test(evidence.receipt) ||
       !/^[a-f0-9]{64}$/.test(evidence.sha256) || !new Decimal(evidence.conditionalPrice).gt(0) || !evidence.evidence))) {

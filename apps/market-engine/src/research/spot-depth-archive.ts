@@ -9,6 +9,7 @@ const minute = 60_000;
 const columns = ["exchange", "symbol", "timestamp", "local_timestamp", ...Array.from({ length: 5 }, (_, i) =>
   [`asks[${i}].price`, `asks[${i}].amount`, `bids[${i}].price`, `bids[${i}].amount`]).flat()].join(",");
 const decimal = /^\d{1,15}(?:\.\d{1,18})?$/;
+export interface ArchivedSpotBook { observedAt: number; availableAt: number; updateId: number; bids: string[][]; asks: string[][] }
 
 async function* csvRows(input: AsyncIterable<Buffer>) {
   let tail = "";
@@ -21,14 +22,15 @@ async function* csvRows(input: AsyncIterable<Buffer>) {
   if (tail) yield tail.trimEnd();
 }
 
-export async function readSpotDepthArchive(path: string, symbol: string, start: number, signal: AbortSignal) {
+export async function readSpotDepthArchive(path: string, symbol: string, start: number, signal: AbortSignal, confirmation = false) {
   const info = await stat(path);
   if (!info.isFile() || info.size < 1 || info.size > 26_000_000) throw new Error("Archive must be a local gzip file at most 26 MB.");
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
   const input = createGunzip();
   const completion = pipeline(createReadStream(path, { signal }), input).then(() => null, (error: unknown) => error);
-  const books = new Map<number, { observedAt: number; availableAt: number; updateId: number; bids: string[][]; asks: string[][] }>();
+  const books = new Map<number, ArchivedSpotBook>();
+  const followUp = new Map<number, ArchivedSpotBook>();
   let row = 0, last = 0, completeWindow = false;
   const end = start + archiveMinutes * minute;
   try {
@@ -51,7 +53,9 @@ export async function readSpotDepthArchive(path: string, symbol: string, start: 
         break;
       }
       const minuteAt = Math.floor(availableAt / minute) * minute;
-      if (minuteAt <= start || availableAt - minuteAt < 2 || availableAt - minuteAt >= 12_000 || books.has(minuteAt)) continue;
+      if (minuteAt <= start || availableAt - minuteAt < 2 || availableAt - minuteAt >= 12_000) continue;
+      const first = books.get(minuteAt);
+      if (first && (!confirmation || followUp.has(minuteAt) || availableAt - first.availableAt < 250)) continue;
       const bids: string[][] = [], asks: string[][] = [];
       for (let i = 4; i < fields.length; i += 2) {
         if (!fields[i] && !fields[i + 1]) continue;
@@ -60,7 +64,7 @@ export async function readSpotDepthArchive(path: string, symbol: string, start: 
       }
       if (bids.length && asks.length) {
         // The provider has no exchange update ID in this feed. Use the stable source row ordinal.
-        books.set(minuteAt, { observedAt: availableAt, availableAt, updateId: row, bids, asks });
+        (first ? followUp : books).set(minuteAt, { observedAt: availableAt, availableAt, updateId: row, bids, asks });
       }
     }
   } finally {
@@ -70,5 +74,5 @@ export async function readSpotDepthArchive(path: string, symbol: string, start: 
   const failure = await completion;
   if (!completeWindow && failure) throw failure;
   if (books.size === 0) throw new Error("No depth matched the declared UTC evaluation window.");
-  return { books, sha256: hash.digest("hex"), compressedBytes: info.size, scannedRows: row };
+  return { books, ...(confirmation && { followUp }), sha256: hash.digest("hex"), compressedBytes: info.size, scannedRows: row };
 }

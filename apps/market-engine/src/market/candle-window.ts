@@ -3,7 +3,7 @@ import { TERMINAL_CANDLE_LIMIT, TERMINAL_CHART_MAX_AGE, type MarketDataFreshness
   type TerminalInterval } from "@arbix/shared-types";
 
 const minute = 60_000;
-const widths = { "1m": minute, "5m": 5 * minute, "15m": 15 * minute, "1h": 60 * minute, "4h": 240 * minute,
+const widths = { "1m": minute, "3m": 3 * minute, "5m": 5 * minute, "15m": 15 * minute, "1h": 60 * minute, "4h": 240 * minute,
   "1d": 1440 * minute, "1w": 10080 * minute } as const;
 const monday = Date.UTC(1970, 0, 5);
 

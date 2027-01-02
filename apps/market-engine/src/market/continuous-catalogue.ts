@@ -6,6 +6,7 @@ import type { BinanceCatalogueQuery, MarketTicker } from "@arbix/shared-types";
 import type { FuturesFeeResolver } from "../config/futures-fees.js";
 import type { SpotFeeLookup } from "../config/spot-fee-config.js";
 import { FuturesPublicError, readFuturesPublic } from "./futures-public-data.js";
+import { binancePublicCooldown, observeBinancePublicLimit } from "./binance-public-cooldown.js";
 import { createBinanceCatalogue } from "./binance-catalogue.js";
 import { MARKET_METADATA_MAX_AGE_MS } from "./market-rule-metadata.js";
 import { fetchBinanceMarkets, normalizeBinanceSpotMarkets } from "./market-discovery.js";
@@ -46,8 +47,11 @@ function amount(input: unknown): Decimal | null {
 }
 
 async function spotPublic(request: typeof fetch, path: string, signal: AbortSignal): Promise<unknown> {
+  const cooldown = binancePublicCooldown(request, "spot");
+  if (cooldown) throw new Error("Binance Spot public requests are cooling down.", { cause: cooldown.status });
   const response = await request(new URL(path, publicSpot), { redirect: "error", signal });
   if (!response.ok || !response.body) {
+    observeBinancePublicLimit(request, "spot", response);
     await response.body?.cancel().catch(() => {});
     throw new Error("Binance Spot public response unavailable.", { cause: response.ok ? undefined : response.status });
   }
@@ -216,7 +220,8 @@ export function createContinuousCatalogue(products: readonly Product[], fees: Sp
           const issue = known?.message ?? `Invalid Binance ${product} catalogue evidence.`;
           issues.set(product, issue);
           console.warn(`[CONTINUOUS CATALOGUE] ${new Date(clock()).toISOString()} ${issue}`);
-          if (status === 429 || status === 418) nextAttempt.set(product, clock() + (status === 418 ? 900_000 : 300_000));
+          if (status === 429 || status === 418) nextAttempt.set(product, Math.max(clock() + (status === 418 ? 900_000 : 300_000),
+            binancePublicCooldown(request, product)?.until ?? 0));
         }
       }
       if (!updates.size) return false;

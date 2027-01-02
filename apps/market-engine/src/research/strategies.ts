@@ -96,10 +96,17 @@ export function evaluateStrategy(id: ResearchStrategyId, instrumentId: BinanceIn
   if (book.spread.gt(30) || Decimal.min(book.bidDepth.mul(book.bid), book.askDepth.mul(book.ask)).lt(20)) {
     return { ...base, reason: "Spread or visible executable depth is outside policy." };
   }
-  const direction = rule.entry(frame);
+  const direction = !frame.experiment || id === "breakout" ? rule.entry(frame)
+    : id === "momentum" && frame.fastVolume ? signal(
+        frame.experiment.momentum?.direction === 1 && frame.surge?.long.setup === "continuation",
+        frame.experiment.momentum?.direction === -1 && frame.surge?.short.setup === "continuation")
+    : id === "momentum" ? frame.volume.gt(1) && frame.changeBps.mul(frame.slope).gt(0) && frame.experiment.momentum?.direction === rule.entry(frame) ? rule.entry(frame) : null
+    : id === "mean-reversion" || id === "smc" || id === "trend-following" ? frame.experiment[id]?.direction ?? null : null;
   if (direction === null) return { ...base, reason: surge ? "No directional surge passed confirmation and execution-quality checks." : "Technical entry conditions were not met." };
   if (invalidatesNews(frame, direction)) return { ...base, reason: "Verified adverse news blocks this direction." };
-  if (frame.higherDirection === (direction === 1 ? "bearish" : "bullish")) {
+  // An experimentally confirmed range rejection or sweep can be counter-trend.
+  const reversal = frame.experiment && (id === "mean-reversion" || id === "smc");
+  if (!reversal && frame.higherDirection === (direction === 1 ? "bearish" : "bullish")) {
     return { ...base, reason: "Available higher-timeframe evidence opposes the setup." };
   }
   const spot = frame.id.startsWith("binance:spot:");
@@ -129,6 +136,8 @@ export function continuationCheck(id: ResearchStrategyId, frame: StrategyFrame |
   version: StrategyVersion = "1"): "hold" | "rule-failed" | "news-veto" | "unavailable" {
   if (!frame) return "unavailable";
   if (id === MOMENTUM_SURGE_STRATEGY && !frame.surge) return "unavailable";
-  if (!strategyDefinition(id, version).hold(frame, direction)) return "rule-failed";
+  if (frame.experiment && id === "mean-reversion"
+      ? frame.price.minus(frame.rangeHigh.plus(frame.rangeLow).div(2)).mul(direction).gte(0)
+      : !strategyDefinition(id, version).hold(frame, direction)) return "rule-failed";
   return invalidatesNews(frame, direction) ? "news-veto" : "hold";
 }

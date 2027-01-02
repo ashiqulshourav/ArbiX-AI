@@ -74,9 +74,9 @@ export function TradingDecisionTimeline() {
         <p>USDT · One sample per closed position · Drawdown from cumulative settled net P&amp;L{result.settlements.limited && " · Latest 1,024 matching closes"}</p>
         {result.settlements.rows.length ? <div className="table-scroll"><table className="data-table">
           <thead><tr><th>Strategy</th><th>Market</th><th>Closed positions</th><th>Net P&amp;L</th><th>Expectancy</th><th>Drawdown</th></tr></thead>
-          <tbody>{result.settlements.rows.map((item) => <tr key={JSON.stringify([item.product, item.strategy])}>
-            <td>{item.strategy ?? "Unrecorded"}</td><td>{item.product === "spot" ? "Spot" : "USDⓈ-M Futures"}</td>
-            <td>{item.sampleSize}</td><td><PaperPnl value={item.net} /></td><td><PaperPnl value={item.expectancy} /></td><td>{item.drawdown}</td>
+          <tbody>{result.settlements.rows.map((item) => <tr key={JSON.stringify([item.product, item.strategy, item.variant])}>
+            <td>{item.variant ?? item.strategy ?? "Unrecorded"}</td><td>{item.product === "spot" ? "Spot" : "USDⓈ-M Futures"}</td>
+            <td>{item.sampleSize}{item.variant && <> ({item.wins} wins, {item.losses} losses)</>}</td><td><PaperPnl value={item.net} /></td><td><PaperPnl value={item.expectancy} /></td><td>{item.drawdown}</td>
           </tr>)}</tbody>
         </table></div> : <p>No settled positions match these filters.</p>}
       </>}

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -33,29 +34,49 @@ function checkFiles(directory) {
 }
 checkFiles(release);
 
-const mode = process.argv[2];
+const experiment = /^--(backup-|recover-)?experimental-paper-(0\.75|1\.0|1\.25)(-[sait]{5})?$/.exec(process.argv[2]);
+const mode = experiment ? "--" + (experiment[1] ?? "") + "cohort-guarded-research" : process.argv[2];
 if (process.argv.length !== 3) throw new Error("Pass one Production launcher action.");
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
+const state = resolve(release, "..", "..", "state");
+function ensureDirectory(folder) {
+  mkdirSync(folder, { recursive: true });
+  if (!lstatSync(folder).isDirectory() || realpathSync(folder).toLowerCase() !== folder.toLowerCase()) {
+    throw new Error("Production state must use physical directories.");
+  }
+}
+function assertLiveLocked() {
+  if (process.env.ARBIX_LIVE_TRADING !== undefined && process.env.ARBIX_LIVE_TRADING !== "0") throw new Error("Live trading is locked.");
+}
+function clearLaunchEnvironment() {
+  for (const key of Object.keys(process.env)) {
+    if (/^ARBIX_/i.test(key) || key === "API_HOST" || key === "API_PORT" || key === "MAX_SAFETY_CAPITAL_LIMIT") delete process.env[key];
+  }
+}
 if (mode === "--verify") {
   const db = new Database(":memory:");
   try {
     if (db.pragma("quick_check", { simple: true }) !== "ok") throw new Error("Packaged SQLite verification failed.");
   } finally { db.close(); }
   console.info(`Verified ArbiX release ${manifest.version} with native SQLite.`);
+} else if (mode === "--pattern-shadow-research") {
+  assertLiveLocked();
+  ensureDirectory(state);
+  ensureDirectory(join(state, "pattern-shadow-research"));
+  clearLaunchEnvironment();
+  Object.assign(process.env, { ARBIX_PRODUCTION_STATE: state, ARBIX_LIVE_TRADING: "0",
+    ARBIX_SPOT_FEES: "standard-estimate", ARBIX_FUTURES_FEES: "standard-estimate" });
+  await import("./apps/market-engine/src/api/server.js");
 } else {
-  const expanded = mode === "--expanded-guarded-research" || mode === "--backup-expanded-guarded-research";
-  const research = expanded || mode === "--continuous-guarded-research" || mode === "--backup-continuous-guarded-research";
-  const backupMode = mode === "--backup" || mode === "--backup-continuous-guarded-research" || mode === "--backup-expanded-guarded-research";
-  if (!research && !["--run", "--preview", "--backup"].includes(mode)) throw new Error("Invalid Production launcher action.");
-  if (process.env.ARBIX_LIVE_TRADING !== undefined && process.env.ARBIX_LIVE_TRADING !== "0") throw new Error("Live trading is locked.");
-  const state = resolve(release, "..", "..", "state");
-  const ensureDirectory = (folder) => {
-    mkdirSync(folder, { recursive: true });
-    if (!lstatSync(folder).isDirectory() || realpathSync(folder).toLowerCase() !== folder.toLowerCase()) {
-      throw new Error("Production state must use physical directories.");
-    }
-  };
+  const fastEntry = mode === "--cohort-guarded-fast-research";
+  const cohort = fastEntry || ["--cohort-guarded-research", "--backup-cohort-guarded-research", "--recover-cohort-guarded-research"].includes(mode);
+  const expanded = cohort || ["--expanded-guarded-research", "--backup-expanded-guarded-research", "--recover-expanded-guarded-research"].includes(mode);
+  const research = expanded || ["--continuous-guarded-research", "--backup-continuous-guarded-research", "--recover-continuous-guarded-research"].includes(mode);
+  const backupMode = ["--backup", "--backup-continuous-guarded-research", "--backup-expanded-guarded-research", "--backup-cohort-guarded-research"].includes(mode);
+  const recoverMode = ["--recover-paper", "--recover-expanded-guarded-research", "--recover-continuous-guarded-research", "--recover-cohort-guarded-research"].includes(mode);
+  if (!research && !recoverMode && !["--run", "--preview", "--backup"].includes(mode)) throw new Error("Invalid Production launcher action.");
+  assertLiveLocked();
   const refuseLinks = (path) => {
     const stat = result(path);
     if (stat && (!stat.isFile() || stat.nlink !== 1 || realpathSync(path).toLowerCase() !== path.toLowerCase())) {
@@ -63,14 +84,20 @@ if (mode === "--verify") {
     }
   };
   for (const folder of [state, ...["config", "database", "logs", "backups"].map((name) => join(state, name))]) ensureDirectory(folder);
-  const researchProfile = expanded ? "expanded-guarded-research" : "continuous-guarded-research";
+  const { cohortResearchDirectory, cohortPercentKeys, cohortReceiptName, continuousResearchPaths } =
+    await import("./apps/market-engine/src/research/continuous-research-profile.js");
+  const researchProfile = experiment ? "experimental-paper-" + experiment[2] + (experiment[3] ?? "") : cohort ? cohortResearchDirectory : expanded ? "expanded-guarded-research" : "continuous-guarded-research";
   const configPath = join(state, "config", research ? `${researchProfile}.json` : "paper.json");
   refuseLinks(configPath);
   const configStat = result(configPath);
-  if (research && !configStat) throw new Error(`Guarded research requires state/config/${researchProfile}.json.`);
+  if (research && !experiment && !configStat) throw new Error(`Guarded research requires state/config/${researchProfile}.json.`);
   if (configStat && (!configStat.isFile() || configStat.size > 32768)) throw new Error("Invalid Production paper configuration.");
-  const config = configStat ? JSON.parse(readFileSync(configPath, "utf8")) : {};
-  const names = new Set(research ? ["ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS"] :
+  const config = configStat ? JSON.parse(readFileSync(configPath, "utf8")) : experiment ? {
+    ARBIX_SPOT_FEES: "standard-estimate", ARBIX_FUTURES_FEES: "standard-estimate",
+    ...Object.fromEntries(cohortPercentKeys.map(key => [key, "5"]))
+  } : {};
+  if (experiment && cohortPercentKeys.some(key => config?.[key] !== "5")) throw new Error("Experimental cohort requires three 5% limits.");
+  const names = new Set(research ? ["ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS", ...(cohort ? cohortPercentKeys : [])] :
     ["ARBIX_SPOT_PAPER", "ARBIX_FUTURES_PAPER", "ARBIX_SPOT_PAPER_AUTOMATION", "ARBIX_FUTURES_PAPER_AUTOMATION",
       "ARBIX_SPOT_PAPER_BUDGET", "ARBIX_FUTURES_PAPER_BUDGET", "ARBIX_SPOT_FEES", "ARBIX_FUTURES_FEES", "ARBIX_MARKET_SYMBOLS", "ARBIX_PAPER_MAX_LOSS",
       "ARBIX_PAPER_CORRELATED_LIMIT", "MAX_SAFETY_CAPITAL_LIMIT", "ARBIX_MARKET_INTELLIGENCE_PUBLIC"]);
@@ -82,21 +109,39 @@ if (mode === "--verify") {
   const researchDirectory = join(state, researchProfile);
   let paths = { spot: join(state, "database", "spot.sqlite"), futures: join(state, "database", "futures.sqlite") };
   if (research) {
-    const { continuousResearchPaths } = await import("./apps/market-engine/src/research/continuous-research-profile.js");
     ensureDirectory(researchDirectory);
     if (result(join(researchDirectory, "catalogue"))) ensureDirectory(join(researchDirectory, "catalogue"));
     paths = continuousResearchPaths(researchDirectory);
     refuseLinks(paths.terms);
   }
   const { spot, futures } = paths;
+  const cohortReceipt = join(researchDirectory, cohortReceiptName);
+  if (cohort) refuseLinks(cohortReceipt);
   for (const file of [spot, futures]) {
-    for (const suffix of ["", "-wal", "-shm", ".writer.lock"]) refuseLinks(file + suffix);
+    for (const suffix of ["", "-wal", "-shm", ".writer.lock", ".writer.lock.recovery"]) refuseLinks(file + suffix);
   }
-  if (backupMode) {
+  if (recoverMode) {
+    if (process.platform !== "win32") throw new Error("This recovery launcher requires Windows deny-write file handles.");
+    const lockPath = join(state, ".arbix-local-session.sqlite");
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) refuseLinks(lockPath + suffix);
+    const { acquireLocalSession } = await import("./apps/market-engine/src/api/local-session-lock.js");
+    const lock = acquireLocalSession(lockPath);
+    try {
+      const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const child = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-File", join(release, "production-writer-recovery.ps1"),
+        process.execPath, join(release, "apps/market-engine/src/persistence/recover-writer-lock-cli.js"), spot, futures],
+      { stdio: "inherit", windowsHide: true });
+      if (child.status !== 0) throw new Error("Writer-lock recovery refused or did not finish. Inspect the diagnostic before launching.");
+    } finally { lock.close(); }
+  } else if (backupMode) {
     const { acquireLocalSession } = await import("./apps/market-engine/src/api/local-session-lock.js");
     const lock = acquireLocalSession(join(state, ".arbix-local-session.sqlite"));
     try {
-      if ([spot, futures].some((file) => result(`${file}.writer.lock`))) throw new Error("Resolve existing SQLite writer markers before backing up Production.");
+      if ([spot, futures].some((file) => result(`${file}.writer.lock`))) throw new Error("Resolve existing SQLite writer markers using the matching profile with -RecoverWriterLocks before backup.");
+      if (cohort) {
+        const { preparePaperCohort } = await import("./apps/market-engine/src/portfolio/paper-cohort-risk.js");
+        if (!preparePaperCohort(researchDirectory, config, Date.now()).existing) throw new Error("Start the stopped cohort dashboard before backing up its ledgers.");
+      }
       const staging = mkdtempSync(join(state, "backups", "working-"));
       const files = [];
       for (const file of [spot, futures].filter((name) => result(name))) {
@@ -112,6 +157,7 @@ if (mode === "--verify") {
       }
       const backup = join(state, "backups", `backup-${research ? `${researchProfile}-` : ""}${new Date().toISOString().replace(/[^0-9]/g, "")}-${basename(staging).slice(-6)}`);
       const receipts = [];
+      if (cohort) copyFileSync(cohortReceipt, join(staging, cohortReceiptName));
       if (research && result(paths.terms)) copyFileSync(paths.terms, join(staging, basename(paths.terms)));
       const catalogue = join(researchDirectory, "catalogue");
       if (research && result(catalogue)) {
@@ -125,17 +171,15 @@ if (mode === "--verify") {
         }
       }
       writeFileSync(join(staging, "backup.json"), JSON.stringify({ version: manifest.version, at: new Date().toISOString(),
-        ...(research && { profile: researchProfile, receipts }), ledgers: files, config },
+        ...(research && { profile: researchProfile, receipts }), ...(cohort && { cohortReceipt: cohortReceiptName }), ledgers: files, config },
         null, 2), { flag: "wx" });
       renameSync(staging, backup);
       console.info(`Verified backup saved at ${backup}`);
     } finally { lock.close(); }
   } else {
-    for (const key of Object.keys(process.env)) {
-      if (/^ARBIX_/i.test(key) || key === "API_HOST" || key === "API_PORT" || key === "MAX_SAFETY_CAPITAL_LIMIT") delete process.env[key];
-    }
+    clearLaunchEnvironment();
     if (!research || expanded) {
-      const staticFiles = expanded ? { ARBIX_RESEARCH_CONFIG: "expanded-research-workspace.json" } :
+      const staticFiles = expanded ? { ARBIX_RESEARCH_CONFIG: experiment ? researchProfile + "-workspace.json" : cohort ? "cohort-research-workspace.json" : "expanded-research-workspace.json" } :
         { ARBIX_FUTURES_PAPER_MANIFEST: "futures.json", ARBIX_RESEARCH_CONFIG: "research.json", ARBIX_BINANCE_CATALOGUE_PATH: "catalogue.json" };
       for (const [key, name] of Object.entries(staticFiles)) {
         const path = join(state, "config", name);
@@ -145,10 +189,11 @@ if (mode === "--verify") {
     }
     Object.assign(process.env, config, {
       ARBIX_PRODUCTION_STATE: state, ARBIX_LIVE_TRADING: "0",
+      ...(fastEntry && { ARBIX_COHORT_FAST_ENTRY_RESEARCH: "1" }),
       ...(expanded && { ARBIX_EXPANDED_GUARDED_PAPER: "1" }),
       ...(research ? { ARBIX_CONTINUOUS_RESEARCH_DIR: researchDirectory } : { ARBIX_SPOT_PAPER_DB: spot, ARBIX_FUTURES_PAPER_DB: futures }),
     });
-    if (mode === "--preview" || !configStat) process.argv.push("--preview");
+    if (mode === "--preview" || (!configStat && !experiment)) process.argv.push("--preview");
     await import("./apps/market-engine/src/api/server.js");
   }
 }

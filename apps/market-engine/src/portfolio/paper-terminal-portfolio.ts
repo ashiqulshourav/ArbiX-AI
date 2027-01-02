@@ -1,3 +1,4 @@
+import { exitSummary } from "../research/experimental-exits.js";
 import { Decimal } from "decimal.js";
 import { TERMINAL_FILL_MARKER_LIMIT, TERMINAL_PAGE_SIZE, type IndicatorPeriods, type TerminalChart, type TerminalInterval,
   type PaperOperatorSettingsView, type TerminalPaperOverview, type TerminalProduct, type TerminalProjection } from "@arbix/shared-types";
@@ -6,8 +7,10 @@ import { BinanceChartData } from "../market/binance-chart-data.js";
 import { summarizeIndicators } from "../market/technical-indicators.js";
 import type { EngineDatabase } from "../persistence/database.js";
 import type { SpotPaperRuntime } from "../spot/spot-paper-runtime.js";
+import { maximumSpotEntryLoss } from "../spot/spot-paper-pricing.js";
 import { PaperOperatorSettings, type PaperSessionDefaults } from "./paper-operator-settings.js";
 import { combinePaperExits } from "./paper-performance.js";
+import { PaperCohortRisk, type PaperCohortDefinition } from "./paper-cohort-risk.js";
 
 const idle: PaperPeerRisk = { gross: "0", loss: "0", equity: "0", blocked: false, realized: "0" };
 const historyLimit = 240;
@@ -25,10 +28,12 @@ export class PaperTerminalPortfolio {
   private readonly capitalContributions: NonNullable<TerminalPaperOverview["capitalContributions"]>;
   private readonly productHistory: Record<TerminalProduct, Point[]> = { spot: [], usdm: [] };
   readonly operator?: PaperOperatorSettings;
+  private readonly cohort?: PaperCohortRisk;
 
   constructor(readonly spot: SpotPaperRuntime | undefined, readonly futures: FuturesPaperRuntime | undefined,
     private readonly storage: EngineDatabase, private readonly ceiling: string, private readonly maxLoss: string,
-    spotDatabase: EngineDatabase | undefined, private readonly correlatedLimit = ceiling, operatorEnabled = false, initial?: PaperSessionDefaults) {
+    spotDatabase: EngineDatabase | undefined, private readonly correlatedLimit = ceiling, operatorEnabled = false, initial?: PaperSessionDefaults,
+    cohort?: PaperCohortDefinition) {
     this.budget = new Decimal(spot?.journal(Date.now()).budget ?? 0).plus(futures?.ledger.account().budget ?? 0).toFixed();
     if (new Decimal(this.budget).gt(ceiling)) throw new Error("Paper product budgets exceed the combined capital ceiling.");
     this.peak = new Decimal(this.budget);
@@ -41,6 +46,15 @@ export class PaperTerminalPortfolio {
     if (relocated && (relocated.spot_path !== spotDatabase?.path || relocated.futures_path !== futures?.ledger.database.path ||
         relocated.migration_id !== spotContribution?.migrationId || relocated.migration_id !== futuresContribution?.migrationId) ||
         !relocated && (spotContribution || futuresContribution)) throw new Error("Expanded capital requires the verified paired research migration.");
+    if (cohort) {
+      if (!spot || !spotDatabase || spot.status.readOnly || !futures || relocated || this.budget !== "200") {
+        throw new Error("Paper cohort requires its own two funded research ledgers.");
+      }
+      this.cohort = new PaperCohortRisk(cohort, storage, spotDatabase);
+    } else if ([spotDatabase, storage].some((db) => db?.connection.prepare(
+      "SELECT 1 FROM sqlite_master WHERE name='paper_cohort_binding'").get())) {
+      throw new Error("Reopen these ledgers with their original paper cohort.");
+    }
     this.profile = relocated?.original_profile ?? (spotDatabase && futures ? `combined:${spotDatabase.path}` : futures ? "futures" : "spot");
     this.capitalContributions = [...(spotContribution ? [{ product: "spot" as const, ...spotContribution }] : []),
       ...(futuresContribution ? [{ product: "usdm" as const, ...futuresContribution }] : [])];
@@ -122,25 +136,60 @@ export class PaperTerminalPortfolio {
     return product === "spot" ? this.spot?.fills(offset) : this.futures?.ledger.fills(offset);
   }
 
-  private sides(now: number) {
-    return { spot: this.spot?.availableRisk(now) ?? idle, futures: this.futures?.risk(now) ?? idle };
+  private sides(now: number, reviewedSpot?: PaperPeerRisk) {
+    return { spot: reviewedSpot ?? this.spot?.availableRisk(now) ?? idle, futures: this.futures?.risk(now) ?? idle };
   }
 
   private drawdown(sides: ReturnType<PaperTerminalPortfolio["sides"]>): Decimal | null {
     if (sides.spot.equity === null || sides.futures.equity === null || this.historyIssue) return null;
+    if (this.cohort) {
+      const value = this.cohort.view(sides).combined.drawdown;
+      return value === null ? null : new Decimal(value);
+    }
     return Decimal.max(0, this.peak.minus(new Decimal(sides.spot.equity).plus(sides.futures.equity)));
   }
 
   forFutures(now: number) {
     const sides = this.sides(now);
-    return { ...sides.spot, drawdown: this.drawdown(sides)?.toFixed() ?? null };
+    this.cohort?.observe(sides, now);
+    const view = this.cohort?.view(sides);
+    const remaining = view && (view.combined.remaining === null || view.usdm.remaining === null ? null
+      : Decimal.min(view.combined.remaining, view.usdm.remaining).toFixed());
+    return { ...sides.spot, drawdown: view && !this.historyIssue ? view.combined.drawdown : this.drawdown(sides)?.toFixed() ?? null,
+      ...(this.cohort && view && { remaining, entryIssue: this.cohort.blocker(view, "combined") ?? this.cohort.blocker(view, "usdm"),
+        exitForLoss: this.cohort.exits("combined") || this.cohort.exits("usdm") }) };
   }
 
   lossLimitReached(now: number): boolean {
-    return this.drawdown(this.sides(now))?.gte(this.maxLoss) ?? false;
+    const sides = this.sides(now);
+    if (this.cohort) {
+      this.cohort.observe(sides, now);
+      return this.cohort.exits("combined") || this.cohort.exits("spot");
+    }
+    return this.drawdown(sides)?.gte(this.maxLoss) ?? false;
   }
 
-  guardSpot(exposure: string, loss: string, now: number): string | null {
+  guardSpot(exposure: string, loss: string, now: number, immediateMarkdown = "0"): string | null {
+    const proposed = this.cohort ? Decimal.max(loss, new Decimal(maximumSpotEntryLoss).plus(immediateMarkdown)).toFixed() : loss;
+    return this.guardProduct("spot", exposure, proposed, now);
+  }
+
+  guardProduct(product: TerminalProduct, exposure: string, loss: string, now: number): string | null {
+    if (this.cohort) {
+      const sides = this.sides(now);
+      this.cohort.observe(sides, now);
+      const { spot, futures } = sides;
+      if (this.historyIssue) return this.historyIssue;
+      if (spot.blocked || futures.blocked || spot.gross === null || futures.gross === null) {
+        return "Recovery or stale risk evidence blocks new entries.";
+      }
+      const view = this.cohort.view(sides);
+      const blocked = this.cohort.blocker(view, "combined", loss) ?? this.cohort.blocker(view, product, loss);
+      if (blocked) return blocked;
+      const gross = new Decimal(spot.gross).plus(futures.gross).plus(exposure);
+      return gross.gt(Decimal.min(this.ceiling, this.correlatedLimit))
+        ? "Combined exposure cap would be exceeded." : null;
+    }
     const { risk } = this.snapshotRisk(now);
     if (risk.issue || risk.gross === null || risk.remainingLoss === null) return risk.issue ?? "Combined risk evidence is unavailable.";
     if (new Decimal(risk.gross).plus(exposure).gt(Decimal.min(this.ceiling, this.correlatedLimit)) || new Decimal(risk.remainingLoss).lt(loss)) {
@@ -150,8 +199,17 @@ export class PaperTerminalPortfolio {
   }
 
   sessionPreflight(now: number): string | null {
+    this.cohort?.observe(this.sides(now), now);
     const { risk } = this.snapshotRisk(now);
     if (risk.issue) return risk.issue;
+    if (this.cohort) {
+      const view = this.cohort.view(this.sides(now));
+      const combined = this.cohort.blocker(view, "combined");
+      if (combined) return combined;
+      const spot = this.productLossBlock("spot", now);
+      const futures = this.productLossBlock("usdm", now);
+      if (spot && futures) return `${spot} ${futures}`;
+    }
     if (new Decimal(risk.available).lte(0) || risk.remainingLoss === null || new Decimal(risk.remainingLoss).lte(0) ||
         new Decimal(risk.budget).gt(this.ceiling) || new Decimal(risk.reserved).gt(0)) {
       return "Paper account, reservation or portfolio loss preflight failed.";
@@ -159,12 +217,43 @@ export class PaperTerminalPortfolio {
     return null;
   }
 
-  private snapshotRisk(now: number) {
+  productLossBlock(product: TerminalProduct, now: number): string | null {
+    if (!this.cohort) return null;
+    return this.cohort.blocker(this.cohort.view(this.sides(now)), product);
+  }
+
+  combinedCohortStop(now: number): string | null {
+    if (!this.cohort) return null;
     const sides = this.sides(now);
+    this.cohort.observe(sides, now);
+    return this.cohort.exits("combined") ? this.cohort.blocker(this.cohort.view(sides), "combined") : null;
+  }
+
+  residualQuarantinePreflight(now: number, reviewedSpot: PaperPeerRisk, retainedBasis: string): string | null {
+    const { risk, futuresAccount } = this.snapshotRisk(now, reviewedSpot);
+    if (risk.issue) return risk.issue;
+    if (!new Decimal(risk.reserved).eq(retainedBasis) || new Decimal(futuresAccount?.reservedCapital ?? 0).gt(0) ||
+        !this.spot || new Decimal(this.spot.availableCash()).lte(0) || new Decimal(risk.budget).gt(this.ceiling)) {
+      return "Residual quarantine requires reconciled paper allocations and only the verified Spot inventory reservation.";
+    }
+    const exposureCap = Decimal.min(this.ceiling, this.correlatedLimit, this.operator?.policy.maxExposure ?? this.ceiling);
+    if (risk.gross === null || new Decimal(risk.gross).gte(exposureCap) || risk.remainingLoss === null || new Decimal(risk.remainingLoss).lte(0)) {
+      return "Portfolio exposure or loss budget cannot cover the quarantined inventory and another paper entry.";
+    }
+    if (this.cohort) {
+      const view = this.cohort.view(this.sides(now, reviewedSpot));
+      const blocker = this.cohort.blocker(view, "combined") ?? this.cohort.blocker(view, "spot");
+      if (blocker) return blocker;
+    }
+    return this.monthlyBlock(now);
+  }
+
+  private snapshotRisk(now: number, reviewedSpot?: PaperPeerRisk) {
+    const sides = this.sides(now, reviewedSpot);
     const { spot, futures } = sides;
     const drawdown = this.drawdown(sides);
     const gross = spot.gross === null || futures.gross === null ? null : new Decimal(spot.gross).plus(futures.gross).toFixed();
-    const remaining = drawdown === null || spot.loss === null || futures.loss === null ? null
+    const remaining = this.cohort ? this.cohort.view(sides).combined.remaining : drawdown === null || spot.loss === null || futures.loss === null ? null
       : Decimal.max(0, new Decimal(this.maxLoss).minus(drawdown).minus(spot.loss).minus(futures.loss)).toFixed();
     const spotAccount = this.spot?.projection(now).spot;
     const futuresAccount = this.futures?.account(now);
@@ -172,7 +261,7 @@ export class PaperTerminalPortfolio {
       reserved: new Decimal(spotAccount?.reservedCapital ?? 0).plus(futuresAccount?.reservedCapital ?? 0).toFixed(),
       available: new Decimal(spotAccount?.balance ?? 0).plus(futuresAccount?.availableMargin ?? 0).toFixed(),
       drawdown: drawdown?.toFixed() ?? null, remainingLoss: remaining,
-      issue: this.historyIssue ?? (spot.blocked || futures.blocked ? "Recovery or stale risk evidence blocks new entries." : null) };
+      issue: this.historyIssue ?? this.cohort?.issue ?? (spot.blocked || futures.blocked ? "Recovery or stale risk evidence blocks new entries." : null) };
     return { risk, futuresAccount };
   }
 
@@ -180,6 +269,7 @@ export class PaperTerminalPortfolio {
     if (this.spot?.status.readOnly || this.historyIssue) return;
     try {
       const { spot, futures } = this.sides(now);
+      this.cohort?.observe({ spot, futures }, now);
       if (spot.equity === null || futures.equity === null) return;
       const value = new Decimal(spot.equity).plus(futures.equity);
       const peak = Decimal.max(this.peak, value);
@@ -233,6 +323,10 @@ export class PaperTerminalPortfolio {
     const rows = spot?.positions?.rows ?? [];
     const activity = product === "spot" ? this.spot?.performance(now, timeZone) :
       product === "usdm" ? this.futures?.ledger.performance(now, timeZone) : undefined;
+    const cohort = this.cohort;
+    const scopes = cohort?.view(this.sides(now));
+    const cohortBlocker = (scope: TerminalProduct) => risk.issue ??
+      cohort!.blocker(scopes!, "combined") ?? cohort!.blocker(scopes!, scope);
     return { source: futures ? "portfolio-paper" : "spot-paper", asOf: now, spot: a ?? null, futures: futures ?? null,
       spotControl: spot?.spotControl, futuresControl: this.futures?.status,
       total: { equity, realizedPnl, unrealizedPnl, freshness: equity === null ? "unavailable" : a?.freshness === "stale" ? "stale" : "fresh" },
@@ -244,6 +338,8 @@ export class PaperTerminalPortfolio {
       openSummary: { count: (spot?.openSummary?.count ?? 0) + futuresRows.length,
         exitPending: (spot?.openSummary?.exitPending ?? 0) + futuresRows.filter((row) => row.exitReason).length, exposure: risk.gross },
       paperOverview: { risk, equity: this.history, ...(this.capitalContributions.length && { capitalContributions: this.capitalContributions }),
+        ...(cohort && scopes && { cohort: { id: cohort.definition.id, experimentalRR: cohort.definition.experiment, exitSummary: exitSummary(cohort.definition.exits), createdAt: cohort.definition.createdAt, scopes,
+          blockers: { spot: cohortBlocker("spot"), usdm: cohortBlocker("usdm") } } }),
         open: [...(spotJournal?.open ?? []), ...futuresRows.slice(0, 12).map((row) => this.futures!.value(row, now))].slice(0, 24),
         recent: [...(spotJournal?.recent ?? []), ...(this.futures?.ledger.recent() ?? [])].sort((a, b) => b.at - a.at).slice(0, 12),
         watchlist: [...(spotJournal?.watchlist ?? []), ...(this.futures?.watchlist() ?? [])] },

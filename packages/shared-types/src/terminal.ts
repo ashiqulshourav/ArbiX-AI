@@ -18,7 +18,7 @@ export function terminalInstrumentId(product: TerminalProduct, symbol: string): 
 
 export type TerminalFreshness = "fresh" | "stale" | "unavailable";
 export const TERMINAL_PAGE_SIZE = 30;
-export const TERMINAL_INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"] as const;
+export const TERMINAL_INTERVALS = ["1m", "3m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"] as const;
 export type TerminalInterval = typeof TERMINAL_INTERVALS[number];
 export const TERMINAL_CANDLE_LIMIT = 90;
 export const TERMINAL_FILL_MARKER_LIMIT = 12;
@@ -226,12 +226,14 @@ export interface TerminalPaperControl {
   mode: "stopped" | "starting" | "running" | "recovering" | "monitoring";
   readOnly: boolean; automation: boolean; latched: boolean; issue: string | null;
   canStart: boolean; canRecover: boolean; canReset: boolean; openPositions: number;
+  quarantinedPositions?: number;
 }
 
 export const TRADING_SESSION_STATES = ["STOPPED", "PREFLIGHT", "RUNNING", "MANAGING_POSITIONS", "MONITORING", "DRAINING", "SAFE_TO_EXIT", "RECOVERY_REQUIRED"] as const;
 
 export interface TradingSessionView {
   state: typeof TRADING_SESSION_STATES[number];
+  marketState?: "WAITING_FOR_MARKET_DATA" | "RECONNECTING" | "RUNNING";
   startedAt: number | null;
   endsAt: number | null;
   entryCutoffAt?: number;
@@ -246,6 +248,10 @@ export interface TradingSessionView {
   canRecover: boolean;
   canReset: boolean;
   canResumeMonitoring?: boolean;
+  canStartResidualAnalysis?: boolean;
+  residualAnalysis?: boolean;
+  canAuthorizeResidualQuarantine?: boolean;
+  quarantinedPositions?: number;
   limits?: { maxMinutes: number | null; maxEntries: number | null };
   research?: { maxMinutes: number; maxEntries: number; closed: number; net: string; dustBtc: string; integrated?: boolean };
   continuous?: boolean;
@@ -266,7 +272,21 @@ export interface TerminalOpportunity {
   reason: string;
 }
 
+export interface TerminalPaperRiskScope {
+  capital: string;
+  limitPercent: string;
+  limit: string;
+  pnl: string | null;
+  drawdown: string | null;
+  reserve: string | null;
+  remaining: string | null;
+  lockedAt: number | null;
+}
+
 export interface TerminalPaperOverview {
+  cohort?: { id: string; experimentalRR?: string; exitSummary?: string; createdAt: number; scopes: Record<TerminalProduct | "combined", TerminalPaperRiskScope>;
+    blockers: Record<TerminalProduct, string | null>;
+    latestAdmissions?: readonly { product: TerminalProduct; at: number; instrument: string; reason: string }[] };
   capitalContributions?: readonly { product: TerminalProduct; at: number; contribution: string; migrationId: string }[];
   equity: readonly { at: number; value: string }[];
   open: readonly TerminalPosition[];

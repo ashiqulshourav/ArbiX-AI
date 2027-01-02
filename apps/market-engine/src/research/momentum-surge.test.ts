@@ -2,7 +2,7 @@ import { Decimal } from "decimal.js";
 import { expect, it } from "vitest";
 import { MOMENTUM_SURGE_STRATEGY, type MarketBook, type MarketCandles, type TerminalCandle } from "@arbix/shared-types";
 import { summarizeCandles } from "../market/market-features.js";
-import { momentumSurge, surgeThresholds } from "./momentum-surge.js";
+import { assessMomentumSurge, fastVolumeSurge, momentumSurge, surgeThresholds } from "./momentum-surge.js";
 import { evaluateStrategy, continueStrategy } from "./strategies.js";
 import { replayDetail, strategyFrame } from "./strategy-evidence.js";
 import { binanceCatalogueFixture } from "../market/binance-catalogue-fixture.js";
@@ -73,6 +73,39 @@ it("uses only confirmed contiguous minutes and rejects stale or pre-confirmation
   expect(momentumSurge({ ...closed, freshness: "stale" }, book(121), now)).toBeNull();
 });
 
+it.each([false, true])("distinguishes missing closed minutes from missing post-close depth in fast=%s", (fast) => {
+  const closed = series([121]);
+  const beforeClose = { ...book(121), observedAt: end - 1 };
+  const assessment = (minutes: MarketCandles | undefined, depth: MarketBook) => assessMomentumSurge(minutes, depth, now, undefined, true, fast);
+  expect(assessment(undefined, book(121))).toMatchObject({ evidence: null, missing: "closed-candles" });
+  expect(assessment({ ...closed, candles: closed.candles.filter((_, i) => i !== 42) }, book(121)))
+    .toMatchObject({ evidence: null, missing: "closed-candles" });
+  expect(assessment(closed, beforeClose)).toMatchObject({ evidence: null, missing: "post-close-depth" });
+  expect(assessment(closed, book(121))).toMatchObject({ missing: null, evidence: { confirmedAt: end } });
+});
+
+it("records Spot inventory exits separately from Futures SHORT pre-admission", async () => {
+  const prices = series([68]);
+  const depth = book(68, true);
+  const template = binanceCatalogueFixture({ product: "all", search: "", eligibility: "all", page: 1 }).rows[0]!;
+  const lookup = new Map([[spot, { ...template, id: spot, symbol: "BTCUSDT", quoteAsset: "USDT", product: "spot" as const }],
+    [futures, { ...template, id: futures, symbol: "BTCUSDT", quoteAsset: "USDT", marginAsset: "USDT", product: "usdm" as const,
+      contractType: "PERPETUAL" as const }]] as const);
+  const catalogue = Object.assign((...args: Parameters<typeof binanceCatalogueFixture>) => binanceCatalogueFixture(...args),
+    { source: "cached" as const, isEligible: () => true, find: (id: string) => lookup.get(id as typeof spot | typeof futures) });
+  const events: import("../portfolio/paper-decision-timeline.js").PaperDecisionCapture[] = [];
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue, clock: () => now,
+    market: { detail: async () => null, screen: async (page) => page },
+    continuous: { experimental: true, open: () => [], timeline: (items) => { events.push(...items); } } });
+  try {
+    for (const id of [spot, futures] as const) workspace.observe({ ...replayDetail(id, "1m", prices.candles, depth, now),
+      version: 1, ticker: null, openPosition: false }, true);
+    const recorded = events.filter(({ kind, strategy }) => kind === "pre-admission" && strategy === "momentum-surge@1");
+    expect(recorded).toMatchObject([{ instrument: spot, detail: { side: "SELL", outcome: "inventory-only" } },
+      { instrument: futures, summary: expect.stringContaining("Futures SHORT"), detail: { side: "SHORT", outcome: "screen-blocked" } }]);
+  } finally { await workspace.close(); }
+});
+
 it("keeps upside and downside research independent and labels Spot downside as inventory-only", () => {
   const prices = series([68]);
   const down = momentumSurge(prices, book(68, true), now)!;
@@ -86,6 +119,33 @@ it("keeps upside and downside research independent and labels Spot downside as i
     expect(evaluateStrategy(MOMENTUM_SURGE_STRATEGY, id, "1m", now, frame).decision).toBe("abstain");
     expect(continueStrategy(MOMENTUM_SURGE_STRATEGY, { ...frame, surge: down }, 1)).toBe("exit");
   }
+});
+
+it("classifies causal three-minute surges and prior-impulse pullbacks and rejections in the revised rule", () => {
+  const revised = (s: MarketCandles, price: number, down = false) => momentumSurge(s, book(price, down), now, [10, 20, 30], true);
+  expect(revised(series([103, 107, 111]), 111)?.long).toMatchObject({ threshold: 10, window: 3, setup: "continuation" });
+  expect(revised(series([92, 89, 88]), 88, true)?.short.threshold).toBe(10);
+  const pullback = series([121, 121.1]);
+  const dip = { ...pullback, candles: [...pullback.candles.slice(0, -1), { ...pullback.candles.at(-1)!, low: "113" }] };
+  expect(revised(dip, 121.1)?.long).toMatchObject({ threshold: 20, setup: "pullback" });
+  const rejection = { ...dip, candles: dip.candles.map((bar, i) => i === 44 ? { ...bar, high: "115" } : bar) };
+  expect(revised(rejection, 121.1)?.long).toMatchObject({ threshold: 20, setup: "rejection", boundary: "115" });
+  expect(revised(rejection, 122.3)?.long.threshold).toBeNull();
+});
+
+it.each([false, true])("validates fast continuation and defended pullback with adverse-book veto for SHORT=%s", (short) => {
+  const close = short ? 99.5 : 100.5;
+  const next = short ? 99.49 : 100.51;
+  const direction = short ? "short" : "long";
+  const impulse = series([close]);
+  expect(momentumSurge(impulse, book(close, short), now, undefined, true)?.[direction].threshold).toBeNull();
+  expect(fastVolumeSurge(impulse, book(close, short), now)?.[direction]).toMatchObject({ setup: "continuation", window: 1 });
+  const continuation = series([close, next]);
+  const defended = { ...continuation, candles: [...continuation.candles.slice(0, -1), { ...continuation.candles.at(-1)!,
+    ...(short ? { high: "99.7" } : { low: "100.3" }) }] };
+  expect(fastVolumeSurge(defended, book(next, short), now)?.[direction]).toMatchObject({ setup: "pullback" });
+  expect(fastVolumeSurge(defended, book(next, !short), now)?.[direction].threshold).toBeNull();
+  expect(fastVolumeSurge(defended, { ...book(next, short), observedAt: end - 1 }, now)).toBeNull();
 });
 
 it("uses shared product-qualified minute evidence in the workspace and keeps surge out of paper admission", async () => {

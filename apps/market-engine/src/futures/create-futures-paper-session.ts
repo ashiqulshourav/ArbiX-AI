@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
-import { terminalInstrumentId } from "@arbix/shared-types";
+import { RESEARCH_STRATEGIES, terminalInstrumentId } from "@arbix/shared-types";
 import { readOnlyPreviewEnabled } from "../api/server-config.js";
 import { futuresFeeSymbol, type FuturesFeeResolver } from "../config/futures-fees.js";
 import { expandedResearchCapital, validateMaximumSafetyCapitalLimit, validatePaperResearchCapital } from "../portfolio/paper-capital-limit.js";
@@ -9,7 +9,7 @@ import type { FuturesRiskPolicy, GuardedFuturesLeverageReview } from "../risk/fu
 import { binanceFuturesPaperData, type ReviewedFuturesTerms } from "./futures-paper-data.js";
 import { FuturesPaperLedger, openFuturesPaperDatabase } from "./futures-paper-ledger.js";
 import { paperAmount, type FuturesPlan } from "./futures-paper-model.js";
-import { FuturesPaperRuntime, type PaperPeerRisk } from "./futures-paper-runtime.js";
+import { FuturesPaperRuntime } from "./futures-paper-runtime.js";
 
 export function paperRiskPolicy(ceiling: string, maxLoss: string, correlatedLimit = ceiling, expandedPaper = false): FuturesRiskPolicy {
   return {
@@ -64,7 +64,7 @@ function leverageReviews(input: unknown, terms: ReadonlyMap<string, ReviewedFutu
     const symbol = label(value.symbol), strategy = label(value.strategy);
     const side = value.side, maximumLeverage = value.maximumLeverage;
     const key = `${symbol}:${strategy}:${side}`;
-    if (!terms.has(symbol) || !/^research:(trend-following|mean-reversion|breakout|momentum|volatility|smc)@1$/.test(strategy) ||
+    if (!terms.has(symbol) || !RESEARCH_STRATEGIES.some((id) => strategy === `research:${id}@1`) ||
         side !== "LONG" && side !== "SHORT" || maximumLeverage !== 2 && maximumLeverage !== 3 && maximumLeverage !== 5 || reviews.has(key)) {
       throw new Error("Invalid or duplicate directional Futures leverage review.");
     }
@@ -147,7 +147,9 @@ function manifest(path: string, expanded: boolean) {
 }
 
 export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBudget: string,
-  hooks: { portfolio: () => PaperPeerRisk & { drawdown: string | null }; onSample: (now: number) => void;
+  hooks: { portfolio: ConstructorParameters<typeof FuturesPaperRuntime>[1]["portfolio"]; onSample: (now: number) => void;
+    cohortMaxLoss?: string;
+    entryGuard?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["entryGuard"];
     researchDecision?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchDecision"];
     operatorGuard?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["operatorGuard"];
     admissionEvidence?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["admissionEvidence"];
@@ -156,10 +158,14 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
     researchEvidence?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["researchEvidence"];
     sessionEntry?: (now: number) => string | null; sessionFault?: (reason: string) => void; onEntry?: () => void;
     continuousEligible?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["continuousEligible"];
+    persistentMarketRecovery?: boolean;
     onMarketUnavailable?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["onMarketUnavailable"];
     trailingStop?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["trailingStop"];
     expandedResearch?: boolean;
     positionStructure?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["positionStructure"];
+    experimentalRR?: import("../research/structure-entry.js").ExperimentalRR;
+  validateGuardedEntry?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["validateGuardedEntry"];
+    invalidateGuardedEntry?: ConstructorParameters<typeof FuturesPaperRuntime>[1]["invalidateGuardedEntry"];
     integratedResearch?: Pick<NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>, "symbol" | "signal">;
     continuousResearch?: { select: (symbols: readonly string[], at: number) => readonly string[];
       signal: NonNullable<ConstructorParameters<typeof FuturesPaperRuntime>[1]["guardedResearch"]>["signal"] };
@@ -183,6 +189,9 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
   if (observationSymbol && automation !== "0") throw new Error("Futures observation requires automation off.");
   const integrated = hooks.integratedResearch;
   const research = hooks.continuousResearch;
+  if (hooks.experimentalRR && [...reviews.values()].some(review => !review.id.startsWith("experimental-" + hooks.experimentalRR + "-"))) {
+    throw new Error("Use only leverage reviews scoped to this experimental reward/risk cohort.");
+  }
   if (integrated ? automation !== "1" || observationSymbol || plans.length || terms.size !== 1 ||
       !terms.has(integrated.symbol!) || guardedFunding === undefined : research ? automation !== "1" || observationSymbol || plans.length ||
       terms.size > 24 || terms.size > 0 && guardedFunding === undefined : guardedFunding !== undefined) {
@@ -200,20 +209,21 @@ export function createFuturesPaperSession(environment: NodeJS.ProcessEnv, spotBu
       }
     }
     const data = binanceFuturesPaperData(terms);
+    const fundingInterval = (symbol: string, now: number) => {
+      const reviewed = terms.get(symbol);
+      return reviewed && reviewed.observedAt <= now && now - reviewed.observedAt <= 86_400_000 ? reviewed.fundingIntervalMs : undefined;
+    };
+    const reviewedSymbols = (at: number) => [...terms.keys()].filter((symbol) => fundingInterval(symbol, at) !== undefined);
     const runtime = new FuturesPaperRuntime(ledger, {
       ...hooks, automation: automation === "1", plans, data,
       ...(observationSymbol && { observation: { symbol: observationSymbol, read: data.observe } }),
       ...(integrated && { guardedResearch: { ...integrated, maxFundingRate: guardedFunding! } }),
       ...(research && { guardedResearch: { signal: research.signal, maxFundingRate: guardedFunding ?? "0",
-        symbols: (at: number) => research.select([...terms].filter(([, entry]) => entry.observedAt <= at &&
-          at - entry.observedAt <= 86_400_000).map(([symbol]) => symbol), at) } }),
-      policy: paperRiskPolicy(ceiling, maxLoss, correlated, expanded), capacity: () => freemem() >= 1.5 * 1024 ** 3,
+        symbols: (at: number) => research.select(reviewedSymbols(at), at) } }),
+      policy: paperRiskPolicy(ceiling, hooks.cohortMaxLoss ?? maxLoss, correlated, expanded), capacity: () => freemem() >= 1.5 * 1024 ** 3,
       ...(expanded && { leverageReview: (symbol: string, strategy: string, side: "LONG" | "SHORT") => reviews.get(`${symbol}:${strategy}:${side}`) }),
     });
-    return { runtime, database, observationSymbol, fundingInterval: (symbol: string, now: number) => {
-      const reviewed = terms.get(symbol);
-      return reviewed && reviewed.observedAt <= now && now - reviewed.observedAt <= 86_400_000 ? reviewed.fundingIntervalMs : undefined;
-    } };
+    return { runtime, database, observationSymbol, fundingInterval, reviewedSymbols };
   } catch (error) {
     database.close();
     throw error;

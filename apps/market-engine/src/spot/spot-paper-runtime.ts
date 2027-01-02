@@ -1,3 +1,4 @@
+import { experimentNames, type Variant } from "../research/experimental-paper.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Decimal } from "decimal.js";
@@ -10,7 +11,8 @@ import { fetchBinanceMarkets, type SpotMarket } from "../market/market-discovery
 import { canReplaceMarketRules, MARKET_METADATA_MAX_AGE_MS, MARKET_METADATA_REFRESH_MS } from "../market/market-rule-metadata.js";
 import { orderBookManager } from "../orderbook/multi-coin-orderbook-manager.js";
 import type { PriceLevel } from "../orderbook/order-book.js";
-import { maximumSpotEntryLoss as maximumEntryLoss, planSpotEntry, priceSpotFill, spotFee, spotProfitProtection } from "./spot-paper-pricing.js";
+import { fitSpotPartialExit, maximumSpotEntryLoss as maximumEntryLoss, planSpotEntry, priceSpotFill, spotExitUpperBound, spotFee,
+  spotProfitProtection } from "./spot-paper-pricing.js";
 import { partialProfitReason, profitSlice, profitStop, structuralExitReason } from "../portfolio/paper-profit-management.js";
 import type { PaperAdmissionEvidence } from "../portfolio/paper-admission-journal.js";
 import { sharedQuantityGrid } from "../market/quantity-grid.js";
@@ -23,6 +25,7 @@ import { marketCandleStart } from "../market/candle-window.js";
 import { strategyDefinition } from "../research/strategies.js";
 import type { ResearchWorkspace } from "../research/research-workspace.js";
 import type { PaperDrainReason } from "../sessions/paper-session.js";
+import type { ProfitDecisionSession } from "../portfolio/paper-profit-management.js";
 
 const watchLimit = 2;
 const protectedWatchLimit = 10;
@@ -58,11 +61,14 @@ interface SpotOptions {
   feed?: (markets: readonly SpotMarket[]) => SpotFeed;
   resourceAvailable?: () => boolean;
   chartData?: BinanceChartData;
-  entryGuard?: (exposure: string, loss: string, now: number) => string | null;
+  entryGuard?: (exposure: string, loss: string, now: number, immediateMarkdown: string) => string | null;
   operatorGuard?: (input: Parameters<import("../portfolio/paper-operator-settings.js").PaperOperatorSettings["entryGate"]>[0]) => string | null;
   exitProtection?: (now: number) => boolean;
   onSample?: (now: number) => void;
   researchEntries?: ResearchWorkspace["approvedSpot"];
+  experimentalRR?: import("../research/structure-entry.js").ExperimentalRR;
+  validateGuardedEntry?: ResearchWorkspace["validateGuardedEntry"];
+  invalidateGuardedEntry?: ResearchWorkspace["invalidateGuardedEntry"];
   guardedResearch?: () => { receipt: string; sha256: string } | undefined;
   integratedResearch?: boolean;
   researchManaged?: ResearchWorkspace["managesSpot"];
@@ -123,6 +129,7 @@ export class SpotPaperRuntime {
   private rotationDeadline = 0;
   private readonly nudged = new Set<string>();
   private readonly exitBlocked = new Map<string, string>();
+  private readonly quarantined = new Map<number, string>();
   private readonly watch = new Map<string, TerminalOpportunity>();
 
   constructor(private readonly ledger: SpotPaperLedger, private readonly options: SpotOptions) {
@@ -145,6 +152,7 @@ export class SpotPaperRuntime {
       canRecover: stopped && !this.options.readOnly && this.ledger.openCount > 0 && !this.writeFailed && !this.teardownFailed,
       canReset: stopped && !this.options.readOnly && control !== "stopped" && this.ledger.openCount === 0 && !this.writeFailed && !this.teardownFailed,
       openPositions: this.ledger.openCount,
+      ...(this.quarantined.size > 0 && { quarantinedPositions: [...this.ledger.openPositions()].filter(({ id }) => this.quarantined.has(id)).length }),
       ...(this.ledger.openCount && { protectionConnectivity: this.protectionConnectivity(Date.now()) }) };
   }
   researchEvidenceTotals() { return { ...this.ledger.closedResults(), dustBtc: this.ledger.researchDust }; }
@@ -152,6 +160,68 @@ export class SpotPaperRuntime {
   lastEntryAt() { return this.ledger.lastEntryAt(); }
 
   resumeMonitoring(): Promise<void> { return this.start("monitor"); }
+
+  /** Confirm a known below-minimum position without changing its inventory, P&L or latch. */
+  auditResidualAnalysis(at: number): void {
+    this.ledger.recordResidualReview(this.reviewResiduals(at));
+  }
+
+  authorizeResidualQuarantine(at: number, preflight: (reviewed: ReturnType<SpotPaperRuntime["availableRisk"]>, retainedBasis: string) => string | null,
+    session: () => ProfitDecisionSession): void {
+    if (!this.options.automation || this.quarantined.size) throw new Error("Residual quarantine requires a new authorized guarded Spot scope.");
+    const reviews = this.reviewResiduals(at, true);
+    const ids = new Set(reviews.map(({ position }) => position.id));
+    const basis = reviews.reduce((sum, { position }) => sum.plus(position.costBasis), new Decimal(0));
+    this.ledger.quarantineResiduals(reviews, () => {
+      const risk = this.inventoryRisk(at, ids);
+      if (risk.blocked) throw new Error("Fresh synchronized risk evidence is required for every retained position.");
+      const deny = preflight(risk, basis.toFixed());
+      if (deny) throw new Error(deny);
+    }, session);
+    for (const { position } of reviews) this.quarantined.set(position.id, position.symbol);
+    this.mode = "running";
+    this.issue = null;
+  }
+
+  private residualMarket(position: SpotPosition, at: number) {
+    const { symbol } = position;
+    const state = this.states.get(symbol);
+    const book = this.manager.get("binance", symbol);
+    const bid = book?.getBestBid();
+    const ask = book?.getBestAsk();
+    const market = state && this.exitRules(symbol, state, at);
+    if (!position.exitReason || !market || !bid || !ask || !book || !this.freshBook(symbol, at)) return null;
+    const mark = new Decimal(bid.price);
+    if (!mark.gt(0) || !mark.lt(ask.price)) return null;
+    const fee = restoreBinanceSpotFee(position.fee, symbol);
+    const upper = spotExitUpperBound(market, fee, new Decimal(position.quantity), mark);
+    return { book, bid, market, mark, upper };
+  }
+
+  private reviewResiduals(at: number, quarantine = false) {
+    if (!this.options.continuousResearch || !this.options.guardedResearch || this.options.readOnly || this.mode !== "monitoring" ||
+        this.writeFailed || this.teardownFailed || this.stopping || this.recoveryStarting || this.draining || !this.status.latched) {
+      throw new Error("Residual analysis requires guarded Spot recovery monitoring.");
+    }
+    return [...this.ledger.openPositions()].map((position) => {
+      const { symbol } = position;
+      const snapshot = this.residualMarket(position, at);
+      if (!snapshot) {
+        throw new Error(`${symbol} must have a pending exit, fresh synchronized depth and current rules for residual review.`);
+      }
+      const { book, bid, market, mark, upper } = snapshot;
+      if (!upper?.reason) throw new Error(`${symbol} is not demonstrably below the minimum exit lot or notional.`);
+      return { position, decision: { kind: quarantine ? "residual-quarantine" as const : "residual-review" as const, at,
+        decisionSession: this.options.decisionSession?.(), decisionSessionId: this.options.decisionSessionId?.(),
+        detail: { reason: quarantine ? "Operator authorized quarantined Spot inventory and unrelated paper entries under portfolio guards." :
+          "Operator started analysis only with below-minimum Spot inventory retained.",
+          blockReason: upper.reason, exitTrigger: position.exitReason, inventory: position.quantity, lot: upper.quantity,
+          maximumTicketAtBid: upper.gross, market, bookRevision: book.getUpdateId(), observedAt: book.getLastUpdatedAt(),
+          bid: bid.price, exposure: mark.mul(position.quantity).toFixed(), costBasis: position.costBasis,
+          fees: position.fees, realized: position.realized, unrealized: this.value(position, at).unrealizedPnl,
+          minimumLot: upper.minimumLot, minimumNotional: upper.minimumNotional, newEntriesBlocked: !quarantine } } };
+    });
+  }
 
   start(purpose: boolean | "monitor" = false): Promise<void> {
     const recover = purpose !== false;
@@ -363,7 +433,7 @@ export class SpotPaperRuntime {
         let reason = this.protectionReason(position, bid, now);
         const manageProfit = sample && !reason && !this.draining && this.mode === "running" && market && this.freshRules(now);
         const review = manageProfit && position.profit && position.researchInterval &&
-          this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit.initialStop, now);
+          this.options.positionStructure?.(this.value(position, now), position.researchInterval, position.profit.initialStop, now, position.strategyId);
         if (review) {
           position = this.ledger.reviewStructure(position, review, now, { decisionSession: this.options.decisionSession?.(),
             decisionSessionId: this.options.decisionSessionId?.() });
@@ -397,6 +467,7 @@ export class SpotPaperRuntime {
       }
       if ((state.sampleCount ?? 0) < minimumSamples || !market || this.mode !== "running" || this.rotating || this.managing || this.draining || !this.options.automation ||
           !this.options.resourceAvailable?.() || !this.freshRules(now)) return;
+      if ([...this.quarantined.values()].includes(symbol)) return;
       const strategyLabel = this.options.integratedResearch ? "Integrated guarded research" :
         this.options.guardedResearch ? "Breakout v1" : "Spot trend following";
       watch("BUY", null, strategyLabel, null, "No configured strategy accepted this observation.");
@@ -417,10 +488,10 @@ export class SpotPaperRuntime {
       const researchEntries = this.options.researchEntries?.(instrumentId, now) ?? [];
       const reviewed = researchEntries.map((item) => {
         const rule = strategyDefinition(item.strategy);
-        return { id: `research:${item.strategy}@${rule.version}`, version: rule.version, name: rule.label, limit: item.price,
-          researchAt: item.confirmedAt, researchInterval: item.interval, signalEvidence: item.evidence, signalExpiry: item.expiresAt,
-          signalReason: item.reason, entryRule: rule.entryRule,
-          structuralStop: item.structuralStop,
+        return { id: `research:${item.strategy}@${rule.version}`, version: rule.version, name: this.options.experimentalRR ? experimentNames[item.strategy as Variant] : rule.label, limit: item.price,
+          signalId: item.signalId, researchAt: item.confirmedAt, researchInterval: item.interval, signalEvidence: item.evidence, signalExpiry: item.expiresAt,
+          signalReason: item.reason, entryRule: this.options.experimentalRR ? item.reason : rule.entryRule,
+          structuralStop: item.structuralStop, structuralTarget: item.structuralTarget, fastEntryLimit: item.fastEntryLimit, strategy: item.strategy,
           risk: { budget: "12", stopBps: rule.stopBps, targetBps: rule.targetBps,
             maxHoldMs: (marketCandleStart(now, item.interval, 1) - marketCandleStart(now, item.interval)) * rule.maxBars } };
       });
@@ -438,27 +509,34 @@ export class SpotPaperRuntime {
         bids ??= book.getBids(12);
         const { plan, attempts, sizingRejections, reason } = planSpotEntry({ market, fee, asks: levels, bids, available,
           stopBps: strategy.risk.stopBps, targetBps: strategy.risk.targetBps,
+          experimentalRR: this.options.continuousResearch && this.options.guardedResearch ? this.options.experimentalRR : undefined,
           structuralStop: "structuralStop" in strategy ? strategy.structuralStop : undefined,
+          structuralTarget: "structuralTarget" in strategy ? strategy.structuralTarget : undefined,
+          fastEntryLimit: "fastEntryLimit" in strategy ? strategy.fastEntryLimit : undefined,
           adaptive: Boolean(this.options.continuousRules) && "researchAt" in strategy,
           ...(this.options.guardedResearch && { dustAllowed: (remaining, step) => this.ledger.canRetainDust(remaining, step) }),
         });
         const observeAdmission = (outcome: string) => {
           if (this.options.admissionEvidence && "researchAt" in strategy) {
             this.options.admissionEvidence({ product: "spot", instrument: instrumentId, strategy: strategy.id,
-              confirmation: strategy.researchAt, at: now, reason: outcome,
+              signalId: strategy.signalId, confirmation: strategy.researchAt, at: now, reason: outcome,
               detail: () => ({ interval: strategy.researchInterval, evidence: strategy.signalEvidence.slice(0, 3600), expiresAt: signalExpiry,
                 bookAt: observed, update, conditional, available: available.toFixed(), asks: levels, bids, fee: fee.record, sizingRejections,
                 attempts: attempts.map((item) => ({ quantity: item.fill.quantity, inventory: item.quantity, average: item.fill.average,
                   entryCost: item.fill.input, stop: item.stop, target: item.target, currentExit: item.currentExit,
                   targetExit: item.targetExit, stressExit: item.stressExit, buyFee: item.fill.fee,
-                  net: item.net, stress: item.stress, roundTrip: item.roundTrip, reason: item.reason })) }),
+                  net: item.net, stress: item.stress, roundTrip: item.roundTrip, partialCheck: item.partialCheck, reason: item.reason })) }),
             });
           }
         };
         if (!plan) {
           const last = attempts.at(-1);
-          const rejection = reason ?? "No legal Spot size.";
-          watch("BUY", last ? conditional : null, strategy.name, evidence, rejection, last?.stop.toFixed(), last?.target.toFixed(), signalExpiry);
+          const moved = "researchAt" in strategy && strategy.structuralTarget && asksAtFill[0] && levels.length === 0;
+          if (moved) this.options.invalidateGuardedEntry?.({ id: instrumentId, strategy: strategy.strategy, confirmedAt: strategy.researchAt,
+            at: now, interval: strategy.researchInterval });
+          const rejection = moved ? "Executable ask exceeded the limit. Awaiting a fresh independent setup." : reason ?? "No legal Spot size.";
+          watch("BUY", !moved && last ? conditional : null, strategy.name, evidence, rejection,
+            moved ? undefined : last?.stop.toFixed(), moved ? undefined : last?.target.toFixed(), moved ? undefined : signalExpiry);
           observeAdmission(rejection);
           continue;
         }
@@ -473,7 +551,12 @@ export class SpotPaperRuntime {
         const submittedAt = Date.now();
         const gate = (!this.freshBook(symbol, submittedAt) || !this.freshRules(submittedAt) || signalExpiry !== undefined && submittedAt >= signalExpiry
           ? "Spot depth, trading rules or signal expired before submission." : null) ??
-          this.options.sessionEntry?.(submittedAt) ?? this.options.entryGuard?.(entryCost, loss, submittedAt) ?? this.options.operatorGuard?.({
+          ("researchAt" in strategy && strategy.structuralTarget ? this.options.validateGuardedEntry?.({ id: instrumentId, side: "BUY",
+            strategy: strategy.strategy, interval: strategy.researchInterval, confirmedAt: strategy.researchAt, target: strategy.structuralTarget, at: submittedAt,
+            observedAt: observed, bids, asks: asksAtFill, quantity: fill.quantity.toFixed(), price: fill.average }) ??
+            (this.options.validateGuardedEntry ? null : "Structural entry verification is unavailable.") : null) ??
+          this.options.sessionEntry?.(submittedAt) ?? this.options.entryGuard?.(entryCost, loss, submittedAt,
+            Decimal.max(0, fill.input.minus(quantity.mul(bid))).toFixed()) ?? this.options.operatorGuard?.({
           product: "spot", id: instrumentId, strategy: strategy.id, now: submittedAt, observedAt: observed,
           committed: committed.plus(entryCost).toFixed(), exposure: Decimal.max(entryCost, quantity.mul(bid)).toFixed(), loss,
         });
@@ -506,7 +589,8 @@ export class SpotPaperRuntime {
               planned: { conditional, stop, target, expiresAt: signalExpiry }, book: { bids, asks: asksAtFill },
               risk: { available, cash: account.cash, budget: account.budget, committed, exposure, loss, entryCost,
                 fee: fee.record, sizingRejections, legalQuantity: quantity, net: plan.net, exitCosts: plan.roundTrip,
-                currentExit: plan.currentExit, targetExit: plan.targetExit, stressExit: plan.stressExit } } } }) },
+                currentExit: plan.currentExit, targetExit: plan.targetExit, stressExit: plan.stressExit,
+                partialCheck: plan.partialCheck } } } }) },
         exposure.plus(Decimal.max(entryCost, quantity.mul(bid))));
         this.options.onEntry?.();
         observeAdmission("Paper entry settled.");
@@ -541,7 +625,9 @@ export class SpotPaperRuntime {
     const slice = profitSlice(position.entryPrice, position.takeProfit, profit, 1, market.priceTickSize!, grid.step);
     if (slice && mark.gte(slice.trigger) && update > this.ledger.lastExitRevision(position.id)) {
       const eligible = bids.filter(({ price }) => new Decimal(price).gte(slice.trigger));
-      const fill = priceSpotFill("sell", market, fee, eligible, inventory.div(2), true, slice.quantity);
+      const proposed = priceSpotFill("sell", market, fee, eligible, inventory.div(2), true, slice.quantity);
+      const fill = proposed && fitSpotPartialExit({ market, fee, bids: eligible, inventory, proposed, anchor: position.stopLoss,
+        capImpact: true, remainingIsDust: (remainder, step) => this.ledger.canRetainDust(remainder, step) });
       if (fill) {
         const basisUsed = basis.mul(fill.input).div(inventory);
         const net = fill.notional.minus(fill.fee.asset === "USDT" ? fill.fee.amount : "0").minus(basisUsed);
@@ -578,10 +664,25 @@ export class SpotPaperRuntime {
     if (state.lastExit?.id !== position.id) state.lastExit = { id: position.id, revision: this.ledger.lastExitRevision(position.id) };
     if (update <= state.lastExit.revision) return;
     const fee = restoreBinanceSpotFee(pending.fee, symbol);
-    const fill = priceSpotFill("sell", market, fee, levels, new Decimal(pending.quantity));
-    if (!fill || deadline && fill.partial) {
-      this.exitBlocked.set(symbol, "exit blocked · depth or sellable lot");
+    const inventory = new Decimal(pending.quantity);
+    let rejection: string | undefined;
+    let fill = priceSpotFill("sell", market, fee, levels, inventory, false, undefined, (detail) => { rejection = detail; });
+    if (!fill) {
+      this.exitBlocked.set(symbol, `exit blocked · ${rejection ?? "depth or sellable lot"}`);
       return;
+    }
+    const grid = sharedQuantityGrid([market])!;
+    const remaining = inventory.minus(fill.input);
+    const retainsInventory = remaining.gte(grid.step) || fill.partial;
+    if (retainsInventory || deadline && remaining.gt(0) && !this.ledger.canRetainDust(remaining, grid.step)) {
+      fill = deadline ? null : fitSpotPartialExit({ market, fee, bids: levels, inventory, proposed: fill,
+        anchor: Decimal.min(pending.stopLoss, fill.average), capImpact: false,
+        remainingIsDust: (remainder, step) => this.ledger.canRetainDust(remainder, step) });
+      if (!fill) {
+        this.exitBlocked.set(symbol, deadline ? "exit blocked · deadline drain requires a full legal exit" :
+          "exit blocked · partial sale would leave a remainder below the stressed exit minimum");
+        return;
+      }
     }
     this.ledger.exit(deadline ? this.ledger.requestExit(position, reason) : pending, { side: "sell", quantity: fill.quantity.toFixed(), notional: fill.notional.toFixed(),
       fee: fill.fee, time: now, update, session: this.sessionId, reason,
@@ -608,21 +709,34 @@ export class SpotPaperRuntime {
     this.options.sessionFault?.(this.issue);
   }
 
-  availableRisk(now: number) {
+  private inventoryRisk(now: number, quarantined: { size: number; has(id: number): boolean }) {
     let gross = new Decimal(0);
     let loss = new Decimal(0);
     let marked = new Decimal(0);
+    let blocked = this.writeFailed || this.teardownFailed;
     for (const position of this.ledger.openPositions()) {
       const row = this.value(position, now);
       if (row.freshness !== "fresh" || row.exposure === null) return { gross: null, loss: null, equity: null,
         realized: this.ledger.account().realized, blocked: true };
       gross = gross.plus(Decimal.max(position.costBasis, row.exposure));
       marked = marked.plus(row.exposure);
-      loss = loss.plus(maximumEntryLoss);
+      if (quarantined.has(position.id)) {
+        loss = loss.plus(Decimal.max(maximumEntryLoss, row.exposure));
+        // A marketable but unsettled residual needs an ordinary recovery exit before new entries resume.
+        blocked ||= !this.residualMarket(position, now)?.upper?.reason;
+      } else {
+        loss = loss.plus(maximumEntryLoss);
+        blocked ||= quarantined.size > 0 && position.exitReason !== null;
+      }
     }
     const account = this.ledger.account();
     return { gross: gross.toFixed(), loss: loss.toFixed(), equity: marked.plus(account.cash).toFixed(),
-      realized: account.realized, blocked: this.status.latched || this.mode === "recovering" };
+      realized: account.realized, blocked };
+  }
+
+  availableRisk(now: number) {
+    const risk = this.inventoryRisk(now, this.quarantined);
+    return { ...risk, blocked: risk.blocked || this.status.latched || this.mode === "recovering" };
   }
 
   journal(now: number) {
@@ -652,6 +766,7 @@ export class SpotPaperRuntime {
     if (this.options.continuousResearch && this.ledger.openCount) {
       return Array.from(this.ledger.openPositions()).every(({ symbol }) => ready(symbol.split("/")[0]!));
     }
+    if (this.options.continuousResearch) return this.enrolled.some(ready);
     return this.enrolled.length > 0 && this.enrolled.every(ready);
   }
 
@@ -716,7 +831,7 @@ export class SpotPaperRuntime {
     for (const asset of this.enrolled) {
       const symbol = `${asset}/USDT`;
       if (this.freshBook(symbol, now)) this.nudged.delete(symbol);
-      else if ((this.ledger.get(symbol) || !this.nudged.has(symbol) && (!protectedPositions || this.options.continuousResearch)) &&
+      else if ((this.options.continuousResearch || this.ledger.get(symbol) || !this.nudged.has(symbol) && !protectedPositions) &&
           this.feedFor(symbol)?.reconnectStale?.(symbol)) this.nudged.add(symbol);
     }
     if (!protectedPositions) return;
@@ -876,6 +991,7 @@ export class SpotPaperRuntime {
     if (emergency) this.latch();
     if (this.stopping) return this.stopping;
     this.mode = "stopped";
+    this.quarantined.clear();
     this.rotationDeadline = 0;
     this.controller?.abort();
     clearTimeout(this.refreshTimer);
@@ -1022,7 +1138,9 @@ export class SpotPaperRuntime {
       stopLoss: position.stopLoss, takeProfit: position.takeProfit, liquidationPrice: null, freshness,
       paper: { costBasis: position.costBasis, realizedPnl: position.realized, fees: position.fees, strategy: position.strategyName,
         state: closed ? "closed" : position.exitReason ? "exit pending" : "open", enteredAt: position.enteredAt, exitedAt: position.exitedAt,
-        detail: this.exitBlocked.get(position.symbol) ?? position.exitReason },
+        detail: closed ? position.exitReason : this.quarantined.has(position.id)
+          ? `Residual quarantined · ${this.exitBlocked.get(position.symbol) ?? position.exitReason ?? "protected inventory"}`
+          : this.exitBlocked.get(position.symbol) ?? position.exitReason },
     };
   }
 }

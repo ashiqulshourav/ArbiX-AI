@@ -11,7 +11,7 @@ import { ShadowPositions } from "./ShadowPositions";
 import { display } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
 
-const strategyLabel = (key: string) => key === MOMENTUM_SURGE_STRATEGY ? "Momentum Surge & High-Volume Breakout" : key.replaceAll("-", " ");
+export const strategyLabel = (key: string) => key === MOMENTUM_SURGE_STRATEGY ? "Momentum Surge & High-Volume Breakout" : key.replaceAll("-", " ");
 const instrumentLabel = (key: string) => {
   const [, product, symbol] = key.split(":");
   return `${symbol} ${product === "spot" ? "Spot" : "Futures"}`;
@@ -20,10 +20,12 @@ const instrumentLabel = (key: string) => {
 export function StrategyDecisions({ entries }: { entries?: readonly ResearchSignal[] }) {
   const now = useEvidenceTime(entries);
   if (!entries?.length) return <p>No screened strategy decisions.</p>;
+  const isExpired = (row: ResearchSignal) => row.expiresAt !== undefined && now >= row.expiresAt;
+  const sorted = [...entries].sort((a, b) => Number(isExpired(a)) - Number(isExpired(b)) || b.at - a.at);
   return <div className="table-scroll"><table className="data-table">
     <thead><tr><th>Instrument / timeframe</th><th>Strategy</th><th>Conditional levels</th><th>Held-out expectancy</th><th>Decision and evidence</th></tr></thead>
-    <tbody>{entries.map((row) => {
-      const expired = row.expiresAt !== undefined && now >= row.expiresAt;
+    <tbody>{sorted.map((row) => {
+      const expired = isExpired(row);
       const conditional = !expired && row.decision === "conditional" && row.side !== null && row.entry !== null;
       const analysis = expired ? undefined : row.analysis;
       return <tr key={`${row.instrumentId}:${row.interval}:${row.strategyId}`}>
@@ -32,7 +34,7 @@ export function StrategyDecisions({ entries }: { entries?: readonly ResearchSign
         <td>{conditional ? <>{row.side} · {display(row.entry)}
           {row.stop && <small><br />SL {display(row.stop)} · TP {display(row.target)}</small>}</> : "Abstain"}</td>
         <td>{expired || row.expectedNet === null ? "Unavailable" : <><PaperPnl value={row.expectedNet} /> USDT</>}</td>
-        <td>{expired ? "Detailed evidence expired." : row.reason}<small><br />{row.context.join(" · ")}
+        <td>{expired ? "Detailed evidence expired." : row.reason}<small>{!expired && <><br />{row.context.join(" · ")}</>}
           {row.confirmedAt !== null && <><br />Confirmed <OperatorTimestamp at={row.confirmedAt} /></>}</small>
           {analysis && <details><summary>Decision context</summary>
             <small>{analysis.source === "demo" ? "DEMO DATA" : analysis.source === "recorded" ? "Recorded market evidence" : "Unavailable"}
@@ -246,6 +248,37 @@ function ReplayResult({ run }: { run: ResearchRun }) {
 }
 
 type Action = Parameters<typeof requestResearch>[0];
+export function PatternShadow({ view, working, act }: {
+  view: NonNullable<ResearchWorkspaceView["patternShadow"]>; working: boolean; act: (action: Action, input?: unknown) => void;
+}) {
+  const running = view.state === "running";
+  const expectancy = (value: string | null) => value === null ? "Unavailable" : `${value} USDT`;
+  return <SectionCard title="Pattern Shadow Research" subtitle="Public Binance observations and hypothetical outcomes">
+    <p role="status">{view.state.toUpperCase()} · {view.observations} recorded observations</p>
+    {view.issue && <p>{view.issue}</p>}
+    <form className="terminal-intervals" onSubmit={(event) => {
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      act("pattern-shadow-start", { spot: String(fields.get("spot") ?? "").trim().toUpperCase(),
+        futures: String(fields.get("futures") ?? "").trim().toUpperCase(), minutes: Number(fields.get("minutes")) });
+    }}>
+      <label>Spot symbol <input name="spot" defaultValue="XRPUSDT" maxLength={28} disabled={running || working} /></label>
+      <label>Futures symbol <input name="futures" defaultValue="STRKUSDT" maxLength={28} disabled={running || working} /></label>
+      <label>Minutes <input name="minutes" type="number" defaultValue={15} min={1} max={20} required disabled={running || working} /></label>
+      <button type="submit" disabled={working || running}>Start Pattern Shadow</button>
+      <button type="button" disabled={working || !running} onClick={() => act("pattern-shadow-stop")}>Stop Pattern Shadow</button>
+    </form>
+    <div className="table-scroll"><table className="data-table">
+      <thead><tr><th>Side</th><th>Baseline candidates</th><th>Pattern-assisted candidates</th><th>Pattern support</th>
+        <th>Baseline closes / expectancy</th><th>Assisted closes / expectancy</th></tr></thead>
+      <tbody>{view.sides.map((side) => <tr key={side.side}><td>{side.side}</td><td>{side.baseline}</td><td>{side.assisted}</td>
+        <td>{side.withSupport}</td><td>{side.baselineCloses} / {expectancy(side.baselineExpectancy)}</td>
+        <td>{side.assistedCloses} / {expectancy(side.assistedExpectancy)}</td></tr>)}</tbody>
+    </table></div>
+    {view.id && <small>Evidence file · pattern-{view.id}.jsonl</small>}
+  </SectionCard>;
+}
+
 function useWorkspace() {
   const [value, setValue] = useState<ResearchWorkspaceView>();
   const [error, setError] = useState<string>();
@@ -260,7 +293,7 @@ function useWorkspace() {
     return () => controller.abort();
   }, []);
   const replayRunning = value?.run?.state === "running";
-  const running = replayRunning || shadowActive(value);
+  const running = replayRunning || shadowActive(value) || value?.patternShadow?.state === "running";
   useEffect(() => {
     if (!running) return;
     const controller = new AbortController();
@@ -271,7 +304,9 @@ function useWorkspace() {
         if (controller.signal.aborted) return;
         setValue(next);
         setError(undefined);
-        if (next.run?.state === "running" || shadowActive(next)) timer = window.setTimeout(() => void update(), replayRunning ? 800 : 2_000);
+        if (next.run?.state === "running" || shadowActive(next) || next.patternShadow?.state === "running") {
+          timer = window.setTimeout(() => void update(), replayRunning ? 800 : 2_000);
+        }
       } catch {
         if (!controller.signal.aborted) setError("Research progress is unavailable. The server still owns the task.");
       }
@@ -302,7 +337,9 @@ export function ResearchSection({ page, onCatalogueReload }: {
   if (!value && !error) return <LoadingState label="Loading research workspace" />;
   return <>
     {error && <ErrorState title="Research workspace" message={error} />}
-    {(page === "strategies" || page === "backtesting") && <ForwardShadow value={value} disabled={disabled}
+    {page === "strategies" && value?.patternShadow && <PatternShadow view={value.patternShadow} working={working}
+      act={(action, input) => void act(action, input)} />}
+    {!value?.patternShadow && (page === "strategies" || page === "backtesting") && <ForwardShadow value={value} disabled={disabled}
       start={(input) => void act("shadow-start", input)} stop={() => void act("shadow-stop")} />}
     {page === "strategies" && value?.shadow && <ShadowPositions
       rows={value.shadow.results.flatMap((row) => row.position ? [row.position] : [])} now={Date.now()} />}

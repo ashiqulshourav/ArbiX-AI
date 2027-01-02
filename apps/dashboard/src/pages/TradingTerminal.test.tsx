@@ -16,11 +16,54 @@ import { TradingDecisionTimeline } from "./TradingDecisionTimeline";
 const accountUnavailable = (product: "spot" | "usdm" = "spot") => ({ product, state: "unavailable", refreshEnabled: false,
   executionEligible: false, snapshot: null, connectivity: null, observedAt: null, expiresAt: null, reason: "Binance account access is off." });
 
+it("requires confirmation for residual analysis and never exposes entry or reset controls during it", async () => {
+  const monitoring: TradingSessionView = { state: "MONITORING", startedAt: null, endsAt: null, entries: 0, maxTrades: null,
+    openPositions: 1, issue: null, liveEnabled: false, marketReady: true, canRecover: true, canReset: false,
+    canStartResidualAnalysis: true, experimental: true };
+  const request = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(monitoring));
+  vi.stubGlobal("fetch", request);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const { rerender } = render(<TradingSessionControl session={monitoring} stale={false} />);
+  const analyze = screen.getByRole("button", { name: "Review Residual & Continue Analysis" });
+  fireEvent.click(analyze);
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(analyze); });
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[0]?.[0]).toBe("/api/terminal/session/analyze-residuals");
+  expect(request.mock.calls[0]?.[1]?.body).toBe('{"confirmResidualAnalysis":true}');
+  rerender(<TradingSessionControl session={{ ...monitoring, residualAnalysis: true, canStartResidualAnalysis: false }} stale={false} />);
+  expect(screen.getByRole("status").textContent).toBe("RESIDUAL ANALYSIS · ENTRIES BLOCKED");
+  expect(screen.queryByRole("button", { name: "Start Research Session" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Reset Recovery Latch" })).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop Residual Analysis" })); });
+  expect(request.mock.calls[1]?.[0]).toBe("/api/terminal/session/stop-residual-analysis");
+});
+
+it("requires separate authorization to quarantine residuals and labels them as open exposure", async () => {
+  const monitoring: TradingSessionView = { state: "MONITORING", startedAt: null, endsAt: null, entries: 0, maxTrades: null,
+    openPositions: 1, issue: null, liveEnabled: false, marketReady: true, canRecover: true, canReset: false, experimental: true,
+    canStartResidualAnalysis: true, canAuthorizeResidualQuarantine: true, quarantinedPositions: 0 };
+  const request = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(monitoring));
+  vi.stubGlobal("fetch", request);
+  vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const { rerender } = render(<TradingSessionControl session={monitoring} stale={false} />);
+  const authorize = screen.getByRole("button", { name: "Quarantine Residual & Start Spot Paper" });
+  fireEvent.click(authorize);
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(authorize); });
+  expect(request.mock.calls[0]?.[0]).toBe("/api/terminal/session/quarantine-residuals");
+  expect(request.mock.calls[0]?.[1]?.body).toBe('{"confirmResidualQuarantine":true}');
+  rerender(<TradingSessionControl session={{ ...monitoring, state: "RUNNING", quarantinedPositions: 1,
+    canAuthorizeResidualQuarantine: false, canStartResidualAnalysis: false }} stale={false} />);
+  expect(screen.getByText("1 quarantined · included in open exposure")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Reset Recovery Latch" })).toBeNull();
+});
+
 it("shows recorded timeline triggers, unavailable evidence and explicit historical filters", async () => {
   const at = Date.UTC(2026, 11, 30, 13);
   const id = "9db5b4b5-3e5f-4138-af55-ae1567590ee1";
   const response = { available: true, dropped: 0, next: null, sessions: [at], sessionIdentities: [{ id, startedAt: at, mode: "paper" }],
-    settlements: { limited: false, rows: [{ product: "spot", strategy: "trend-following@1", sampleSize: 1, net: "-0.08", expectancy: "-0.08", drawdown: "0.08" }] }, rows: [
+    settlements: { limited: false, rows: [{ product: "spot", strategy: "trend-following@1", sampleSize: 1, variant: "Top-down SMC / pattern BUY RR 1.0", wins: 0, losses: 1, net: "-0.08", expectancy: "-0.08", drawdown: "0.08" }] }, rows: [
     { key: "spot-1", kind: "exit", at, session: null, instrument: "binance:spot:PUMPUSDT", strategy: "trend-following@1",
       timeframe: "15m", exitCategory: "stop-loss", summary: "hard stop-loss", detail: { price: "0.0034", settledPositionNet: "-0.08" } },
     { key: "capture-2", kind: "continuation", at, session: at, instrument: "binance:spot:PUMPUSDT", strategy: "trend-following@1",
@@ -31,6 +74,7 @@ it("shows recorded timeline triggers, unavailable evidence and explicit historic
   render(<TradingDecisionTimeline />);
   expect(await screen.findByText("hard stop-loss")).toBeTruthy();
   expect(screen.getByText("Stop-loss")).toBeTruthy();
+  expect(screen.getByText(/0 wins, 1 losses/)).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Strategy settlements" })).toBeTruthy();
   expect(screen.getByText("0.08", { exact: true })).toBeTruthy();
   expect(screen.getAllByTitle("2026-12-30T13:00:00.000Z").every((item) => item.textContent?.includes("07:00:00 PM"))).toBe(true);
@@ -189,6 +233,41 @@ it("labels continuous guarded research and renders recorded session settlements"
   expect(control.getByText(/2 settled · 1 wins · 1 losses/)).toBeTruthy();
   expect(control.getByText("0.15")).toBeTruthy();
   expect(control.getByRole("button", { name: "Stop & Drain" })).toBeTruthy();
+});
+
+it("shows scanner progress and distinguishes strategy abstentions from conditional setups on Home", async () => {
+  const at = Date.UTC(2026, 11, 31, 10, 22);
+  const reason = "Technical entry conditions were not met.";
+  const projection: TerminalProjection = { ...terminalFixture(at), source: "portfolio-paper", research: { signals: [], news: [], summaries: [],
+    scanner: { pass: { screened: 75, eligible: 136 }, cycleStartedAt: at, lastCycleAt: at - 5_000,
+      lastErrorAt: null, lastAnalysisAt: at - 5_000, unavailableDetails: 1, otherAbstentions: 0,
+      abstentions: [{ reason, count: 7 }], strategies: RESEARCH_STRATEGIES.map((id) => ({ id, evaluated: 2, conditional: 0,
+        latest: { decision: "abstain", at: at - 5_000, instrumentId: "binance:spot:TAOUSDT", interval: "15m", reason } })) } } };
+  const fetcher = vi.fn(async (path: string) => Response.json(path === "/api/terminal" ? projection : {}));
+  vi.stubGlobal("fetch", fetcher);
+  open("/");
+  const activity = within((await screen.findByRole("heading", { name: "Scanner activity" })).closest("section")!);
+  expect(activity.getByText("75 of 136 eligible instruments screened")).toBeTruthy();
+  expect(activity.getByText("Last strategy analysis")).toBeTruthy();
+  expect(activity.getAllByText(/Abstain · Technical entry conditions/)).toHaveLength(7);
+  expect(activity.getByText(`7 · ${reason}`)).toBeTruthy();
+  expect(activity.getByText("Detailed observations unavailable before evaluation · 1")).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([path]) => path === "/api/terminal")).toHaveLength(1);
+  expect(fetcher.mock.calls.some(([path]) => path.includes("/research") || path.includes("/decision-timeline"))).toBe(false);
+});
+
+it("shows waiting and reconnecting separately from a synchronized paper session", () => {
+  const session: TradingSessionView = { state: "PREFLIGHT", marketState: "WAITING_FOR_MARKET_DATA", startedAt: null, endsAt: null,
+    maxTrades: null, entries: 0, openPositions: 0, issue: null, liveEnabled: false, marketReady: false, canRecover: false,
+    canReset: false, continuous: true, experimental: true };
+  const control = render(<TradingSessionControl session={session} stale={false} />);
+  expect(screen.getByText("WAITING FOR MARKET DATA")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start Research Session" })).toBeNull();
+  control.rerender(<TradingSessionControl session={{ ...session, state: "RUNNING", marketState: "RECONNECTING", openPositions: 1 }} stale={false} />);
+  expect(screen.getByText("RECONNECTING")).toBeTruthy();
+  expect(screen.getByText(/Position protection continues/)).toBeTruthy();
+  control.rerender(<TradingSessionControl session={{ ...session, state: "RUNNING", marketState: "RUNNING", marketReady: true }} stale={false} />);
+  expect(screen.getByText("ENTRY SESSION · RUNNING")).toBeTruthy();
 });
 
 it("pauses and resumes new entries without offering a liquidation confirmation", async () => {
@@ -414,6 +493,30 @@ function open(path: string) {
     <DashboardRoutes />
   </MemoryRouter>);
 }
+
+it("shows isolated cohort performance, product limits and the latest recorded admission on Home", async () => {
+  const at = Date.UTC(2026, 11, 31, 16);
+  const fixture = terminalFixture(at);
+  const row = { capital: "100", limitPercent: "5", limit: "5", pnl: "-5", drawdown: "5", reserve: "0", remaining: "0", lockedAt: at };
+  const cohort = {
+    id: "cohort-fixture", createdAt: at, experimentalRR: "1.0", exitSummary: "ATR-Signal",
+    scopes: { spot: row, usdm: { ...row, pnl: "0", drawdown: "0", remaining: "5", lockedAt: null },
+      combined: { ...row, capital: "200", limit: "10", remaining: "5", lockedAt: null } },
+    blockers: { spot: "Spot cohort loss limit reached.", usdm: null },
+    latestAdmissions: [{ product: "usdm", at, instrument: "binance:usdm:SOLUSDT", reason: "Fresh contract terms required." }],
+  } satisfies NonNullable<NonNullable<TerminalProjection["paperOverview"]>["cohort"]>;
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => Response.json(path.split("?")[0] === "/api/terminal" ? { ...fixture, source: "portfolio-paper",
+    paperOverview: { risk: null, equity: [], open: [], recent: [], watchlist: [], cohort } } : null)));
+  open("/");
+  await screen.findByRole("heading", { name: "Paper cohort performance and risk" });
+  expect(screen.getByText(/Experimental Paper Trading .*1\.0/)).toBeTruthy();
+  expect(screen.getByText(/Exit model .*ATR-Signal/)).toBeTruthy();
+  expect(within(screen.getByRole("row", { name: /^Combined/ })).getByText("10.00 (5%)")).toBeTruthy();
+  expect(screen.getByRole("row", { name: /Spot.*Locked/ })).toBeTruthy();
+  expect(screen.getByText(/Spot cohort loss limit reached/)).toBeTruthy();
+  expect(screen.getByText(/Fresh contract terms required/)).toBeTruthy();
+});
 
 it("uses the shared sidebar for all Binance sections without exposing legacy controls or routes", async () => {
   const { fetcher } = fixtureBackend();

@@ -1,17 +1,19 @@
 import { freemem } from "node:os";
 import { Decimal } from "decimal.js";
+import { binancePublicCooldown, observeBinancePublicLimit } from "./binance-public-cooldown.js";
 import { MARKET_INTELLIGENCE_VERSION, regimeFrameAt, type BinanceCatalogueInstrument, type BinanceCataloguePage,
   type BinanceInstrumentId, type FuturesDataDiagnostic, type IndicatorPeriods, type MarketCandles, type MarketIntelligence, type MarketTicker, type RegimeFrame, type RegimeOptions,
   type StructureOptions, type TerminalCandle, type TerminalInterval, type TerminalProduct } from "@arbix/shared-types";
 import { OrderBook, type OrderBookSnapshot } from "../orderbook/order-book.js";
 import { BinanceChartData } from "./binance-chart-data.js";
 import { FuturesPublicError, futuresDiagnostic, readFuturesPublic } from "./futures-public-data.js";
-import { marketCandleIndex } from "./candle-window.js";
+import { inspectCandleWindow, marketCandleIndex } from "./candle-window.js";
 import { classifyMarketRegime } from "./market-regime.js";
 import { summarizeMarketStructure } from "./market-structure.js";
 import { createBinanceCatalogue } from "./binance-catalogue.js";
 import { sharedQuantityGrid } from "./quantity-grid.js";
 import { priceAction, type PriceActionEvidence } from "../research/price-action.js";
+import { MarketActivity, type RankedMarketActivity } from "./market-activity.js";
 import { MARKET_DEPTH_LEVELS, MARKET_DETAIL_BUDGET, marketCandleStart, REST_BOOK_MAX_AGE_MS,
   SHARED_BOOK_MAX_AGE_MS, spreadMetrics, summarizeBook, summarizeCandles } from "./market-features.js";
 
@@ -27,6 +29,7 @@ interface Options {
   sharedTickers?: (product: TerminalProduct) => { at: number; rows: ReadonlyMap<string, MarketTicker> } | undefined;
   guardedSpotSymbol?: string;
   continuous?: boolean;
+  activityRanking?: boolean;
   openPositions?: () => readonly BinanceInstrumentId[];
   hasCapacity?: () => boolean;
 }
@@ -43,6 +46,15 @@ const maximumResponseBytes = 4 * 1024 * 1024;
 const derivativesMaxAge = 60_000;
 const decimal = /^\d{1,30}(\.\d{1,30})?$/;
 const signedDecimal = /^-?\d{1,30}(\.\d{1,30})?$/;
+
+function freshSharedBook(book: OrderBook | undefined, at: number, notBefore = 0): boolean {
+  if (!book?.isValid()) return false;
+  const observedAt = book.getLastUpdatedAt();
+  const bid = book.getBestBid();
+  const ask = book.getBestAsk();
+  return observedAt > 0 && observedAt >= notBefore && observedAt <= at && at - observedAt < SHARED_BOOK_MAX_AGE_MS &&
+    !!bid && !!ask && new Decimal(ask.price).gt(bid.price);
+}
 
 function data(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -104,6 +116,8 @@ interface ShadowMarketScope {
 }
 
 export class BinanceMarketIntelligence {
+  private readonly activity = new MarketActivity();
+  private readonly activityRanks = new Map<TerminalProduct, { at: number; rows: RankedMarketActivity[] }>();
   private readonly decisionFrames = new Map<string, { through: number; attemptedAt: number; evidence: PriceActionEvidence | null }>();
   private readonly shutdown = new AbortController();
   private readonly tickers = new Map<TerminalProduct, ReadonlyMap<string, MarketTicker>>();
@@ -219,6 +233,7 @@ export class BinanceMarketIntelligence {
         const shared = this.options.sharedTickers?.(market);
         if (shared?.rows.size && shared.at <= now && now - shared.at < tickerCooldown && (product === "all" || product === market)) {
           if (shared.at >= (this.attemptedTicker.get(market) ?? -Infinity)) {
+            if (this.options.activityRanking && shared.at !== this.attemptedTicker.get(market)) this.activity.sample(market, shared.rows, now);
             this.attemptedTicker.set(market, shared.at);
             this.tickers.set(market, shared.rows);
           }
@@ -230,6 +245,7 @@ export class BinanceMarketIntelligence {
         const next = await this.readTickers(market);
         if (next) {
           this.tickers.set(market, next);
+          if (this.options.activityRanking) this.activity.sample(market, next, Date.now());
           updated.add(market);
         }
       }
@@ -242,8 +258,26 @@ export class BinanceMarketIntelligence {
     }) };
   }
 
+  activeMarkets(product: TerminalProduct, at: number, permitted: (id: BinanceInstrumentId) => boolean) {
+    const tickers = this.tickers.get(product);
+    if (!this.options.activityRanking || !tickers) return [];
+    let cached = this.activityRanks.get(product);
+    if (!cached || at < cached.at || at - cached.at >= 10_000) {
+      cached = { at, rows: this.activity.rank(product, tickers, at, permitted, id => {
+        const fee = this.catalogue.find(id, at)?.fee;
+        return fee ? (Number(fee.buyTaker) + Number(fee.sellTaker)) * 10000 : null;
+      }) };
+      this.activityRanks.set(product, cached);
+    }
+    return cached.rows.filter(({ id }) => permitted(id));
+  }
+
+  observeActivity(id: BinanceInstrumentId, minute: MarketCandles | undefined, book: MarketIntelligence["book"], at: number) {
+    if (this.options.activityRanking) this.activity.detail(id, minute, book, at);
+  }
+
   async detail(id: string, interval: TerminalInterval, periods?: IndicatorPeriods, regimeOptions?: RegimeOptions,
-    structureSettings?: StructureOptions, positionSignal?: AbortSignal): Promise<MarketIntelligence | null> {
+    structureSettings?: StructureOptions, positionSignal?: AbortSignal, patternSample = false): Promise<MarketIntelligence | null> {
     const row = this.catalogue.find(id);
     if (!row) return null;
     const open = this.options.openPositions?.() ?? [];
@@ -258,7 +292,6 @@ export class BinanceMarketIntelligence {
       return this.withAnalysis(demo, now, regimeOptions, higher, structureSettings);
     }
     const previous = this.charts.peek(row.symbol, interval, row.product);
-    const sharedBefore = this.options.sharedBook?.(row);
     let newDepth: Depth | undefined;
     if (positionSignal) {
       // Executable depth stays with position protection. This refresh only supplies closed-candle continuation evidence.
@@ -267,15 +300,29 @@ export class BinanceMarketIntelligence {
         await this.charts.get(row.symbol, interval, Date.now(), positionSignal, row.product, false);
       }, this.options.publicReads === true && !positionSignal.aborted && !this.shutdown.signal.aborted && this.hasCapacity());
     } else if (row.tradingStatus === "TRADING") await this.run(`detail:${id}:${interval}`, async () => {
-      if (now < this.detailsAllowedAt) return;
-      this.detailsAllowedAt = now + 1_000;
-      const stored = this.depth.get(row.id);
-      if (!sharedBefore && marketDepthSelection(open, row.id).has(row.id) &&
-          (!stored || now - stored.observedAt >= REST_BOOK_MAX_AGE_MS)) {
-        const depth = await this.readDepth(row, now);
-        this.storeDepth(row.id, depth);
-        newDepth = depth;
+      // The two serial shadow symbols need distinct confirmation books inside the 15 s signal window.
+      // Rate-limit each by its own last request so that the first product cannot starve the second.
+      if (patternSample) {
+        if (now - (this.depth.get(row.id)?.observedAt ?? -Infinity) < 4_000) return;
+      } else {
+        if (now < this.detailsAllowedAt) return;
+        this.detailsAllowedAt = now + 1_000;
       }
+      const loadDepth = async () => {
+        const at = Date.now();
+        const shared = this.options.sharedBook?.(row);
+        const stored = this.depth.get(row.id);
+        // Position monitoring keeps its own feed and recovery. Research may sample an idle book after warming its candles.
+        const researchBook = this.options.continuous && !openPosition;
+        const close = researchBook && interval === "15m" ? marketCandleStart(at, "1m") : 0;
+        const reuseShared = researchBook ? freshSharedBook(shared, at, close) : !!shared;
+        if (!reuseShared && marketDepthSelection(open, row.id).has(row.id) &&
+            (patternSample || !stored || stored.observedAt < close || at - stored.observedAt >= REST_BOOK_MAX_AGE_MS)) {
+          newDepth = await this.readDepth(row, at);
+          this.storeDepth(row.id, newDepth);
+        }
+      };
+      if (!this.options.continuous) await loadDepth();
       if (this.canRead()) {
         const signal = this.options.publicReadSignal?.() ?? this.shutdown.signal;
         await this.charts.get(row.symbol, interval, Date.now(), signal, row.product, false);
@@ -284,17 +331,22 @@ export class BinanceMarketIntelligence {
         }
         if (this.canRead()) await this.refreshDerivatives(row, Date.now());
       }
+      if (this.options.continuous && this.canRead()) await loadDepth();
     });
     const asOf = Date.now();
     const candles = this.charts.peek(row.symbol, interval, row.product);
-    const shared = this.options.sharedBook?.(row);
     const cachedDepth = this.depth.get(row.id);
-    const snapshot = shared?.getSnapshot(MARKET_DEPTH_LEVELS) ?? cachedDepth?.snapshot ?? null;
+    const sharedBook = this.options.sharedBook?.(row);
+    const close = interval === "15m" ? marketCandleStart(asOf, "1m") : 0;
+    const restPreferred = this.options.continuous && !openPosition && cachedDepth?.snapshot &&
+      (!freshSharedBook(sharedBook, asOf) || cachedDepth.observedAt >= close && !freshSharedBook(sharedBook, asOf, close));
+    const shared = restPreferred ? undefined : sharedBook;
+    const snapshot = shared ? shared.getSnapshot(MARKET_DEPTH_LEVELS) : cachedDepth?.snapshot ?? null;
     // The exchange lot minimum can be below the notional minimum for a screened contract.
     const sample = row.capital ? row.capital.state === "compatible" ? row.capital.quantity : null :
       row.product === "spot" && (this.options.continuous || row.symbol === this.options.guardedSpotSymbol) ? executableSample(row, snapshot, "12") :
         quantity ?? executableSample(row, snapshot);
-    const book = shared ? summarizeBook(snapshot, shared.getLastUpdatedAt() || asOf, asOf,
+    const book = shared ? summarizeBook(snapshot, shared.getLastUpdatedAt() || null, asOf,
       "live", sample, SHARED_BOOK_MAX_AGE_MS)
       : summarizeBook(cachedDepth?.snapshot ?? null, cachedDepth?.observedAt ?? null, asOf,
         newDepth ? "live" : cachedDepth ? "cached" : "unavailable", sample);
@@ -324,25 +376,42 @@ export class BinanceMarketIntelligence {
       series, ...(priceLevels.length && { priceLevels }) }, asOf, regimeOptions, higher, structureSettings);
   }
 
-  async strategyContext(id: BinanceInstrumentId, primary: TerminalInterval, signal?: AbortSignal):
+  async strategyContext(id: BinanceInstrumentId, primary: TerminalInterval, signal?: AbortSignal, preferMinute = false, experimentalFrames = false):
     Promise<{ frames: PriceActionEvidence[]; minute?: MarketCandles }> {
     const row = this.catalogue.find(id);
     if (!row || !signal || !this.canRead()) return { frames: [] };
     const intervals = (["1d", "4h", "1h", "15m", "1m", "5m"] as const).filter((interval) => interval !== primary);
     const now = Date.now();
-    const needsClose = intervals.find((interval) => {
+    const due = intervals.filter((interval) => {
       const stored = this.decisionFrames.get(`${id}/${interval}`);
       return !stored || (!stored.evidence || stored.through !== marketCandleStart(now, interval)) && now - stored.attemptedAt >= 30_000;
     });
+    const minuteAt = this.decisionFrames.get(`${id}/1m`)?.attemptedAt ?? -Infinity;
+    const other = due.find((interval) => interval !== "1m");
+    const otherAt = Math.max(...intervals.filter((interval) => interval !== "1m")
+      .map((interval) => this.decisionFrames.get(`${id}/${interval}`)?.attemptedAt ?? -Infinity));
+    const warmMinute = primary === "15m" && (experimentalFrames || !this.options.openPositions?.().includes(id));
+    const minute = warmMinute ? this.charts.peek(row.symbol, "1m", row.product) : undefined;
+    // Warm the raw 1m window first for 15m research. Alternate with the other contexts on subsequent visits.
+    const needsMinute = warmMinute && !(minute && inspectCandleWindow(minute.candles, "1m", now, minute.observedAt).freshness === "fresh") &&
+      now - minuteAt >= 5_000;
+    const needsClose = experimentalFrames && other ? other : needsMinute && (!other || minuteAt <= otherAt || preferMinute && now - minuteAt >= 60_000) ? "1m" : other ?? due[0];
+    // Experimental paper needs current short bars even when the higher frame is already warm.
+    // Reuse get() deduplication, the public cooldown and the same bounded cache.
+    if (experimentalFrames && !signal.aborted && this.hasCapacity()) {
+      if (needsClose !== "1m" && needsMinute) await this.charts.get(row.symbol, "1m", Date.now(), signal, row.product, false);
+      if (needsClose !== "5m" && !signal.aborted && this.canRead()) await this.charts.get(row.symbol, "5m", Date.now(), signal, row.product, false);
+    }
     if (needsClose) {
-      const result = await this.charts.get(row.symbol, needsClose, now, signal, row.product, false);
-      if (!signal.aborted) {
+      await this.run(`context:${id}:${needsClose}`, async () => {
+        const result = await this.charts.get(row.symbol, needsClose, now, signal, row.product, false);
+        if (signal.aborted) return;
         const key = `${id}/${needsClose}`;
         this.decisionFrames.delete(key);
         this.decisionFrames.set(key, { through: marketCandleStart(now, needsClose), attemptedAt: now, evidence: result ?
           priceAction(id, summarizeCandles(result.candles, needsClose, Date.now(), result.observedAt, "cached"), Date.now()) : null });
         if (this.decisionFrames.size > strategyContextLimit) this.decisionFrames.delete(this.decisionFrames.keys().next().value!);
-      }
+      });
     }
     const frames = intervals.flatMap((interval) => {
       const stored = this.decisionFrames.get(`${id}/${interval}`);
@@ -355,6 +424,33 @@ export class BinanceMarketIntelligence {
     const row = this.catalogue.find(id);
     const minute = row && this.charts.peek(row.symbol, "1m", row.product);
     return minute && summarizeCandles(minute.candles, "1m", at, minute.observedAt, "cached");
+  }
+
+  cachedFive(id: BinanceInstrumentId, at: number) {
+    const row = this.catalogue.find(id);
+    const series = row && this.charts.peek(row.symbol, "5m", row.product);
+    return series && summarizeCandles(series.candles, "5m", at, series.observedAt, "cached");
+  }
+
+  cachedPatternSeries(id: BinanceInstrumentId, at: number) {
+    const row = this.catalogue.find(id);
+    if (!row) return [];
+    return (["1m", "5m", "15m", "1h", "4h", "1d"] as const).flatMap((interval) => {
+      const series = this.charts.peek(row.symbol, interval, row.product);
+      return series ? [summarizeCandles(series.candles, interval, at, series.observedAt, "cached")] : [];
+    });
+  }
+
+  async samplePatternShadow(id: BinanceInstrumentId, signal: AbortSignal) {
+    if (!this.canRead() || signal.aborted) return null;
+    const context = await this.strategyContext(id, "15m", signal, true);
+    const detail = await this.detail(id, "15m", undefined, undefined, undefined, undefined, true);
+    const at = Date.now();
+    const depth = this.depth.get(id);
+    if (signal.aborted || !detail || !depth?.snapshot || depth.observedAt > at || at - depth.observedAt >= REST_BOOK_MAX_AGE_MS) return null;
+    const { bids, asks, updateId } = depth.snapshot;
+    return { at, detail, contexts: context.frames, series: this.cachedPatternSeries(id, at),
+      depth: { bids: bids.slice(0, 5), asks: asks.slice(0, 5), updateId, observedAt: depth.observedAt } };
   }
 
   private withAnalysis(result: MarketIntelligence, now: number, options?: RegimeOptions, higher?: MarketCandles,
@@ -389,9 +485,12 @@ export class BinanceMarketIntelligence {
       signal = AbortSignal.any([signal, session]);
     }
     try {
+      const product = new URL(url).pathname.startsWith("/fapi/") ? "usdm" : "spot";
+      if (binancePublicCooldown(this.request, product)) return undefined;
       const response = await this.request(url, { redirect: "error",
         signal: AbortSignal.any([this.shutdown.signal, signal, AbortSignal.timeout(3_500)]) });
       if (!response.ok) {
+        observeBinancePublicLimit(this.request, product, response);
         await response.body?.cancel();
         return undefined;
       }

@@ -37,6 +37,7 @@ export function buildApiApp(
   resources?: ReturnType<typeof paperHostGate>["snapshot"],
   admissionJournal?: ReturnType<typeof paperAdmissionJournal>["recent"],
   decisionTimeline?: ReturnType<typeof paperDecisionTimeline>["page"],
+  latestAdmissions?: ReturnType<typeof paperAdmissionJournal>["latest"],
 ): FastifyInstance {
   const app = Fastify({
     logger: false,
@@ -116,7 +117,8 @@ export function buildApiApp(
     if (periods === null) return reply.code(400).send({ error: "Invalid indicator periods." });
     const selected = chart && (paper || spot) ? await (paper ?? spot)!.chart(chart, frame, periods) : undefined;
     const now = Date.now();
-    const capitalSymbol = observation ?? (chart?.startsWith("usdm-") ? chart.slice(5) : undefined);
+    const capitalSymbol = product === "usdm" ? observation ?? (chart?.startsWith("usdm-") ? chart.slice(5)
+      : paper?.futures?.sessionInstruments(now)[0]?.split(":")[2]) : undefined;
     const capital = product === "usdm" && capitalSymbol ? scopedCapital(catalogue.find(`binance:usdm:${capitalSymbol}`, now)) : undefined;
     const paperProjection = paper ? paper.projection(now, page, product, timeZone) :
       spot?.projection(now, product === "usdm" ? undefined : page, timeZone);
@@ -125,6 +127,9 @@ export function buildApiApp(
         ...(paperProjection.positions && { positions: { ...paperProjection.positions,
           rows: paperProjection.positions.rows.map((row) => research.positionGuidance(row, now)) } }),
         ...(paperProjection.paperOverview && { paperOverview: { ...paperProjection.paperOverview,
+          ...(paperProjection.paperOverview.cohort && page === undefined && chart === undefined && { cohort: {
+            ...paperProjection.paperOverview.cohort, latestAdmissions: latestAdmissions?.(),
+          } }),
           open: paperProjection.paperOverview.open.map((row) => research.positionGuidance(row, now)) } }) }
       : terminalFixture(now, page, isShadowChart ? undefined : chart, frame, periods, product);
     return reply.header("Cache-Control", "no-store").send({ ...projection,
@@ -268,6 +273,19 @@ export function buildApiApp(
           tradingSession.drain(); break;
         case "emergency-stop": await tradingSession.halt(true, "Operator emergency stop."); break;
         case "monitor": tradingSession.resumeMonitoring(); break;
+        case "analyze-residuals": {
+          const body = request.body as { confirmResidualAnalysis?: unknown } | null;
+          if (body?.confirmResidualAnalysis !== true) throw new Error("Confirm analysis only with residual exposure retained.");
+          tradingSession.startResidualAnalysis();
+          break;
+        }
+        case "stop-residual-analysis": tradingSession.stopResidualAnalysis(); break;
+        case "quarantine-residuals": {
+          const body = request.body as { confirmResidualQuarantine?: unknown } | null;
+          if (body?.confirmResidualQuarantine !== true) throw new Error("Explicitly authorize retained residuals and unrelated Spot paper entries.");
+          tradingSession.startResidualQuarantine();
+          break;
+        }
         case "recover":
           if (!confirmedPaperExit(request.body)) throw new Error("Confirm reduce-only settlement to reconcile and drain.");
           tradingSession.recover(); break;
@@ -303,6 +321,8 @@ export function buildApiApp(
         case "cancel": research.cancel(); break;
         case "shadow-start": research.startShadow(request.body); break;
         case "shadow-stop": await research.stopShadow(); break;
+        case "pattern-shadow-start": research.startPatternShadow(request.body); break;
+        case "pattern-shadow-stop": await research.stopPatternShadow(); break;
         default: return reply.code(404).send({ error: "Unknown research action." });
       }
       return reply.header("Cache-Control", "no-store").send(research.snapshot());

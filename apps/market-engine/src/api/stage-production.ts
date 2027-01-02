@@ -92,6 +92,7 @@ function compile(path: string) {
 writeFileSync(shipping("package.json"), JSON.stringify({ name: "arbix-production", version, type: "module", private: true }));
 // Ship only the running server's dependency graph. Native order contracts are fixture entry points.
 compile(join(root, "apps/market-engine/src/api/server.ts"));
+compile(join(root, "apps/market-engine/src/persistence/recover-writer-lock-cli.ts"));
 for (const [name, source] of workspace) {
   if (!sources.has(join(root, source))) continue;
   const directory = shipping(`node_modules/${name}`);
@@ -101,6 +102,7 @@ for (const [name, source] of workspace) {
 }
 cpSync(join(root, "scripts", "Start-ArbixProduction.ps1"), shipping("Start-Arbix.ps1"));
 cpSync(join(root, "scripts", "production-bootstrap.mjs"), shipping("production.mjs"));
+cpSync(join(root, "scripts", "production-writer-recovery.ps1"), shipping("production-writer-recovery.ps1"));
 cpSync(join(dashboard, "index.html"), shipping("dashboard/index.html"));
 cpSync(join(dashboard, "assets"), shipping("dashboard/assets"), { recursive: true });
 mkdirSync(shipping("docs"));

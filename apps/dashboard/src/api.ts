@@ -22,8 +22,9 @@ import { MARKET_STRUCTURE_VERSION, STRUCTURE_DIRECTIONS, STRUCTURE_STATUSES, STR
   type StructureSettings, type StructureSwing, type UnconfirmedLiquiditySweep } from "../../../packages/shared-types/src/market-structure";
 import { DEFAULT_SMC_ZONE_SETTINGS, SMC_RANGE_LOCATIONS, SMC_ZONE_LIMITS, SMC_ZONE_STATUSES, type SmcZone,
   type SmcZoneSettings, type SmcZones } from "../../../packages/shared-types/src/smc-zones";
-import { GLOBAL_NEWS_CATEGORIES, RESEARCH_STRATEGIES, TRADING_DECISION_KINDS, type ResearchHomeSummary, type ResearchMetrics, type ResearchNewsEvent, type ResearchRun,
-  type ResearchSignal, type ResearchWorkspaceView, type ShadowPosition, type ShadowResearchView, type TradingDecisionPage, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
+import { GLOBAL_NEWS_CATEGORIES, RESEARCH_SCANNER_REASON_LIMIT, RESEARCH_STRATEGIES, TRADING_DECISION_KINDS, type ResearchHomeSummary,
+  type ResearchMetrics, type ResearchNewsEvent, type ResearchRun, type ResearchScannerProgress, type ResearchSignal,
+  type ResearchWorkspaceView, type ShadowPosition, type ShadowResearchView, type TradingDecisionPage, type ValidationMetrics } from "../../../packages/shared-types/src/strategy-research";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "/api").replace(/\/+$/, "");
 
@@ -631,12 +632,28 @@ function decodeResearch(value: unknown): ResearchWorkspaceView {
     run: allowNull(row.run, decodeResearchRun, "replay run"), comparisons: researchList(row.comparisons, 12).map(decodeResearchRun),
     ...(row.validation !== undefined && { validation: decodeValidation(row.validation) }),
     ...(row.shadow !== undefined && { shadow: decodeShadow(row.shadow) }),
+    ...(row.patternShadow !== undefined && { patternShadow: decodePatternShadow(row.patternShadow) }),
     datasets: researchList(row.datasets, 12).map((item) => {
       const data = requireRecord(item, "replay dataset");
       return { id: requireNonEmptyString(data.id, "dataset ID"), instrumentId: researchInstrument(data.instrumentId),
         interval: requireOneOf(data.interval, TERMINAL_INTERVALS, "dataset interval"), bars: requireCount(data.bars, "bars"),
         source: requireOneOf(data.source, ["recorded", "fixture"] as const, "dataset provenance"),
         trainPercent: requireCount(data.trainPercent, "predeclared training percentage") };
+    }) };
+}
+
+function decodePatternShadow(value: unknown): NonNullable<ResearchWorkspaceView["patternShadow"]> {
+  const row = requireRecord(value, "pattern shadow");
+  return { state: requireOneOf(row.state, ["stopped", "running", "failed"] as const, "pattern shadow state"),
+    id: allowNull(row.id, requireNonEmptyString, "pattern shadow identity"), observations: requireCount(row.observations, "observations"),
+    issue: allowNull(row.issue, requireString, "pattern shadow status"), sides: researchList(row.sides, 3).map((item) => {
+      const side = requireRecord(item, "pattern shadow side");
+      return { side: requireOneOf(side.side, ["BUY", "LONG", "SHORT"] as const, "pattern shadow direction"),
+        baseline: requireCount(side.baseline, "baseline candidates"), assisted: requireCount(side.assisted, "assisted candidates"),
+        withSupport: requireCount(side.withSupport, "supported candidates"), baselineCloses: requireCount(side.baselineCloses, "baseline closes"),
+        assistedCloses: requireCount(side.assistedCloses, "assisted closes"),
+        baselineExpectancy: allowNull(side.baselineExpectancy, requireNumericString, "baseline net expectancy"),
+        assistedExpectancy: allowNull(side.assistedExpectancy, requireNumericString, "assisted net expectancy") };
     }) };
 }
 
@@ -694,6 +711,30 @@ function decodeShadow(value: unknown): ShadowResearchView {
   };
 }
 
+function decodeResearchScanner(value: unknown): ResearchScannerProgress {
+  const row = requireRecord(value, "research scanner");
+  const pass = allowNull(row.pass, requireRecord, "catalogue pass");
+  const timestamp = (key: string) => allowNull(row[key], requireTimestamp, key);
+  return { pass: pass && { screened: requireCount(pass.screened, "screened instruments"), eligible: requireCount(pass.eligible, "eligible instruments") },
+    cycleStartedAt: timestamp("cycleStartedAt"), lastCycleAt: timestamp("lastCycleAt"),
+    lastErrorAt: timestamp("lastErrorAt"), lastAnalysisAt: timestamp("lastAnalysisAt"),
+    unavailableDetails: requireCount(row.unavailableDetails, "unavailable detailed observations"),
+    strategies: researchList(row.strategies, RESEARCH_STRATEGIES.length).map((item) => {
+      const strategy = requireRecord(item, "scanner strategy");
+      const latest = allowNull(strategy.latest, requireRecord, "latest strategy decision");
+      return { id: requireOneOf(strategy.id, RESEARCH_STRATEGIES, "strategy"),
+        evaluated: requireCount(strategy.evaluated, "evaluations"), conditional: requireCount(strategy.conditional, "conditional setups"),
+        latest: latest && { instrumentId: researchInstrument(latest.instrumentId),
+          interval: requireOneOf(latest.interval, TERMINAL_INTERVALS, "decision timeframe"), at: requireTimestamp(latest.at, "decision time"),
+          decision: requireOneOf(latest.decision, ["conditional", "abstain"] as const, "decision"), reason: requireString(latest.reason, "decision reason") } };
+    }),
+    abstentions: researchList(row.abstentions, RESEARCH_SCANNER_REASON_LIMIT).map((item) => {
+      const reason = requireRecord(item, "scanner abstention");
+      return { reason: requireString(reason.reason, "abstention reason"), count: requireCount(reason.count, "abstentions") };
+    }),
+    otherAbstentions: requireCount(row.otherAbstentions, "other abstentions") };
+}
+
 function decodeResearchHome(value: unknown): ResearchHomeSummary {
   const row = requireRecord(value, "research summary");
   return { signals: researchList(row.signals, 6).map(decodeResearchSignal), news: researchList(row.news, 3).map(decodeNewsEvent),
@@ -702,14 +743,14 @@ function decodeResearchHome(value: unknown): ResearchHomeSummary {
       return { strategyId: requireOneOf(result.strategyId, RESEARCH_STRATEGIES, "strategy"),
         source: requireOneOf(result.source, ["recorded", "fixture"] as const, "provenance"),
         trades: requireCount(result.trades, "trades"), netPnl: requireNumericString(result.netPnl, "net performance") };
-    }) };
+    }), ...(row.scanner !== undefined && { scanner: decodeResearchScanner(row.scanner) }) };
 }
 
 export function loadResearchWorkspace(signal: AbortSignal) {
   return getApiJson("/terminal/research", decodeResearch, signal);
 }
 
-export function requestResearch(action: "catalogue" | "screen" | "news" | "replay" | "cancel" | "shadow-start" | "shadow-stop",
+export function requestResearch(action: "catalogue" | "screen" | "news" | "replay" | "cancel" | "shadow-start" | "shadow-stop" | "pattern-shadow-start" | "pattern-shadow-stop",
   signal: AbortSignal, input: unknown = {}) {
   return getApiJson(`/terminal/research/${action}`, decodeResearch, signal, (url, init) =>
     fetch(url, { ...init, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
@@ -868,6 +909,8 @@ function decodeTradingSession(value: unknown): TradingSessionView {
     ...(settled && { settled: { completed: requireCount(settled.completed, "session closes"), wins: requireCount(settled.wins, "session wins"),
       losses: requireCount(settled.losses, "session losses"), net: requireNumericString(settled.net, "session settled net") } }),
     entries: requireCount(session.entries, "filled entries"), openPositions: requireCount(session.openPositions, "open positions"),
+    ...(session.marketState !== undefined && { marketState: requireOneOf(session.marketState,
+      ["WAITING_FOR_MARKET_DATA", "RECONNECTING", "RUNNING"] as const, "session market state") }),
     ...(session.entriesPaused !== undefined && { entriesPaused: requireBoolean(session.entriesPaused, "entry pause") }),
     startedAt: allowNull(session.startedAt, requireTimestamp, "session start"), endsAt: allowNull(session.endsAt, requireTimestamp, "session deadline"),
     ...(session.entryCutoffAt !== undefined && { entryCutoffAt: requireTimestamp(session.entryCutoffAt, "entry cutoff") }),
@@ -876,6 +919,10 @@ function decodeTradingSession(value: unknown): TradingSessionView {
     liveEnabled: false,
     marketReady: requireBoolean(session.marketReady, "market readiness"), canRecover: requireBoolean(session.canRecover, "can recover"),
     ...(session.canResumeMonitoring !== undefined && { canResumeMonitoring: requireBoolean(session.canResumeMonitoring, "can resume monitoring") }),
+    ...(session.canStartResidualAnalysis !== undefined && { canStartResidualAnalysis: requireBoolean(session.canStartResidualAnalysis, "can start residual analysis") }),
+    ...(session.residualAnalysis !== undefined && { residualAnalysis: requireBoolean(session.residualAnalysis, "residual analysis") }),
+    ...(session.canAuthorizeResidualQuarantine !== undefined && { canAuthorizeResidualQuarantine: requireBoolean(session.canAuthorizeResidualQuarantine, "can authorize residual quarantine") }),
+    ...(session.quarantinedPositions !== undefined && { quarantinedPositions: requireCount(session.quarantinedPositions, "quarantined positions") }),
     canReset: requireBoolean(session.canReset, "can reset"),
     ...(limits && { limits: { maxMinutes: allowNull(limits.maxMinutes, requireCount, "maximum minutes"),
       maxEntries: allowNull(limits.maxEntries, requireCount, "maximum entries") } }),
@@ -978,7 +1025,35 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
   const overview = (value: unknown): TerminalPaperOverview => {
     const row = requireRecord(value, "paper portfolio overview");
     const risk = allowNull(row.risk, requireRecord, "combined risk");
+    const readCohort = (input: unknown): NonNullable<TerminalPaperOverview["cohort"]> => {
+      const cohort = requireRecord(input, "paper cohort");
+      const scopes = requireRecord(cohort.scopes, "paper cohort risk scopes");
+      const blockers = requireRecord(cohort.blockers, "paper cohort blockers");
+      const readScope = (input: unknown) => {
+        const scope = requireRecord(input, "paper cohort risk scope");
+        return { capital: requirePositiveNumericString(scope.capital, "starting capital"),
+          limitPercent: requirePositiveNumericString(scope.limitPercent, "loss limit percent"),
+          limit: requirePositiveNumericString(scope.limit, "loss limit"), pnl: allowNull(scope.pnl, requireNumericString, "cohort net P&L"),
+          drawdown: allowNull(scope.drawdown, requireNonNegativeNumericString, "cohort drawdown"),
+          reserve: allowNull(scope.reserve, requireNonNegativeNumericString, "open risk reserve"),
+          remaining: allowNull(scope.remaining, requireNonNegativeNumericString, "risk headroom"),
+          lockedAt: allowNull(scope.lockedAt, requireTimestamp, "cohort loss lock time") };
+      };
+      return { id: requireNonEmptyString(cohort.id, "paper cohort identity"),
+        ...(cohort.exitSummary !== undefined && { exitSummary: requireNonEmptyString(cohort.exitSummary, "experimental exit model") }),
+        ...(cohort.experimentalRR !== undefined && { experimentalRR: requireOneOf(cohort.experimentalRR, ["0.75", "1.0", "1.25"] as const, "experimental reward/risk") }), createdAt: requireTimestamp(cohort.createdAt, "cohort start"),
+        scopes: { spot: readScope(scopes.spot), usdm: readScope(scopes.usdm), combined: readScope(scopes.combined) },
+        blockers: { spot: allowNull(blockers.spot, requireNonEmptyString, "Spot admission blocker"),
+          usdm: allowNull(blockers.usdm, requireNonEmptyString, "Futures admission blocker") },
+        ...(cohort.latestAdmissions !== undefined && { latestAdmissions: list(cohort.latestAdmissions, 2).map((input) => {
+          const admission = requireRecord(input, "paper admission");
+          return { product: requireOneOf(admission.product, ["spot", "usdm"] as const, "paper admission product"),
+            at: requireTimestamp(admission.at, "paper admission time"), instrument: requireNonEmptyString(admission.instrument, "paper admission instrument"),
+            reason: requireNonEmptyString(admission.reason, "paper admission reason") };
+        }) }) };
+    };
     return { equity: equity(row.equity), open: list(row.open, 24).map(readPosition),
+    ...(row.cohort !== undefined && { cohort: readCohort(row.cohort) }),
     ...(row.capitalContributions !== undefined && { capitalContributions: list(row.capitalContributions, 2).map((input) => {
       const receipt = requireRecord(input, "simulated capital contribution");
       return { product: requireOneOf(receipt.product, ["spot", "usdm"] as const, "capital product"),
@@ -1062,6 +1137,7 @@ function decodeTerminalProjection(value: unknown): TerminalProjection {
       readOnly: requireBoolean(control.readOnly, "read-only preview"), automation: requireBoolean(control.automation, "automation"),
       latched: requireBoolean(control.latched, "latch"), canStart: requireBoolean(control.canStart, "start"),
       canRecover: requireBoolean(control.canRecover, "recovery"), canReset: requireBoolean(control.canReset, "reset"),
+      ...(control.quarantinedPositions !== undefined && { quarantinedPositions: requireCount(control.quarantinedPositions, "quarantined positions") }),
       issue: allowNull(control.issue, requireString, "control issue"), openPositions: requireCount(control.openPositions, "open positions") };
   };
   const source = requireOneOf(snapshot.source, ["fixture", "spot-paper", "portfolio-paper"] as const, "terminal source");
@@ -1286,6 +1362,7 @@ export async function loadTradingDecisions(filters: URLSearchParams, signal: Abo
         const item = requireRecord(value, "strategy settlement");
         return { product: requireOneOf(item.product, ["spot", "usdm"] as const, "product"),
           strategy: allowNull(item.strategy, requireString, "strategy"), sampleSize: requireCount(item.sampleSize, "closed trades"),
+          ...(item.variant !== undefined && { variant: requireNonEmptyString(item.variant, "variant"), wins: requireCount(item.wins, "wins"), losses: requireCount(item.losses, "losses") }),
           net: requireNumericString(item.net, "net P&L"), expectancy: requireNumericString(item.expectancy, "expectancy"),
           drawdown: requireNumericString(item.drawdown, "settled drawdown") };
       }) } }),
@@ -1314,8 +1391,10 @@ export async function postSpotPaperControl(action: "start" | "stop" | "emergency
   window.dispatchEvent(new Event(paperControlChanged));
 }
 
-export async function postTradingSession(action: "start" | "pause-entries" | "resume-entries" | "stop" | "emergency-stop" | "monitor" | "recover" | "reset",
-  options?: { durationMinutes?: number; maxTrades?: number; managementMinutes?: number; confirmExit?: true }): Promise<TradingSessionView> {
+export async function postTradingSession(action: "start" | "pause-entries" | "resume-entries" | "stop" | "emergency-stop" | "monitor" | "recover" | "reset" |
+  "analyze-residuals" | "stop-residual-analysis" | "quarantine-residuals",
+  options?: { durationMinutes?: number; maxTrades?: number; managementMinutes?: number; confirmExit?: true;
+    confirmResidualAnalysis?: true; confirmResidualQuarantine?: true }): Promise<TradingSessionView> {
   const response = await fetch(`${API_BASE}/terminal/session/${action}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options ?? {}),
   });

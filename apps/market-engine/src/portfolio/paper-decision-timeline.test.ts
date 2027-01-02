@@ -24,6 +24,14 @@ function fixture() {
   return { spot, futures, journal, timeline };
 }
 
+it("keeps distinct experimental interval admissions at a shared confirmation and deduplicates retries", () => {
+  const { journal, futures } = fixture();
+  for (const signalId of ["a/1m", "a/3m", "a/1m"]) journal.record({ product:"spot", signalId,
+    instrument:"binance:spot:ETHUSDT", strategy:"research:breakout@1", confirmation:first, at:first+1,
+    reason:"drift", detail:()=>({}) });
+  expect(paperAdmissionJournal(futures).recent().map(r=>r.signalId)).toEqual(["a/3m","a/1m"]);
+});
+
 it("combines recorded decisions, exact admission reasons and preserved fills with independent filters", async () => {
   const { spot, futures, timeline, journal } = fixture();
   const instrument = "binance:spot:PUMPUSDT";
@@ -65,6 +73,17 @@ it("bounds captured timeline rows and paginates equal observation times without 
   expect(timeline.page({ before: page.next! }).rows.every((row) => !page.rows.some(({ key }) => key === row.key))).toBe(true);
 });
 
+it("retains deduplicated pre-admission outcomes separately from routine observations", () => {
+  const { futures, timeline } = fixture();
+  const outcome = { kind: "pre-admission" as const, at: first - 1, instrument: "binance:usdm:HOMEUSDT", timeframe: "15m" as const,
+    summary: "Futures SHORT expired before executor selection.", detail: { side: "SHORT", outcome: "expired" } };
+  timeline.record([outcome, outcome]);
+  timeline.record(Array.from({ length: 1026 }, (_, index) => ({ kind: "screen" as const, at: first,
+    summary: `Screen ${index}`, detail: null, repeatKey: index })));
+  expect(futures.connection.prepare("SELECT count(*) FROM paper_decision_timeline").pluck().get()).toBe(1025);
+  expect(timeline.page({ instrument: "HOMEUSDT" }).rows).toMatchObject([{ kind: "pre-admission", detail: outcome.detail }]);
+});
+
 it("persists unique session IDs at equal timestamps and reports each position once from settled fills", () => {
   const { spot, futures } = fixture();
   const one = "9db5b4b5-3e5f-4138-af55-ae1567590ee1";
@@ -92,6 +111,12 @@ it("persists unique session IDs at equal timestamps and reports each position on
   }
   const reopened = paperDecisionTimeline(futures, spot, futures, () => null);
   expect(reopened.page({ session: one }).rows).toMatchObject([{ sessionId: one, kind: "session" }]);
+  const comparison = paperDecisionTimeline(futures, spot, futures, () => null, () => null, "1.0");
+  expect(comparison.page({ session: two }).settlements?.rows).toMatchObject([
+    { variant: "Liquidity sweep BUY RR 1.0", sampleSize: 3, wins: 1, losses: 2, net: "0.2" }
+  ]);
+  const variant = paperDecisionTimeline(futures,spot,futures,()=>null,()=>null,"1.0","asitt");
+  expect(variant.page({session:two}).settlements?.rows).toMatchObject([{variant:"Liquidity sweep BUY RR 1.0 / ATR-Signal",sampleSize:3,net:"0.2"}]);
   const result = reopened.page({ session: two });
   expect(result.sessionIdentities?.map(({ id }) => id)).toEqual([two, one]);
   expect(result.rows.filter(({ kind }) => kind === "exit").map(({ exitCategory }) => exitCategory))

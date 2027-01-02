@@ -18,7 +18,8 @@ export interface PositionStructureReview {
 }
 
 export type ProfitDecisionSession = { decisionSession?: number | null; decisionSessionId?: string | null };
-export type ProfitDecision = ProfitDecisionSession & { at: number; kind: "structure" | "partial" | "breakeven" | "trailing"; detail: object };
+export type ProfitDecision = ProfitDecisionSession & { at: number; kind: "structure" | "partial" | "breakeven" | "trailing" |
+  "residual-review" | "residual-quarantine"; detail: object };
 
 export const partialProfitReason = "partial take-profit";
 export const structuralExitReason = "multi-timeframe structure invalidated";

@@ -35,17 +35,45 @@ export function priceAction(id: BinanceInstrumentId, series: MarketCandles, at: 
     breakout?.confirmedAt === last.closeTime + 1 ? `${breakout.direction} ${breakout.kind === "CHOCH" ? "reversal" : "continuation"}` : "no confirmed pattern";
   const zones = (structure.zones?.zones ?? []).filter((zone) => zone.status === "active" && zone.confirmedAt <= at);
   return { interval: series.interval, confirmedAt: last.closeTime + 1, direction: structure.direction,
+    swings: { highs: events.filter((event) => event.kind === "SWING_HIGH").slice(-6).map(({ price }) => price),
+      lows: events.filter((event) => event.kind === "SWING_LOW").slice(-6).map(({ price }) => price) },
     support: lows.at(-1)?.price ?? Decimal.min(...bars.slice(0, -1).map((bar) => bar.low)).toFixed(),
     resistance: highs.at(-1)?.price ?? Decimal.max(...bars.slice(0, -1).map((bar) => bar.high)).toFixed(),
     supportLine: trendline(lows), resistanceLine: trendline(highs), pattern, breakout,
     previousDay: series.interval === "1d" ? last : null,
+    targetZones: zones,
     zones: ["fair-value-gap", "order-block", "liquidity"].flatMap((kind) => {
       const zone = zones.find((candidate) => candidate.kind === kind);
       return zone ? [zone] : [];
     }) };
 }
 
-export type PriceActionEvidence = NonNullable<ReturnType<typeof priceAction>>;
+type ComputedPriceAction = NonNullable<ReturnType<typeof priceAction>>;
+export type PriceActionEvidence = Omit<ComputedPriceAction, "swings" | "targetZones"> & Partial<Pick<ComputedPriceAction, "swings" | "targetZones">>;
+
+/** Derive the last fully closed UTC-aligned 3m structures from the existing minute cache. */
+export function threeMinuteSwings(series: MarketCandles | undefined, at: number) {
+  const minute = 60_000, interval = 3 * minute;
+  if (!series || series.interval !== "1m" || series.source === "demo" || series.source === "unavailable" ||
+      series.observedAt === null || series.observedAt > at) return null;
+  const end = Math.floor(at / interval) * interval;
+  const minutes = series.candles.filter((bar) => bar.closeTime < end && bar.closeTime < series.observedAt!).slice(-90);
+  const groups: { high: Decimal; low: Decimal }[] = [];
+  for (let last = minutes.length - 1, expected = end - minute; last >= 2; last -= 3, expected -= interval) {
+    const group = minutes.slice(last - 2, last + 1);
+    if (group.some((bar, i) => bar.time !== expected - (2 - i) * minute || bar.closeTime !== bar.time + minute - 1)) break;
+    groups.unshift({ high: Decimal.max(...group.map(({ high }) => high)), low: Decimal.min(...group.map(({ low }) => low)) });
+  }
+  if (groups.length < 5) return null;
+  const highs: string[] = [], lows: string[] = [];
+  for (let i = 2; i < groups.length - 2; i++) {
+    const { high, low } = groups[i]!;
+    const peers = groups.slice(i - 2, i + 3).filter((_, index) => index !== 2);
+    if (peers.every((peer) => high.gt(peer.high))) highs.push(high.toFixed());
+    if (peers.every((peer) => low.lt(peer.low))) lows.push(low.toFixed());
+  }
+  return { confirmedAt: end, highs: highs.slice(-6), lows: lows.slice(-6) };
+}
 
 export function describePriceAction(frame: PriceActionEvidence): string {
   const day = frame.previousDay;

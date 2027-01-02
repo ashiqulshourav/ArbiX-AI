@@ -20,6 +20,16 @@ Use the existing Development launcher and a separately reviewed paper manifest. 
 The manifest root has `version: 1`, `terms` and `plans` arrays. It carries reviewed paper assumptions and validation evidence. Keep credentials and private account responses outside it.
 
 - Each `terms` record contains `symbol`, `source`, `observedAt` in UTC epoch milliseconds, maintenance rate `maintenance`, `maxLeverage`, bracket boundary `maxNotional`, and `fundingIntervalHours`. Rates and notionals are decimal strings. Supply evidence for every retained contract. Terms older than 24 hours require review. The older `terms.fee` field cannot supply fee evidence for a new entry. The paper runtime uses the reviewed local bracket assumption and unsigned market data. [Public market data](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data) · [Notional and leverage brackets](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/account#notional-and-leverage-brackets-user_data)
+
+For a separate Development review while the canonical port is occupied, use the same read-only account permission checks through the console. Keep both automation flags off. Supply the existing dedicated key only at the masked local prompts. This command opens no ledger or server.
+
+```powershell
+$env:ARBIX_SPOT_PAPER_AUTOMATION = '0'
+$env:ARBIX_FUTURES_PAPER_AUTOMATION = '0'
+.\scripts\Start-Arbix.ps1 -BinanceAccountReadOnly -FuturesTermsOnly STRKUSDT,HOMEUSDT,ICNTUSDT
+```
+
+Choose up to three current contracts per call. The reader observes the existing cooldown and prints the symbol, observation time, validated bracket and available commission evidence. Review bracket applicability, current public funding cadence and the fee selection before writing the local Development manifest. A missing bracket keeps the contract parked. Commission can be unavailable while the bracket is valid. Use the existing explicit estimate policy only when applicable and keep its provenance separate from account commission. The exact-contract account rate expires under the reader’s existing freshness policy.
 - Each `plans` record contains a unique `id`, `symbol`, `side` (`LONG` or `SHORT`), `strategy`, decimal strings `entry`, `stop`, `takeProfit`, `notional`, `stressBps` and `maxFundingRate`, and integer `maxHoldingMs`. The runtime supports one plan per contract and one open position per contract. A LONG intent sets a maximum entry price and a SHORT sets a minimum entry price. A partial IOC settles its filled portion and consumes the intent ID.
 - `requestedTier` defaults to `NORMAL`. A plan needs `evidence` with a review `version`, `observedAt`, a decimal-string `takerFee` used by the review, and `backtest`, `outOfSample` and `paper` records containing `samples` and decimal-string `netAfterCosts`. Missing, stale or insufficient evidence blocks entry. The reviewed `takerFee` must match the selected rate. `HIGH` also requires a separately approved `highApproval` with `id`, `instrumentId`, `strategyId`, `policyVersion` and `expiresAt`. Runtime still chooses the lowest leverage that qualifies.
 

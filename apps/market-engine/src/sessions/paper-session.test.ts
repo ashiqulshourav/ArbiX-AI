@@ -33,6 +33,85 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("continues research after an explicit residual audit without admitting entries or clearing recovery", async () => {
+  const spot = product();
+  const futures = product();
+  const screen = vi.fn(async () => {});
+  const refresh = vi.fn(async (_signal: AbortSignal) => {});
+  let reviewable = false;
+  const audit = vi.fn(() => { if (!reviewable) throw new Error("No verified below-minimum lot."); });
+  let resource: string | null = null;
+  const session = new PaperSession(spot, futures, () => null, screen, Date.now, undefined, undefined, () => resource,
+    { experimental: true, refresh, select: () => ({ spot: true, futures: true }), auditResidualAnalysis: audit });
+  try {
+    spot.open(1);
+    spot.ready();
+    await session.halt(true);
+    expect(() => session.startResidualAnalysis()).toThrow(/monitoring/);
+    session.resumeMonitoring();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(session.snapshot()).toMatchObject({ canStartResidualAnalysis: true, residualAnalysis: false, canReset: false });
+    expect(() => session.startResidualAnalysis()).toThrow(/below-minimum/);
+    expect(screen).not.toHaveBeenCalled();
+    reviewable = true;
+    futures.open(1);
+    expect(() => session.startResidualAnalysis()).toThrow(/Spot-only/);
+    futures.open(0);
+    session.startResidualAnalysis();
+    const signal = session.publicSignal!;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refresh).toHaveBeenCalledWith(signal);
+    expect(screen).toHaveBeenCalledOnce();
+    expect(session.snapshot()).toMatchObject({ state: "MONITORING", marketReady: true, residualAnalysis: true, entries: 0, openPositions: 1,
+      canReset: false, canStartResidualAnalysis: false });
+    expect(session.admitEntry(Date.now())).toMatch(/closed/);
+    expect(() => session.start({})).toThrow(/Start requires/);
+    expect(spot.start).not.toHaveBeenCalled();
+    expect(futures.start).not.toHaveBeenCalled();
+    resource = "RAM guard reached.";
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(signal.aborted).toBe(true);
+    expect(session.snapshot()).toMatchObject({ state: "MONITORING", residualAnalysis: false, openPositions: 1, issue: resource });
+    expect(spot.status.latched).toBe(true);
+    expect(screen).toHaveBeenCalledOnce();
+  } finally { await session.halt(false); }
+});
+
+it("authorizes Spot-only quarantine through a new paper session and counts retained inventory against the position cap", async () => {
+  const spot = product(), futures = product();
+  const authorize = vi.fn((_at: number, startAudit: () => { decisionSessionId?: string | null }) => {
+    expect(startAudit().decisionSessionId).toMatch(/^[a-f0-9-]{36}$/);
+    spot.reset();
+    spot.start();
+  });
+  const session = new PaperSession(spot, futures, () => null, async () => {}, Date.now, undefined, {
+    limits: () => ({ maxMinutes: 30, maxEntries: 3 }), risk: () => null, entryPacing: () => ({ maxOpen: 2, cooldownMs: 5_000 }),
+  }, undefined, { experimental: true, persistentRecovery: true, refresh: async () => {}, select: () => ({ spot: true, futures: true }),
+    authorizeResidualQuarantine: authorize, futuresActivationBlocker: () => null });
+  try {
+    spot.open(1);
+    await session.halt(false);
+    expect(() => session.startResidualQuarantine()).toThrow(/guarded Spot monitoring/);
+    session.resumeMonitoring();
+    spot.ready();
+    await vi.advanceTimersByTimeAsync(1_000);
+    futures.open(1);
+    expect(() => session.startResidualQuarantine()).toThrow(/healthy flat Futures/);
+    futures.open(0);
+    const recoveryId = session.auditId;
+    session.startResidualQuarantine();
+    expect(session.auditId).not.toBe(recoveryId);
+    expect(futures.start).not.toHaveBeenCalled();
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", canReset: false, openPositions: 1, maxTrades: 3 });
+    expect(session.admitEntry(Date.now())).toBeNull();
+    spot.open(2);
+    expect(session.admitEntry(Date.now())).toMatch(/open position limit/);
+    spot.open(0);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(futures.start).not.toHaveBeenCalled();
+  } finally { await session.halt(false); }
+});
+
 it("blocks a new paper session if its audit ID cannot persist but keeps recovery available", async () => {
   const spot = product();
   const record = vi.fn(() => { throw new Error("Audit unavailable."); });
@@ -203,6 +282,72 @@ it("keeps a flat continuous preflight handshake retry bounded without creating a
   expect(spot.stop).toHaveBeenCalledWith(false);
   expect(spot.status.latched).toBe(false);
   expect(session.snapshot()).toMatchObject({ state: "SAFE_TO_EXIT", entries: 0, openPositions: 0 });
+});
+
+it("keeps persistent preflight alive beyond 60 seconds, recovers repeatedly and waits again after a later outage", async () => {
+  const spot = Object.assign(product(), { marketIssue: () => "Idle candidate has no synchronized depth.", resyncMarket: vi.fn(),
+    protectingOpenPositions: () => spot.status.openPositions > 0 });
+  let catalogue = false;
+  const refresh = vi.fn(async () => {});
+  const rotate = vi.fn(() => true);
+  const protect = vi.fn(async () => {});
+  const screen = vi.fn(async () => {});
+  const preflight = vi.fn(() => null);
+  const session = new PaperSession(spot, undefined, preflight, screen, Date.now, undefined,
+    { limits: () => ({ maxMinutes: null, maxEntries: null }), risk: () => null }, undefined, {
+      persistentRecovery: true, experimental: true, refresh, select: () => ({ spot: catalogue, futures: false }), failoverSpot: rotate, protect });
+  try {
+    session.start({});
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(session.snapshot()).toMatchObject({ state: "PREFLIGHT", marketState: "WAITING_FOR_MARKET_DATA", endsAt: null, maxTrades: null });
+    expect(spot.start).not.toHaveBeenCalled();
+    expect(refresh.mock.calls.length).toBeLessThan(8);
+    catalogue = true;
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(rotate.mock.calls.length).toBeGreaterThan(1);
+    expect(spot.resyncMarket).toHaveBeenCalled();
+    expect(session.admitEntry(Date.now())).toMatch(/closed/);
+    spot.ready();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketState: "RUNNING", entries: 0, endsAt: null });
+    expect(preflight.mock.calls.length).toBeGreaterThanOrEqual(3);
+    spot.open(1); spot.ready(false);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketState: "RECONNECTING", openPositions: 1 });
+    expect(session.admitEntry(Date.now())).toMatch(/no synchronized depth/);
+    expect(spot.sessionDrain).not.toHaveBeenCalled();
+    expect(spot.stop).not.toHaveBeenCalled();
+    expect(protect).toHaveBeenCalled();
+    spot.ready();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketState: "RUNNING" });
+    expect(screen).toHaveBeenCalled();
+    expect(session.admitEntry(Date.now())).toBeNull();
+  } finally { await session.halt(false); }
+});
+
+it("accepts a ten-entry session and keeps a distinct ten-position gate in unlimited Manual Stop", async () => {
+  for (const maxTrades of [10, undefined]) {
+    const spot = product(), futures = product();
+    const session = new PaperSession(spot, futures, () => null, async () => {}, Date.now, undefined,
+      { limits: () => ({ maxMinutes: null, maxEntries: null }), risk: () => null }, undefined, {
+        persistentRecovery: true, experimental: true, refresh: async () => {}, select: () => ({ spot: true, futures: true }) });
+    spot.ready(); futures.ready();
+    try {
+      session.start({ maxTrades });
+      await vi.advanceTimersByTimeAsync(1_000);
+      spot.open(5); futures.open(5);
+      expect(session.admitEntry(Date.now())).toMatch(/Combined open position limit/);
+      spot.open(0); futures.open(0);
+      for (let i = 0; i < (maxTrades ?? 11); i++) {
+        expect(session.admitEntry(Date.now())).toBeNull();
+        session.entryCommitted();
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      expect(session.snapshot()).toMatchObject(maxTrades ? { entries: 10, state: "SAFE_TO_EXIT", maxTrades: 10 } :
+        { entries: 11, state: "RUNNING", maxTrades: null, endsAt: null });
+    } finally { await session.halt(false); }
+  }
 });
 
 function recoveringSpot(exposed = false, replacement = false) {
@@ -535,6 +680,64 @@ it("parks only flat Futures and retains the existing shared caps and recovery fo
   expect(session.snapshot().state).toBe("DRAINING");
   await vi.advanceTimersByTimeAsync(1000);
   expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+});
+
+it("joins Futures to an already started guarded session only after recovered evidence and synchronization", async () => {
+  const spot = product(), futures = product();
+  spot.ready();
+  let blocker: string | null = "Reviewed Futures catalogue unavailable.";
+  const session = new PaperSession(spot, futures, () => null, async () => {}, Date.now, undefined, undefined, undefined, {
+    experimental: true, persistentRecovery: true, refresh: async () => {},
+    select: () => ({ spot: true, futures: false, issue: blocker ?? undefined }),
+    futuresActivationBlocker: () => blocker,
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(futures.start).not.toHaveBeenCalled();
+    session.start({});
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(futures.start).not.toHaveBeenCalled();
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", issue: blocker });
+    expect(session.admitEntry(Date.now(), "spot")).toBeNull();
+    expect(session.admitEntry(Date.now(), "usdm")).toMatch(/parked/);
+    blocker = null;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(futures.start).toHaveBeenCalledOnce();
+    expect(session.admitEntry(Date.now(), "spot")).toBeNull();
+    expect(session.admitEntry(Date.now(), "usdm")).toMatch(/synchronization/);
+    futures.ready();
+    blocker = "Futures risk unavailable.";
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(session.admitEntry(Date.now(), "usdm")).toMatch(/synchronization/);
+    blocker = null;
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(session.admitEntry(Date.now(), "usdm")).toBeNull();
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", issue: null, entries: 0 });
+  } finally { await session.halt(false); }
+});
+
+it("backs off unsuccessful Futures warmup and leaves Spot ready until explicit Stop", async () => {
+  const spot = product(), futures = product();
+  spot.ready();
+  const session = new PaperSession(spot, futures, () => null, async () => {}, Date.now, undefined, undefined, undefined, {
+    experimental: true, persistentRecovery: true, refresh: async () => {},
+    select: () => ({ spot: true, futures: false }), futuresActivationBlocker: () => null,
+  });
+  try {
+    session.start({});
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(futures.start).toHaveBeenCalledOnce();
+    expect(session.admitEntry(Date.now(), "usdm")).toMatch(/synchronization/);
+    await vi.advanceTimersByTimeAsync(64_000);
+    expect(futures.stop).toHaveBeenCalledOnce();
+    expect(futures.start).toHaveBeenCalledOnce();
+    expect(session.snapshot()).toMatchObject({ state: "RUNNING", marketReady: true });
+    expect(session.admitEntry(Date.now(), "spot")).toBeNull();
+    await session.halt(false);
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(futures.start).toHaveBeenCalledOnce();
+    expect(session.snapshot().state).toBe("SAFE_TO_EXIT");
+  } finally { await session.halt(false); }
 });
 
 it("enforces duration at admission, rejects bad preflight, and handles a Stop during preflight", async () => {

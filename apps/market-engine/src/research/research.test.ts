@@ -11,7 +11,7 @@ import { summarizeCandles } from "../market/market-features.js";
 import { backtest } from "./backtest.js";
 import { NewsEvidence, parseNewsSources } from "./news-evidence.js";
 import { parseReplayDatasets } from "./replay-input.js";
-import { ResearchWorkspace } from "./research-workspace.js";
+import { ResearchWorkspace, type GuardedEntryQuote } from "./research-workspace.js";
 import { relevantNews, type StrategyFrame } from "./strategy-evidence.js";
 import { globalNewsSources } from "./global-news-registry.js";
 import { observeNewsReaction } from "./news-reaction.js";
@@ -21,9 +21,11 @@ import { loadFuturesFees } from "../config/futures-fees.js";
 import { guardedSpotCatalogue } from "./guarded-spot-catalogue.js";
 import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
 import type { PaperDecisionCapture } from "../portfolio/paper-decision-timeline.js";
-import { priceAction, type PriceActionEvidence } from "./price-action.js";
+import { priceAction, threeMinuteSwings, type PriceActionEvidence } from "./price-action.js";
 import { invalidatesNews, replayDetail } from "./strategy-evidence.js";
 import type { BinanceCatalogueInstrument, BinanceCataloguePage, MarketIntelligence, ResearchNewsEvent, TerminalInterval, TerminalPosition } from "@arbix/shared-types";
+import { credibleStructuralReward, insideEntryBand, structuralEntry } from "./structure-entry.js";
+import { breachesEntryLimit, entryBookOnTick, fastEntryLimit, legalEntryLimit, stressedEntryPrice } from "../market/entry-price.js";
 
 const start = Date.UTC(2026, 0, 1, 12);
 const id = "binance:spot:BTCUSDT";
@@ -35,6 +37,236 @@ const frame: StrategyFrame = { id, interval: "1m", at: start, confirmedAt: start
   higher: "unavailable", higherDirection: null, structure: "bullish", smcSide: "bullish", smcEvidence: "BOS", dealingLocation: "discount",
   book: { bid: number("99.9"), ask: number(100), spread: number(10), imbalance: number("0.4"), bidDepth: number(10), askDepth: number(5) },
   news: [], validUntil: start + 1000 };
+
+it("routes experimental strategy exits independently and never treats stale continuation as an exit", async () => {
+  const workspace = new ResearchWorkspace({interactive:true, catalogue:binanceCatalogueFixture, experimentalRR:"1.0",
+    experimentalExits:"aitas", continuous:{experimental:true, structureEntries:true, open:()=>[id]},
+    market:{detail:async()=>null,screen:async p=>p}});
+  try {
+    workspace["frames"].set(id+"/1m",{...frame,slope:number(-1),experiment:{},price:number(101)});
+    expect(workspace.paperDecision("breakout@1",id,"LONG",start,true,"1m")).toBe("hold");
+    expect(workspace.paperDecision("mean-reversion@1",id,"LONG",start,true,"1m")).toBe("exit");
+    expect(workspace.paperDecision("mean-reversion@1",id,"LONG",frame.validUntil,true,"1m")).toBe("unavailable");
+  } finally { await workspace.close(); }
+});
+
+it("keeps directional caps passive and separates legal book ticks from stressed VWAP", () => {
+  const tick = number("0.01");
+  const bid = legalEntryLimit(number("99.994"), tick, -1);
+  const ask = legalEntryLimit(number("100.006"), tick, 1);
+  expect([bid.toFixed(), ask.toFixed()]).toEqual(["100", "100"]);
+  expect(breachesEntryLimit(number("100.006"), ask, 1)).toBe(true);
+  expect(breachesEntryLimit(number("99.994"), bid, -1)).toBe(true);
+  expect(entryBookOnTick([{ price: "100.00", quantity: "1" }, { price: "99.99", quantity: "1" }], tick)).toBe(true);
+  expect(entryBookOnTick([{ price: "99.995", quantity: "2" }], tick)).toBe(false);
+  expect(breachesEntryLimit(number("99.995"), ask, 1)).toBe(false);
+  expect(breachesEntryLimit(number("99.995").mul("1.0003"), ask, 1)).toBe(true);
+  expect(breachesEntryLimit(number("100.005").mul("0.9997"), bid, -1)).toBe(true);
+});
+
+it("gives fast entries a stress-compatible tick without letting the limit cross the confirmed band", () => {
+  const tick = number("0.01");
+  expect(fastEntryLimit(number("100.01"), tick, 1).toFixed()).toBe("100.05");
+  expect(fastEntryLimit(number("99.99"), tick, -1).toFixed()).toBe("99.96");
+  expect(breachesEntryLimit(stressedEntryPrice(number("100.01"), 1), number("100.05"), 1)).toBe(false);
+  expect(breachesEntryLimit(stressedEntryPrice(number("100.03"), 1), number("100.05"), 1)).toBe(true);
+  expect(breachesEntryLimit(stressedEntryPrice(number("99.97"), -1), number("99.96"), -1)).toBe(true);
+  const coarse = { ...frame, fastVolume: true, atrBps: number(8) };
+  const signal = evaluateStrategy("momentum", id, "1m", start, coarse);
+  expect(structuralEntry(signal, coarse, [], undefined, "1").reason).toMatch(/exceed the confirmed drift band/);
+});
+
+it("uses confirmed structural targets on both sides and rejects absent targets, drift and weak net reward", () => {
+  const context: PriceActionEvidence = { interval: "1m", confirmedAt: start, direction: "bullish", support: "97.5",
+    resistance: "102.531", supportLine: null, resistanceLine: null, pattern: "no confirmed pattern", breakout: undefined,
+    previousDay: null, zones: [] };
+  const candidate = evaluateStrategy("momentum", id, "1m", start, frame);
+  const long = structuralEntry(candidate, frame, [context], undefined, "0.01");
+  expect(long).toMatchObject({ target: "102.38", entryPolicy: { version: "structure-activity-v1", targetSource: "1m resistance" } });
+  expect(insideEntryBand(long, number("100.5"))).toBe(true);
+  expect(insideEntryBand(long, number("99.4"))).toBe(false);
+  expect(structuralEntry(candidate, frame, [], undefined, "0.01").reason).toMatch(/No confirmed structural level/);
+  expect(structuralEntry({ ...candidate, entry: "99" }, frame, [context], undefined, "0.01").reason).toMatch(/drifted/);
+  const down: StrategyFrame = { ...frame, id: future, rangeLow: number(101), rangeHigh: number(103), changeBps: number(-100),
+    book: { ...frame.book, imbalance: number("-0.4") } };
+  const short = structuralEntry(evaluateStrategy("momentum", future, "1m", start, down), down, [context], undefined, "0.01");
+  expect(short).toMatchObject({ side: "SHORT", target: "97.65", entryPolicy: { targetSource: "1m support" } });
+  const shadow = { setup: { high: "100.1", low: "99.9" }, extremes: [
+    { interval: "4h" as const, confirmedAt: start, high: "103", low: "97" },
+    { interval: "1h" as const, confirmedAt: start + 3600000, high: "101", low: "99" }] };
+  expect(structuralEntry(candidate, frame, [context], undefined, "0.01", { shadow }))
+    .toMatchObject({ target: "102.85", stop: "99.75", entryPolicy: { targetSource: "4h previous high" } });
+  expect(structuralEntry(evaluateStrategy("momentum", future, "1m", start, down), down, [context], undefined, "0.01", { shadow }))
+    .toMatchObject({ target: "97.15", stop: "100.25", entryPolicy: { targetSource: "4h previous low" } });
+  expect(structuralEntry(candidate, frame, [], undefined, "0.01", { shadow: { ...shadow, invalidation: 90 } }).reason)
+    .toMatch(/exceeds the strategy/);
+  expect(credibleStructuralReward(number("0.06"), number("0.05"))).toBe(false);
+  expect(credibleStructuralReward(number("0.065"), number("0.05"))).toBe(true);
+});
+
+it("uses a closed 3m swing as the nearest obstacle without reading the forming right window", () => {
+  const minute = 60_000;
+  const end = start + 15 * minute;
+  const bars = Array.from({ length: 15 }, (_, index) => {
+    const time = start + index * minute;
+    return { time, closeTime: time + minute - 1, open: "100", high: index === 7 ? "102" : "101", low: "98", close: "100", volume: "10" };
+  });
+  const series = summarizeCandles(bars, "1m", end, end, "cached");
+  expect(threeMinuteSwings({ ...series, observedAt: end - 1 }, end)).toBeNull();
+  expect(threeMinuteSwings({ ...series, candles: bars.filter((_, i) => i !== 3) }, end)).toBeNull();
+  const threeMinute = threeMinuteSwings(series, end);
+  expect(threeMinute).toEqual({ confirmedAt: end, highs: ["102"], lows: [] });
+  const current = { ...frame, at: end, confirmedAt: end, validUntil: end + 1_000 };
+  const candidate = evaluateStrategy("momentum", id, "1m", end, current);
+  expect(structuralEntry(candidate, current, [], undefined, "0.01", { threeMinute })).toMatchObject({
+    target: "101.85", entryPolicy: { version: "structure-activity-v2", targetSource: "3m confirmed swing" },
+  });
+  expect(structuralEntry(candidate, current, [], undefined, "0.01", { threeMinute: { ...threeMinute!, confirmedAt: end + 180_000 } }).reason)
+    .toMatch(/No confirmed structural level/);
+});
+
+import { boundary, experimentNames } from "./experimental-paper.js";
+
+it("isolates experimental paper thresholds and retains the net floor", () => {
+  for (const ratio of ["0.75", "1.0", "1.25"] as const) {
+    expect(credibleStructuralReward(number(ratio), number(1), ratio)).toBe(true);
+    expect(credibleStructuralReward(number(ratio).minus("0.001"), number(1), ratio)).toBe(false);
+    expect(credibleStructuralReward(number("0.009"), number("0.001"), ratio)).toBe(false);
+  }
+  expect(credibleStructuralReward(number(1), number(1))).toBe(false);
+});
+
+it("requires an independently confirmed experimental paper boundary in either direction", () => {
+  const bar = { at: 1, closed: 2, o: 105, h: 110, l: 100, c: 105, v: 10 };
+  const range = Array(20).fill(bar);
+  expect(boundary([...range, bar, bar])).toBeUndefined();
+  expect(boundary([...range, { ...bar, l: 99, h: 103, c: 102 }, { ...bar, o: 102, c: 104 }]))
+    .toEqual({ direction: 1, invalidation: 99 });
+  expect(boundary([...range, { ...bar, l: 107, h: 111, c: 108 }, { ...bar, o: 108, c: 106 }]))
+    .toEqual({ direction: -1, invalidation: 111 });
+});
+
+it("separates experimental paper products and rechecks book and context", () => {
+  for (const direction of [1,-1] as const) {
+    const current: StrategyFrame = { ...frame, id: future, experiment: { momentum: { direction }, smc: { direction }, "mean-reversion": { direction }, "trend-following": { direction } },
+      rangeHigh: number(direction === 1 ? 99 : 105), rangeLow: number(direction === 1 ? 90 : 101),
+      changeBps: number(100 * direction), slope: number(direction), book: { ...frame.book, imbalance: number(0.4 * direction) } };
+    for (const key of Object.keys(experimentNames) as (keyof typeof experimentNames)[]) {
+      expect(evaluateStrategy(key, future, "1m", start, current).side).toBe(direction === 1 ? "LONG" : "SHORT");
+      expect(evaluateStrategy(key, id, "1m", start, { ...current, id }).side).toBe(direction === 1 ? "BUY" : "SELL");
+      expect(evaluateStrategy(key, future, "1m", start, { ...current, book: { ...current.book, spread: number(60) } }).side).toBeNull();
+    }
+    const counter: StrategyFrame = { ...current, higherDirection: direction === 1 ? "bearish" : "bullish" };
+    for (const reversal of ["smc", "mean-reversion"] as const)
+      expect(evaluateStrategy(reversal, future, "1m", start, counter).side).toBe(direction === 1 ? "LONG" : "SHORT");
+    expect(evaluateStrategy("breakout", future, "1m", start, counter).side).toBeNull();
+    expect(evaluateStrategy("smc", future, "1m", start, { ...current, experiment: {} }).side).toBeNull();
+  }
+});
+
+it.each(["experimental", "submission", "rescreen", "expiry", "expired-drift", "room-first"] as const)("handles guarded setup revisits and invalidation for %s", async (mode) => {
+  let at = start + 10;
+  let ask = "103.4";
+  const bars = Array.from({ length: 48 }, (_, i) => {
+    const time = start - (48 - i) * 900_000;
+    const close = i === 47 ? number("103.4") : number(99).plus(number(i).mul("0.03"));
+    return { time, closeTime: time + 899_999, close: close.toFixed(), open: close.minus("0.1").toFixed(), low: close.minus(mode === "experimental" && i === 47 ? "0.65" : "0.85").toFixed(),
+      high: close.plus("0.85").toFixed(), volume: i === 47 ? "250" : "100" };
+  });
+  const makeDetail = (shift: number): MarketIntelligence => ({ ...replayDetail(id, "15m", bars.map((bar) => ({ ...bar,
+    time: bar.time + shift, closeTime: bar.closeTime + shift })), { source: "live", freshness: "fresh", observedAt: at,
+    bestBid: "103.39", bestAsk: ask, spread: "0.01", spreadBps: "1", imbalance: "0.4", bidDepth: "3", askDepth: "1",
+    sampleQuantity: "0.1", buySlippageBps: "0", sellSlippageBps: "0", liquidity: "sufficient" }, at), version: 1, ticker: null, openPosition: false });
+  const template = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 }).rows[0]!;
+  const row: BinanceCatalogueInstrument = { ...template, id, product: "spot", symbol: "BTCUSDT", quoteAsset: "USDT", fee: { source: "Fixture fee", buyTaker: "0.001", sellTaker: "0.001" },
+    rules: { ...template.rules, priceTick: "0.01", quantityStep: "0.001", marketQuantityStep: "0.001",
+      minQuantity: "0.001", marketMinQuantity: "0.001", marketMinNotional: "5", maxQuantity: "100", marketMaxQuantity: "100" } };
+  const catalogue = Object.assign((...args: Parameters<typeof binanceCatalogueFixture>) => binanceCatalogueFixture(...args),
+    { source: "cached" as const, find: () => row, isEligible: () => true });
+  const hour: PriceActionEvidence = { interval: "1h", confirmedAt: start, direction: "bullish", support: "101", resistance: "106.5",
+    supportLine: null, resistanceLine: null, pattern: "no confirmed pattern", breakout: undefined, previousDay: null, zones: [] };
+  const capture = vi.fn((_items: readonly PaperDecisionCapture[]) => {});
+  const readDetail = vi.fn(async (_id: string) => makeDetail(at >= start + 900_000 ? 900_000 : 0));
+  const context = vi.fn(async (_id: string, _interval: string, _signal?: AbortSignal, _preferMinute?: boolean) => ({
+    frames: [hour], minute: summarizeCandles(bars.map((bar,i) => {
+      const time = Math.floor(at/60000)*60000 - (48-i)*60000;
+      return { ...bar, time, closeTime: time+59999, high: bar.close, low: bar.open };
+    }), "1m", at, at, "cached")
+  }));
+  let otherEnrolled = false;
+  let monitoring = false;
+  if (mode === "room-first") hour.resistance = "103.45";
+  const workspace = new ResearchWorkspace({ interactive: true, clock: () => at, catalogue,
+    experimentalRR: mode === "experimental" ? "0.75" : undefined, strategyAllowed: (key) => key === "momentum@1", market: { screen: async (page) => ({ ...page, rows: [row], total: 1 }),
+      detail: readDetail, strategyContext: context, activeMarkets: (product) => product === "spot" ?
+        [{ id, rank: 1, side: "gainer", movePercent: 1.2, minutes: 3, source: "closed-candles" }] : [] },
+    prioritized: () => otherEnrolled ? ["binance:spot:ETHUSDT"] : [],
+    continuous: { experimental: true, structureEntries: true, open: () => monitoring ? [id] : [], timeline: capture } });
+  try {
+    await workspace.screen();
+    if (mode === "room-first") {
+      const evaluated = () => capture.mock.calls.flatMap(([events])=>events).filter(e=>e.kind==="strategy");
+      expect(evaluated()).toHaveLength(7);
+      expect(capture.mock.calls.flatMap(([events])=>events)).toContainEqual(expect.objectContaining({
+        summary: expect.stringMatching(/^Shadow only - No directional/), detail: expect.objectContaining({shadowOnly:true}) }));
+      capture.mockClear();
+      expect(workspace.guardedSignal(id,at)).toBeUndefined();
+      monitoring = true;
+      at += 5000;
+      await workspace.screen();
+      expect(evaluated()).toHaveLength(7);
+      return;
+    }
+    expect(workspace.snapshot().screen?.signals.find((item) => item.strategyId === "momentum"))
+      .toMatchObject({ decision: "conditional", entryPolicy: { targetSource: "1h resistance" } });
+    const signal = workspace.guardedSignal(id, at);
+    expect(signal).toMatchObject({ side: "BUY", strategyId: "momentum", entryPolicy: { targetSource: "1h resistance" } });
+    if (mode === "expiry" || mode === "expired-drift") {
+      at += 16_000;
+      expect(workspace.guardedSignal(id, at)).toBeUndefined();
+      expect(workspace.home().signals.find((item) => item.strategyId === "momentum"))
+        .toMatchObject({ decision: "abstain", side: null, entry: null, stop: null, target: null, context: [] });
+      otherEnrolled = true;
+      ask = mode === "expired-drift" ? "104.05" : "103.42";
+      await workspace.screen();
+      expect(readDetail.mock.calls.map(([selected]) => selected)).toEqual([id, id]);
+      expect(context).toHaveBeenLastCalledWith(id, "15m", undefined, true);
+      expect(capture.mock.calls.flatMap(([events]) => events)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "pre-admission", detail: expect.objectContaining({ outcome: "expired", side: "BUY" }) }),
+        expect.objectContaining({ kind: "screen", instrument: id, detail: expect.objectContaining({ selection: "expiry-revisit",
+          activity: expect.objectContaining({ side: "gainer", rank: 1, movePercent: 1.2, minutes: 3 }) }) }),
+      ]));
+      otherEnrolled = false;
+      if (mode === "expiry") {
+        expect(workspace.integratedSpotEntries(id, at)).toMatchObject([{ confirmedAt: start, price: "103.42", structuralTarget: signal!.target }]);
+        expect(capture.mock.calls.flatMap(([events]) => events)).toContainEqual(expect.objectContaining({ kind: "pre-admission",
+          detail: expect.objectContaining({ outcome: "executor-selected", side: "BUY" }) }));
+        return;
+      }
+      expect(workspace.guardedSignal(id, at)).toBeUndefined();
+    } else expect(workspace.integratedSpotEntries(id, at)).toMatchObject([{ structuralTarget: signal!.target }]);
+    const quote: GuardedEntryQuote = { id, at, confirmedAt: start, target: signal!.target!, side: "BUY", strategy: "momentum",
+      price: number("103.4"), quantity: "0.1", observedAt: at, bids: [{ price: "103.39", quantity: "3" }], asks: [{ price: "103.4", quantity: "1" }] };
+    if (mode !== "expired-drift") expect(workspace.validateGuardedEntry(quote)).toBeNull();
+    expect(workspace.validateGuardedEntry({ ...quote, target: "106" })).toMatch(/structure or direction changed/);
+    expect(workspace.validateGuardedEntry({ ...quote, at: at + 15_000 })).toMatch(/structure or direction changed/);
+    if (mode === "submission") {
+      expect(workspace.validateGuardedEntry({ ...quote, price: number("102.8") })).toMatch(/drifted/);
+      expect(workspace.validateGuardedEntry(quote)).toMatch(/structure or direction changed/);
+    } else ask = "103.42";
+    at += 2_000;
+    await workspace.screen();
+    expect(workspace.guardedSignal(id, at)).toBeUndefined();
+    expect(workspace.snapshot().screen?.signals.find((item) => item.strategyId === "momentum"))
+      .toMatchObject({ decision: "abstain", entry: null, stop: null, target: null });
+    ask = "103.4";
+    at = start + 900_010;
+    await workspace.screen();
+    expect(workspace.guardedSignal(id, at)).toMatchObject({ side: "BUY", confirmedAt: start + 900_000 });
+    const current = { ...quote, at, observedAt: at, confirmedAt: start + 900_000, target: workspace.guardedSignal(id, at)!.target! };
+    expect(workspace.validateGuardedEntry({ ...current, bids: [{ price: "103.39", quantity: "0.3" }] })).toMatch(/directional confirmation/);
+  } finally { await workspace.close(); }
+});
 
 it("reuses scoped Spot preflight rules for the guarded executor without another metadata request", async () => {
   const dir = mkdtempSync(join(tmpdir(), "arbix-guarded-rules-"));
@@ -119,6 +351,8 @@ it("explains modeled net economics and gives monotone paper protection advice fr
   const analysis = explainSetup(signal, frame, detail, instrument);
   expect(analysis.scenarios.map(({ side, state }) => [side, state])).toEqual([["BUY", "conditional"], ["SELL", "wait"]]);
   expect(analysis.economics).toMatchObject({ quantity: "0.19", targetNet: "0.4060073368", stopRisk: "0.2771036684" });
+  const gross = new Decimal(signal.target!).mul("0.9997").minus(new Decimal(signal.entry!).mul("1.0003")).mul("0.19");
+  expect(gross.minus(analysis.economics!.estimatedFees!).toFixed()).toBe(analysis.economics!.targetNet);
   const derivatives = { markPrice: "100", indexPrice: "99", basisBps: "101.010101", openInterest: "50", fundingRate: "0.0001", observedAt: start, nextFundingAt: start + 60_000 };
   expect(explainSetup({ ...signal, side: "LONG", instrumentId: future }, { ...frame, id: future }, { ...detail, derivatives },
     { ...instrument, product: "usdm" }).economics).toBeNull();
@@ -404,6 +638,29 @@ it("removes guarded decision levels immediately on drain or earlier market evide
   } finally { await workspace.close(); }
 });
 
+it("reserves experimental detail for reviewed contracts but preserves monitoring after expiry", async () => {
+  const page = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 });
+  const row = { ...page.rows[0]!, id: future, quoteAsset: "USDT" } as const;
+  const result = { ...page, rows: [], total: 0 };
+  const catalogue = Object.assign(() => result, { source:"cached" as const, find:()=>row, isEligible:()=>true });
+  let now=start, held=false;
+  const detail=vi.fn(async (_id:string)=>null);
+  const workspace=new ResearchWorkspace({interactive:true,catalogue,clock:()=>now,experimentalRR:"1.0",
+    market:{ screen:async()=>result, detail }, prioritized:()=>[future],
+    futuresFundingInterval:(_,at)=>at===start+5000?14400000:undefined,
+    continuous:{experimental:true,open:()=>held?[future]:[]} });
+  try {
+    await workspace.screen();
+    expect(detail).not.toHaveBeenCalled();
+    now+=5000; await workspace.screen();
+    expect(detail).toHaveBeenCalledTimes(1);
+    now+=5000; await workspace.screen();
+    expect(detail).toHaveBeenCalledTimes(1);
+    held=true; now+=5000; await workspace.screen();
+    expect(detail).toHaveBeenCalledTimes(2);
+  } finally { await workspace.close(); }
+});
+
 it("continues bounded enrolled and broad candidate analysis alongside guarded open positions", async () => {
   const base = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 });
   const rows = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"].map((symbol) => ({ ...base.rows[0]!,
@@ -425,7 +682,28 @@ it("continues bounded enrolled and broad candidate analysis alongside guarded op
   } finally { await workspace.close(); }
 });
 
-it("captures the screened instruments and all six abstentions when recorded books are stale", async () => {
+it("rotates flat detailed coverage across every page even when the catalogue has six pages", async () => {
+  const template = binanceCatalogueFixture({ product: "spot", eligibility: "all", search: "", page: 1 });
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ...template.rows[0]!,
+    id: `binance:spot:ALT${String(i).padStart(2, "0")}USDT` as const, quoteAsset: "USDT" }));
+  const catalogue = Object.assign(({ page }: { page: number }) => ({ ...template, rows: rows.slice(2 * page - 2, 2 * page), total: rows.length }),
+    { source: "cached" as const, find: (id: string) => id === instrument.id ? instrument : rows.find((row) => row.id === id), isEligible: () => true });
+  const instrument = { ...template.rows[0]!, id: "binance:spot:BTCUSDT" as const, quoteAsset: "USDT" };
+  const detail = vi.fn(async (_id: string) => null);
+  let now = start;
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue, clock: () => now,
+    market: { detail, screen: async (page) => page }, prioritized: () => [instrument.id],
+    continuous: { open: () => [], experimental: true } });
+  try {
+    for (let i = 0; i < 36; i++) { now += 5_000; await workspace.screen(); }
+    const sampled = detail.mock.calls.map(([id]) => id);
+    expect(sampled).toHaveLength(36);
+    expect(sampled.filter((id) => id === instrument.id)).toHaveLength(24);
+    expect(sampled.filter((id) => id !== instrument.id).sort()).toEqual(rows.map(({ id }) => id));
+  } finally { await workspace.close(); }
+});
+
+it("counts screened instruments and all seven scanner abstentions when recorded books are stale", async () => {
   const query = { product: "spot" as const, eligibility: "all" as const, search: "", page: 1 };
   const page = binanceCatalogueFixture(query);
   const instrument = page.rows.find(({ quoteAsset }) => quoteAsset === "USDT")!;
@@ -434,16 +712,38 @@ it("captures the screened instruments and all six abstentions when recorded book
   const recorded: MarketIntelligence = { ...detail, book: { ...detail.book, source: "cached", freshness: "stale" },
     series: { ...detail.series, source: "cached" } };
   const capture = vi.fn((_items: readonly PaperDecisionCapture[]) => {});
-  const workspace = new ResearchWorkspace({ interactive: true, catalogue: binanceCatalogueFixture, clock: () => start,
-    market: { detail: async () => recorded, screen: async () => ({ ...page, rows: [instrument], total: 1 }) },
+  let now = start;
+  const readDetail = vi.fn(async (): Promise<MarketIntelligence | null> => recorded);
+  const workspace = new ResearchWorkspace({ interactive: true, catalogue: binanceCatalogueFixture, clock: () => now,
+    market: { detail: readDetail, screen: async () => ({ ...page, rows: [instrument], total: 1 }) },
     continuous: { open: () => [], experimental: true, timeline: capture } });
   try {
-    await workspace.screen();
+    expect(workspace.home().scanner).toBeUndefined();
+    workspace.startScannerSession();
+    workspace.observe(recorded);
+    const work = workspace.screen();
+    expect(workspace.home().scanner?.cycleStartedAt).toBe(start);
+    await work;
     const events = capture.mock.calls.flatMap(([batch]) => batch);
     expect(events.find(({ kind }) => kind === "screen")).toMatchObject({ scope: [instrument.id] });
     const decisions = events.filter(({ kind }) => kind === "strategy");
     expect(decisions.map(({ strategy }) => strategy)).toEqual(researchStrategies.map(({ id }) => `${id}@1`));
     expect(decisions.every(({ summary }) => summary.startsWith("abstain:") && summary.includes("unavailable"))).toBe(true);
+    const scanner = workspace.home().scanner!;
+    expect(scanner).toMatchObject({ pass: { screened: 1, eligible: 1 }, lastCycleAt: start, cycleStartedAt: null, lastAnalysisAt: start,
+      unavailableDetails: 0, abstentions: [{ reason: "Closed candles or executable book evidence unavailable.", count: 6 },
+        { reason: "Fresh contiguous closed 1m candles are unavailable for surge research.", count: 1 }] });
+    expect(scanner.strategies.map(({ evaluated, conditional }) => [evaluated, conditional])).toEqual(Array.from({ length: 7 }, () => [1, 0]));
+    now += 5_000;
+    readDetail.mockResolvedValueOnce(null);
+    await workspace.screen();
+    expect(workspace.home().scanner).toMatchObject({ lastCycleAt: now, lastAnalysisAt: start, unavailableDetails: 1 });
+    now += 5_000;
+    readDetail.mockRejectedValueOnce(new Error("test cycle failure"));
+    await expect(workspace.screen()).rejects.toThrow("test cycle failure");
+    expect(workspace.home().scanner).toMatchObject({ lastCycleAt: now - 5_000, lastErrorAt: now, cycleStartedAt: null });
+    workspace.startScannerSession();
+    expect(workspace.home().scanner).toMatchObject({ pass: null, lastCycleAt: null, lastAnalysisAt: null, unavailableDetails: 0, abstentions: [] });
   } finally { await workspace.close(); }
 });
 

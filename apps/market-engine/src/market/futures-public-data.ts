@@ -1,4 +1,5 @@
 import type { FuturesDataDiagnostic } from "@arbix/shared-types";
+import { binancePublicCooldown, observeBinancePublicLimit } from "./binance-public-cooldown.js";
 
 type Endpoint = FuturesDataDiagnostic["endpoint"] | "ticker/24hr" | "ticker/bookTicker";
 type Failure = FuturesDataDiagnostic["failure"];
@@ -32,8 +33,12 @@ export async function readFuturesPublic(request: typeof fetch, endpoint: Endpoin
   url.search = new URLSearchParams(params).toString();
   const timeout = AbortSignal.timeout(3_500);
   try {
+    signal.throwIfAborted();
+    const cooldown = binancePublicCooldown(request, "usdm");
+    if (cooldown) throw new FuturesPublicError(endpoint, "upstream", cooldown.status);
     const response = await request(url, { redirect: "error", signal: AbortSignal.any([signal, timeout]) });
     if (!response.ok) {
+      observeBinancePublicLimit(request, "usdm", response);
       await response.body?.cancel().catch(() => {});
       throw new FuturesPublicError(endpoint, "upstream", response.status);
     }

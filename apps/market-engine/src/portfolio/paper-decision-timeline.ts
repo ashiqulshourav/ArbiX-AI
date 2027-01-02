@@ -6,6 +6,7 @@ import type { EngineDatabase } from "../persistence/database.js";
 import { exitCategory } from "./paper-performance.js";
 
 const retention = 1024;
+const preAdmissionRetention = 512;
 const pageSize = 24;
 const settlementLimit = 1024;
 const dayMs = 86_400_000;
@@ -54,7 +55,7 @@ const futuresRows = `SELECT 'futures-' || r.rowid AS key, CASE r.kind WHEN 'entr
     ELSE COALESCE(CASE WHEN json_valid(r.evidence) THEN json_extract(r.evidence,'$.reason')
       WHEN r.kind!='entry' THEN r.evidence END,
       CASE WHEN r.kind='entry' THEN 'Paper entry settled' WHEN r.closed_pnl IS NOT NULL THEN json_extract(p.payload,'$.exitReason') END) END AS summary,
-  json_object('positionId',p.id,'quantity',r.quantity,'price',r.price,'fee',r.fee,'fillNet',r.net,'settledPositionNet',r.closed_pnl,
+  json_object('positionId',p.id,'direction',json_extract(p.payload,'$.side'),'quantity',r.quantity,'price',r.price,'fee',r.fee,'fillNet',r.net,'settledPositionNet',r.closed_pnl,
     'stop',json_extract(p.payload,'$.stop'),'target',json_extract(p.payload,'$.takeProfit'),
     'entryAudit',CASE WHEN r.kind='entry' THEN json_extract(p.payload,'$.entryAudit') END,
     'receipt',CASE WHEN json_valid(r.evidence) THEN json(r.evidence) END) AS detail, NULL AS scope
@@ -96,8 +97,11 @@ function parseQuery(value: Record<string, unknown>) {
 }
 
 /** Observational data shares the paper database. Financial rows are projected from their original receipts. */
+import { exitModel } from "../research/experimental-exits.js";
+import { experimentNames, type Variant } from "../research/experimental-paper.js";
+
 export function paperDecisionTimeline(db: EngineDatabase, spot: EngineDatabase | undefined, futures: EngineDatabase | undefined,
-  sessionAt: () => number | null, sessionId: () => string | null = () => null) {
+  sessionAt: () => number | null, sessionId: () => string | null = () => null, experiment?: string, exits?: string) {
   const { connection } = db;
   connection.exec(`CREATE TABLE IF NOT EXISTS paper_decision_timeline (
     id INTEGER PRIMARY KEY, digest TEXT UNIQUE, kind TEXT NOT NULL, at INTEGER NOT NULL, session INTEGER NOT NULL,
@@ -115,10 +119,13 @@ export function paperDecisionTimeline(db: EngineDatabase, spot: EngineDatabase |
   const known = new Set<string>((connection.prepare("SELECT digest FROM paper_decision_timeline").pluck().all()) as string[]);
   const insert = connection.prepare(`INSERT INTO paper_decision_timeline
     (digest,kind,at,session,instrument,strategy,timeframe,summary,payload,scope,session_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
-  const trim = connection.prepare(`DELETE FROM paper_decision_timeline WHERE id <=
-    (SELECT id FROM paper_decision_timeline ORDER BY id DESC LIMIT 1 OFFSET ${retention}) RETURNING digest`);
+  const trim = (filter: string, limit: number) => connection.prepare(`DELETE FROM paper_decision_timeline WHERE ${filter} AND id <=
+    (SELECT id FROM paper_decision_timeline WHERE ${filter} ORDER BY id DESC LIMIT 1 OFFSET ${limit}) RETURNING digest`);
+  const trimObservations = trim("kind <> 'pre-admission'", retention);
+  const trimPreAdmissions = trim("kind = 'pre-admission'", preAdmissionRetention);
   const save = connection.transaction((items: readonly PaperDecisionCapture[], session: number, id: string | null) => {
     const added: string[] = [];
+    let observed = false, preAdmission = false;
     for (const item of items) {
       const identity = JSON.stringify([id ?? session, item.kind, item.instrument, item.strategy, item.timeframe, item.repeatKey ?? [item.at, item.summary]]);
       const digest = createHash("sha256").update(identity).digest("hex");
@@ -128,8 +135,12 @@ export function paperDecisionTimeline(db: EngineDatabase, spot: EngineDatabase |
       insert.run(digest, item.kind, item.at, session, item.instrument ?? null, item.strategy ?? null, item.timeframe ?? null,
         item.summary, bounded, JSON.stringify(item.scope ?? []), id);
       added.push(digest);
+      if (item.kind === "pre-admission") preAdmission = true;
+      else observed = true;
     }
-    return { added, expired: added.length ? trim.pluck().all() as string[] : [] };
+    const expired = [...(observed ? trimObservations.pluck().all() as string[] : []),
+      ...(preAdmission ? trimPreAdmissions.pluck().all() as string[] : [])];
+    return { added, expired };
   });
   const filters = `at>=@from AND at<@until
       AND (@session IS NULL OR session=@session AND sessionId IS NULL) AND (@sessionId IS NULL OR sessionId=@sessionId)
@@ -155,19 +166,27 @@ export function paperDecisionTimeline(db: EngineDatabase, spot: EngineDatabase |
   const closes = [spot && [spot, spotRows], futures && [futures, futuresRows]].flatMap((item) => {
     if (!item) return [];
     const [database, source] = item as [EngineDatabase, string];
-    return [database.connection.prepare(`SELECT key, at, instrument, strategy, json_extract(detail,'$.settledPositionNet') AS net FROM (${source})
+    return [database.connection.prepare(`SELECT key, at, instrument, strategy, json_extract(detail,'$.direction') AS direction, json_extract(detail,'$.settledPositionNet') AS net FROM (${source})
       WHERE ${filters} AND kind='exit' AND net IS NOT NULL ORDER BY at DESC,key DESC LIMIT ${settlementLimit + 1}`)];
   });
   function settlements(query: ReturnType<typeof parseQuery>) {
-    const all = closes.flatMap((stmt) => stmt.all(query) as { key: string; at: number; instrument: string; strategy: string | null; net: string }[])
+    const all = closes.flatMap((stmt) => stmt.all(query) as { key: string; at: number; instrument: string; strategy: string | null; direction: string | null; net: string }[])
       .sort(compareEvents);
     const groups = new Map<string, { row: StrategySettlement; net: Decimal; peak: Decimal; drawdown: Decimal }>();
     for (const close of all.slice(0, settlementLimit).reverse()) {
       const product = close.instrument.startsWith("binance:spot:") ? "spot" : "usdm";
-      const key = JSON.stringify([product, close.strategy]);
+      const direction = experiment ? product === "spot" ? "BUY" : close.direction ?? "Unrecorded" : null;
+      const key = JSON.stringify([product, close.strategy, direction]);
       const result = groups.get(key) ?? { row: { product, strategy: close.strategy, sampleSize: 0, net: "0", expectancy: "0", drawdown: "0" },
         net: new Decimal(0), peak: new Decimal(0), drawdown: new Decimal(0) };
       result.row.sampleSize++;
+      if (experiment) {
+        const name = close.strategy?.split("@")[0] as Variant;
+        result.row.variant = (experimentNames[name] ?? close.strategy ?? "Unrecorded") + " " + direction + " RR " + experiment + (exits && name in experimentNames ? " / " + exitModel(exits,name) : "");
+        const net = new Decimal(close.net);
+        result.row.wins = (result.row.wins ?? 0) + Number(net.gt(0));
+        result.row.losses = (result.row.losses ?? 0) + Number(net.lt(0));
+      }
       result.net = result.net.plus(close.net);
       result.peak = Decimal.max(result.peak, result.net);
       result.drawdown = Decimal.max(result.drawdown, result.peak.minus(result.net));

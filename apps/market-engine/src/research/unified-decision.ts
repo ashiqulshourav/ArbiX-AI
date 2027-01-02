@@ -46,7 +46,8 @@ export function explainSetup(signal: ResearchSignal, frame: StrategyFrame | null
   ] : ["Fresh Futures mark, open interest and funding evidence unavailable."] : [];
   const unmet = signal.reason === "Technical entry conditions were not met." ? strategyDefinition(signal.strategyId).entryRule : signal.reason;
   return { source: detail.series.source === "demo" ? "demo" : frame ? "recorded" : "unavailable", support: frame?.rangeLow.toFixed() ?? null,
-    resistance: frame?.rangeHigh.toFixed() ?? null, higherTimeframe: frame?.higher ?? "unavailable", structure: [...structure, ...futuresContext],
+    resistance: frame?.rangeHigh.toFixed() ?? null, higherTimeframe: frame?.higher ?? "unavailable",
+    structure: [...structure.slice(0, Math.max(0, 8 - futuresContext.length)), ...futuresContext],
     scenarios: sides.map((side) => {
       const selected = signal.decision === "conditional" && signal.side === side;
       const surge = signal.strategyId === MOMENTUM_SURGE_STRATEGY ? (side === "BUY" || side === "LONG" ? frame?.surge?.long : frame?.surge?.short) : undefined;
@@ -93,19 +94,28 @@ function scenarioEconomics(signal: ResearchSignal, detail: MarketIntelligence,
   const adverse = (observed: string) => Decimal.max(new Decimal(observed), 3).div(10_000);
   const buy = new Decimal(futuresFee?.taker ?? fee!.buyTaker), sell = new Decimal(futuresFee?.taker ?? fee!.sellTaker);
   const cost = (notional: Decimal, rate: Decimal) => futures ? futuresTakerFee(notional, rate) : notional.mul(rate);
-  const priceIn = new Decimal(signal.entry).mul(new Decimal(1).plus(adverse(direction === 1 ? book.buySlippageBps : book.sellSlippageBps).mul(direction)));
+  const cap = new Decimal(signal.entry);
+  const fastQuote = signal.entryPolicy?.version === "fast-volume-v1" ? signal.entryPolicy.quote : undefined;
+  const estimated = new Decimal(fastQuote ?? signal.entry)
+    .mul(new Decimal(1).plus(adverse(direction === 1 ? book.buySlippageBps : book.sellSlippageBps).mul(direction)));
+  if (fastQuote && estimated.minus(cap).mul(direction).gt(0)) return null;
+  const priceIn = fastQuote ? cap : estimated;
   const entry = priceIn.mul(quantity);
   const entryFee = cost(entry, direction === 1 ? buy : sell);
   if (entry.plus(entryFee).gt(20) || entry.lt(rules.marketMinNotional)) return null;
+  const exitFactor = new Decimal(1).minus(adverse(direction === 1 ? book.sellSlippageBps : book.buySlippageBps).mul(direction));
+  const exitValue = (level: string) => new Decimal(level).mul(exitFactor).mul(quantity);
   function exit(level: string) {
-    const out = new Decimal(level).mul(new Decimal(1).minus(adverse(direction === 1 ? book.sellSlippageBps! : book.buySlippageBps!).mul(direction)))
-      .mul(quantity);
+    const out = exitValue(level);
     if (out.lt(rules.marketMinNotional!) || rules.marketMaxNotional &&
         Decimal.max(entry, out).gt(rules.marketMaxNotional)) return null;
     return out.minus(entry).mul(direction).minus(entryFee).minus(cost(out, direction === 1 ? sell : buy)).minus(funding);
   }
   const target = exit(signal.target), stop = exit(signal.stop);
   return target === null || stop === null || !stop.lt(0) ? null : {
+    estimatedFees: price(entryFee.plus(cost(exitValue(signal.target), direction === 1 ? sell : buy))),
+    slippageBps: { entry: adverse(direction === 1 ? book.buySlippageBps : book.sellSlippageBps).mul(10000).toFixed(),
+      exit: adverse(direction === 1 ? book.sellSlippageBps : book.buySlippageBps).mul(10000).toFixed() },
     quantity: quantity.toFixed(), targetNet: price(target), stopRisk: price(stop.neg()),
     rewardToRisk: target.gt(0) ? price(target.div(stop.neg())) : null, feeSource: source, adverseFunding: price(funding),
     ...(futuresFee && { futuresFee }),

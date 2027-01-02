@@ -1,14 +1,55 @@
 # Development roadmap
 
+## 2027-01-02 | rc.24 experimental exit selection
+
+Experimental exit selection packaged and offline verified in rc.24. Market-driven validation remains open. No strategy or live promotion.
+
+
+## 2027-01-02 | Experimental decision research
+
+Reassessment implemented in Development. Acceptance still requires independent net outcomes and confirmed retention of executable opportunities. No replacement strategy, calibrated probabilities or release approved.
+
+## 2027-01-02 | rc.23 Experimental Paper intervals
+
+Short-frame experimental admission verified offline. Account-specific Futures terms and supervised market results remain pending.
+
+## 2027-01-02 | rc.22 Experimental Paper Trading
+
+Experimental paper profiles packaged and verified offline. Next acceptance requires supervised entries and independent net results for each direction, strategy and threshold. No evidence of profitability yet.
+
+**Pattern shadow v2** · Focused offline checks complete. Independent after-cost closures and observed 3m confirmations remain pending. No strategy promotion.
+
 The [feature registry](FEATURE_REGISTRY.md) owns stable feature IDs. The [development log](DEVELOPMENT_LOG.md) records the evidence and dates behind this sequence. The current [handoff](CURRENT_HANDOFF.md) owns the next task scope.
 
 ## Binance product roadmap
+
+rc.21 packages manual public pattern-shadow capture for Spot BUY and Futures LONG and SHORT. Collect independent tapes with complete higher-frame warmup and sufficient paired after-cost closes before assessing promotion. [Handoff](CURRENT_HANDOFF.md#standalone-rc21-pattern-shadow)
+
+Development adds a research-only top-down pattern library and SMC lifecycle. Causality and bounded replay mechanics passed. Independent higher-timeframe archives and executable after-cost trade samples remain open before forward validation. [Handoff](CURRENT_HANDOFF.md#consolidated-pattern-research)
+
+rc.20 packages the five scanner evidence fixes. A paired backup, copied-state upgrade and rollback, and all 11 Chromium routes passed. Operational fast-entry performance remains unverified. [Handoff](CURRENT_HANDOFF.md#standalone-rc20-scanner-evidence)
+
+rc.19 ships explicitly selectable fast-entry research with corrected stressed limit pricing. Stopped package checks passed. Capital-screened Spot and Futures replay found no fills, leaving expectancy and supervised fast research unverified. [Handoff](CURRENT_HANDOFF.md#standalone-rc19-fast-entry-research)
+
+rc.18 ships bounded guarded Futures activation after reviewed evidence recovers. Overnight Spot recorded one hard-stop loss. Focused bidirectional and market-activity checks passed. Supervised Futures enrollment and strategy performance remain open. [Handoff](CURRENT_HANDOFF.md#standalone-rc18-overnight-reconciliation)
+
+rc.17 adds the separately approved research cohort and durable product and combined loss limits. Keep earlier ledgers with their recovery obligations. The next market milestone is supervised cohort acceptance and independent strategy performance evidence. [Handoff](CURRENT_HANDOFF.md#standalone-rc17-isolated-paper-cohort)
+
+rc.16 packages Spot partial-entry and partial-exit safeguards and an explicitly authorized residual quarantine. The packaged fixture verifies the separate action, full risk charge, preserved fills and no stale recovery bypass. Supervised operator use and strategy performance remain unverified. [Handoff](CURRENT_HANDOFF.md#standalone-rc16-paper-residual-quarantine)
+
+rc.15 packages structural entry reconfirmation, legal entry price bounds and explicit same-host writer recovery. The independent paired Spot holdout still had zero fills under the existing execution stress. Reviewed STRK, HOME and ICNT Futures terms are staged externally. Next resume monitoring retained positions and verify both product gates in a separate operator-started paper session. Strategy performance acceptance remains open. [Handoff](CURRENT_HANDOFF.md#standalone-rc15-guarded-paper-and-lock-recovery)
+
+Standalone rc.14 packages the Home scanner panel and improves flat catalogue detail coverage, 1m candle warming and use of fresh idle depth. Next verify abstention breakdown and active resources in an operator-started rc.14 paper session after rc.13 closes. [Handoff](CURRENT_HANDOFF.md#standalone-rc14-market-evidence-and-home-scanner-activity)
+
+Standalone rc.13 addresses the observed guarded market-data timeout paths and the expanded profile's five-entry default. Offline checks and packaged fixtures passed. A running-session inspection observed candidate rotation, resumed screening and seven-strategy abstention with zero entries. Home scanner activity is offline-verified in Development. Populated-state recovery, execution and validated profitability remain open. [Handoff](CURRENT_HANDOFF.md#rc13-running-session-inspection-and-home-scanner-activity)
 
 Standalone rc.12 verified an expanded guarded copy of the stopped rc.11 portfolio with preserved losses and independently audited capital contributions, plus the matching rc.11 rollback. The next market acceptance still requires manual Start and a separate decision to unpark Futures after current terms and market evidence. Live execution and exchange-native replacement remain gated. [Current handoff](CURRENT_HANDOFF.md#standalone-rc12-expanded-guarded-research)
 
 Development has offline evidence for research-only momentum surges and a non-draining paper entry pause. Surge evaluation uses existing minute candles and depth. The next supervised validation or release needs separate authorization. [Handoff](CURRENT_HANDOFF.md#momentum-surge-research-and-entry-pause)
 
-Development has offline evidence for guarded paper partial profit-taking, modeled breakeven, structure-based protection and per-position recovery. A later release and supervised market verification remain separate. Production protection replacement stays blocked until a Binance-native handoff can be independently verified. [Handoff](CURRENT_HANDOFF.md#advanced-paper-position-management)
+Guarded paper supports partial profit-taking, modeled breakeven, structure-based protection and per-position recovery. Development now verifies that a partial Spot sale leaves a legal lot at the stressed exit price. A later release and supervised market verification of this change remain separate. Production protection replacement stays blocked until a Binance-native handoff can be independently verified. [Handoff](CURRENT_HANDOFF.md#rc15-pumpusdt-minimum-notional-recovery)
+
+Development adds buffered exit-notional admission for depth-limited Spot IOC fills and operator-confirmed analysis for retained below-minimum inventory. The mode keeps all recovery latches and all new entries blocked. A matching release and supervised analysis verification remain open. [Handoff](CURRENT_HANDOFF.md#partial-ioc-entry-and-residual-analysis)
 
 Standalone rc.11 resolves the rc.10 duration and candidate serialization limits. Packaged browser verification covers editable saved caps. The isolated execution fixture covered four concurrent positions across both products. Operator-state startup and supervised concurrent market operation remain pending. [Current handoff](CURRENT_HANDOFF.md#continuous-guarded-paper-duration-and-positions)
 

@@ -214,6 +214,8 @@ describe("order book adapter asynchronous shutdown", () => {
     openSocket(silent);
     await vi.advanceTimersByTimeAsync(0);
     expect(orderBookManager.getConnectionState("binance", symbol)).toBe("synchronizing");
+    expect(client.reconnectStale(symbol)).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(client.reconnectStale(symbol)).toBe(true);
     expect(client.reconnectStale(symbol)).toBe(false);
     expect(client.getBook(symbol)).toBeNull();

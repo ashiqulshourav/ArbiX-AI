@@ -3,14 +3,13 @@ import { orderBookManager } from "../../orderbook/multi-coin-orderbook-manager.j
 import { OrderBook, type OrderBookSnapshot } from "../../orderbook/order-book.js";
 import { replayBinanceDepthEvents } from "./binance-sequence.js";
 import { closeWebSockets, openWebSocket, type OpenWebSocket } from "../websocket-shutdown.js";
+import { binancePublicCooldown, observeBinancePublicLimit } from "../../market/binance-public-cooldown.js";
 
 const HANDSHAKE_TIMEOUT_MS = 20_000;
 const depthBufferLimit = 512;
 const depthChangeLimit = 16_384;
 const protectionDepthLimit = 20;
 
-// Share Binance's depth cooldown across subscriptions and replacement adapters.
-const depthCooldown = new WeakMap<typeof fetch, number>();
 
 export interface BinanceProtectionDepth extends OrderBookSnapshot {
   observedAt: number;
@@ -54,6 +53,8 @@ interface SymbolState {
   connectionGeneration: number;
   connectionTimer: ReturnType<typeof setTimeout> | null;
   reconnectAttempts: number;
+  connectedSince: number;
+  lastNudgeAt: number;
   nextReconnectAt: number | null;
   awaitingBridge: boolean;
   diagnostic?: string;
@@ -98,6 +99,8 @@ export class BinanceOrderBookClient {
         connectionGeneration: 0,
         connectionTimer: null,
         reconnectAttempts: 0,
+        connectedSince: 0,
+        lastNudgeAt: -Infinity,
         nextReconnectAt: null,
         awaitingBridge: false,
       };
@@ -107,7 +110,7 @@ export class BinanceOrderBookClient {
     }
   }
 
-  private get depthNotBefore() { return depthCooldown.get(fetch) ?? 0; }
+  private get depthNotBefore() { return binancePublicCooldown(fetch, "spot")?.until ?? 0; }
 
   diagnostic(symbol: string): string | undefined {
     return this.states.get(symbol)?.diagnostic;
@@ -133,8 +136,10 @@ export class BinanceOrderBookClient {
 
   reconnectStale(symbol: string): boolean {
     const state = this.states.get(symbol);
+    const now = Date.now();
     if (this.stopped || !state || state.socket?.readyState !== WebSocket.OPEN ||
-        state.syncing || state.snapshotTimer) return false;
+        state.syncing || state.snapshotTimer || now - state.connectedSince < 5_000 || now - state.lastNudgeAt < 10_000) return false;
+    state.lastNudgeAt = now;
     this.fault(state, "WebSocket open without fresh synchronized depth; reconnect requested.");
     state.book.invalidate();
     this.updateConnectionState(state, "disconnected");
@@ -323,6 +328,7 @@ export class BinanceOrderBookClient {
       }
 
       this.clearHandshakeTimer(state);
+      state.connectedSince = Date.now();
 
       console.log(`[BINANCE MULTI BOOK] ${state.config.symbol} connected.`);
 
@@ -508,15 +514,12 @@ export class BinanceOrderBookClient {
   }
 
   private async readDepth(state: SymbolState, limit: number, signal: AbortSignal): Promise<OrderBookSnapshot> {
+    if (this.depthNotBefore) throw new Error("Binance Spot REST is cooling down.");
     const params = new URLSearchParams({ symbol: state.config.exchangeSymbol, limit: String(limit) });
     const response = await fetch(`${this.restUrl}?${params}`, { signal, redirect: "error", cache: "no-store" });
     signal.throwIfAborted();
     if (!response.ok) {
-      if (response.status === 418 || response.status === 429) {
-        const header = Number(response.headers.get("Retry-After"));
-        const delay = response.status === 418 ? 900_000 : 300_000;
-        depthCooldown.set(fetch, Math.max(this.depthNotBefore, Date.now() + Math.max(delay, Number.isFinite(header) ? header * 1_000 : 0)));
-      }
+      observeBinancePublicLimit(fetch, "spot", response);
       await response.body?.cancel().catch(() => {});
       throw new Error(`REST /api/v3/depth HTTP ${response.status}.`);
     }

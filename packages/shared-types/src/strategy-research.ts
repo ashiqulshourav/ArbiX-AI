@@ -6,7 +6,7 @@ export const MOMENTUM_SURGE_STRATEGY = "momentum-surge";
 export const RESEARCH_STRATEGIES = [...GUARDED_RESEARCH_STRATEGIES, MOMENTUM_SURGE_STRATEGY] as const;
 export type ResearchStrategyId = typeof RESEARCH_STRATEGIES[number];
 export type ResearchSide = "BUY" | "SELL" | "LONG" | "SHORT";
-export const TRADING_DECISION_KINDS = ["screen", "shortlist", "strategy", "news", "admission", "continuation", "entry", "exit", "funding", "connectivity", "session"] as const;
+export const TRADING_DECISION_KINDS = ["screen", "shortlist", "strategy", "news", "pre-admission", "admission", "continuation", "entry", "exit", "funding", "connectivity", "session"] as const;
 export interface TradingDecisionEvent {
   key: string;
   kind: typeof TRADING_DECISION_KINDS[number];
@@ -25,6 +25,7 @@ export interface StrategySettlement {
   product: "spot" | "usdm";
   strategy: string | null;
   sampleSize: number;
+  variant?: string; wins?: number; losses?: number;
   net: string;
   expectancy: string;
   drawdown: string;
@@ -51,6 +52,7 @@ export interface ResearchStrategy {
 }
 
 export interface ResearchSignal {
+  signalId?: string;
   instrumentId: BinanceInstrumentId;
   interval: TerminalInterval;
   strategyId: ResearchStrategyId;
@@ -67,6 +69,8 @@ export interface ResearchSignal {
   context: string[];
   expectedNet: string | null;
   rank: string | null;
+  entryPolicy?: { version: "structure-activity-v1" | "structure-activity-v2" | "fast-volume-v1"; reference: string; driftBps: string;
+    targetSource: string; quote?: string };
   analysis?: ResearchDecisionAnalysis;
 }
 
@@ -78,7 +82,7 @@ export interface ResearchDecisionAnalysis {
   structure: readonly string[];
   scenarios: { side: ResearchSide; state: "conditional" | "wait" | "inventory-only"; reason: string }[];
   economics: { quantity: string; targetNet: string; stopRisk: string;
-    rewardToRisk: string | null; feeSource: string; adverseFunding: string; futuresFee?: BinanceFuturesFee } | null;
+    estimatedFees?: string; slippageBps?: { entry: string; exit: string }; rewardToRisk: string | null; feeSource: string; adverseFunding: string; futuresFee?: BinanceFuturesFee } | null;
 }
 
 export const GLOBAL_NEWS_CATEGORIES = ["technology", "exchange", "protocol", "ai-cloud", "institution-payment",
@@ -270,10 +274,40 @@ export interface ResearchWorkspaceView {
       reviewedPaper?: { closed: number; net: string | null } })[];
   });
   shadow?: ShadowResearchView;
+  patternShadow?: PatternShadowView;
+}
+
+export interface PatternShadowView {
+  state: "stopped" | "running" | "failed";
+  id: string | null;
+  observations: number;
+  issue: string | null;
+  sides: readonly { side: "BUY" | "LONG" | "SHORT"; baseline: number; assisted: number; withSupport: number;
+    baselineCloses: number; assistedCloses: number; baselineExpectancy: string | null; assistedExpectancy: string | null }[];
+}
+
+export const RESEARCH_SCANNER_REASON_LIMIT = 8;
+
+export interface ResearchScannerProgress {
+  pass: { screened: number; eligible: number } | null;
+  cycleStartedAt: number | null;
+  lastCycleAt: number | null;
+  lastErrorAt: number | null;
+  lastAnalysisAt: number | null;
+  unavailableDetails: number;
+  strategies: {
+    id: ResearchStrategyId;
+    evaluated: number;
+    conditional: number;
+    latest: Pick<ResearchSignal, "instrumentId" | "interval" | "decision" | "at" | "reason"> | null;
+  }[];
+  abstentions: { reason: string; count: number }[];
+  otherAbstentions: number;
 }
 
 export interface ResearchHomeSummary {
   signals: ResearchSignal[];
   news: ResearchNewsEvent[];
   summaries: { strategyId: ResearchStrategyId; source: ResearchRun["source"]; trades: number; netPnl: string }[];
+  scanner?: ResearchScannerProgress;
 }

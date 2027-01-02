@@ -1,4 +1,5 @@
 import { OperatorTimestamp, OperatorTimeSettings, useOperatorTime } from "../components/operator-time";
+import type { ResearchScannerProgress } from "../../../../packages/shared-types/src/strategy-research";
 import { FuturesCapital, FuturesDataIssues } from "./FuturesCapital";
 import { useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
@@ -11,7 +12,7 @@ import { ErrorState, LoadingState, MetricCard, SectionCard, StatusBadge } from "
 import { BinanceMarkets } from "./BinanceMarkets";
 import { CandleChart } from "./CandleChart";
 import { PaperActivity, PaperEquity, PaperPnl, PaperRisk, PaperWatchlist } from "./PaperEvidence";
-import { NewsEvents, ResearchSection, StrategyDecisions } from "./StrategyResearch";
+import { NewsEvents, ResearchSection, StrategyDecisions, strategyLabel } from "./StrategyResearch";
 import { ShadowPositions } from "./ShadowPositions";
 import { activityDate, display } from "./terminal-format";
 import { useEvidenceTime } from "./useEvidenceTime";
@@ -26,8 +27,35 @@ const exitLabels: Record<PaperExitCategory, string> = {
   strategy: "Strategy exits", "stop-loss": "Stop-loss", "take-profit": "Take-profit", "operator-recovery": "Operator recovery",
   "session-drain": "Session drain", emergency: "Emergency or risk exits", other: "Other or unknown",
 };
-const intervalLabels = { "1m": "1m", "5m": "5m", "15m": "15m", "1h": "1H",
+const intervalLabels = { "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "1h": "1H",
   "4h": "4H", "1d": "1D", "1w": "1W", "1M": "1M" } satisfies Record<TerminalInterval, string>;
+
+function ScannerActivity({ scanner, stale }: { scanner: ResearchScannerProgress; stale: boolean }) {
+  const { pass, cycleStartedAt, lastCycleAt, lastErrorAt, lastAnalysisAt } = scanner;
+  return <SectionCard title="Scanner activity" action={<Link to="/strategies">Trading Decision Timeline</Link>}>
+    {stale && <p role="status">Scanner data is stale. Showing the last received update.</p>}
+    <dl className="terminal-account">
+      <div><dt>Current catalogue pass</dt><dd>{pass ? `${pass.screened} of ${pass.eligible} eligible instruments screened` : "Waiting for first screen"}</dd></div>
+      {cycleStartedAt !== null && <div><dt>Cycle in progress since</dt><dd><OperatorTimestamp at={cycleStartedAt} /></dd></div>}
+      <div><dt>Last completed cycle</dt><dd><OperatorTimestamp at={lastCycleAt} /></dd></div>
+      <div><dt>Last strategy analysis</dt><dd><OperatorTimestamp at={lastAnalysisAt} /></dd></div>
+      {lastErrorAt !== null && <div><dt>Last failed cycle</dt><dd><OperatorTimestamp at={lastErrorAt} /></dd></div>}
+    </dl>
+    <h3>This session’s strategy activity</h3>
+    <div className="table-scroll"><table className="data-table">
+      <thead><tr><th>Strategy</th><th>Evaluations</th><th>Conditional</th><th>Latest recorded decision</th></tr></thead>
+      <tbody>{scanner.strategies.map(({ id, evaluated, conditional, latest }) => <tr key={id}>
+        <th scope="row">{id === "volatility" ? "Volatility expansion" : strategyLabel(id)}</th><td>{evaluated}</td><td>{conditional}</td>
+        <td>{latest ? <>{latest.instrumentId.split(":")[2]} · {latest.instrumentId.startsWith("binance:spot:") ? "Spot" : "Futures"} · {intervalLabels[latest.interval]}
+          {" · "}<OperatorTimestamp at={latest.at} /><br />{latest.decision === "abstain" ? "Abstain" : "Conditional"} · {latest.reason}</> : "No evaluation yet"}</td>
+      </tr>)}</tbody>
+    </table></div>
+    <h3>Strategy abstentions</h3>
+    {scanner.abstentions.length ? <ul>{scanner.abstentions.map(({ reason, count }) => <li key={reason}>{count} · {reason}</li>)}
+      {scanner.otherAbstentions > 0 && <li>{scanner.otherAbstentions} · Other reasons</li>}</ul> : <p>No recorded abstentions.</p>}
+    {scanner.unavailableDetails > 0 && <p>Detailed observations unavailable before evaluation · {scanner.unavailableDetails}</p>}
+  </SectionCard>;
+}
 
 export function useTerminalProjection(enabled: boolean, offset: number | undefined, chartId: string | undefined,
   interval: TerminalInterval = "1m", chartRevision = 0, product?: TerminalProduct) {
@@ -381,10 +409,37 @@ export function TradingTerminal({ section = "home" }: { section?: TerminalSectio
             </div>)}
           </dl> : null}
         </SectionCard>}
+        {paper?.cohort && <SectionCard title="Paper cohort performance and risk"
+          subtitle={error ? "Stale paper snapshot" : "Isolated guarded research · USDT"}>
+          {paper.cohort.experimentalRR && <><h3>Experimental Paper Trading &middot; Minimum stressed R:R {paper.cohort.experimentalRR}</h3>
+            {paper.cohort.exitSummary && <p>Exit model &middot; {paper.cohort.exitSummary}</p>}
+            <p>Breakout &middot; Range boundary (mean-reversion) &middot; Liquidity sweep (smc) &middot; High-volume continuation (momentum) &middot; Top-down SMC / pattern (trend-following)</p></>}
+          <p>Cohort {paper.cohort.id} · <OperatorTimestamp at={paper.cohort.createdAt} /></p>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th scope="col">Scope</th><th scope="col">Starting capital</th><th scope="col">Cohort net P&amp;L</th>
+                <th scope="col">Loss limit</th><th scope="col">Drawdown</th><th scope="col">Open risk reserve</th><th scope="col">Headroom</th></tr></thead>
+              <tbody>{(["spot", "usdm", "combined"] as const).map((scope) => {
+                const row = paper.cohort!.scopes[scope];
+                return <tr key={scope}><th scope="row">{scope === "spot" ? "Spot" : scope === "usdm" ? "Futures" : "Combined"}</th>
+                  <td>{display(row.capital)}</td><td><PaperPnl value={row.pnl} /></td>
+                  <td>{display(row.limit)} ({row.limitPercent}%)</td><td>{display(row.drawdown)}</td>
+                  <td>{display(row.reserve)}</td><td>{row.lockedAt !== null ? <>Locked <OperatorTimestamp at={row.lockedAt} /></> : display(row.remaining)}</td></tr>;
+              })}</tbody>
+            </table>
+          </div>
+          {(["spot", "usdm"] as const).map((product) => {
+            const cohort = paper.cohort!;
+            const latest = cohort.latestAdmissions?.find((row) => row.product === product);
+            return <p key={product}><strong>{product === "spot" ? "Spot" : "Futures"}</strong> · {cohort.blockers[product] ?? "Cohort risk gate clear."}
+              {latest && <> Latest recorded admission · {latest.instrument} · {latest.reason} · <OperatorTimestamp at={latest.at} /></>}</p>;
+          })}
+        </SectionCard>}
         <div className="terminal-home-lead">
           <PaperEquity points={(demo ? projection.demoOverview : paper)?.equity} demo={demo} to="/performance" />
           {projection && <HomeActivity projection={projection} stale={!!error} />}
         </div>
+        {projection?.research?.scanner && <ScannerActivity scanner={projection.research.scanner} stale={!!error} />}
         <PaperWatchlist entries={(demo ? projection.demoOverview : paper)?.watchlist} demo={demo} />
         <PaperActivity overview={demo ? projection.demoOverview : paper} demo={demo} />
         <div className="terminal-accounts">

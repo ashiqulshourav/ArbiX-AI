@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EngineDatabase, recoverStaleWriterLock, runMigrations } from "./database.js";
+import { EngineDatabase, recoverStandaloneWriterLocks, recoverStaleWriterLock, runMigrations } from "./database.js";
 import { openSpotPaperDatabase } from "../spot/spot-paper-ledger.js";
 
 let testDirectory = "";
@@ -219,6 +219,33 @@ describe("SQLite persistence foundation", () => {
     } finally {
       signal.mockRestore();
     }
+  });
+
+  it("standalone batch preserves both markers when either owner is active or ambiguous", () => {
+    const folder = makeTempDirectory();
+    const spot = join(folder, "standalone-spot.sqlite"), futures = join(folder, "standalone-futures.sqlite");
+    createStore(spot).close();
+    createStore(futures).close();
+    const owner = { token: randomUUID(), pid: 269_011, createdAt: Date.now(), host: hostname() };
+    const spotLock = `${spot}.writer.lock`, futuresLock = `${futures}.writer.lock`;
+    const original = readFileSync(spot);
+    writeFileSync(spotLock, JSON.stringify(owner));
+    const signal = vi.spyOn(process, "kill").mockImplementation((pid) => {
+      if (pid === process.pid) return true;
+      throw Object.assign(new Error("Fixture owner exited."), { code: "ESRCH" });
+    });
+    try {
+      for (const other of [{ ...owner, pid: process.pid }, { ...owner, host: undefined }, { ...owner, host: "another-host" }]) {
+        writeFileSync(futuresLock, JSON.stringify(other));
+        expect(() => recoverStandaloneWriterLocks([spot, futures])).toThrow();
+        expect(readFileSync(spotLock, "utf8")).toBe(JSON.stringify(owner));
+        expect(readFileSync(futuresLock, "utf8")).toBe(JSON.stringify(other));
+      }
+      writeFileSync(futuresLock, JSON.stringify({ ...owner, pid: 269_012 }));
+      expect(recoverStandaloneWriterLocks([spot, futures])).toEqual([269_011, 269_012]);
+      expect(recoverStandaloneWriterLocks([spot, futures])).toEqual([null, null]);
+      expect(readFileSync(spot)).toEqual(original);
+    } finally { signal.mockRestore(); }
   });
 
   it("refuses an existing SQLite file with no recognized migration history", () => {

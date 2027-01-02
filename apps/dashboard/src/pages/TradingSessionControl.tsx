@@ -41,15 +41,20 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
   return <section className="engine-control" aria-label="Paper trading session">
     <div className="engine-control__summary">
       <div className="engine-control__state"><span className="engine-control__label">{current.experimental ? "Continuous guarded research" : current.continuous ? "Continuous approved paper" : research?.integrated ? "Guarded research · Spot and Futures" : research ? "Guarded research · BTC/USDT Breakout v1" : "Paper session"}</span>
-        <strong role="status">{current.experimental && current.state === "RUNNING" ? "ENTRY SESSION · RUNNING" : label[current.state]}</strong></div>
+        <strong role="status">{current.marketState === "WAITING_FOR_MARKET_DATA" ? "WAITING FOR MARKET DATA" :
+          current.marketState === "RECONNECTING" ? "RECONNECTING" :
+          current.experimental && current.state === "RUNNING" ? "ENTRY SESSION · RUNNING" :
+            current.residualAnalysis ? "RESIDUAL ANALYSIS · ENTRIES BLOCKED" : label[current.state]}</strong></div>
       <div className="engine-control__metrics">
         <span>{current.entries}{current.maxTrades === null ? "" : ` / ${current.maxTrades}`} entries</span>
         <span>{current.openPositions} open</span>
+        {!!current.quarantinedPositions && <span>{current.quarantinedPositions} quarantined · included in open exposure</span>}
         {current.settled && <span>{current.settled.completed} settled · {current.settled.wins} wins · {current.settled.losses} losses · Net <PaperPnl value={current.settled.net} /> USDT</span>}
         {current.entryCutoffAt !== undefined ? <span>Entries closed <OperatorTimestamp at={current.entryCutoffAt} /></span>
           : current.endsAt !== null && <span>Entry deadline <OperatorTimestamp at={current.endsAt} /></span>}
         {current.managementEndsAt !== undefined && <span>Management deadline <OperatorTimestamp at={current.managementEndsAt} /></span>}
         {current.state === "PREFLIGHT" && <span>Waiting for synchronized market data</span>}
+        {current.marketState === "RECONNECTING" && <span>New entries paused while market data reconnects. Position protection continues.</span>}
         {research && research.dustBtc !== "0" && <span>{research.dustBtc} {research.integrated ? "base units" : "BTC"} fee remainder segregated · valued at zero</span>}
         {resource && <span>{(resource.availableBytes / 1024 ** 3).toFixed(2)} GiB available of {(resource.hostTotalBytes / 1024 ** 3).toFixed(2)} GiB ·
           Engine RSS {(resource.engineRssBytes / 1024 ** 2).toFixed(1)} MiB · Host CPU {resource.cpuPercent === null ? "unavailable" : `${resource.cpuPercent.toFixed(1)}%`} · <OperatorTimestamp at={resource.observedAt} style="clock" /></span>}
@@ -102,6 +107,20 @@ export function TradingSessionControl({ session: current, stale }: { session: Tr
         aria-describedby={controlHelp} onClick={() => void send("emergency-stop")}>Emergency Stop</button>
       {current.canResumeMonitoring && <button type="button" className="engine-control__button" aria-describedby={controlHelp} disabled={stale || pending}
         onClick={() => void send("monitor")}>Reconnect &amp; Resume Monitoring</button>}
+      {current.canStartResidualAnalysis && <button type="button" className="engine-control__button" aria-describedby={controlHelp}
+        disabled={stale || pending} onClick={() => {
+          if (window.confirm("Review below-minimum Spot inventory and continue analysis only? Exposure, protection and the recovery latch are retained. New entries stay blocked.")) {
+            void send("analyze-residuals", { confirmResidualAnalysis: true });
+          }
+        }}>Review Residual &amp; Continue Analysis</button>}
+      {current.residualAnalysis && <button type="button" className="engine-control__button" aria-describedby={controlHelp}
+        disabled={pending} onClick={() => void send("stop-residual-analysis")}>Stop Residual Analysis</button>}
+      {current.canAuthorizeResidualQuarantine && <button type="button" className="engine-control__button" aria-describedby={controlHelp}
+        disabled={stale || pending} onClick={() => {
+          if (window.confirm("Authorize unrelated Spot paper entries after reconciliation and portfolio risk checks? The retained inventory remains open and protected and still uses the portfolio limits. Futures remains stopped.")) {
+            void send("quarantine-residuals", { confirmResidualQuarantine: true });
+          }
+        }}>Quarantine Residual &amp; Start Spot Paper</button>}
       {current.canRecover && <button type="button" className="engine-control__button" aria-describedby={controlHelp} disabled={stale || pending}
         onClick={() => { if (confirmDrain("Reconcile and Drain")) void send("recover", { confirmExit: true }); }}>Reconcile and Drain</button>}
       {current.canReset && <button type="button" className="engine-control__button" aria-describedby={controlHelp} disabled={stale || pending}

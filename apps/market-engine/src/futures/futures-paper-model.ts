@@ -37,7 +37,7 @@ export interface FuturesPlan {
   maxFundingRate: string;
   maxHoldingMs: number;
   evidence?: NonNullable<FuturesRiskInput["evidence"]> & { takerFee?: string };
-  research?: GuardedFuturesRiskEvidence & { quantityLimit: string; takerFee: string; targetNet: string; context?: readonly string[] };
+  research?: GuardedFuturesRiskEvidence & { signalId?: string; quantityLimit: string; takerFee: string; targetNet: string; context?: readonly string[]; interval?: "1m" | "3m" | "5m" | "15m" };
   highApproval?: FuturesRiskInput["highApproval"];
 }
 export interface FuturesMarket {
@@ -77,6 +77,7 @@ export interface FuturesPosition {
   research?: FuturesPlan["research"];
   researchInterval?: import("@arbix/shared-types").TerminalInterval;
   entryAudit?: object;
+  forwardRisk?: { stressBps: string; fundingRate: string };
   trailing?: { at: number };
   profit?: PaperProfitState;
   terms: FuturesTerms;
